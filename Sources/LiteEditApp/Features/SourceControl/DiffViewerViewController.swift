@@ -54,6 +54,11 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         }
     }
 
+    static let additionLineColor = Theme.dynamic(0xEAF7ED, 0x22352A)
+    static let deletionLineColor = Theme.dynamic(0xFDEEEF, 0x3A282C)
+    static let additionWordColor = Theme.dynamic(0xBDEBC7, 0x325944)
+    static let deletionWordColor = Theme.dynamic(0xF7C9CC, 0x633A42)
+
     var onClose: (() -> Void)?
     var onHunkAction: ((DiffSection, GitDiffHunk) -> Void)?
     var onLineAction: ((DiffSection, GitDiffHunk, IndexSet) -> Void)?
@@ -90,6 +95,10 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         layoutControl.target = self
         layoutControl.action = #selector(layoutChanged)
         layoutControl.setAccessibilityLabel("Diff layout")
+        for (index, symbol) in ["rectangle.split.2x1", "rectangle"].enumerated() {
+            layoutControl.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
+            layoutControl.setToolTip(layoutControl.label(forSegment: index), forSegment: index)
+        }
         let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Diff") ?? NSImage(),
                              target: self, action: #selector(closeDiff))
         close.bezelStyle = .inline
@@ -97,7 +106,16 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         close.setAccessibilityLabel("Close Diff")
 
         let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl, close])
-        header.spacing = 10
+        header.spacing = 8
+        scopeLabel.lineBreakMode = .byTruncatingTail
+        scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let headerBackground = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
+        let separator = NSBox()
+        separator.boxType = .separator
+        for child in [header, separator] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            headerBackground.addSubview(child)
+        }
         message.font = Theme.uiFont
         message.textColor = Theme.gutterActiveText
         message.maximumNumberOfLines = 3
@@ -128,20 +146,28 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         }
         let body = NSStackView(views: [message, scroll])
         body.orientation = .vertical
-        body.alignment = .width
+        body.alignment = .leading
         body.spacing = 0
         body.detachesHiddenViews = true
         body.setVisibilityPriority(.mustHold, for: scroll)
-        for child in [header, body] {
+        for child in [headerBackground, body] {
             child.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(child)
         }
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: container.topAnchor, constant: 7),
-            header.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            header.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
-            body.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 7),
+            headerBackground.topAnchor.constraint(equalTo: container.topAnchor),
+            headerBackground.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            headerBackground.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            headerBackground.heightAnchor.constraint(equalToConstant: 38),
+            header.centerYAnchor.constraint(equalTo: headerBackground.centerYAnchor),
+            header.leadingAnchor.constraint(equalTo: headerBackground.leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: headerBackground.trailingAnchor, constant: -8),
+            separator.leadingAnchor.constraint(equalTo: headerBackground.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: headerBackground.trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: headerBackground.bottomAnchor),
+            body.topAnchor.constraint(equalTo: headerBackground.bottomAnchor),
+            scroll.widthAnchor.constraint(equalTo: body.widthAnchor),
+            message.widthAnchor.constraint(equalTo: body.widthAnchor),
             body.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             body.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             body.bottomAnchor.constraint(equalTo: container.bottomAnchor),
@@ -483,6 +509,11 @@ private final class DiffCodeCell: NSView {
         needsDisplay = true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         switch content {
@@ -524,8 +555,8 @@ private final class DiffCodeCell: NSView {
     private func fill(_ rect: NSRect, kind: GitDiffLineKind) {
         let color: NSColor
         switch kind {
-        case .addition: color = .systemGreen.withAlphaComponent(0.14)
-        case .deletion: color = .systemRed.withAlphaComponent(0.16)
+        case .addition: color = DiffViewerViewController.additionLineColor
+        case .deletion: color = DiffViewerViewController.deletionLineColor
         case .context, .noNewline: color = Theme.background
         }
         color.setFill()
@@ -546,7 +577,7 @@ private final class DiffCodeCell: NSView {
             .foregroundColor: kind == .noNewline ? Theme.gutterActiveText : Theme.foreground,
         ]
         let value = NSMutableAttributedString(string: text, attributes: attributes)
-        let color = (kind == .deletion ? NSColor.systemRed : .systemGreen).withAlphaComponent(0.40)
+        let color = kind == .deletion ? DiffViewerViewController.deletionWordColor : DiffViewerViewController.additionWordColor
         for span in spans where NSMaxRange(span) <= value.length {
             value.addAttribute(.backgroundColor, value: color, range: span)
         }

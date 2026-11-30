@@ -92,7 +92,7 @@ final class InspectorViewController: NSViewController {
         scrollContent.translatesAutoresizingMaskIntoConstraints = false
         info.documentView = scrollContent
         details.orientation = .vertical
-        details.alignment = .width
+        details.alignment = .leading
         details.spacing = 8
         details.translatesAutoresizingMaskIntoConstraints = false
         scrollContent.addSubview(details)
@@ -187,7 +187,7 @@ final class InspectorViewController: NSViewController {
 
     private func renderDetails() {
         details.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        addHeading("Symbol")
+        addHeading("Symbol", icon: "function")
         if let symbol {
             addField("Name", symbol.name)
             addField("Kind", symbol.kind)
@@ -197,18 +197,18 @@ final class InspectorViewController: NSViewController {
             references.controlSize = .small
             references.bezelStyle = .rounded
             let row = NSStackView(views: [references, NSView()])
-            details.addArrangedSubview(row)
+            addDetail(row)
         } else {
             let label = NSTextField(wrappingLabelWithString: "Place the cursor on a Go symbol to see its details.")
             label.font = Theme.uiFont
             label.textColor = .secondaryLabelColor
-            details.addArrangedSubview(label)
+            addDetail(label)
         }
 
         let separator = NSBox()
         separator.boxType = .separator
-        details.addArrangedSubview(separator)
-        addHeading("File")
+        addDetail(separator)
+        addHeading("File", icon: "doc.text")
         if let file {
             addField("Name", file.name)
             addField("Path", file.path)
@@ -221,14 +221,24 @@ final class InspectorViewController: NSViewController {
             let label = NSTextField(labelWithString: "No active document.")
             label.font = Theme.uiFont
             label.textColor = .secondaryLabelColor
-            details.addArrangedSubview(label)
+            addDetail(label)
         }
     }
 
-    private func addHeading(_ title: String) {
+    private func addDetail(_ view: NSView) {
+        details.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
+    }
+
+    private func addHeading(_ title: String, icon: String) {
         let label = NSTextField(labelWithString: title)
         label.font = Theme.uiTitleFont
-        details.addArrangedSubview(label)
+        let image = NSImageView(image: NSImage(systemSymbolName: icon, accessibilityDescription: nil) ?? NSImage())
+        image.contentTintColor = .secondaryLabelColor
+        image.setAccessibilityElement(false)
+        let heading = NSStackView(views: [image, label, NSView()])
+        heading.spacing = 6
+        addDetail(heading)
     }
 
     private func addField(_ title: String, _ value: String, code: Bool = false) {
@@ -240,9 +250,10 @@ final class InspectorViewController: NSViewController {
         text.isSelectable = true
         let field = NSStackView(views: [label, text])
         field.orientation = .vertical
-        field.alignment = .width
+        field.alignment = .leading
         field.spacing = 2
-        details.addArrangedSubview(field)
+        addDetail(field)
+        text.widthAnchor.constraint(equalTo: field.widthAnchor).isActive = true
     }
 
     @objc private func selectSection() {

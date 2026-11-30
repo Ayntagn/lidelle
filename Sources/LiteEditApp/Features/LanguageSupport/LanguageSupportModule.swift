@@ -58,6 +58,7 @@ final class LanguageSupportModule: EditorModule {
     private let isPanelVisible: () -> Bool
     private let isSymbolInspectorVisible: () -> Bool
     private let updateSymbol: (InspectorViewController.Symbol?) -> Void
+    private let updateDocumentSymbols: (Document?, [LSPDocumentSymbol]) -> Void
     private let updateDiagnostics: (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void
     private let dismissFilePicker: () -> Void
 
@@ -81,7 +82,7 @@ final class LanguageSupportModule: EditorModule {
     private var syncTask: Task<Void, Never>?
     private var decorationsTask: Task<Void, Never>?
     private var inspectionTask: Task<Void, Never>?
-    private var inspectionSymbols: (documentID: DocumentID, revision: Int, symbols: [LSPDocumentSymbol])?
+    private var cachedDocumentSymbols: (id: DocumentID, revision: Int, url: URL, symbols: [LSPDocumentSymbol])?
     private var inspectionRequest: (documentID: DocumentID, revision: Int, offset: Int)?
     private var commandTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
@@ -93,6 +94,7 @@ final class LanguageSupportModule: EditorModule {
          isPanelVisible: @escaping () -> Bool,
          isSymbolInspectorVisible: @escaping () -> Bool,
          updateSymbol: @escaping (InspectorViewController.Symbol?) -> Void,
+         updateDocumentSymbols: @escaping (Document?, [LSPDocumentSymbol]) -> Void = { _, _ in },
          updateDiagnostics: @escaping (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void,
          dismissFilePicker: @escaping () -> Void) {
         self.editor = editor
@@ -105,6 +107,7 @@ final class LanguageSupportModule: EditorModule {
         self.isPanelVisible = isPanelVisible
         self.isSymbolInspectorVisible = isSymbolInspectorVisible
         self.updateSymbol = updateSymbol
+        self.updateDocumentSymbols = updateDocumentSymbols
         self.updateDiagnostics = updateDiagnostics
         self.dismissFilePicker = dismissFilePicker
     }
@@ -321,7 +324,7 @@ final class LanguageSupportModule: EditorModule {
         decorationsTask?.cancel()
         openedDocuments.removeAll()
         diagnostics.removeAll()
-        inspectionSymbols = nil
+        clearDocumentSymbols()
         clearSymbolInspection()
         if hadScope {
             clearEditorDecorations()
@@ -402,6 +405,7 @@ final class LanguageSupportModule: EditorModule {
         case .disconnected:
             ready = false
             status = "gopls disconnected"
+            clearDocumentSymbols()
             clearSymbolInspection()
             startupFailure = "gopls disconnected. Run a Language command to reconnect."
             diagnostics.removeAll()
@@ -469,7 +473,7 @@ final class LanguageSupportModule: EditorModule {
               LanguageServerManager.supports(document), Self.contains(url, in: root) else { return }
 
         refreshSymbolInspection()
-        let wantsOutline = isPanelVisible() && controller?.mode == .outline
+        let cachedSymbols = documentSymbols(for: document)
         let wantsHints = settings.inlayHintsEnabled
         let sync = syncTask
         decorationsTask = Task { [weak self] in
@@ -480,10 +484,23 @@ final class LanguageSupportModule: EditorModule {
             } catch { return }
             async let semantic = try? session.semanticTokens(document: document)
             async let hints = wantsHints ? Self.loadHints(session, document: document) : []
-            async let symbols = wantsOutline ? Self.loadSymbols(session, document: document) : []
+            async let symbols = Self.loadSymbols(session, document: document, cached: cachedSymbols)
 
-            let semanticTokens = await semantic
+            let outline = await symbols
             guard let self, self.isCurrent(document, token: token) else { return }
+            if cachedSymbols == nil, let outline {
+                self.cachedDocumentSymbols = (document.id, document.revision, url, outline)
+                self.updateDocumentSymbols(document, outline)
+                self.clearSymbolInspection()
+                self.refreshSymbolInspection()
+            }
+            if self.isPanelVisible(), self.controller?.mode == .outline {
+                let uri = LSPFileURI.encode(url)
+                self.controller?.setItems((outline ?? []).map { self.outlineItem($0, uri: uri) },
+                                          for: .outline, emptyMessage: "No document symbols.")
+            }
+            let semanticTokens = await semantic
+            guard self.isCurrent(document, token: token) else { return }
             if let semanticTokens {
                 self.editor.setSemanticTokens(semanticTokens, for: document.id, revision: document.revision,
                                               language: document.language)
@@ -491,11 +508,6 @@ final class LanguageSupportModule: EditorModule {
             let inlayHints = await hints
             guard self.isCurrent(document, token: token) else { return }
             self.editor.setInlayHints(inlayHints, for: document.id, revision: document.revision)
-            let outline = await symbols
-            guard wantsOutline, self.isCurrent(document, token: token), self.controller?.mode == .outline else { return }
-            let uri = LSPFileURI.encode(url)
-            self.controller?.setItems(outline.map { self.outlineItem($0, uri: uri) },
-                                      for: .outline, emptyMessage: "No document symbols.")
         }
     }
 
@@ -520,16 +532,8 @@ final class LanguageSupportModule: EditorModule {
             await sync?.value
             guard let self, self.isCurrent(document, token: token), self.isSymbolInspectorVisible() else { return }
 
-            async let hover = try? session.hover(document: document, offset: offset)
-            let symbols: [LSPDocumentSymbol]
-            if let cached = self.inspectionSymbols, cached.documentID == document.id, cached.revision == document.revision {
-                symbols = cached.symbols
-            } else {
-                symbols = await Self.loadSymbols(session, document: document)
-                guard self.isCurrent(document, token: token) else { return }
-                self.inspectionSymbols = (document.id, document.revision, symbols)
-            }
-            let result = await hover
+            let result = try? await session.hover(document: document, offset: offset)
+            let symbols = self.documentSymbols(for: document) ?? []
             guard self.isCurrent(document, token: token), self.isSymbolInspectorVisible() else { return }
 
             let match = await Task.detached(priority: .utility) {
@@ -560,12 +564,7 @@ final class LanguageSupportModule: EditorModule {
         guard let position = coordinates.exactPosition(atUTF16Offset: offset) else { return nil }
         let cursor = LSPPosition(line: position.line, character: position.utf16Column)
 
-        func containingSymbol(_ symbols: [LSPDocumentSymbol]) -> LSPDocumentSymbol? {
-            guard let parent = symbols.first(where: { $0.range.start <= cursor && cursor < $0.range.end }) else { return nil }
-            return containingSymbol(parent.children ?? []) ?? parent
-        }
-
-        let nearest = containingSymbol(symbols)
+        let nearest = documentSymbol(containing: cursor, in: symbols)
         if let hover, let range = hover.range?.utf16Range(using: coordinates), range.length > 0 {
             let name = (document.content as NSString).substring(with: range)
             let signature = hoverSignature(hover.text)
@@ -636,8 +635,23 @@ final class LanguageSupportModule: EditorModule {
         }
     }
 
-    private nonisolated static func loadSymbols(_ session: LanguageServerManager, document: Document) async -> [LSPDocumentSymbol] {
-        (try? await session.documentSymbols(document: document)) ?? []
+    func documentSymbols(for document: Document) -> [LSPDocumentSymbol]? {
+        guard let cached = cachedDocumentSymbols,
+              cached.id == document.id, cached.revision == document.revision,
+              cached.url == document.fileURL else { return nil }
+        return cached.symbols
+    }
+
+    private func clearDocumentSymbols() {
+        cachedDocumentSymbols = nil
+        updateDocumentSymbols(nil, [])
+    }
+
+    private nonisolated static func loadSymbols(
+        _ session: LanguageServerManager, document: Document, cached: [LSPDocumentSymbol]?
+    ) async -> [LSPDocumentSymbol]? {
+        if let cached { return cached }
+        return try? await session.documentSymbols(document: document)
     }
 
     private func isCurrent(_ document: Document, token: UUID? = nil) -> Bool {
@@ -979,7 +993,7 @@ final class LanguageSupportModule: EditorModule {
         "\(UInt(max(0, range.start.line)) + 1):\(UInt(max(0, range.start.character)) + 1)"
     }
 
-    private static func symbolIcon(_ kind: Int) -> String {
+    static func symbolIcon(_ kind: Int) -> String {
         switch kind {
         case 5, 11, 23: return "cube"
         case 6, 9, 12: return "function"
@@ -997,6 +1011,13 @@ final class LanguageSupportModule: EditorModule {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
         NSLog("gopls: %@", error.localizedDescription)
     }
+}
+
+nonisolated func documentSymbol(containing cursor: LSPPosition, in symbols: [LSPDocumentSymbol]) -> LSPDocumentSymbol? {
+    for symbol in symbols where symbol.range.start <= cursor && cursor < symbol.range.end {
+        return documentSymbol(containing: cursor, in: symbol.children ?? []) ?? symbol
+    }
+    return nil
 }
 
 private protocol HierarchySymbol {

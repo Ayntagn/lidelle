@@ -110,6 +110,8 @@ final class SourceControlModule: EditorModule {
     private var controller: SourceControlViewController?
     private var diffViewer: DiffViewerViewController?
     private var selection: DiffSelection?
+    private let updateBranch: (URL, String?) -> Void
+    private var repositoryDirectory: URL?
     private var repository: GitRepository?
     private var status: GitStatus?
     private var watcher: GitWatcher?
@@ -125,10 +127,11 @@ final class SourceControlModule: EditorModule {
 
     init(presentDiff: @escaping (String, DiffViewerViewController) -> Void,
          dismissDiff: @escaping (DiffViewerViewController) -> Void,
-         toggleBlame: @escaping () -> Void = {}) {
+         toggleBlame: @escaping () -> Void = {}, updateBranch: @escaping (URL, String?) -> Void = { _, _ in }) {
         self.presentDiff = presentDiff
         self.dismissDiff = dismissDiff
         self.toggleBlame = toggleBlame
+        self.updateBranch = updateBranch
     }
 
     func activate(context: ModuleContext) async throws {
@@ -177,12 +180,14 @@ final class SourceControlModule: EditorModule {
         }
         subscription = context.events.subscribe { [weak self] event in
             switch event {
-            case let .workspaceOpened(url): self?.openWorkspace(url)
-            case .documentSaved: self?.requestRefresh()
+            case .workspaceOpened, .activeDocumentChanged: self?.updateRepositoryContext()
+            case .documentSaved:
+                self?.updateRepositoryContext()
+                self?.requestRefresh()
             default: break
             }
         }
-        openWorkspace(context.workspace.rootURL)
+        updateRepositoryContext()
     }
 
     private func runWhenReady(_ id: CommandID) {
@@ -259,6 +264,7 @@ final class SourceControlModule: EditorModule {
         watcher?.stop()
         watcher = nil
         repository = nil
+        repositoryDirectory = nil
         status = nil
         failure = nil
         refreshRequested = false
@@ -267,10 +273,20 @@ final class SourceControlModule: EditorModule {
         closeDiff()
     }
 
+    private var currentRepositoryDirectory: URL? {
+        context?.workspace.rootURL ?? context?.documents.activeDocument?.fileURL?.deletingLastPathComponent()
+    }
+
+    private func updateRepositoryContext() {
+        let directory = currentRepositoryDirectory
+        if directory != repositoryDirectory { openWorkspace(directory) }
+    }
+
     private func openWorkspace(_ url: URL?) {
         stopWorkspace()
+        repositoryDirectory = url
         guard let url else {
-            controller?.reset(hint: "Open a folder to use Source Control.")
+            controller?.reset(hint: "Open a folder or a file to use Source Control.")
             return
         }
         controller?.clearMessage()
@@ -283,6 +299,7 @@ final class SourceControlModule: EditorModule {
                 guard let self, self.workspaceGeneration == generation else { return }
                 guard let repository else {
                     self.discoveryTask = nil
+                    self.updateBranch(url, nil)
                     self.controller?.reset(hint: "This folder is outside a Git repository.")
                     return
                 }
@@ -325,12 +342,12 @@ final class SourceControlModule: EditorModule {
         if repository != nil {
             requestRefresh()
         } else if discoveryTask == nil {
-            openWorkspace(context?.workspace.rootURL)
+            openWorkspace(currentRepositoryDirectory)
         }
     }
 
     private func requestRefresh() {
-        guard let repository else { return }
+        guard let repository, let directory = repositoryDirectory else { return }
         guard !mutationInProgress, refreshTask == nil else {
             refreshRequested = true
             return
@@ -343,6 +360,7 @@ final class SourceControlModule: EditorModule {
                 try Task.checkCancellation()
                 guard let self, self.workspaceGeneration == generation else { return }
                 self.status = status
+                self.updateBranch(directory, status.branch.isDetached ? "Detached HEAD" : (status.branch.head ?? "HEAD"))
                 self.controller?.show(status)
                 if let failure = self.failure { self.controller?.showError(failure) }
                 if self.selection?.isCommit == false { self.refreshDiff() }

@@ -50,6 +50,7 @@ final class WindowCoordinator: NSWindowController,
     private var fileDetailsTask: Task<Void, Never>?
     private var branchTask: Task<Void, Never>?
     private var branch: String?
+    private var branchDirectory: URL?
     private var requestedPanel = SidebarPanel.explorer
     private var currentPanel = SidebarPanel.explorer
     private var diffViewer: DiffViewerViewController?
@@ -125,12 +126,15 @@ final class WindowCoordinator: NSWindowController,
         editorVC.delegate = self
         updateDefinitionClick()
 
-        workspaceVC = WorkspaceViewController(editor: editorVC, drawer: drawerVC)
+        workspaceVC = WorkspaceViewController(editor: editorVC, drawer: drawerVC, workspace: workspace)
+        workspaceVC.breadcrumbs.onOpenFile = { [weak self] in self?.openFile($0) }
+        workspaceVC.breadcrumbs.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
         tabBar = workspaceVC.tabBar
         tabBar.delegate = self
         findBar = workspaceVC.findBar
         findBar.delegate = self
         statusBar = workspaceVC.statusBar
+        statusBar.onShowSourceControl = { [weak self] in self?.showSidebarPanel(.sourceControl) }
         statusBar.onShowDiagnostics = { [weak self] in self?.showDiagnostics() }
         drawerVC.onClose = { [weak self] in self?.setDrawerVisible(false) }
         drawerVC.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
@@ -200,7 +204,12 @@ final class WindowCoordinator: NSWindowController,
             let module = SourceControlModule(
                 presentDiff: { [weak self] title, viewer in self?.presentDiff(title, viewer: viewer) },
                 dismissDiff: { [weak self] viewer in self?.dismissDiff(viewer) },
-                toggleBlame: { [weak self] in self?.toggleGitBlame() })
+                toggleBlame: { [weak self] in self?.toggleGitBlame() },
+                updateBranch: { [weak self] directory, name in
+                    guard let self, self.branchDirectory == directory else { return }
+                    self.branchTask?.cancel()
+                    self.setBranch(name)
+                })
             self?.sourceControl = module
             return module
         }
@@ -227,6 +236,15 @@ final class WindowCoordinator: NSWindowController,
                     return self.isInspectorVisible && self.inspectorVC.section == .information
                 },
                 updateSymbol: { [weak self] in self?.inspectorVC.setSymbol($0) },
+                updateDocumentSymbols: { [weak self] document, symbols in
+                    guard let self, !self.showingDiff else { return }
+                    if let document {
+                        self.workspaceVC.breadcrumbs.updateSymbols(symbols, for: document,
+                                                                    offset: editor.selectedUTF16Range.location)
+                    } else {
+                        self.workspaceVC.breadcrumbs.clearSymbols()
+                    }
+                },
                 updateDiagnostics: { [weak self] status, rows, errors, warnings in
                     self?.statusBar.updateLanguageServer(status, errors: errors, warnings: warnings)
                     self?.drawerVC.update(rows, errors: errors, warnings: warnings)
@@ -516,22 +534,51 @@ final class WindowCoordinator: NSWindowController,
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
-        if workspace.rootURL != nil { refreshBranch() }
+        refreshBranch()
     }
 
-    private func refreshBranch() {
+    private func setBranch(_ name: String?) {
+        branch = name
+        statusBar.updateBranch(name)
+        updateToolbarTitle()
+    }
+
+    private func refreshBranch(force: Bool = true) {
+        let directory = workspace.rootURL ?? documents.activeDocument?.fileURL?.deletingLastPathComponent()
+        guard force || directory != branchDirectory else { return }
         branchTask?.cancel()
-        guard settings.isEnabled(.sourceControl), let root = workspace.rootURL else {
-            branch = nil
-            updateToolbarTitle()
+        if directory != branchDirectory { setBranch(nil) }
+        branchDirectory = directory
+        guard settings.isEnabled(.sourceControl), let directory else {
+            setBranch(nil)
             return
         }
         branchTask = Task { [weak self] in
-            let repository = try? await GitRepository.discover(at: root)
-            let branch = try? await repository?.currentBranch()
-            guard let self, !Task.isCancelled, self.workspace.rootURL == root else { return }
-            self.branch = branch
-            self.updateToolbarTitle()
+            let name: String?
+            do {
+                if let repository = try await GitRepository.discover(at: directory) {
+                    name = try await repository.currentBranch() ?? "Detached HEAD"
+                } else {
+                    name = nil
+                }
+            } catch {
+                name = nil
+            }
+            guard let self, !Task.isCancelled, self.branchDirectory == directory else { return }
+            self.setBranch(name)
+        }
+    }
+
+    private func refreshBreadcrumbs() {
+        let bar = workspaceVC.breadcrumbs
+        if showingDiff {
+            bar.showDiff(diffTitle)
+        } else {
+            let document = documents.activeDocument
+            bar.showDocument(document)
+            if let document, let symbols = languageSupport?.documentSymbols(for: document) {
+                bar.updateSymbols(symbols, for: document, offset: editorVC.selectedUTF16Range.location)
+            }
         }
     }
 
@@ -628,6 +675,7 @@ final class WindowCoordinator: NSWindowController,
             workspaceVC.addDiff(viewer)
         }
         diffTitle = title
+        if showingDiff { refreshBreadcrumbs() }
         setDiffVisible(true)
         updateToolbarTitle()
         rebuildTabs()
@@ -651,6 +699,7 @@ final class WindowCoordinator: NSWindowController,
         }
         workspaceVC.setDiffVisible(visible)
         diffViewer?.view.isHidden = !visible
+        refreshBreadcrumbs()
         tabBar.selectTab(id: selectedTab)
         if !visible { editorVC.focus() }
         updateToolbarTitle()
@@ -887,9 +936,9 @@ final class WindowCoordinator: NSWindowController,
             searchNavigationTask?.cancel()
             prefersGoWorkspace = true
             showSidebarAndOpen(url)
-            branch = nil
             updateToolbarTitle()
             refreshBranch()
+            refreshBreadcrumbs()
             refreshInspectorFile()
             activateLanguageForContext()
             if showsGitBlame { refreshGitBlame() }
@@ -899,6 +948,8 @@ final class WindowCoordinator: NSWindowController,
             prefersGoWorkspace = false
             let document = documents.activeDocument
             tabBar.selectTab(id: selectedTab)
+            refreshBreadcrumbs()
+            refreshBranch(force: false)
             statusBar.updateLanguage(document?.language ?? .plainText)
             window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
             updateToolbarTitle()
@@ -911,6 +962,7 @@ final class WindowCoordinator: NSWindowController,
         case let .documentContentChanged(id, _):
             if let document = documents.document(id: id) { tabBar.updateTab(tabItem(document)) }
             if id == documents.activeDocumentID {
+                workspaceVC.breadcrumbs.clearSymbols()
                 refreshInspectorFile(after: .milliseconds(180))
                 if showsGitBlame { refreshGitBlame(after: .milliseconds(250)) }
             }
@@ -918,6 +970,8 @@ final class WindowCoordinator: NSWindowController,
             guard let document = documents.document(id: id) else { return }
             tabBar.updateTab(tabItem(document))
             if id == documents.activeDocumentID {
+                refreshBreadcrumbs()
+                refreshBranch(force: false)
                 statusBar.updateLanguage(document.language)
                 window?.title = "LiteEdit — \(document.displayName)"
                 updateToolbarTitle()
@@ -939,13 +993,15 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func tabItem(_ document: Document) -> TabItem {
-        TabItem(id: .document(document.id), title: document.displayName, isModified: document.isModified)
+        TabItem(id: .document(document.id), title: document.displayName, isModified: document.isModified,
+                iconName: document.fileURL.map(workspaceFileIcon) ?? "doc.text")
     }
 
     // MARK: - EditorViewControllerDelegate
 
     func editorCursorMoved(_ vc: EditorViewController, line: Int, col: Int) {
         statusBar.updateCursor(line: line, col: col)
+        workspaceVC.breadcrumbs.updateCursor(offset: vc.selectedUTF16Range.location)
         languageSupport?.refreshSymbolInspection()
     }
 
@@ -992,8 +1048,8 @@ final class WindowCoordinator: NSWindowController,
         workspaceVC.setFindBarVisible(false)
         editorVC.focus()
     }
-    func findBarMatchCount(_ text: String, caseSensitive: Bool) -> Int {
-        editorVC.matchCount(text, caseSensitive: caseSensitive)
+    func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int {
+        editorVC.matchCount(text, caseSensitive: caseSensitive, regex: regex)
     }
 
     // MARK: - Session persistence

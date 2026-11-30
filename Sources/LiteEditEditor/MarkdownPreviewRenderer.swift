@@ -89,7 +89,7 @@ package enum MarkdownPreviewRenderer {
         private mutating func appendBlock(_ block: Block) {
             let style = NSMutableParagraphStyle()
             style.lineSpacing = 3
-            style.paragraphSpacing = 9
+            style.paragraphSpacing = 10
             var font = bodyFont
             var color = Theme.foreground
             var prefix = ""
@@ -99,7 +99,7 @@ package enum MarkdownPreviewRenderer {
                 let inset = CGFloat(quoteDepth) * 16
                 style.firstLineHeadIndent = inset
                 style.headIndent = inset
-                color = Theme.sidebarText
+                color = Theme.gutterText
                 prefix = "│  "
             }
 
@@ -126,7 +126,7 @@ package enum MarkdownPreviewRenderer {
                 let sizes: [CGFloat] = [28, 24, 21, 18, 16, 15]
                 let size = sizes[max(0, min(level - 1, sizes.count - 1))]
                 font = .systemFont(ofSize: size, weight: .semibold)
-                style.paragraphSpacingBefore = 8
+                style.paragraphSpacingBefore = 12
             case .thematicBreak:
                 style.paragraphSpacingBefore = 6
                 color = Theme.gutterText
@@ -150,9 +150,10 @@ package enum MarkdownPreviewRenderer {
             style.firstLineHeadIndent += 10
             style.headIndent += 10
             style.paragraphSpacing = 0
+            style.lineSpacing = 2
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: Theme.editorFont, .foregroundColor: Theme.foreground,
-                .backgroundColor: Theme.background, .paragraphStyle: style,
+                .backgroundColor: Theme.previewCodeBackground, .paragraphStyle: style,
             ]
             append(code, attributes: attributes)
             if let name = language?.split(whereSeparator: \.isWhitespace).first {
@@ -181,10 +182,10 @@ package enum MarkdownPreviewRenderer {
                 for (column, specification) in columns.enumerated() {
                     let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1,
                                                 startingColumn: column, columnSpan: 1)
-                    cell.setWidth(6, type: .absolute, for: .padding)
+                    cell.setWidth(8, type: .absolute, for: .padding)
                     cell.setWidth(1, type: .absolute, for: .border)
                     cell.setBorderColor(Theme.border)
-                    cell.backgroundColor = row == 0 ? Theme.gutterBg : Theme.background
+                    cell.backgroundColor = row == 0 ? Theme.previewCodeBackground : Theme.background
 
                     let style = NSMutableParagraphStyle()
                     style.textBlocks = [cell]
@@ -213,7 +214,7 @@ package enum MarkdownPreviewRenderer {
                 var font = baseFont
                 if intent.contains(.code) {
                     font = .monospacedSystemFont(ofSize: baseFont.pointSize - 1, weight: .regular)
-                    styled[.backgroundColor] = Theme.gutterBg
+                    styled[.backgroundColor] = Theme.previewCodeBackground
                 }
                 if intent.contains(.stronglyEmphasized) {
                     font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)

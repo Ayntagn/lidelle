@@ -43,19 +43,31 @@ final class SymbolInspectorTests: XCTestCase {
         XCTAssertTrue(editor.selectUTF16Range(NSRange(location: callSite.location + 1, length: 0)))
 
         let ready = expectation(description: "Go symbol details with reference count")
+        let symbolsReady = expectation(description: "The breadcrumb publishes symbols while the inspector is closed")
+        let breadcrumb = BreadcrumbBarView(workspace: workspace)
+        breadcrumb.showDocument(documents.activeDocument)
+        var inspectorVisible = false
         var result: InspectorViewController.Symbol?
         let module = LanguageSupportModule(
             editor: editor, window: nil, settings: settings, isEditorVisible: { true },
             prefersWorkspaceRoot: { false }, navigate: { _ in }, revealPanel: {},
-            isPanelVisible: { false }, isSymbolInspectorVisible: { true },
+            isPanelVisible: { false }, isSymbolInspectorVisible: { inspectorVisible },
             updateSymbol: { symbol in
                 guard let symbol, symbol.referenceCount != nil, result == nil else { return }
                 result = symbol
                 ready.fulfill()
+            }, updateDocumentSymbols: { document, symbols in
+                guard let document else { return }
+                breadcrumb.updateSymbols(symbols, for: document, offset: editor.selectedUTF16Range.location)
+                if breadcrumb.segmentTitles.last == "call" { symbolsReady.fulfill() }
             }, updateDiagnostics: { _, _, _, _ in }, dismissFilePicker: {})
         try await module.activate(context: ModuleContext(
             workspace: workspace, documents: documents, commands: CommandRegistry(),
             panels: PanelRegistry(), events: events))
+        await fulfillment(of: [symbolsReady], timeout: 10)
+        XCTAssertEqual(breadcrumb.segmentTitles.last, "call")
+        inspectorVisible = true
+        module.refreshSymbolInspection()
         await fulfillment(of: [ready], timeout: 10)
         module.deactivate()
         await module.waitForShutdown()

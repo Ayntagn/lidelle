@@ -37,16 +37,16 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         self.source = source
         super.init(
             contentRect: Self.frame(relativeTo: parent),
-            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
 
+        appearanceSource = parent
         isFloatingPanel = true
         level = .floating
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
         isMovableByWindowBackground = false
+        isOpaque = false
         backgroundColor = .clear
         hasShadow = true
         isReleasedWhenClosed = false
@@ -81,78 +81,105 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     // MARK: - UI
 
     private func buildUI() {
-        let cv = AppearanceBackgroundView(fillColor: Theme.sidebarBg)
-        contentView = cv
-        cv.layer?.cornerRadius = 8
-        cv.layer?.masksToBounds = true
-        cv.outlineColor = Theme.border
-        cv.layer?.borderWidth = 1
+        let material: NSView
+        let radius: CGFloat
+        let content = NSView()
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.cornerRadius = 14
+            glass.contentView = content
+            material = glass
+            radius = 14
+        } else {
+            let effect = NSVisualEffectView()
+            effect.material = .popover
+            effect.blendingMode = .behindWindow
+            effect.state = .active
+            effect.addSubview(content)
+            material = effect
+            radius = 12
+        }
+        material.wantsLayer = true
+        material.layer?.cornerRadius = radius
+        material.layer?.masksToBounds = true
+        contentView = material
+        content.frame = material.bounds
+        content.autoresizingMask = [.width, .height]
 
+        let magnifier = NSImageView()
+        magnifier.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
+        magnifier.contentTintColor = .secondaryLabelColor
+        magnifier.setAccessibilityElement(false)
         searchField.placeholderString = source.placeholder
         searchField.setAccessibilityLabel(source.placeholder)
-        searchField.font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        searchField.font = .systemFont(ofSize: 16)
         searchField.focusRingType = .none
         searchField.isBordered = false
-        searchField.backgroundColor = Theme.background
-        searchField.textColor = Theme.foreground
+        searchField.isBezeled = false
+        searchField.drawsBackground = false
+        searchField.textColor = .labelColor
         searchField.delegate = self
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        cv.addSubview(searchField)
+        searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let search = NSStackView(views: [magnifier, searchField])
+        search.spacing = 10
+        search.alignment = .centerY
 
-        let sep = AppearanceBackgroundView(fillColor: Theme.border)
-        sep.translatesAutoresizingMaskIntoConstraints = false
-        cv.addSubview(sep)
-
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        let separator = NSBox()
+        separator.boxType = .separator
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
         scrollView.scrollerStyle = .overlay
-        cv.addSubview(scrollView)
 
         tableView.headerView = nil
-        tableView.backgroundColor = Theme.sidebarBg
-        tableView.rowHeight = 28
-        tableView.selectionHighlightStyle = .regular
+        tableView.style = .inset
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = 40
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.allowsMultipleSelection = false
-        tableView.intercellSpacing = NSSize(width: 0, height: 0)
-        tableView.gridStyleMask = []
+        tableView.intercellSpacing = .zero
+        tableView.setAccessibilityLabel("Search results")
 
-        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("File"))
-        col.isEditable = false
-        tableView.addTableColumn(col)
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Result"))
+        column.isEditable = false
+        column.resizingMask = .autoresizingMask
+        tableView.addTableColumn(column)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
-
         scrollView.documentView = tableView
 
         headerLabel.font = Theme.uiFontSmall
-        headerLabel.textColor = Theme.statusText
-        headerLabel.translatesAutoresizingMaskIntoConstraints = false
-        cv.addSubview(headerLabel)
+        headerLabel.textColor = .secondaryLabelColor
+        headerLabel.lineBreakMode = .byTruncatingTail
 
+        for subview in [search, separator, scrollView, headerLabel] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(subview)
+        }
         NSLayoutConstraint.activate([
-            searchField.topAnchor.constraint(equalTo: cv.topAnchor, constant: 10),
-            searchField.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 14),
-            searchField.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -14),
-            searchField.heightAnchor.constraint(equalToConstant: 28),
+            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
+            search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            search.heightAnchor.constraint(equalToConstant: 36),
+            magnifier.widthAnchor.constraint(equalToConstant: 21),
+            magnifier.heightAnchor.constraint(equalToConstant: 21),
 
-            sep.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
-            sep.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
-            sep.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
-            sep.heightAnchor.constraint(equalToConstant: 1),
+            separator.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 5),
+            separator.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            separator.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
 
-            scrollView.topAnchor.constraint(equalTo: sep.bottomAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: cv.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: cv.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: headerLabel.topAnchor, constant: -2),
+            scrollView.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 3),
+            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 5),
+            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -5),
+            scrollView.bottomAnchor.constraint(equalTo: headerLabel.topAnchor, constant: -3),
 
-            headerLabel.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 14),
-            headerLabel.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -14),
-            headerLabel.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -6),
+            headerLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            headerLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            headerLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
             headerLabel.heightAnchor.constraint(equalToConstant: 16),
         ])
     }
@@ -160,6 +187,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     // MARK: - Public
 
     func present(in parent: NSWindow) {
+        appearanceSource = parent
         setFrame(Self.frame(relativeTo: parent), display: false)
         searchField.stringValue = ""
         applyFilter("")
@@ -280,74 +308,71 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     // MARK: - NSTableViewDelegate
 
     func tableView(_ tv: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard row < filtered.count else { return nil }
+        guard filtered.indices.contains(row) else { return nil }
         let entry = filtered[row]
-
-        let cell = NSTableCellView()
-        cell.wantsLayer = true
-
-        let icon = NSImageView()
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.image = NSImage(systemSymbolName: entry.icon, accessibilityDescription: nil)
-        icon.contentTintColor = Theme.sidebarText
-        icon.imageScaling = .scaleProportionallyDown
-
-        let nameLabel = NSTextField(labelWithString: entry.title)
-        nameLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        nameLabel.textColor = Theme.foreground
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let pathLabel = NSTextField(labelWithString: entry.detail)
-        pathLabel.font = Theme.uiFontSmall
-        pathLabel.textColor = Theme.statusText
-        pathLabel.lineBreakMode = .byTruncatingMiddle
-        pathLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        cell.addSubview(icon)
-        cell.addSubview(nameLabel)
-        cell.addSubview(pathLabel)
-
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
-            icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-
-            nameLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            nameLabel.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-
-            pathLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 8),
-            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -12),
-            pathLabel.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-
-        nameLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        pathLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
+        let identifier = NSUserInterfaceItemIdentifier("quickOpenResult")
+        let cell = (tv.makeView(withIdentifier: identifier, owner: nil) as? QuickOpenResultCell) ?? QuickOpenResultCell()
+        cell.identifier = identifier
+        cell.update(entry)
         return cell
     }
-
-    func tableView(_ tv: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        QuickOpenRowView()
-    }
-
 }
 
-// MARK: - Custom row view for themed selection
+private final class QuickOpenResultCell: NSTableCellView {
+    private let icon = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let path = NSTextField(labelWithString: "")
 
-private final class QuickOpenRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) {
-        if isSelected {
-            Theme.selection.setFill()
-            let path = NSBezierPath(rect: bounds)
-            path.fill()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        imageView = icon
+        textField = name
+        icon.contentTintColor = .secondaryLabelColor
+        icon.imageScaling = .scaleProportionallyDown
+        name.font = .systemFont(ofSize: 13, weight: .medium)
+        name.textColor = .labelColor
+        name.lineBreakMode = .byTruncatingTail
+        path.font = Theme.uiFontSmall
+        path.textColor = NSColor.labelColor.withAlphaComponent(0.78)
+        path.lineBreakMode = .byTruncatingMiddle
 
-            Theme.accent.withAlphaComponent(0.8).setFill()
-            NSBezierPath(rect: NSRect(x: 0, y: 0, width: 3, height: bounds.height)).fill()
+        let labels = NSStackView(views: [name, path])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 1
+        for child in [icon, labels] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(child)
         }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 17),
+            icon.heightAnchor.constraint(equalToConstant: 17),
+            labels.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 9),
+            labels.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            labels.centerYAnchor.constraint(equalTo: centerYAnchor),
+            name.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
+            path.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
+        ])
     }
 
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { .emphasized }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(_ result: QuickOpenPanel.Result) {
+        icon.image = NSImage(systemSymbolName: result.icon, accessibilityDescription: nil)
+        name.stringValue = result.title
+        path.stringValue = result.detail
+        toolTip = result.detail
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            let emphasized = backgroundStyle == .emphasized
+            name.textColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
+            path.textColor = name.textColor?.withAlphaComponent(0.78)
+            icon.contentTintColor = emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
+        }
+    }
 }

@@ -15,7 +15,8 @@ final class CommitGraphViewController: NSViewController, NSTableViewDataSource, 
         let container = NSView()
         view = container
 
-        table.backgroundColor = Theme.sidebarBg
+        table.style = .inset
+        table.backgroundColor = .clear
         table.headerView = nil
         table.rowHeight = 38
         table.intercellSpacing = .zero
@@ -35,7 +36,7 @@ final class CommitGraphViewController: NSViewController, NSTableViewDataSource, 
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         message.font = Theme.uiFontSmall
-        message.textColor = Theme.gutterActiveText
+        message.textColor = .secondaryLabelColor
         message.maximumNumberOfLines = 5
         message.isSelectable = true
 
@@ -111,13 +112,11 @@ private final class CommitGraphCell: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         subject.font = .systemFont(ofSize: 12, weight: .medium)
-        subject.textColor = Theme.foreground
+        subject.textColor = .labelColor
         details.font = Theme.uiFontSmall
-        details.textColor = Theme.gutterText
+        details.textColor = .secondaryLabelColor
         refs.font = .monospacedSystemFont(ofSize: 10, weight: .medium)
-        refs.textColor = .systemTeal
-        refs.drawsBackground = true
-        refs.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.12)
+        refs.textColor = .secondaryLabelColor
         for field in [subject, details, refs] {
             field.lineBreakMode = .byTruncatingTail
             field.setAccessibilityElement(false)

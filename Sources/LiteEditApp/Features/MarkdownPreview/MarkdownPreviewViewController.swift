@@ -25,10 +25,12 @@ final class MarkdownPreviewViewController: NSViewController {
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let hide = NSButton(title: "Hide Preview", target: self, action: #selector(closePreview))
-        hide.bezelStyle = .recessed
+        let hide = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Hide Preview") ?? NSImage(),
+                            target: self, action: #selector(closePreview))
+        hide.bezelStyle = .inline
         hide.controlSize = .small
-        hide.toolTip = "Return to the Markdown source"
+        hide.setAccessibilityLabel("Hide Preview")
+        hide.toolTip = "Hide Preview and return to the Markdown source"
         hide.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         scroll.hasVerticalScroller = true
@@ -46,7 +48,7 @@ final class MarkdownPreviewViewController: NSViewController {
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainerInset = NSSize(width: 20, height: 14)
+        textView.textContainerInset = NSSize(width: 22, height: 18)
         textView.linkTextAttributes = [
             .foregroundColor: Theme.type, .underlineStyle: NSUnderlineStyle.single.rawValue,
         ]

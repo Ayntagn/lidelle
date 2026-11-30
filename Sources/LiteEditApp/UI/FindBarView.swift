@@ -7,18 +7,18 @@ protocol FindBarDelegate: AnyObject {
     func findBarReplace(_ search: String, with replacement: String, caseSensitive: Bool)
     func findBarReplaceAll(_ search: String, with replacement: String, caseSensitive: Bool)
     func findBarDismissed()
-    func findBarMatchCount(_ text: String, caseSensitive: Bool) -> Int
+    func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int
 }
 
-final class FindBarView: AppearanceBackgroundView, NSTextFieldDelegate {
+final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
     weak var delegate: FindBarDelegate?
     var onHeightChange: ((CGFloat) -> Void)?
 
-    let searchField  = NSTextField()
+    let searchField = NSSearchField()
     let replaceField = NSTextField()
     private let matchLabel  = NSTextField(labelWithString: "")
-    private let caseBtn     = NSButton()
-    private let regexBtn    = NSButton()
+    private let caseBtn = FindOptionButton()
+    private let regexBtn = FindOptionButton()
     private let prevBtn     = NSButton()
     private let nextBtn     = NSButton()
     private let replBtn     = NSButton()
@@ -45,129 +45,97 @@ final class FindBarView: AppearanceBackgroundView, NSTextFieldDelegate {
     // MARK: - Build
 
     private func buildUI() {
-        func btn(_ title: String, _ tip: String, _ action: Selector) -> NSButton {
-            let b = NSButton(title: title, target: self, action: action)
-            b.bezelStyle = .inline
-            b.isBordered = false
-            b.font = Theme.uiFontSmall
-            b.contentTintColor = Theme.tabText
-            b.toolTip = tip
-            b.translatesAutoresizingMaskIntoConstraints = false
-            return b
+        func configure(_ button: NSButton, title: String = "", symbol: String? = nil,
+                       tip: String, action: Selector) {
+            button.title = title
+            button.imagePosition = symbol == nil ? .noImage : .imageOnly
+            if let symbol { setSymbol(symbol, on: button) }
+            button.bezelStyle = symbol == nil ? .rounded : .inline
+            button.isBordered = symbol == nil
+            button.font = Theme.uiFontSmall
+            button.controlSize = .small
+            button.contentTintColor = .secondaryLabelColor
+            button.toolTip = tip
+            button.setAccessibilityLabel(tip)
+            button.target = self
+            button.action = action
         }
 
         searchField.placeholderString = "Find"
-        searchField.font = Theme.uiFontSmall
-        searchField.focusRingType = .none
-        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        searchField.setAccessibilityLabel("Find")
         searchField.delegate = self
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-
+        searchField.controlSize = .small
         replaceField.placeholderString = "Replace"
-        replaceField.font = Theme.uiFontSmall
-        replaceField.focusRingType = .none
-        replaceField.translatesAutoresizingMaskIntoConstraints = false
+        replaceField.setAccessibilityLabel("Replace")
+        replaceField.controlSize = .small
+        replaceField.isBezeled = true
+        replaceField.bezelStyle = .roundedBezel
+        for field in [searchField, replaceField] {
+            field.font = Theme.uiFont
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
 
-        matchLabel.font = Theme.uiFontSmall
-        matchLabel.textColor = Theme.statusText
+        matchLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        matchLabel.textColor = .secondaryLabelColor
+        matchLabel.alignment = .right
         matchLabel.lineBreakMode = .byTruncatingTail
-        matchLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let e = btn("⇅", "Toggle Replace", #selector(toggleReplace))
-        expandBtn.title = e.title; expandBtn.bezelStyle = e.bezelStyle
-        expandBtn.isBordered = e.isBordered; expandBtn.font = e.font
-        expandBtn.contentTintColor = e.contentTintColor; expandBtn.toolTip = e.toolTip
-        expandBtn.target = self; expandBtn.action = #selector(toggleReplace)
-        expandBtn.translatesAutoresizingMaskIntoConstraints = false
+        configure(expandBtn, symbol: "chevron.right", tip: "Toggle Replace", action: #selector(toggleReplace))
+        configure(caseBtn, title: "Aa", tip: "Case Sensitive", action: #selector(toggleOption(_:)))
+        configure(regexBtn, title: ".*", tip: "Regular Expression", action: #selector(toggleOption(_:)))
+        for option in [caseBtn, regexBtn] {
+            option.isBordered = false
+            option.setButtonType(.pushOnPushOff)
+            option.updateTint()
+        }
+        configure(prevBtn, symbol: "chevron.up", tip: "Previous Match", action: #selector(doPrev))
+        configure(nextBtn, symbol: "chevron.down", tip: "Next Match", action: #selector(doNext))
+        configure(closeBtn, symbol: "xmark", tip: "Close Find", action: #selector(doClose))
+        configure(replBtn, title: "Replace", tip: "Replace", action: #selector(doReplace))
+        configure(replAllBtn, title: "All", tip: "Replace All", action: #selector(doReplaceAll))
 
-        copyProps(from: btn("Aa", "Case Sensitive", #selector(toggleCase)), to: caseBtn)
-        copyProps(from: btn(".*", "Regex", #selector(toggleRegex)), to: regexBtn)
-        copyProps(from: btn("▲", "Previous", #selector(doPrev)), to: prevBtn)
-        copyProps(from: btn("▼", "Next", #selector(doNext)), to: nextBtn)
-        copyProps(from: btn("✕", "Close", #selector(doClose)), to: closeBtn)
-        copyProps(from: btn("Replace", "Replace", #selector(doReplace)), to: replBtn)
-        copyProps(from: btn("All", "Replace All", #selector(doReplaceAll)), to: replAllBtn)
-
-        let searchRow = NSView()
-        searchRow.translatesAutoresizingMaskIntoConstraints = false
-        for v: NSView in [expandBtn, searchField, matchLabel, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn] {
-            searchRow.addSubview(v)
+        let searchRow = NSStackView(views: [expandBtn, searchField, matchLabel, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn])
+        let replacement = NSStackView(views: [replaceField, replBtn, replAllBtn])
+        replaceRow = replacement
+        replacement.isHidden = true
+        for row in [searchRow, replacement] {
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.alignment = .centerY
+            row.spacing = 4
+            addSubview(row)
+        }
+        searchRow.setVisibilityPriority(.init(500), for: matchLabel)
+        searchRow.setClippingResistancePriority(.defaultHigh, for: .horizontal)
+        for button in [expandBtn, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn] {
+            button.widthAnchor.constraint(equalToConstant: 23).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 23).isActive = true
         }
 
-        replaceRow = NSView()
-        replaceRow.translatesAutoresizingMaskIntoConstraints = false
-        replaceRow.isHidden = true
-        for v: NSView in [replaceField, replBtn, replAllBtn] {
-            replaceRow.addSubview(v)
-        }
-
-        addSubview(searchRow)
-        addSubview(replaceRow)
-
-        let preferredWidth = searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
-        preferredWidth.priority = .defaultHigh
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(separator)
         NSLayoutConstraint.activate([
-            preferredWidth,
             searchRow.topAnchor.constraint(equalTo: topAnchor),
-            searchRow.leadingAnchor.constraint(equalTo: leadingAnchor),
-            searchRow.trailingAnchor.constraint(equalTo: trailingAnchor),
+            searchRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            searchRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             searchRow.heightAnchor.constraint(equalToConstant: 34),
-
-            expandBtn.leadingAnchor.constraint(equalTo: searchRow.leadingAnchor, constant: 6),
-            expandBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-            expandBtn.widthAnchor.constraint(equalToConstant: 24),
-
-            searchField.leadingAnchor.constraint(equalTo: expandBtn.trailingAnchor, constant: 4),
-            searchField.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
-
-            matchLabel.leadingAnchor.constraint(equalTo: searchField.trailingAnchor, constant: 8),
-            matchLabel.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-
-            caseBtn.leadingAnchor.constraint(equalTo: matchLabel.trailingAnchor, constant: 8),
-            caseBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-
-            regexBtn.leadingAnchor.constraint(equalTo: caseBtn.trailingAnchor, constant: 4),
-            regexBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-
-            prevBtn.leadingAnchor.constraint(equalTo: regexBtn.trailingAnchor, constant: 8),
-            prevBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-
-            nextBtn.leadingAnchor.constraint(equalTo: prevBtn.trailingAnchor, constant: 4),
-            nextBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-            nextBtn.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -6),
-
-            closeBtn.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor, constant: -8),
-            closeBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-
-            replaceRow.topAnchor.constraint(equalTo: searchRow.bottomAnchor),
-            replaceRow.leadingAnchor.constraint(equalTo: leadingAnchor),
-            replaceRow.trailingAnchor.constraint(equalTo: trailingAnchor),
-            replaceRow.heightAnchor.constraint(equalToConstant: 32),
-
-            replaceField.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
-            replaceField.centerYAnchor.constraint(equalTo: replaceRow.centerYAnchor),
-            replaceField.widthAnchor.constraint(equalTo: searchField.widthAnchor),
-
-            replBtn.leadingAnchor.constraint(equalTo: replaceField.trailingAnchor, constant: 8),
-            replBtn.centerYAnchor.constraint(equalTo: replaceRow.centerYAnchor),
-
-            replAllBtn.leadingAnchor.constraint(equalTo: replBtn.trailingAnchor, constant: 6),
-            replAllBtn.centerYAnchor.constraint(equalTo: replaceRow.centerYAnchor),
-            replAllBtn.trailingAnchor.constraint(lessThanOrEqualTo: replaceRow.trailingAnchor, constant: -8),
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
+            matchLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 85),
+            replacement.topAnchor.constraint(equalTo: searchRow.bottomAnchor),
+            replacement.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
+            replacement.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor),
+            replacement.heightAnchor.constraint(equalToConstant: 32),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
-    private func copyProps(from src: NSButton, to dst: NSButton) {
-        dst.title = src.title
-        dst.bezelStyle = src.bezelStyle
-        dst.isBordered = src.isBordered
-        dst.font = src.font
-        dst.contentTintColor = src.contentTintColor
-        dst.toolTip = src.toolTip
-        dst.target = src.target
-        dst.action = src.action
-        dst.translatesAutoresizingMaskIntoConstraints = false
+    private func setSymbol(_ name: String, on button: NSButton) {
+        button.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
     }
 
     func activate() { window?.makeFirstResponder(searchField) }
@@ -184,15 +152,13 @@ final class FindBarView: AppearanceBackgroundView, NSTextFieldDelegate {
         isHidden = true
         delegate?.findBarDismissed()
     }
-    @objc private func toggleCase() {
-        caseBtn.state = caseBtn.state == .on ? .off : .on
+    @objc private func toggleOption(_ sender: FindOptionButton) {
+        sender.updateTint()
         refreshCount()
-    }
-    @objc private func toggleRegex() {
-        regexBtn.state = regexBtn.state == .on ? .off : .on
     }
     @objc private func doReplace() {
         delegate?.findBarReplace(searchField.stringValue, with: replaceField.stringValue, caseSensitive: caseBtn.state == .on)
+        refreshCount()
     }
     @objc private func doReplaceAll() {
         delegate?.findBarReplaceAll(searchField.stringValue, with: replaceField.stringValue, caseSensitive: caseBtn.state == .on)
@@ -201,15 +167,22 @@ final class FindBarView: AppearanceBackgroundView, NSTextFieldDelegate {
     @objc private func toggleReplace() {
         showReplace.toggle()
         replaceRow.isHidden = !showReplace
+        setSymbol(showReplace ? "chevron.down" : "chevron.right", on: expandBtn)
+        expandBtn.setAccessibilityValue(showReplace ? 1 : 0)
         invalidateIntrinsicContentSize()
         onHeightChange?(intrinsicContentSize.height)
     }
 
     private func refreshCount() {
         let t = searchField.stringValue
-        if t.isEmpty { matchLabel.stringValue = ""; return }
-        let n = delegate?.findBarMatchCount(t, caseSensitive: caseBtn.state == .on) ?? 0
+        guard !t.isEmpty else {
+            matchLabel.stringValue = ""
+            matchLabel.toolTip = nil
+            return
+        }
+        let n = delegate?.findBarMatchCount(t, caseSensitive: caseBtn.state == .on, regex: regexBtn.state == .on) ?? 0
         matchLabel.stringValue = "\(n) match\(n == 1 ? "" : "es")"
+        matchLabel.toolTip = matchLabel.stringValue
     }
 
     // MARK: - NSTextFieldDelegate
@@ -222,5 +195,22 @@ final class FindBarView: AppearanceBackgroundView, NSTextFieldDelegate {
         if sel == #selector(insertNewline(_:)) { doNext(); return true }
         if sel == #selector(cancelOperation(_:)) { doClose(); return true }
         return false
+    }
+}
+
+
+private final class FindOptionButton: NSButton {
+    func updateTint() {
+        let color = state == .on ? NSColor.controlAccentColor : .secondaryLabelColor
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.uiFontSmall, .foregroundColor: color])
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if state == .on {
+            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 2), xRadius: 5, yRadius: 5).fill()
+        }
+        super.draw(dirtyRect)
     }
 }

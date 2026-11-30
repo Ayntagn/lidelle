@@ -37,6 +37,27 @@ flowchart TD
 
 Core, Syntax, Git and LSP have zero UI framework imports. The Git watcher uses the existing Darwin and CoreServices FSEvents APIs, and Syntax wraps the local C targets. SwiftPM resolves zero remote dependencies. The app links native system frameworks and Swift runtime libraries, with no Electron or WebView. A disabled feature is unloaded through its module lifecycle. Its statically linked code remains in the executable.
 
+## UI Overhaul (macOS Native Design)
+
+The AppKit workspace uses a three-column `NSSplitViewController`, a unified `NSToolbar` with two tracking separators, and a collapsible inspector and diagnostics drawer. Native sidebars can use system vibrancy. The editor, Markdown preview, and diff canvas use opaque, appearance-aware surfaces.
+
+The editor chrome includes SF Symbol tabs, a breadcrumb jump bar, a native Find and Replace bar, and a status bar with Git branch and diagnostics shortcuts. Breadcrumb menus use workspace exclusions and navigate directly to files or Go declarations. The Go symbol outline is cached by document revision, so caret movement updates the breadcrumb locally with the inspector closed.
+
+Quick Open and Workspace Symbols inherit the parent window’s appearance. They use `NSGlassEffectView` on macOS 26 and later and a popover `NSVisualEffectView` on macOS 13–15. Diff line and word highlights use separate light and dark palettes. Settings groups appearance, optional modules, and Go language server controls.
+
+Verification on macOS 27.0.1 with Xcode 27.2 ran 144 XCTest cases. **143 passed**, including the real `gopls` integration tests. The Git watcher case skipped because the managed host could not start an FSEvents stream. All three release benchmark cases passed. The release build, bundle packaging, strict deep signature verification, and five bundled syntax-query checks passed. The macOS 13–15 material fallback was compiled and still needs runtime verification on those releases.
+
+| 100,000-line Go release operation | Median ms [min–max] |
+| --- | ---: |
+| File read and UTF-8 decode | 1.140 [1.100–1.260] |
+| `NSTextStorage` initialization | 3.079 [3.044–3.191] |
+| Buffered viewport regex highlight | 0.805 [0.791–0.854] |
+| Tree-sitter initial UTF-16 buffer and parse | 115.431 [114.401–117.403] |
+| Single-line edit, incremental reparse, and changed ranges | 34.281 [33.982–36.033] |
+| Buffered viewport Tree-sitter query | 0.348 [0.336–0.373] |
+| Tree-sitter query and AppKit attribute painting | 0.622 [0.610–0.642] |
+| Line-aligned regex fallback and AppKit attribute painting | 0.885 [0.851–0.939] |
+
 ## Feature checklist
 
 The acceptance scope comes from the [LiteEdit master plan](../../plan.md), including its Winc alignment section. Winc documents Git line operations, graph, blame, word-level side-by-side diff, Git-ignore-aware project search, one-click return from preview, and feature toggles. Winc's README publishes its own startup and frame measurements under a different methodology. [Winc README](https://github.com/DEEIX-AI/Winc#features)

@@ -38,14 +38,15 @@ package final class WorkspaceService {
         return String(path.dropFirst(prefix.count))
     }
 
-    package func children(of directory: URL) -> [WorkspaceEntry] {
+    package func children(of directory: URL, allowOutsideWorkspace: Bool = false) -> [WorkspaceEntry] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
         )) ?? []
         return urls.compactMap { url in
-            guard !Self.excludedNames.contains(url.lastPathComponent),
-                  let relative = relativePath(for: url) else { return nil }
+            guard !Self.excludedNames.contains(url.lastPathComponent) else { return nil }
+            let relative = relativePath(for: url) ?? (allowOutsideWorkspace ? url.lastPathComponent : nil)
+            guard let relative else { return nil }
             let properties = try? url.resourceValues(forKeys: keys)
             return WorkspaceEntry(url: url, relative: relative,
                                   isDirectory: properties?.isDirectory ?? false,

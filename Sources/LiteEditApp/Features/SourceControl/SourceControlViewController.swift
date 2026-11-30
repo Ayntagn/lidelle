@@ -43,7 +43,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     private var rows: [Row] = []
     private var status: GitStatus?
     private var busy = false
-    private var workspaceHint = "Open a folder to use Source Control."
+    private var workspaceHint = "Open a folder or a file to use Source Control."
 
     override func loadView() {
         let container = NSView()
@@ -72,7 +72,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         branch.setAccessibilityLabel("Switch or create branch")
 
         comparison.font = Theme.uiFontSmall
-        comparison.textColor = Theme.gutterActiveText
+        comparison.textColor = .secondaryLabelColor
         refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh Git status")
         refresh.target = self
         refresh.action = #selector(refreshClicked)
@@ -81,14 +81,14 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         refresh.toolTip = "Refresh Git status"
         refresh.setAccessibilityLabel("Refresh Git status")
         let branchBar = NSStackView(views: [branch, NSView(), comparison, refresh])
-        branchBar.spacing = 5
+        branchBar.spacing = 6
 
         let commitEditor = NSScrollView()
-        commitEditor.borderType = .bezelBorder
+        commitEditor.borderType = .noBorder
         commitEditor.hasVerticalScroller = true
         commitEditor.autohidesScrollers = true
         commitEditor.drawsBackground = true
-        commitEditor.backgroundColor = Theme.background
+        commitEditor.backgroundColor = NSColor.textBackgroundColor
         commitEditor.heightAnchor.constraint(equalToConstant: 57).isActive = true
         message.frame = NSRect(x: 0, y: 0, width: 180, height: 55)
         message.autoresizingMask = [.width]
@@ -101,7 +101,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         message.isRichText = false
         message.font = Theme.uiFont
         message.textColor = Theme.foreground
-        message.backgroundColor = Theme.background
+        message.backgroundColor = NSColor.textBackgroundColor
         message.insertionPointColor = Theme.foreground
         message.textContainerInset = NSSize(width: 2, height: 4)
         message.delegate = self
@@ -137,9 +137,13 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
 
         let controls = NSStackView(views: [branchBar, commitEditor, commitActions, stageActions, banner])
         controls.orientation = .vertical
-        controls.alignment = .width
-        controls.spacing = 5
+        controls.alignment = .leading
+        for child in controls.arrangedSubviews {
+            child.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
+        }
+        controls.spacing = 7
 
+        table.style = .sourceList
         table.backgroundColor = .clear
         table.headerView = nil
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -217,7 +221,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         banner.isHidden = false
         banner.stringValue = error.localizedDescription
         banner.toolTip = banner.stringValue
-        banner.textColor = .systemOrange
+        banner.textColor = .secondaryLabelColor
     }
 
     func showHistory(_ layout: GitCommitGraphLayout) {
@@ -278,7 +282,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
             comparison.stringValue = ""
             banner.stringValue = workspaceHint
         }
-        banner.textColor = Theme.gutterActiveText
+        banner.textColor = .secondaryLabelColor
         banner.toolTip = banner.stringValue
         banner.isHidden = banner.stringValue.isEmpty
         rows = groups.flatMap { title, entries, staged -> [Row] in
@@ -391,7 +395,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         case let .group(name, count):
             let label = NSTextField(labelWithString: "\(name)  \(count)")
             label.font = .systemFont(ofSize: 11, weight: .semibold)
-            label.textColor = Theme.gutterActiveText
+            label.textColor = .secondaryLabelColor
             return label
         case let .file(entry, staged):
             let id = NSUserInterfaceItemIdentifier("changedFile")
@@ -407,7 +411,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
 
 @MainActor
 private final class SourceControlFileCell: NSView {
-    let button = NSButton(title: "+", target: nil, action: nil)
+    let button = NSButton()
     var onClick: (() -> Void)?
     private let badge = NSTextField(labelWithString: "")
     private let label = NSTextField(labelWithString: "")
@@ -448,14 +452,16 @@ private final class SourceControlFileCell: NSView {
         }
         badge.stringValue = String(code)
         switch code {
-        case "A", "?": badge.textColor = .systemGreen
+        case "A": badge.textColor = .systemGreen
         case "D", "U": badge.textColor = .systemRed
-        case "R", "C": badge.textColor = .systemBlue
-        default: badge.textColor = .systemYellow
+        case "R", "C": badge.textColor = .systemPurple
+        case "?": badge.textColor = .secondaryLabelColor
+        default: badge.textColor = .systemOrange
         }
         label.stringValue = entry.path
         label.toolTip = entry.originalPath.map { "\($0) → \(entry.path)" } ?? entry.path
-        button.title = staged ? "−" : "+"
+        button.image = NSImage(systemSymbolName: staged ? "minus" : "plus", accessibilityDescription: nil)
+        button.imagePosition = .imageOnly
         button.toolTip = staged ? "Unstage \(entry.path)" : "Stage \(entry.path)"
         button.setAccessibilityLabel(button.toolTip)
         button.isEnabled = !busy

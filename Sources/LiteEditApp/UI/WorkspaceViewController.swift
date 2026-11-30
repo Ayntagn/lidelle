@@ -1,8 +1,10 @@
 import AppKit
+import LiteEditCore
 import LiteEditEditor
 
 final class WorkspaceViewController: NSViewController {
     let tabBar = TabBarView()
+    let breadcrumbs: BreadcrumbBarView
     let findBar = FindBarView()
     let statusBar = StatusBarView()
     let drawerItem: NSSplitViewItem
@@ -13,7 +15,8 @@ final class WorkspaceViewController: NSViewController {
     private var previewItem: NSSplitViewItem?
     private var findBarHeight: NSLayoutConstraint!
 
-    init(editor: EditorViewController, drawer: BottomDrawerViewController) {
+    init(editor: EditorViewController, drawer: BottomDrawerViewController, workspace: WorkspaceService) {
+        breadcrumbs = BreadcrumbBarView(workspace: workspace)
         drawerItem = NSSplitViewItem(viewController: drawer)
         super.init(nibName: nil, bundle: nil)
 
@@ -54,7 +57,7 @@ final class WorkspaceViewController: NSViewController {
         }
 
         let split = utilitySplit.view
-        for child in [tabBar, findBar, split, statusBar] {
+        for child in [tabBar, breadcrumbs, findBar, split, statusBar] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
             NSLayoutConstraint.activate([
@@ -65,7 +68,9 @@ final class WorkspaceViewController: NSViewController {
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: safeArea.topAnchor),
             tabBar.heightAnchor.constraint(equalToConstant: 32),
-            findBar.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            breadcrumbs.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            breadcrumbs.heightAnchor.constraint(equalToConstant: 25),
+            findBar.topAnchor.constraint(equalTo: breadcrumbs.bottomAnchor),
             findBarHeight,
             split.topAnchor.constraint(equalTo: findBar.bottomAnchor),
             split.bottomAnchor.constraint(equalTo: statusBar.topAnchor),

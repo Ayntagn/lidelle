@@ -752,8 +752,13 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         return ranges.count
     }
 
-    package func matchCount(_ text: String, caseSensitive: Bool = false) -> Int {
-        allRanges(text, caseSensitive: caseSensitive).count
+    package func matchCount(_ text: String, caseSensitive: Bool = false, regex: Bool = false) -> Int {
+        guard regex else { return allRanges(text, caseSensitive: caseSensitive).count }
+        guard !text.isEmpty,
+              let expression = try? NSRegularExpression(pattern: text, options: caseSensitive ? [] : .caseInsensitive)
+        else { return 0 }
+        let source = textView.string
+        return expression.numberOfMatches(in: source, range: NSRange(location: 0, length: source.utf16.count))
     }
 
     private func allRanges(_ text: String, caseSensitive: Bool) -> [NSRange] {

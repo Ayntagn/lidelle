@@ -10,6 +10,7 @@ package enum Theme {
     package static let gutterActiveText = foreground
     package static let selection = dynamic(0xEDF4FF, 0x344760)
     package static let cursor = foreground
+    static let previewCodeBackground = dynamic(0xF0F2F5, 0x282B30)
 
     package static let comment = dynamic(0x58685F, 0x9AA5B5)
     package static let string = dynamic(0x9E263D, 0xF7A394)
@@ -52,7 +53,7 @@ package enum Theme {
     package static let uiFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     package static let uiFontSmall = NSFont.systemFont(ofSize: 11, weight: .regular)
 
-    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> NSColor {
+    package static func dynamic(_ light: UInt32, _ dark: UInt32) -> NSColor {
         NSColor(name: nil) { appearance in
             let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,

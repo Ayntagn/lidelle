@@ -118,6 +118,13 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         presentation.target = self
         presentation.action = #selector(changePresentation)
         presentation.setAccessibilityLabel("Result layout")
+        for (index, symbol) in ["list.bullet.indent", "list.bullet"].enumerated() {
+            let label = presentation.label(forSegment: index)
+            presentation.setToolTip(label, forSegment: index)
+            presentation.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: label), forSegment: index)
+            presentation.setLabel("", forSegment: index)
+            presentation.setWidth(26, forSegment: index)
+        }
 
         let spacer = NSView()
         let controls = NSStackView(views: [options, spacer, presentation])
@@ -134,6 +141,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         outline.headerView = nil
         outline.rowHeight = 24
         outline.indentationPerLevel = 12
+        outline.style = .sourceList
         outline.backgroundColor = .clear
         outline.dataSource = self
         outline.delegate = self
@@ -149,7 +157,9 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
 
-        for child in [query, controls, summary, scroll] {
+        let separator = NSBox()
+        separator.boxType = .separator
+        for child in [query, controls, summary, separator, scroll] {
             child.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(child)
         }
@@ -163,7 +173,10 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
             summary.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 7),
             summary.leadingAnchor.constraint(equalTo: query.leadingAnchor),
             summary.trailingAnchor.constraint(equalTo: query.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: summary.bottomAnchor, constant: 6),
+            separator.topAnchor.constraint(equalTo: summary.bottomAnchor, constant: 6),
+            separator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),

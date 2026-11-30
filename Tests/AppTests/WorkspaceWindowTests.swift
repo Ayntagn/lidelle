@@ -68,8 +68,7 @@ final class WorkspaceWindowTests: XCTestCase {
         coordinator.toggleUtilityDrawer()
         let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
         workspace.statusBar.updateLanguageServer("gopls", errors: 1, warnings: 0)
-        let badge = try XCTUnwrap(workspace.statusBar.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first)
-        badge.performClick(nil)
+        workspace.statusBar.diagnosticsButton.performClick(nil)
         XCTAssertTrue(coordinator.isDrawerVisible)
 
         coordinator.toggleSidebar()
@@ -112,7 +111,8 @@ final class WorkspaceWindowTests: XCTestCase {
         _ = NSApplication.shared
         let events = EventBus()
         let editor = EditorViewController(documents: DocumentStore(events: events), events: events)
-        let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController())
+        let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController(),
+                                                workspace: WorkspaceService(events: events))
         workspace.view.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
         workspace.view.layoutSubtreeIfNeeded()
 
@@ -144,11 +144,17 @@ final class WorkspaceWindowTests: XCTestCase {
         _ = NSApplication.shared
         let events = EventBus()
         let editor = EditorViewController(documents: DocumentStore(events: events), events: events)
-        let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController())
-        workspace.view.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController(),
+                                                workspace: WorkspaceService(events: events))
+        workspace.view.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
         workspace.setFindBarVisible(true)
         workspace.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(workspace.findBar.frame.height, 34, accuracy: 0.5)
+        let field = workspace.findBar.searchField
+        XCTAssertGreaterThanOrEqual(field.frame.width, 68)
+        for control in field.superview?.subviews.compactMap({ $0 as? NSButton }) ?? [] {
+            XCTAssertTrue(workspace.findBar.bounds.contains(workspace.findBar.convert(control.bounds, from: control)))
+        }
 
         let expand = try XCTUnwrap(workspace.findBar.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
             .first { $0.toolTip == "Toggle Replace" })

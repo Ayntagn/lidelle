@@ -57,6 +57,9 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
     override func loadView() {
         view = NSView()
         modes.addItems(withTitles: Mode.allCases.map(\.title))
+        for (item, symbol) in zip(modes.itemArray, ["list.bullet.indent", "arrow.up.right", "point.3.connected.trianglepath.dotted"]) {
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
         modes.selectItem(at: mode.rawValue)
         modes.controlSize = .small
         modes.target = self
@@ -100,7 +103,9 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         message.textColor = Theme.statusText
         message.maximumNumberOfLines = 0
 
-        for subview in [header, scroll, message] {
+        let separator = NSBox()
+        separator.boxType = .separator
+        for subview in [header, separator, scroll, message] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
@@ -108,7 +113,10 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
             header.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            separator.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            separator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),

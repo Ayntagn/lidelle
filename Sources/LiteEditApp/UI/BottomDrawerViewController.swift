@@ -31,7 +31,7 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
     private let empty = NSTextField(labelWithString: "No workspace diagnostics.")
 
     override func loadView() {
-        view = AppearanceBackgroundView(fillColor: .controlBackgroundColor)
+        view = NSView()
         titleLabel.font = Theme.uiTitleFont
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -49,7 +49,7 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
         table.addTableColumn(column)
         table.headerView = nil
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        table.style = .plain
+        table.style = .inset
         table.rowHeight = 23
         table.backgroundColor = .clear
         table.dataSource = self
