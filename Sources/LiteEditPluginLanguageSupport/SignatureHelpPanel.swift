@@ -2,12 +2,17 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
+import LiteEditEditor
 import LiteEditLSP
 
 @MainActor
 package final class SignatureHelpPanel: NSPanel {
     private let surface = GlassSurfaceView(material: .popover, blendingMode: .behindWindow, cornerRadius: 10)
     private let signature = NSTextField(wrappingLabelWithString: "")
+    private weak var editor: EditorViewController?
+    private var offset = 0
+    private var observations: [NSObjectProtocol] = []
+    private var updatePending = false
 
     package var surfaceMode: GlassSurfaceMode {
         get { surface.surfaceMode }
@@ -42,8 +47,19 @@ package final class SignatureHelpPanel: NSPanel {
     package override var canBecomeKey: Bool { false }
     package override var canBecomeMain: Bool { false }
 
-    package func show(_ help: LSPSignatureHelp, in window: NSWindow, at caret: NSRect) {
-        guard let selected = help.selectedSignature, !selected.label.isEmpty else { dismiss(); return }
+    deinit {
+        for observation in observations { NotificationCenter.default.removeObserver(observation) }
+    }
+
+    @discardableResult
+    package func show(_ help: LSPSignatureHelp, in window: NSWindow,
+                      tracking editor: EditorViewController, at offset: Int) -> Bool {
+        if window.isVisible, let key = NSApp.keyWindow, key !== window { dismiss(); return false }
+        guard let selected = help.selectedSignature, !selected.label.isEmpty,
+              let caret = editor.caretScreenRect(at: offset) else { dismiss(); return false }
+        if self.editor !== editor || parent !== window { dismiss() }
+        self.editor = editor
+        self.offset = offset
         let text = NSMutableAttributedString(string: selected.label, attributes: [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor,
         ])
@@ -54,21 +70,70 @@ package final class SignatureHelpPanel: NSPanel {
             ], range: range)
         }
         signature.attributedStringValue = text
-        let visible = window.screen?.visibleFrame ?? window.frame
+        appearanceSource = window
+        position(in: window, at: caret)
+        if parent !== window {
+            window.addChildWindow(self, ordered: .above)
+            observeViewport(in: window, editor: editor)
+        }
+        orderFront(nil)
+        return true
+    }
+
+    private func position(in window: NSWindow, at caret: NSRect) {
+        let visible = FloatingPanelGeometry.visibleFrame(for: caret, fallback: window) ?? window.frame
+        let text = signature.attributedStringValue
         let measuredWidth = ceil(text.size().width)
-        let width = min(max(24, visible.width - 8), min(580, max(122, measuredWidth + 26)))
-        let body = text.boundingRect(with: NSSize(width: width - 24, height: 400),
+        let width = min(visible.width, 580, max(122, measuredWidth + 26))
+        let body = text.boundingRect(with: NSSize(width: max(1, width - 24), height: 400),
                                      options: [.usesFontLeading, .usesLineFragmentOrigin])
         let height = min(112, max(31, ceil(body.height) + 18))
-        let x = min(max(visible.minX + 4, caret.minX), visible.maxX - width - 4)
-        let y = caret.maxY + 6 + height < visible.maxY ? caret.maxY + 6 : caret.minY - 6 - height
-        appearanceSource = window
-        setFrame(NSRect(x: x, y: max(visible.minY + 4, y), width: width, height: height), display: true)
-        if parent !== window { window.addChildWindow(self, ordered: .above) }
-        orderFront(nil)
+        let y = caret.maxY + 6 + height <= visible.maxY ? caret.maxY + 6 : caret.minY - 6 - height
+        let desired = NSRect(x: caret.minX, y: y, width: width, height: height)
+        let adjusted = FloatingPanelGeometry.clamp(desired, to: visible)
+        if frame != adjusted { setFrame(adjusted, display: true) }
+    }
+
+    private func observeViewport(in window: NSWindow, editor: EditorViewController) {
+        let center = NotificationCenter.default
+        var sources: [(Notification.Name, AnyObject)] = [
+            (NSWindow.didMoveNotification, window),
+            (NSWindow.didResizeNotification, window),
+            (EditorViewController.viewportOcclusionDidChangeNotification, editor),
+        ]
+        if let clip = editor.viewportClipView {
+            clip.postsBoundsChangedNotifications = true
+            clip.postsFrameChangedNotifications = true
+            sources += [(NSView.boundsDidChangeNotification, clip), (NSView.frameDidChangeNotification, clip)]
+        }
+        observations = sources.map { name, source in
+            center.addObserver(forName: name, object: source, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleReposition() }
+            }
+        }
+        observations.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: window,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        })
+    }
+
+    private func scheduleReposition() {
+        guard !updatePending else { return }
+        updatePending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.updatePending = false
+            guard let window = self.parent else { return }
+            guard let caret = self.editor?.caretScreenRect(at: self.offset) else { self.dismiss(); return }
+            self.position(in: window, at: caret)
+        }
     }
 
     package func dismiss() {
+        let center = NotificationCenter.default
+        for observation in observations { center.removeObserver(observation) }
+        observations.removeAll()
+        editor = nil
         parent?.removeChildWindow(self)
         orderOut(nil)
     }

@@ -14,17 +14,25 @@ final class RecentTabSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelega
 
     private let entries: [Entry]
     private let table = NSTableView()
+    private let surface = GlassSurfaceView(material: .popover, blendingMode: .behindWindow, cornerRadius: 13)
     var onCommit: ((EditorTabID) -> Void)?
     var onDismiss: (() -> Void)?
 
+    var surfaceMode: GlassSurfaceMode {
+        get { surface.surfaceMode }
+        set { surface.surfaceMode = newValue }
+    }
+
     init(parent: NSWindow, entries: [Entry], surfaceMode: GlassSurfaceMode) {
         self.entries = entries
-        let parentContent = parent.contentLayoutRect
-        let width = min(420, parentContent.width - 32)
-        let height = CGFloat(min(entries.count, 7)) * 38 + 14
-        super.init(contentRect: NSRect(x: parent.frame.minX + parentContent.midX - width / 2,
-                                       y: parent.frame.minY + parentContent.midY - height / 2,
-                                       width: width, height: height),
+        let anchor = parent.convertToScreen(parent.contentLayoutRect)
+        let width = min(420, max(1, anchor.width - 32))
+        let rowHeight: CGFloat = 38
+        let height = CGFloat(min(entries.count, 7)) * rowHeight + 14
+        let preferredFrame = NSRect(x: anchor.midX - width / 2, y: anchor.midY - height / 2,
+                                    width: width, height: height)
+        let frame = FloatingPanelGeometry.clamp(preferredFrame, anchoredAt: anchor, fallback: parent)
+        super.init(contentRect: frame,
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
 
         appearanceSource = parent
@@ -36,15 +44,17 @@ final class RecentTabSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelega
         hasShadow = true
         isReleasedWhenClosed = false
 
-        let surface = GlassSurfaceView(material: .popover, blendingMode: .behindWindow, cornerRadius: 13)
         surface.surfaceMode = surfaceMode
         contentView = surface
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = entries.count > 7
+        scroll.hasVerticalScroller = CGFloat(entries.count) * rowHeight > frame.height - 14
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.scrollerStyle = .overlay
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         surface.contentView.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: surface.contentView.topAnchor, constant: 7),
@@ -61,7 +71,7 @@ final class RecentTabSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelega
         table.style = .inset
         table.backgroundColor = .clear
         table.intercellSpacing = .zero
-        table.rowHeight = 38
+        table.rowHeight = rowHeight
         table.setAccessibilityLabel(L10n.text("Recent Tabs"))
         table.dataSource = self
         table.delegate = self
@@ -72,6 +82,9 @@ final class RecentTabSwitcher: NSPanel, NSTableViewDataSource, NSTableViewDelega
         parent.addChildWindow(self, ordered: .above)
         orderFront(nil)
     }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 
     func cycle(backward: Bool) {
         guard !entries.isEmpty else { return }

@@ -109,6 +109,9 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
         table.setAccessibilityLabel(L10n.text("Workspace diagnostics"))
 
         let scroll = NSScrollView()
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true

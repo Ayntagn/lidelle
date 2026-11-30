@@ -53,14 +53,15 @@ extension WindowCoordinator {
     }
 
     func revealSidebar() {
-        sidebarItem.isCollapsed = false
+        wantsSidebar = true
+        prefersInspectorInNarrowWindow = false
+        updatePanelVisibility()
     }
 
     func toggleSidebar() {
         if isSidebarVisible {
-            let wasFocused = (window?.firstResponder as? NSView)?.isDescendant(of: sidebarHost) == true
-            sidebarItem.isCollapsed = true
-            if wasFocused, !showingDiff { focusEditorResponder() }
+            wantsSidebar = false
+            updatePanelVisibility()
         } else {
             revealSidebar()
         }
@@ -95,16 +96,11 @@ extension WindowCoordinator {
     }
 
     func showQuickOpen() {
-        guard let w = window, w.attachedSheet == nil else { return }
+        guard !isClosing, let w = window, let intent = floatingPickers.begin(in: w) else { return }
         if let qo = quickOpen, qo.isVisible {
             qo.dismiss()
             return
         }
-        gitBranchPicker?.dismiss()
-        recentProjectsPicker?.dismiss()
-
-        languageSupport?.dismissPicker()
-        commandPalette?.dismiss()
         if quickOpen == nil {
             quickOpen = QuickOpenPanel(relativeTo: w, source: .files(workspace, open: { [weak self] url, position in
                 guard let self else { return }
@@ -125,30 +121,25 @@ extension WindowCoordinator {
                     LocalizedIssue.alert(error).runModal()
                 }
             }))
-            quickOpen?.onDismiss = { [weak self] in
-                self?.focusEditorResponder()
-            }
         }
         if !isWatchingWorkspace { workspace.refreshFileIndex() }
         else { workspace.prepareFileIndex() }
-        quickOpen?.surfaceMode = settings.glassSurfaceMode
-        quickOpen?.present(in: w)
+        if let quickOpen {
+            quickOpen.surfaceMode = settings.glassSurfaceMode
+            floatingPickers.present(quickOpen, in: w, intent: intent)
+        }
     }
 
     func showCommandPalette() {
-        guard let w = window, w.attachedSheet == nil else { return }
+        guard !isClosing, let w = window, let intent = floatingPickers.begin(in: w) else { return }
         if let commandPalette, commandPalette.isVisible {
             commandPalette.dismiss()
             return
         }
-        languageSupport?.dismissPicker()
-        quickOpen?.dismiss()
-        gitBranchPicker?.dismiss()
-        recentProjectsPicker?.dismiss()
         let palette = commandPalette ?? QuickOpenPanel(relativeTo: w, source: .commands(commands))
         commandPalette = palette
         palette.surfaceMode = settings.glassSurfaceMode
-        palette.present(in: w)
+        floatingPickers.present(palette, in: w, intent: intent)
     }
 
     // MARK: - Store events
@@ -161,11 +152,11 @@ extension WindowCoordinator {
         let origin = displayedLocation
         if editorVC.findPrev(text, caseSensitive: caseSensitive, regex: regex) { recordJump(from: origin) }
     }
-    func findBarReplace(_ search: String, with replacement: String, caseSensitive: Bool) {
-        _ = editorVC.replaceCurrent(search, with: replacement, caseSensitive: caseSensitive)
+    func findBarReplace(_ search: String, with replacement: String, caseSensitive: Bool, regex: Bool = false) {
+        _ = editorVC.replaceCurrent(search, with: replacement, caseSensitive: caseSensitive, regex: regex)
     }
-    func findBarReplaceAll(_ search: String, with replacement: String, caseSensitive: Bool) {
-        _ = editorVC.replaceAll(search, with: replacement, caseSensitive: caseSensitive)
+    func findBarReplaceAll(_ search: String, with replacement: String, caseSensitive: Bool, regex: Bool = false) {
+        _ = editorVC.replaceAll(search, with: replacement, caseSensitive: caseSensitive, regex: regex)
     }
     func findBarDismissed() {
         for pane in workspaceVC.splitContainer.panes.values { pane.editor.clearOverviewFind() }

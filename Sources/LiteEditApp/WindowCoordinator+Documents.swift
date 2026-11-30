@@ -58,7 +58,7 @@ extension WindowCoordinator {
     func windowWillClose(_ notification: Notification) {
         reviewWindow?.closeAll()
         recentTabSwitcher?.dismiss()
-        dismissFloatingPickers()
+        dismissFloatingPickers(.superseded)
         workspaceReadTask?.cancel()
         diskComparisonTask?.cancel()
         deferredRestore?.cancel()
@@ -224,6 +224,7 @@ extension WindowCoordinator {
 
     func requestClose(approved: [DocumentID: Int] = [:], _ change: @escaping (inout EditorPaneTree) -> Void) {
         guard let window, window.attachedSheet == nil, !confirmingClose else { return }
+        if deferPaneChangeForFind({ $0.requestClose(approved: approved, change) }) { return }
         reviewWindow?.finishMarkedText()
         for pane in workspaceVC.splitContainer.panes.values { pane.editor.finishMarkedText() }
         var candidate = editorLayout
@@ -235,7 +236,7 @@ extension WindowCoordinator {
         }) else {
             documents.updatePaneTree(change)
             if documents.documents.isEmpty, workspace.rootURL != nil { newDocument() }
-            focusEditorResponder()
+            if !workspaceVC.findHasFocus { focusEditorResponder() }
             return
         }
 

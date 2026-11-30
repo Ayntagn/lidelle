@@ -489,3 +489,43 @@ The benchmarks ran on arm64 macOS 27.0.1 with Xcode 27.2 and Swift 6.4.2. Earlie
 The manifest and source checks confirmed the W3-1/W3-2 dependency and framework boundaries. The app executable had zero grammar `LC_LOAD_DYLIB` entries. In the relocated bundle, the localization check mapped no grammar dylibs and the syntax query check mapped Swift, TypeScript, and TSX once each. The editor retained its Core and Syntax dependencies, the app had no Git or LSP import or direct target dependency, and the CLI retained only CLIProtocol as a target dependency. Source and executable checks found no WebView or PTY integration.
 
 The AppKit tests exercised placement math on negative coordinates and undersized visible frames, panel reuse and pin level, marked-text Escape handling, command routing, viewport promotion, presentation teardown, and cancellation during workspace changes. The runner exposed no physical screens. Interactive dragging, actual multi-display and full-screen Spaces placement, glass compositing, and the system Pinyin candidate window still need a logged-in desktop check.
+
+## Phase W3-4 · UI hardening and regression suites
+
+Go to Line, Sticky Scroll, Find, diagnostics, language navigation, and Review Promote share a fold-aware reveal path. It lays out the target fragment, accounts for Sticky Scroll and the horizontally intersecting Find HUD, and checks visibility again when Sticky Scroll changes height. Short leaves switch Find and Replace to a single row and keep disk-change actions accessible. The Find HUD moves after marked-text composition ends and restores the field editor’s UTF-16 selection. Replace and Replace All support regular-expression capture templates, including zero-width matches, and Replace All is one undo transaction for every pane sharing the document.
+
+The window coordinates picker cancellation, acceptance, and supersession. Escape restores the source control and its selection. Pending Git and language requests must still own the current picker intent and focus before they can present. Pickers, MRU tabs, Signature Help, Review, and Settings use shared anchor-screen clamping. Signature Help follows the caret through scroll and window geometry changes and dismisses when an overlay obscures the anchor. Live MRU Glass changes preserve its non-key behavior. The sidebar, Inspector, and drawer use window content geometry to decide when to collapse and restore.
+
+The two AppKit suites exercise nested Go rendering and oversize dirty rectangles, target reveal at folds and EOF, regex undo across split panes, the Explorer header and footer pixel boundary, both language catalogs, and real window sizes from 640 × 420 to 1600 × 1000 points. They also cover the 200 × 120 leaf, picker races, marked text during Glass and split changes, and simulated negative-origin screens. CI runs both named suites. AppKit marked-text injection and synthetic screen frames cover those contracts on a headless runner. Physical monitor transitions and the system Pinyin candidate window remain unverified.
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| Full debug XCTest | **427 discovered, 423 passed, 4 skipped, 0 failures** |
+| New AppKit regression suites | **22 passed**, six in `RealScenarioRenderTests` and 16 in `RealScenarioUITests` |
+| Window frame regression suites | **21 passed** across `RealScenarioUITests` and `WorkspaceWindowTests` |
+| Release `TreeSitterPerformanceTests` | **4 passed** in each of the two final runs |
+| Go viewport query + AppKit paint, 100,000 lines | **0.596 / 0.589 ms median**, 0.635 / 0.605 ms p95, under the **0.620 ms** median gate |
+| Go viewport query + paint with N3 decorations | **0.634 / 0.621 ms median**, 0.669 / 0.662 ms p95 |
+| Signed arm64 `LiteEdit.app` | **8,670,023 bytes**, 329,977 bytes below the 9,000,000-byte limit |
+| Packaged binaries | `LiteEdit` **6,941,072 bytes**, `lite` **168,496 bytes**, both arm64 |
+| Strict signatures and relocation | Both signatures passed. The relocated executable compiled Go, Swift, Rust, TypeScript, TSX, and Python queries, loaded both catalogs, and reported `lite 1.0.0` from the helper. |
+| English and 简体中文 key parity | **684 matching keys** |
+| Independent plugin omission | Eight app builds passed, one for each omitted plugin and one with all seven omitted. Each link list excluded the omitted targets. |
+| Architecture boundaries | Core, CLIProtocol, Syntax, Git, and LSP passed the UI-import audit. Editor depends on Core and Syntax. App has no direct Git or LSP dependency or import. The CLI depends only on CLIProtocol. |
+| Source and binary audit | Zero static grammar load commands, WebKit linkage, WebView use, embedded PTY calls, or remote SwiftPM dependencies |
+| `WindowCoordinator.swift` | **653 lines** |
+
+Verification ran on arm64 macOS 27.0.1 with Xcode 27.2. The four debug skips were the managed runner’s FSEvents, writable pasteboard, and Trash restrictions and the release-only scroll benchmark. The scroll benchmark passed in release mode. The first two release runs on this source missed the viewport median gate at 0.664 and 0.657 ms. An isolated Go run measured 0.595 ms. Both subsequent runs of the complete release suite passed with the original fixture and thresholds.
+
+The sidebar, Inspector, and drawer restore the window frame if AppKit changes it during a visibility update. The compact-window regression checks the Inspector at 800 and 742 points. The runner exposed zero AppKit screens, so the reported live WindowServer expansion remains unverified on this runner.
+
+### Wave 3 completion summary
+
+| Phase | Delivered | Signed arm64 app bytes | `lite` bytes | Debug tests / failures | Go viewport query + paint median | Cold-load plugins | Locale keys per catalog |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| W3-1 | Foundation CLIProtocol split, minimal kernel, and independent plugin registration | 13,245,882 | 167,840 | 370 / 0 | 0.641 ms | 6 | 654 |
+| W3-2 | LZFSE-compressed grammar tables and cold-loaded dylibs, release size optimization, and shared viewport painting | 8,384,251 | 168,496 | 380 / 0 | 0.586 ms | 6 | 654 |
+| W3-3 | Ephemeral Review Window with shared buffers, Peek, Promote, and Quick Fix review | 8,603,157 | 168,496 | 404 / 0 | 0.563–0.574 ms | 7 | 683 |
+| W3-4 | Occlusion-aware navigation, compact and IME-safe Find, regex undo, coordinated pickers, adaptive chrome, and AppKit regression suites | **8,670,023** | **168,496** | **427 / 0** | **0.589–0.596 ms** | **7** | **684** |

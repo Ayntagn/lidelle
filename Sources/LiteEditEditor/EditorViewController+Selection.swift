@@ -64,7 +64,7 @@ extension EditorViewController {
                 matches.append(found)
                 setEditingSelections(matches.sorted { $0.location < $1.location }, primary: matches[0])
                 occurrenceSelections = matches
-                textView.scrollRangeToVisible(found)
+                revealRange(found)
                 return
             }
         }
@@ -133,7 +133,7 @@ extension EditorViewController {
         if let first = selections.first {
             let sorted = selections.sorted { $0.location < $1.location }
             setEditingSelections(sorted, primary: newPrimary ?? first)
-            textView.scrollRangeToVisible(newPrimary ?? first)
+            revealRange(newPrimary ?? first)
         }
     }
 
@@ -173,7 +173,7 @@ extension EditorViewController {
         }
         let next = NSRange(location: TextCoordinateMap.clampToCharacterBoundary(offset, in: text), length: 0)
         setEditingSelections((ranges + [next]).sorted { $0.location < $1.location }, primary: primary)
-        textView.scrollRangeToVisible(next)
+        revealRange(next)
     }
 
     func selectColumn(from anchor: NSPoint, to point: NSPoint) {

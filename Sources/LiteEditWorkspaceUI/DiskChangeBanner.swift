@@ -21,10 +21,14 @@ package final class DiskChangeBanner: NSView {
     private let compactActions = NSPopUpButton(frame: .zero, pullsDown: true)
     private var showsActions = false
     private var onAction: ((Action) -> Void)?
+    private let rowInset: CGFloat = 9
+    private let rowSpacing: CGFloat = 8
+    private var actionWidth: CGFloat = 0
 
     package init() {
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
         message.font = Theme.uiFontSmall
         message.lineBreakMode = .byTruncatingTail
         message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -45,16 +49,22 @@ package final class DiskChangeBanner: NSView {
             item.tag = action.rawValue
             compactActions.menu?.addItem(item)
         }
+        actionWidth = buttons.arrangedSubviews.reduce(CGFloat.zero) { $0 + $1.fittingSize.width }
+            + buttons.spacing * CGFloat(max(0, buttons.arrangedSubviews.count - 1))
 
         let row = NSStackView(views: [message, buttons, compactActions])
-        row.spacing = 8
+        row.spacing = rowSpacing
         row.alignment = .centerY
+        row.detachesHiddenViews = true
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
+        let actionWidthConstraint = buttons.widthAnchor.constraint(equalToConstant: actionWidth)
+        actionWidthConstraint.priority = .init(999)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: rowInset),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -rowInset),
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actionWidthConstraint,
         ])
         updateAppearance()
     }
@@ -78,8 +88,8 @@ package final class DiskChangeBanner: NSView {
     }
 
     package override func layout() {
-        super.layout()
         updateControls()
+        super.layout()
     }
 
     package override func viewDidChangeEffectiveAppearance() {
@@ -88,7 +98,7 @@ package final class DiskChangeBanner: NSView {
     }
 
     private func updateControls() {
-        let compact = bounds.width < 465
+        let compact = bounds.width < 2 * rowInset + message.fittingSize.width + rowSpacing + actionWidth
         buttons.isHidden = !showsActions || compact
         compactActions.isHidden = !showsActions || !compact
     }

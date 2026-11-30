@@ -16,7 +16,7 @@ func grammar(
 }
 
 // The composition list controls which feature factories and targets ship in the app.
-let builtins = [
+let builtins: [String] = [
     "LiteEditPluginProjectSearch", "LiteEditPluginExplorer", "LiteEditPluginMediaPreview",
     "LiteEditPluginShell", "LiteEditPluginSourceControl", "LiteEditPluginLanguageSupport",
     "LiteEditPluginReviewWindow",
@@ -89,7 +89,7 @@ let package = Package(
         .testTarget(name: "CoreTests", dependencies: ["LiteEditCore", "LiteEditCLIProtocol"]),
         .testTarget(name: "GitTests", dependencies: ["LiteEditCore", "LiteEditGit"]),
         .testTarget(name: "SyntaxTests", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
-        .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor"]),
+        .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditWorkspaceUI"]),
         .testTarget(name: "LSPTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditLSP"]),
     ]
 )

@@ -6,6 +6,136 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
 extension WindowCoordinator {
+    func toggleInspector() { setInspectorVisible(!isInspectorVisible) }
+    func toggleUtilityDrawer() { setDrawerVisible(!isDrawerVisible) }
+
+    func showDiagnostics() {
+        drawerVC.showDiagnostics()
+        setDrawerVisible(true)
+    }
+
+    func setInspectorVisible(_ visible: Bool) {
+        wantsInspector = visible
+        if visible { prefersInspectorInNarrowWindow = true }
+        updatePanelVisibility()
+    }
+
+    func setDrawerVisible(_ visible: Bool) {
+        wantsDrawer = visible
+        updatePanelVisibility()
+    }
+
+    func recordManualPanelVisibility(_ item: NSSplitViewItem) {
+        guard !applyingPanelVisibility, window?.inLiveResize != true,
+              let event = NSApp.currentEvent, event.window === window,
+              [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type) else { return }
+        let visible = !item.isCollapsed
+        if item === sidebarItem {
+            wantsSidebar = visible
+            if visible { prefersInspectorInNarrowWindow = false }
+        } else if item === inspectorItem {
+            wantsInspector = visible
+            if visible { prefersInspectorInNarrowWindow = true }
+        } else {
+            wantsDrawer = visible
+        }
+        if !visible, let window, FieldEditorFocus.control(in: window)?.isDescendant(of: item.viewController.view) == true {
+            focusEditorResponder()
+        }
+    }
+
+    // Use the same policy for explicit toggles, native resizing, and editor split changes.
+    func updatePanelVisibility(for proposedSize: NSSize? = nil, expanding: Bool = true) {
+        guard let window, let workspaceVC, let sidebarItem, let inspectorItem, let centerItem,
+              !applyingPanelVisibility else { return }
+        applyingPanelVisibility = true
+        defer { applyingPanelVisibility = false }
+        // During windowWillResize, use the proposal for panel fit and preserve the
+        // current frame until AppKit applies the requested resize.
+        let savedFrame = window.frame
+        let size = proposedSize ?? savedFrame.size
+        let divider = splitController.splitView.dividerThickness
+        let chromeWidth = max(0, savedFrame.width - window.contentLayoutRect.width)
+        let available = size.width - chromeWidth - centerItem.minimumThickness
+        let leftWidth = sidebarItem.minimumThickness + divider
+        let rightWidth = inspectorItem.minimumThickness + divider
+        if available >= leftWidth + rightWidth { prefersInspectorInNarrowWindow = false }
+        let rightFirst = prefersInspectorInNarrowWindow && wantsInspector && available >= rightWidth
+        let sidebar = wantsSidebar && available >= leftWidth + (rightFirst ? rightWidth : 0)
+        let inspector = wantsInspector && available >= rightWidth + (sidebar ? leftWidth : 0)
+        let drawerItem = workspaceVC.drawerItem
+        let contentHeight = size.height - contentChromeHeight(in: window)
+        let drawer = wantsDrawer && contentHeight >= workspaceVC.minimumEditorHeight
+            + workspaceVC.drawerDividerThickness + drawerItem.minimumThickness
+        let items = [(sidebarItem, sidebar), (inspectorItem, inspector), (drawerItem, drawer)]
+        let responder = FieldEditorFocus.control(in: window)
+        var restoreFocus = false
+        for (item, visible) in items where !visible && !item.isCollapsed {
+            restoreFocus = restoreFocus || responder?.isDescendant(of: item.viewController.view) == true
+            item.isCollapsed = true
+            restoreWindowFrame(savedFrame, in: window)
+        }
+        if expanding {
+            if sidebar && sidebarItem.isCollapsed {
+                restoreSidePanel(sidebarItem, beside: inspectorItem, available: available, divider: divider,
+                                 in: window, preserving: savedFrame)
+            }
+            if inspector && inspectorItem.isCollapsed {
+                restoreSidePanel(inspectorItem, beside: sidebarItem, available: available, divider: divider,
+                                 in: window, preserving: savedFrame)
+            }
+            if drawer && drawerItem.isCollapsed {
+                drawerItem.isCollapsed = false
+                restoreWindowFrame(savedFrame, in: window)
+            }
+        }
+        if restoreFocus { focusEditorResponder() }
+    }
+
+    private func restoreSidePanel(_ item: NSSplitViewItem, beside sibling: NSSplitViewItem,
+                                  available: CGFloat, divider: CGFloat, in window: NSWindow,
+                                  preserving savedFrame: NSRect) {
+        let split = splitController.splitView
+        let minimum = item.minimumThickness
+        let maximum = item.maximumThickness
+        let siblingMaximum = sibling.maximumThickness
+        var room = available - divider
+
+        // AppKit can grow the window to restore an item's previous width. Bound both
+        // sides during restoration so their widths and dividers leave room for the editor.
+        if !sibling.isCollapsed {
+            sibling.maximumThickness = min(siblingMaximum, room - divider - minimum)
+            split.layoutSubtreeIfNeeded()
+            let siblingWidth = min(sibling.maximumThickness,
+                                   max(sibling.minimumThickness, sibling.viewController.view.frame.width))
+            room -= siblingWidth + divider
+        }
+        item.maximumThickness = min(maximum, max(minimum, room))
+        if item === inspectorItem, !hasOpenedInspector {
+            hasOpenedInspector = true
+            item.minimumThickness = min(260, item.maximumThickness)
+        }
+        item.isCollapsed = false
+        restoreWindowFrame(savedFrame, in: window)
+        split.layoutSubtreeIfNeeded()
+        item.minimumThickness = minimum
+        item.maximumThickness = maximum
+        sibling.maximumThickness = siblingMaximum
+    }
+
+    private func restoreWindowFrame(_ frame: NSRect, in window: NSWindow) {
+        // AppKit can resize the window even with the fixed-split collapse behavior.
+        guard window.frame != frame else { return }
+        window.setFrame(frame, display: false)
+        splitController.splitView.adjustSubviews()
+        splitController.view.layoutSubtreeIfNeeded()
+    }
+
+    func contentChromeHeight(in window: NSWindow) -> CGFloat {
+        let contentHeight = window.contentLayoutRect.height
+        return contentHeight > 0 ? max(0, window.frame.height - contentHeight) : 0
+    }
+
     func showSettings() {
         let controller = settingsWindow ?? SettingsWindowController(settings: settings, themeManager: themeManager,
                                                                     themeCatalog: themeCatalog, workspaceWindow: window,
@@ -59,6 +189,7 @@ extension WindowCoordinator {
         commandPalette?.surfaceMode = settings.glassSurfaceMode
         gitBranchPicker?.surfaceMode = settings.glassSurfaceMode
         recentProjectsPicker?.surfaceMode = settings.glassSurfaceMode
+        recentTabSwitcher?.surfaceMode = themeManager.surfaceMode
         languageSupport?.updatePickerSurface()
         settingsWindow?.refresh()
     }

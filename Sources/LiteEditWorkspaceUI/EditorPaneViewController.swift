@@ -118,23 +118,44 @@ package final class EditorPaneViewController: NSViewController {
         banner.show(state, onAction: onAction)
     }
 
-    package func mountFindSurface(_ surface: NSView, height: CGFloat) {
+    package func mountFindSurface(_ surface: NSView, height: CGFloat, onLayout: @escaping (NSSize) -> Void) {
         if surface.superview !== view {
             surface.removeFromSuperview()
             view.addSubview(surface)
         }
         findSurface = surface
+        editor.findHUD = surface
         findSurfaceHeight = height
+        onFindSurfaceLayout = onLayout
         layoutFindSurface()
     }
 
+    package func unmountFindSurface() {
+        editor.findHUD = nil
+        findSurface = nil
+        onFindSurfaceLayout = nil
+    }
+
+    private var onFindSurfaceLayout: ((NSSize) -> Void)?
+
     private func layoutFindSurface() {
         guard let findSurface, findSurface.superview === view else { return }
-        let width = min(380, max(0, view.bounds.width - 16))
-        let frame = NSRect(x: view.bounds.maxX - 8 - width,
-                           y: max(view.bounds.minY + 4, content.frame.maxY - 8 - findSurfaceHeight),
-                           width: width, height: findSurfaceHeight)
-        if findSurface.frame != frame { findSurface.frame = frame }
+        let source = view.convert(editor.view.bounds, from: editor.view)
+        let available = content.frame.intersection(source)
+        let width = min(380, max(0, available.width - 16))
+        // Leave a line of code exposed even when a short leaf also shows a disk banner.
+        let rowHeight: CGFloat = available.height < 51 ? 18 : 34
+        let desiredHeight = available.height < findSurfaceHeight + 17 ? rowHeight : findSurfaceHeight
+        let height = min(desiredHeight, available.height)
+        let inset = min(8, max(0, available.height - height - 17))
+        let frame = available.isEmpty || width == 0 ? .zero : NSRect(
+            x: available.maxX - 8 - width, y: available.maxY - inset - height, width: width, height: height
+        )
+        if findSurface.frame != frame {
+            findSurface.frame = frame
+            editor.notifyViewportOcclusionChanged()
+        }
+        onFindSurfaceLayout?(frame.size)
     }
 
     package func applyPalette(_ palette: ThemePalette, translucent: Bool) {
@@ -237,7 +258,7 @@ private final class PaneDropView: NSView {
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         let (edge, rect) = zone(at: convert(sender.draggingLocation, from: nil))
         let copy = PaneTabDrag.wantsCopy(sender)
-        guard let drag = PaneTabDrag.read(from: sender.draggingPasteboard),
+        guard rect.width > 2, rect.height > 2, let drag = PaneTabDrag.read(from: sender.draggingPasteboard),
               onDrop?(drag, edge, copy, false) == true else {
             highlight.isHidden = true
             return []
@@ -282,6 +303,7 @@ package final class DropHighlightView: NSView {
     package override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isHidden = true
+        clipsToBounds = true
     }
 
     @available(*, unavailable)
@@ -290,6 +312,7 @@ package final class DropHighlightView: NSView {
     package override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     package override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 1, bounds.height > 1, bounds.intersects(dirtyRect) else { return }
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
         NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
         path.fill()

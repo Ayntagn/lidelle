@@ -68,7 +68,7 @@ package final class LanguageSupportModule: EditorModule {
     private let updateSymbol: (InspectorViewController.Symbol?) -> Void
     private let updateDocumentSymbols: (Document?, [LSPDocumentSymbol]) -> Void
     private let updateDiagnostics: (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void
-    private let dismissFilePicker: () -> Void
+    private let floatingPickers: FloatingPickerCoordinator
     private let log: (String) -> Void
     private let canReview: () -> Bool
     private let showReview: (ReviewRequest, NSView?) -> Void
@@ -108,6 +108,7 @@ package final class LanguageSupportModule: EditorModule {
     private var controller: OutlineViewController?
     var outlineController: OutlineViewController? { controller }
     private var picker: QuickOpenPanel?
+    private var pickerCommand: CommandID?
     private var session: LanguageServerManager?
     private var sessionTokens: [LanguageServerSessionKey: UUID] = [:]
     private var statuses: [LanguageServerSessionKey: ServerStatus] = [:]
@@ -163,7 +164,7 @@ package final class LanguageSupportModule: EditorModule {
          updateSymbol: @escaping (InspectorViewController.Symbol?) -> Void,
          updateDocumentSymbols: @escaping (Document?, [LSPDocumentSymbol]) -> Void = { _, _ in },
          updateDiagnostics: @escaping (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void,
-         dismissFilePicker: @escaping () -> Void, log: @escaping (String) -> Void = { _ in },
+         floatingPickers: FloatingPickerCoordinator? = nil, log: @escaping (String) -> Void = { _ in },
          canReview: @escaping () -> Bool = { false },
          showReview: @escaping (ReviewRequest, NSView?) -> Void = { _, _ in }) {
         focusedEditor = editor
@@ -178,7 +179,7 @@ package final class LanguageSupportModule: EditorModule {
         self.updateSymbol = updateSymbol
         self.updateDocumentSymbols = updateDocumentSymbols
         self.updateDiagnostics = updateDiagnostics
-        self.dismissFilePicker = dismissFilePicker
+        self.floatingPickers = floatingPickers ?? FloatingPickerCoordinator()
         self.log = log
         self.canReview = canReview
         self.showReview = showReview
@@ -285,6 +286,7 @@ package final class LanguageSupportModule: EditorModule {
         pickerTask = nil
         picker?.dismiss()
         picker = nil
+        pickerCommand = nil
     }
 
     package func updatePickerSurface() {
@@ -902,7 +904,8 @@ package final class LanguageSupportModule: EditorModule {
         }
     }
 
-    package func run(_ command: CommandID, offset: Int? = nil) {
+    package func run(_ command: CommandID, offset: Int? = nil,
+                     pickerIntent: FloatingPickerCoordinator.Intent? = nil) {
         switch command {
         case .showOutline:
             revealPanel()
@@ -912,13 +915,13 @@ package final class LanguageSupportModule: EditorModule {
         case .configureGopls:
             configurePath()
         case .workspaceSymbols:
-            showWorkspaceSymbols()
+            showWorkspaceSymbols(intent: pickerIntent)
         case .documentSymbolPicker:
-            showDocumentSymbolPicker()
+            showDocumentSymbolPicker(intent: pickerIntent)
         case .signatureHelp:
             requestSignatureHelp()
         case .completeCode:
-            showCompletions()
+            showCompletions(intent: pickerIntent)
         default:
             guard isEditorVisible(), let editor, let document = context?.documents.activeDocument,
                   LanguageServerManager.supports(document, configuration: configuration(for: LanguageServerManager.effectiveLanguage(for: document))) else {
@@ -932,7 +935,7 @@ package final class LanguageSupportModule: EditorModule {
                 controller?.show(.references)
             case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
                 revealPanel()
-                controller?.setHierarchy([], title: "", emptyMessage: "Finding related symbols…")
+                controller?.setHierarchy([], title: "", emptyMessage: L10n.text("Finding related symbols…"))
                 controller?.show(.hierarchy)
             default:
                 break
@@ -1254,14 +1257,9 @@ package final class LanguageSupportModule: EditorModule {
         }
     }
 
-    private func showWorkspaceSymbols() {
-        guard let window, let document = context?.documents.activeDocument else { return }
-        if picker?.isVisible == true {
-            dismissPicker()
-            return
-        }
-        dismissFilePicker()
-        let panel = QuickOpenPanel(relativeTo: window, source: .symbols { [weak self] query in
+    private func showWorkspaceSymbols(intent: FloatingPickerCoordinator.Intent?) {
+        guard let document = context?.documents.activeDocument else { return }
+        _ = presentPicker(.symbols { [weak self] query in
             guard let self else { throw CancellationError() }
             let server = try await self.readySession()
             let token = self.sessionToken
@@ -1272,18 +1270,12 @@ package final class LanguageSupportModule: EditorModule {
                                       icon: .init(symbol: documentSymbolIcon(symbol.kind)),
                                       open: { [weak self] in self?.navigate(symbol.location) })
             }
-        })
-        panel.onDismiss = { [weak self] in
-            if self?.isEditorVisible() == true { self?.editor?.focus() }
-        }
-        picker = panel
-        updatePickerSurface()
-        panel.present(in: window)
+        }, command: .workspaceSymbols, intent: intent)
     }
 
-    private func showDocumentSymbolPicker() {
+    private func showDocumentSymbolPicker(intent: FloatingPickerCoordinator.Intent?) {
         guard isEditorVisible(), let document = context?.documents.activeDocument, let editor,
-              let panel = presentLocalPicker(.documentSymbols) else { return }
+              let panel = presentPicker(.documentSymbols, command: .documentSymbolPicker, intent: intent) else { return }
         pickerTask = Task { [weak self, weak panel, weak editor] in
             guard let self, let panel, let editor else { return }
             let coordinates = TextCoordinateMap(lspText: document.content)
@@ -1346,28 +1338,34 @@ package final class LanguageSupportModule: EditorModule {
         }
     }
 
-    private func presentLocalPicker(_ source: QuickOpenPanel.Source) -> QuickOpenPanel? {
-        guard let window else { return nil }
-        dismissPicker()
-        dismissFilePicker()
+    private func presentPicker(_ source: QuickOpenPanel.Source, command: CommandID,
+                               intent requested: FloatingPickerCoordinator.Intent?) -> QuickOpenPanel? {
+        guard let window, let intent = requested ?? floatingPickers.begin(in: window),
+              floatingPickers.isCurrent(intent, in: window) else { return nil }
+        if pickerCommand == command, picker?.isVisible == true {
+            dismissPicker()
+            return nil
+        }
         dismissSignatureHelp()
         let panel = QuickOpenPanel(relativeTo: window, source: source)
-        panel.onDismiss = { [weak self, weak panel] in
+        panel.onDismiss = { [weak self, weak panel] _ in
             guard let self, self.picker === panel else { return }
             self.pickerTask?.cancel()
             self.pickerTask = nil
             self.picker = nil
+            self.pickerCommand = nil
         }
+        panel.surfaceMode = settings.glassSurfaceMode
+        guard floatingPickers.present(panel, in: window, intent: intent) else { return nil }
         picker = panel
-        updatePickerSurface()
-        panel.present(in: window)
+        pickerCommand = command
         return panel
     }
 
-    private func showCompletions() {
+    private func showCompletions(intent: FloatingPickerCoordinator.Intent?) {
         guard isEditorVisible(), let editor, let document = context?.documents.activeDocument else { return }
         let selection = editor.selectedUTF16Range
-        guard let panel = presentLocalPicker(.completions) else { return }
+        guard let panel = presentPicker(.completions, command: .completeCode, intent: intent) else { return }
         pickerTask = Task { [weak self, weak panel] in
             guard let self, let panel else { return }
             do {
@@ -1399,8 +1397,10 @@ package final class LanguageSupportModule: EditorModule {
         }
         do {
             let edits = try LSPTextEditApplier.resolve(textEdits: [primary] + (item.additionalTextEdits ?? []), in: document.content)
-            _ = editor.applyTextEdits(edits.map { .init(range: $0.range, newText: $0.newText) },
-                                      to: document.id, revision: document.revision, actionName: L10n.text("Insert Completion"))
+            if editor.applyTextEdits(edits.map { .init(range: $0.range, newText: $0.newText) },
+                                     to: document.id, revision: document.revision, actionName: L10n.text("Insert Completion")) {
+                editor.focus()
+            }
         } catch {
             reportBackground(error)
         }
@@ -1433,8 +1433,8 @@ package final class LanguageSupportModule: EditorModule {
         else { dismissSignatureHelp(); return }
         guard call.offset != offset else { return }
         signatureCall?.offset = offset
-        if let help = signatureContext, let caret = editor.caretScreenRect(at: offset), let window {
-            signatureHUD?.show(help, in: window, at: caret)
+        if let help = signatureContext, let window {
+            signatureHUD?.show(help, in: window, tracking: editor, at: offset)
         }
     }
 
@@ -1463,22 +1463,24 @@ package final class LanguageSupportModule: EditorModule {
             defer { if !Task.isCancelled { self.signatureTask = nil } }
             do {
                 let server = try await self.readySession()
-                guard let caps = await server.capabilities(for: document), caps.supports(.signatureHelp) else {
+                let caps = await server.capabilities(for: document)
+                guard !Task.isCancelled else { return }
+                guard caps?.supports(.signatureHelp) == true else {
                     self.dismissSignatureHelp()
                     return
                 }
                 let help = try await server.signatureHelp(document: document, offset: offset, triggerCharacter: trigger,
                                                           retrigger: previous != nil, activeSignatureHelp: previous)
-                guard self.isCurrent(document), editor === self.editor, editor.selectedUTF16Range.location == offset else { return }
-                guard let help, help.selectedSignature != nil, let window = self.window,
-                      let caret = editor.caretScreenRect(at: offset) else { self.dismissSignatureHelp(); return }
+                guard !Task.isCancelled, self.isCurrent(document), editor === self.editor,
+                      editor.selectedUTF16Range.location == offset else { return }
+                guard let help, let window = self.window else { self.dismissSignatureHelp(); return }
                 let hud = self.signatureHUD ?? SignatureHelpPanel()
                 hud.surfaceMode = self.settings.glassSurfaceMode
+                guard hud.show(help, in: window, tracking: editor, at: offset) else { self.dismissSignatureHelp(); return }
                 self.signatureHUD = hud
                 self.signatureContext = help
-                hud.show(help, in: window, at: caret)
             } catch {
-                guard self.isCurrent(document) else { return }
+                guard !Task.isCancelled, self.isCurrent(document) else { return }
                 self.dismissSignatureHelp()
                 if trigger == nil { self.reportBackground(error) }
             }

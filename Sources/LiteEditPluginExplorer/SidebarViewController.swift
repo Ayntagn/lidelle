@@ -94,6 +94,11 @@ private final class ExplorerRowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         guard isSelected else { return }
+        let redraw = bounds.intersection(visibleRect).intersection(dirtyRect)
+        guard !redraw.isEmpty else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        redraw.clip()
         NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.18 : 0.12).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 6, yRadius: 6).fill()
     }

@@ -12,6 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Run AppKit regression suites
+        run: swift test --filter 'RealScenario(Render|UI)Tests'
+
       - name: Build
         run: swift build -c release
 

@@ -43,7 +43,11 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
         case command(CommandDescriptor)
     }
 
-    package var onDismiss: (() -> Void)?
+    package enum Dismissal: Equatable { case cancelled, accepted, superseded }
+
+    package var onDismiss: ((Dismissal) -> Void)?
+    weak var pickerCoordinator: FloatingPickerCoordinator?
+    private(set) var sourceFocus: FieldEditorFocus?
     package var surfaceMode: GlassSurfaceMode {
         get { surface.surfaceMode }
         set { surface.surfaceMode = newValue }
@@ -59,7 +63,6 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
     private var filtered: [Match] = []
     private var localResults: [Result]?
     private var searchTask: Task<Void, Never>?
-    private weak var previousResponder: NSResponder?
 
     package init(relativeTo parent: NSWindow, source: Source) {
         self.source = source
@@ -87,8 +90,10 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
     private static func frame(relativeTo parent: NSWindow) -> NSRect {
         let width = min(CGFloat(540), max(240, parent.frame.width - 32))
         let height = min(CGFloat(340), max(160, parent.frame.height - 72))
-        return NSRect(x: parent.frame.midX - width / 2, y: parent.frame.maxY - height - 60,
-                      width: width, height: height)
+        let frame = NSRect(x: parent.frame.midX - width / 2, y: parent.frame.maxY - height - 60,
+                           width: width, height: height)
+        let anchor = NSRect(x: parent.frame.midX, y: parent.frame.maxY - 60, width: 0, height: 0)
+        return FloatingPanelGeometry.clamp(frame, anchoredAt: anchor, fallback: parent)
     }
 
     package override var canBecomeKey: Bool { true }
@@ -138,6 +143,9 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.scrollerStyle = .overlay
+        scrollView.clipsToBounds = true
+        scrollView.contentView.clipsToBounds = true
+        scrollView.automaticallyAdjustsContentInsets = false
 
         tableView.headerView = nil
         tableView.style = .inset
@@ -201,14 +209,12 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
     // MARK: - Public
 
     package func present(in parent: NSWindow) {
+        present(in: parent, restoring: FieldEditorFocus.capture(in: parent))
+    }
+
+    func present(in parent: NSWindow, restoring focus: FieldEditorFocus?) {
         appearanceSource = parent
-        let responder = parent.firstResponder
-        if let fieldEditor = responder as? NSTextView, fieldEditor.isFieldEditor,
-           let control = fieldEditor.delegate as? NSControl {
-            previousResponder = control
-        } else {
-            previousResponder = responder
-        }
+        sourceFocus = focus
         setFrame(Self.frame(relativeTo: parent), display: false)
         searchField.stringValue = ""
         applyFilter("")
@@ -276,7 +282,7 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
                     let results = try await search(query)
                     try Task.checkCancellation()
                     self?.show(results.map(Match.location),
-                               message: results.isEmpty ? "No matching symbols." : L10n.count(results.count, singular: "%ld symbol", plural: "%ld symbols"))
+                               message: results.isEmpty ? L10n.text("No matching symbols.") : L10n.count(results.count, singular: "%ld symbol", plural: "%ld symbols"))
                 } catch is CancellationError {
                     return
                 } catch {
@@ -303,7 +309,7 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
             show(results.map(Match.location), message: message)
         case let .commands(commands):
             let results = commands.searchCommands(query: query)
-            let message = results.isEmpty ? "No matching commands." : L10n.count(results.count, singular: "%ld command", plural: "%ld commands")
+            let message = results.isEmpty ? L10n.text("No matching commands.") : L10n.count(results.count, singular: "%ld command", plural: "%ld commands")
             show(results.map(Match.command), message: message)
         case let .local(_, emptyMessage, search):
             let results = search(query)
@@ -368,7 +374,7 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
         guard filtered.indices.contains(row) else { return }
         switch filtered[row] {
         case let .location(result):
-            dismiss()
+            dismiss(.accepted)
             result.open()
         case let .command(command):
             guard case let .commands(commands) = source else { return }
@@ -376,25 +382,34 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
                 applyFilter(searchField.stringValue)
                 return
             }
-            if command.id != .commandPalette { dismiss() }
+            if command.id != .commandPalette { dismiss(.accepted) }
             commands.execute(command.id)
         }
     }
 
-    package func dismiss() {
+    package func dismiss(_ outcome: Dismissal = .cancelled) {
         searchTask?.cancel()
         searchTask = nil
         guard let parent else {
             if isVisible { orderOut(nil) }
             return
         }
-        let restoreKeyWindow = isKeyWindow
+        let restoreKeyWindow = isKeyWindow && outcome != .superseded
+        let restoreFocus = outcome == .cancelled
+            && (isKeyWindow || parent.isKeyWindow || (NSApp.keyWindow == nil && !parent.isVisible))
+        let coordinator = pickerCoordinator
+        let focus = sourceFocus
+        sourceFocus = nil
+        pickerCoordinator = nil
+        coordinator?.didDismiss(self)
         parent.removeChildWindow(self)
         orderOut(nil)
         if restoreKeyWindow { parent.makeKey() }
-        if let previousResponder { parent.makeFirstResponder(previousResponder) }
-        previousResponder = nil
-        onDismiss?()
+        if restoreFocus {
+            if let coordinator { coordinator.restoreSource(focus, in: parent) }
+            else { _ = focus?.restore(in: parent) }
+        }
+        onDismiss?(outcome)
     }
 
     @objc private func rowClicked() {

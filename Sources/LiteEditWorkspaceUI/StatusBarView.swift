@@ -39,7 +39,7 @@ package final class StatusBarView: AppearanceBackgroundView {
         branchButton.font = .systemFont(ofSize: 11)
         branchButton.contentTintColor = .secondaryLabelColor
         branchButton.lineBreakMode = .byTruncatingMiddle
-        branchButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        branchButton.setContentCompressionResistancePriority(.init(240), for: .horizontal)
         branchButton.target = self
         branchButton.action = #selector(switchGitBranch)
         branchButton.isHidden = true
@@ -58,13 +58,14 @@ package final class StatusBarView: AppearanceBackgroundView {
         counters.spacing = 7
         counters.translatesAutoresizingMaskIntoConstraints = false
         lspLabel.lineBreakMode = .byTruncatingTail
-        lspLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        lspLabel.setContentCompressionResistancePriority(.init(230), for: .horizontal)
         counters.setVisibilityPriority(.init(300), for: lspLabel)
 
         for label in [lineColLabel, langLabel, errorCount, warningCount, lspLabel] {
             label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             label.textColor = .secondaryLabelColor
         }
+        for label in [lineColLabel, langLabel] { label.lineBreakMode = .byTruncatingTail }
         for label in [errorCount, warningCount, lspLabel] { label.setAccessibilityElement(false) }
 
         diagnosticsButton.isBordered = false
@@ -88,7 +89,7 @@ package final class StatusBarView: AppearanceBackgroundView {
         row.detachesHiddenViews = true
         row.setVisibilityPriority(.init(600), for: langLabel)
         row.setClippingResistancePriority(.defaultHigh, for: .horizontal)
-        lineColLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        lineColLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         for child in [row, separator] {
             child.translatesAutoresizingMaskIntoConstraints = false
             addSubview(child)
@@ -99,6 +100,7 @@ package final class StatusBarView: AppearanceBackgroundView {
             drawerButton.widthAnchor.constraint(equalToConstant: 23),
             drawerButton.heightAnchor.constraint(equalToConstant: 22),
             branchButton.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
+            lineColLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
             diagnostics.widthAnchor.constraint(lessThanOrEqualToConstant: 205),
             counters.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor, constant: 4),
             counters.trailingAnchor.constraint(equalTo: diagnostics.trailingAnchor, constant: -4),
@@ -131,16 +133,19 @@ package final class StatusBarView: AppearanceBackgroundView {
 
     package func updateCursor(line: Int, col: Int) {
         lineColLabel.stringValue = L10n.format("Line: %ld  Col: %ld", line, col)
+        lineColLabel.toolTip = lineColLabel.stringValue
     }
 
     package func updateMedia(_ label: String) {
         lineColLabel.isHidden = true
         langLabel.stringValue = label
+        langLabel.toolTip = label
     }
 
     package func updateLanguage(_ lang: DocumentLanguage) {
         lineColLabel.isHidden = false
         langLabel.stringValue = L10n.languageName(lang)
+        langLabel.toolTip = langLabel.stringValue
     }
 
     package func updateLanguageServer(_ status: String?, errors: Int, warnings: Int) {

@@ -88,21 +88,19 @@ extension WindowCoordinator {
     }
 
     func showRecentProjects() {
-        guard let window, window.attachedSheet == nil else { return }
+        guard !isClosing, let window, let intent = floatingPickers.begin(in: window) else { return }
         if let recentProjectsPicker, recentProjectsPicker.isVisible {
             recentProjectsPicker.dismiss()
             return
         }
-        dismissFloatingPickers()
         recentTabSwitcher?.dismiss()
         let picker = RecentProjectPicker.make(for: window, projects: { [weak self] in
             guard let self else { return [] }
             return RecentItems.folders(in: self.recentDefaults)
         }, open: { [weak self] in self?.openRecentProject($0) })
         picker.surfaceMode = themeManager.surfaceMode
-        picker.onDismiss = { [weak self] in self?.recentProjectsPicker = nil }
-        recentProjectsPicker = picker
-        picker.present(in: window)
+        picker.onDismiss = { [weak self] _ in self?.recentProjectsPicker = nil }
+        if floatingPickers.present(picker, in: window, intent: intent) { recentProjectsPicker = picker }
     }
 
     private func openRecentProject(_ url: URL) {

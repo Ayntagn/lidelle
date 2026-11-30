@@ -116,7 +116,7 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
             updateDiagnostics: { [weak window] status, rows, errors, warnings in
                 window?.updateLanguageServer(status, rows: rows, errors: errors, warnings: warnings)
             },
-            dismissFilePicker: { [weak window] in window?.dismissFloatingPickers() },
+            floatingPickers: window.floatingPickers,
             log: { [weak window] in window?.drawerVC.log($0) },
             canReview: { [weak window] in window?.canShowReviewWindow == true },
             showReview: { [weak window] request, source in window?.showReview(request, from: source) }
@@ -158,13 +158,13 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
         await module?.waitForShutdown()
     }
 
-    package func run(_ command: CommandID, offset: Int?) {
+    package func run(_ command: CommandID, offset: Int?, pickerIntent: FloatingPickerCoordinator.Intent? = nil) {
         guard host?.isValid == true else { return }
         if command == .formatDocument { _ = formatCurrentDocument() }
         else if command == .peekDefinition, let editor = window?.activeEditor {
             peekDefinition(in: editor, offset: offset ?? editor.navigationOffset)
         }
-        else { module?.run(command, offset: offset) }
+        else { module?.run(command, offset: offset, pickerIntent: pickerIntent) }
     }
 
     package func peekDefinition(in editor: EditorViewController, offset: Int) {

@@ -9,6 +9,7 @@ extension WindowCoordinator {
     func handle(_ event: EditorEvent) {
         switch event {
         case let .workspaceOpened(url):
+            dismissFloatingPickers(.superseded)
             welcomeRequested = false
             updateWelcome()
             workspaceReadTask?.cancel()

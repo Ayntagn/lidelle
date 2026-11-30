@@ -53,6 +53,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     package let backButton = ChromeIconButton("chevron.left", label: L10n.text("Go Back"), size: 11)
     package let forwardButton = ChromeIconButton("chevron.right", label: L10n.text("Go Forward"), size: 11)
     package let splitButton = ChromeIconButton("rectangle.split.2x1", label: L10n.text("Toggle Editor Split"))
+    private let overflowButton = ChromeIconButton("ellipsis", label: L10n.text("Editor Tabs"))
     private let navigationSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
     private let splitSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
 
@@ -60,6 +61,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     private var indices: [TabID: Int] = [:]
     private var items: [TabStripItemView] = []
     private var selectedID: TabID?
+    private var pendingReveal = false
     private let scroll = NSScrollView()
     private let track = NSView()
     private let bottomBorder = AppearanceBackgroundView(fillColor: .separatorColor)
@@ -73,7 +75,11 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     package override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        clipsToBounds = true
         fillColor = Theme.tabBarBg
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -81,7 +87,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         scroll.horizontalScrollElasticity = .none
         scroll.documentView = track
         addSubview(scroll)
-        for child in [bottomBorder, navigationSeparator, splitSeparator, backButton, forwardButton, splitButton] {
+        for child in [bottomBorder, navigationSeparator, splitSeparator, backButton, forwardButton, splitButton, overflowButton] {
             addSubview(child)
         }
         backButton.target = self
@@ -90,6 +96,8 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         forwardButton.action = #selector(goForward)
         splitButton.target = self
         splitButton.action = #selector(toggleSplit)
+        overflowButton.target = self
+        overflowButton.action = #selector(showOverflow)
         updateHistory(back: false, forward: false)
         updateSplit(label: nil, active: false)
         addSubview(insertionMarker)
@@ -137,7 +145,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
 
     package func showSplitMenu(_ actions: [TabMenuAction]) {
         let menu = makeMenu(actions)
-        menu.popUp(positioning: nil, at: NSPoint(x: splitButton.frame.minX, y: splitButton.frame.minY), in: self)
+        menu.popUp(positioning: nil, at: .zero, in: splitButton.isHidden ? overflowButton : splitButton)
     }
 
     private func makeMenu(_ actions: [TabMenuAction]) -> NSMenu {
@@ -159,11 +167,27 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     @objc private func goForward() { onForward?() }
     @objc private func toggleSplit() { onToggleSplit?() }
 
+    @objc private func showOverflow() {
+        let actions = tabs.map { tab in
+            TabMenuAction(title: tab.title) { [weak self] in
+                self?.onSelect?(tab.id)
+                self?.delegate?.tabBarDidSelectTab(id: tab.id)
+            }
+        } + [
+            TabMenuAction(title: L10n.text("Go Back"), enabled: backButton.isEnabled) { [weak self] in self?.goBack() },
+            TabMenuAction(title: L10n.text("Go Forward"), enabled: forwardButton.isEnabled) { [weak self] in self?.goForward() },
+            TabMenuAction(title: splitButton.toolTip ?? L10n.text("Toggle Editor Split"),
+                          enabled: splitButton.isEnabled) { [weak self] in self?.toggleSplit() },
+        ]
+        makeMenu(actions).popUp(positioning: nil, at: .zero, in: overflowButton)
+    }
+
     package func tabView(for id: TabID) -> TabStripItemView? {
         indices[id].map { items[$0] }
     }
 
     package func setTabs(_ newTabs: [TabItem], selectedID: TabID?) {
+        if self.selectedID != selectedID { pendingReveal = true }
         self.selectedID = selectedID
         if tabs.map(\.id) != newTabs.map(\.id) {
             items.forEach { $0.removeFromSuperview() }
@@ -196,7 +220,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         }
         tabs = newTabs
         for (tab, view) in zip(tabs, items) { view.setSelected(tab.id == selectedID) }
-        revealSelectedTab()
+        if !needsLayout { revealSelectedTab() }
     }
 
     package func selectTab(id: TabID?) {
@@ -204,6 +228,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         if let selectedID { tabView(for: selectedID)?.setSelected(false) }
         selectedID = id
         if let id { tabView(for: id)?.setSelected(true) }
+        pendingReveal = true
         if !needsLayout { revealSelectedTab() }
     }
 
@@ -216,14 +241,22 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     package override func layout() {
         super.layout()
         let hairline = 1 / (window?.backingScaleFactor ?? 1)
-        let leading: CGFloat = 54
-        let trailing: CGFloat = 32
-        bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: paneFocused ? 2 * hairline : hairline)
-        backButton.frame = NSRect(x: 3, y: 1, width: 24, height: bounds.height - 2)
-        forwardButton.frame = NSRect(x: 27, y: 1, width: 24, height: bounds.height - 2)
-        navigationSeparator.frame = NSRect(x: leading - hairline, y: 0, width: hairline, height: bounds.height)
-        splitSeparator.frame = NSRect(x: bounds.width - trailing, y: 0, width: hairline, height: bounds.height)
-        splitButton.frame = NSRect(x: bounds.width - trailing + 3, y: 1, width: 26, height: bounds.height - 2)
+        let compact = bounds.width < minimumTabWidth + 54 + 32
+        let leading: CGFloat = compact ? 0 : 54
+        let trailing = min(bounds.width, 32)
+        let buttonY = min(1, bounds.height)
+        let buttonHeight = max(0, bounds.height - 2)
+        for child in [backButton, forwardButton, navigationSeparator, splitButton] { child.isHidden = compact }
+        overflowButton.isHidden = !compact
+        bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, paneFocused ? 2 * hairline : hairline))
+        backButton.frame = compact ? .zero : NSRect(x: 3, y: buttonY, width: 24, height: buttonHeight)
+        forwardButton.frame = compact ? .zero : NSRect(x: 27, y: buttonY, width: 24, height: buttonHeight)
+        navigationSeparator.frame = compact ? .zero : NSRect(x: leading - hairline, y: 0, width: hairline, height: bounds.height)
+        splitSeparator.frame = NSRect(x: bounds.width - trailing, y: 0, width: min(hairline, trailing), height: bounds.height)
+        splitButton.frame = compact ? .zero : NSRect(x: bounds.width - trailing + 3, y: buttonY, width: 26, height: buttonHeight)
+        overflowButton.frame = compact
+            ? NSRect(x: bounds.width - trailing, y: buttonY, width: trailing, height: buttonHeight)
+            : .zero
         scroll.frame = NSRect(x: leading, y: 0, width: max(0, bounds.width - leading - trailing), height: bounds.height)
         let width = min(maximumTabWidth, max(minimumTabWidth, floor(scroll.frame.width / CGFloat(max(1, items.count)))))
         track.frame = NSRect(x: 0, y: 0, width: CGFloat(items.count) * width, height: bounds.height)
@@ -263,8 +296,10 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
             insertionMarker.isHidden = true
             return []
         }
-        insertionMarker.frame = NSRect(x: x - 1.5, y: 2, width: 3, height: max(0, bounds.height - 4))
-        insertionMarker.isHidden = false
+        let markerWidth = min(3, scroll.frame.width)
+        insertionMarker.frame = NSRect(x: x - markerWidth / 2, y: min(2, bounds.height),
+                                       width: markerWidth, height: max(0, bounds.height - 4))
+        insertionMarker.isHidden = insertionMarker.frame.isEmpty
         return copy ? .copy : .move
     }
 
@@ -290,11 +325,14 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
             ? documentViews[index].frame.minX
             : documentViews.last?.frame.maxX ?? track.bounds.maxX
         let x = convert(NSPoint(x: trackX, y: 0), from: track).x
-        return (index, min(max(x, scroll.frame.minX + 1), scroll.frame.maxX - 1))
+        let edge = min(1.5, scroll.frame.width / 2)
+        return (index, min(max(x, scroll.frame.minX + edge), scroll.frame.maxX - edge))
     }
 
     private func revealSelectedTab() {
-        guard let selectedID, let item = tabView(for: selectedID), !item.frame.isEmpty else { return }
+        guard pendingReveal, let selectedID, let item = tabView(for: selectedID),
+              !item.frame.isEmpty, !scroll.frame.isEmpty else { return }
+        pendingReveal = false
         track.scrollToVisible(item.frame)
     }
 }
@@ -377,6 +415,11 @@ package final class TabStripItemView: AppearanceBackgroundView {
 
     package override func layout() {
         super.layout()
+        selectButton.frame = bounds
+        guard bounds.width >= 52, bounds.height >= 18 else {
+            for child in [icon, label, modifiedIndicator, closeButton, edge] { child.frame = .zero }
+            return
+        }
         let center = bounds.midY
         icon.frame = NSRect(x: 9, y: center - 7, width: 14, height: 14)
         label.frame = NSRect(x: 28, y: center - 8, width: max(0, bounds.width - 62), height: 16)
@@ -384,7 +427,6 @@ package final class TabStripItemView: AppearanceBackgroundView {
         closeButton.frame = NSRect(x: bounds.maxX - 24, y: center - 9, width: 18, height: 18)
         let hairline = 1 / (window?.backingScaleFactor ?? 1)
         edge.frame = NSRect(x: bounds.maxX - hairline, y: 0, width: hairline, height: bounds.height)
-        selectButton.frame = bounds
     }
 
     package override func updateTrackingAreas() {

@@ -195,6 +195,9 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         column.maxWidth = CGFloat.greatestFiniteMagnitude
         table.addTableColumn(column)
 
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -638,10 +641,17 @@ private final class DiffCodeCell: NSView {
 
     override func layout() {
         super.layout()
-        let height: CGFloat = 18
-        let y = (bounds.height - height) / 2
-        leftButton.frame = NSRect(x: 4, y: y, width: 16, height: height)
-        rightButton.frame = NSRect(x: (bounds.width / 2).rounded(.down) + 4, y: y, width: 16, height: height)
+        let height = min(18, max(0, bounds.height))
+        let width = max(0, bounds.width)
+        let half = floor(width / 2)
+        let leftWidth: CGFloat
+        if case .split = content { leftWidth = half } else { leftWidth = width }
+        let leftInset = min(4, leftWidth)
+        let rightInset = min(4, width - half)
+        leftButton.frame = NSRect(x: bounds.minX + leftInset, y: bounds.midY - height / 2,
+                                  width: min(16, leftWidth - leftInset), height: height)
+        rightButton.frame = NSRect(x: bounds.minX + half + rightInset, y: bounds.midY - height / 2,
+                                   width: min(16, width - half - rightInset), height: height)
     }
 
     @objc private func selectionChanged(_ sender: NSButton) {
@@ -675,20 +685,27 @@ private final class DiffCodeCell: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let redraw = bounds.intersection(dirtyRect)
+        guard !redraw.isEmpty else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        redraw.clip()
         super.draw(dirtyRect)
         switch content {
         case let .split(row):
-            let half = (bounds.width / 2).rounded(.down)
-            let left = NSRect(x: 0, y: 0, width: half, height: bounds.height)
-            let right = NSRect(x: half, y: 0, width: bounds.width - half, height: bounds.height)
+            let half = floor(bounds.width / 2)
+            let left = NSRect(x: bounds.minX, y: bounds.minY, width: half, height: bounds.height)
+            let right = NSRect(x: left.maxX, y: bounds.minY, width: bounds.width - half, height: bounds.height)
             drawSide(row.left, in: left)
             drawSide(row.right, in: right)
-            Theme.border.setFill()
-            NSRect(x: half, y: 0, width: 1, height: bounds.height).fill()
+            if !left.isEmpty, !right.isEmpty {
+                Theme.border.setFill()
+                NSRect(x: right.minX, y: right.minY, width: min(1, right.width), height: right.height).fill()
+            }
         case let .unified(line):
             fill(bounds, kind: line.kind)
-            drawNumber(line.oldLineNumber, x: checkboxInset)
-            drawNumber(line.newLineNumber, x: 48 + checkboxInset)
+            drawNumber(line.oldLineNumber, right: bounds.minX + 46 + checkboxInset, bottom: bounds.minY)
+            drawNumber(line.newLineNumber, right: bounds.minX + 94 + checkboxInset, bottom: bounds.minY)
             let prefix: String
             switch line.kind {
             case .addition: prefix = "+ "
@@ -702,14 +719,19 @@ private final class DiffCodeCell: NSView {
     }
 
     private func drawSide(_ cell: DiffCell?, in rect: NSRect) {
+        guard !rect.isEmpty else { return }
         guard let cell else {
             Theme.sidebarBg.setFill()
             rect.fill()
             return
         }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        rect.clip()
         fill(rect, kind: cell.kind)
-        drawNumber(cell.lineNumber, x: rect.minX + checkboxInset)
-        drawText(cell.text, spans: cell.changedSpans, kind: cell.kind, in: rect, inset: 55 + checkboxInset)
+        let gutter = min(55 + checkboxInset, floor(rect.width * 0.65))
+        drawNumber(cell.lineNumber, right: rect.minX + max(0, gutter - 9), bottom: rect.minY)
+        drawText(cell.text, spans: cell.changedSpans, kind: cell.kind, in: rect, inset: gutter)
     }
 
     private func fill(_ rect: NSRect, kind: DiffLineKind) {
@@ -723,15 +745,16 @@ private final class DiffCodeCell: NSView {
         rect.fill()
     }
 
-    private func drawNumber(_ number: Int?, x: CGFloat) {
+    private func drawNumber(_ number: Int?, right: CGFloat, bottom: CGFloat) {
         guard let number else { return }
         let text = String(number) as NSString
         let attributes: [NSAttributedString.Key: Any] = [.font: Theme.lineNumFont, .foregroundColor: Theme.gutterActiveText]
-        text.draw(at: NSPoint(x: x + 46 - text.size(withAttributes: attributes).width, y: 3), withAttributes: attributes)
+        text.draw(at: NSPoint(x: right - text.size(withAttributes: attributes).width, y: bottom + 3),
+                  withAttributes: attributes)
     }
 
     private func drawText(_ text: String, spans: [NSRange], kind: DiffLineKind, in rect: NSRect, inset: CGFloat) {
-        guard rect.width > inset else { return }
+        guard rect.width > inset, rect.height > 2 else { return }
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font, .paragraphStyle: paragraph,
             .foregroundColor: kind == .noNewline ? Theme.gutterActiveText : Theme.foreground,
@@ -741,7 +764,7 @@ private final class DiffCodeCell: NSView {
         for span in spans where NSMaxRange(span) <= value.length {
             value.addAttribute(.backgroundColor, value: color, range: span)
         }
-        let frame = NSRect(x: rect.minX + inset, y: 2, width: rect.width - inset, height: rect.height - 2)
+        let frame = NSRect(x: rect.minX + inset, y: rect.minY + 2, width: rect.width - inset, height: rect.height - 2)
         NSGraphicsContext.saveGraphicsState()
         frame.clip()
         value.draw(in: frame)

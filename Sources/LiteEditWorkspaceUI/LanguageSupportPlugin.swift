@@ -4,7 +4,7 @@ import LiteEditPluginAPI
 
 @MainActor
 package protocol LanguageSupportPlugin: EditorPlugin {
-    func run(_ command: CommandID, offset: Int?)
+    func run(_ command: CommandID, offset: Int?, pickerIntent: FloatingPickerCoordinator.Intent?)
     func formatCurrentDocument() -> Task<Void, Never>?
     func formatReviewDocument(in editor: EditorViewController)
     func configureDefinitionClick(for pane: EditorPaneViewController)

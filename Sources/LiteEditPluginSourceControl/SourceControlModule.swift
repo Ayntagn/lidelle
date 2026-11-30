@@ -309,9 +309,9 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         return controller
     }
 
-    package func runWhenReady(_ id: CommandID) {
+    package func runWhenReady(_ id: CommandID, pickerIntent: FloatingPickerCoordinator.Intent? = nil) {
         guard id != .gitRefresh, status == nil else {
-            perform(id)
+            perform(id, pickerIntent: pickerIntent)
             return
         }
         let generation = workspaceGeneration
@@ -319,7 +319,7 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
             await self?.discoveryTask?.value
             await self?.refreshTask?.value
             guard let self, self.workspaceGeneration == generation, self.status != nil else { return }
-            self.perform(id)
+            self.perform(id, pickerIntent: pickerIntent)
         }
     }
 
@@ -371,14 +371,14 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
 
     package func dismissPicker() { gitBranchPicker?.dismiss() }
 
-    package func run(_ command: CommandID) {
+    package func run(_ command: CommandID, pickerIntent: FloatingPickerCoordinator.Intent?) {
         guard let window = windowHost, !window.isClosing, window.window?.attachedSheet == nil else { return }
         switch command {
         case .toggleGitBlame: toggleGitBlame()
         case .toggleInlineBlame: window.settings.inlineBlameEnabled.toggle()
         case .inspectInlineBlame: inspectInlineBlame()
         case .gitSwitchBranch where gitBranchPicker?.isVisible == true: dismissPicker()
-        default: runWhenReady(command)
+        default: runWhenReady(command, pickerIntent: pickerIntent)
         }
     }
 
@@ -630,17 +630,16 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         }
     }
 
-    private func showBranchPicker(_ source: QuickOpenPanel.Source) {
+    private func showBranchPicker(_ source: QuickOpenPanel.Source, intent: FloatingPickerCoordinator.Intent?) {
         guard let host = windowHost else { presentBranchPicker(source); return }
-        guard let window = host.window, window.attachedSheet == nil, !host.isClosing else { return }
-        host.dismissFloatingPickers()
+        guard let window = host.window, !host.isClosing, let intent,
+              host.floatingPickers.isCurrent(intent, in: window) else { return }
         let picker = QuickOpenPanel(relativeTo: window, source: source)
-        picker.onDismiss = { [weak self, weak picker] in
+        picker.onDismiss = { [weak self, weak picker] _ in
             if self?.gitBranchPicker === picker { self?.gitBranchPicker = nil }
         }
-        gitBranchPicker = picker
         picker.surfaceMode = host.settings.glassSurfaceMode
-        picker.present(in: window)
+        if host.floatingPickers.present(picker, in: window, intent: intent) { gitBranchPicker = picker }
     }
 
     private func showBranchIssue(_ error: Error) {
@@ -657,7 +656,7 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         return repository
     }
 
-    private func perform(_ id: CommandID) {
+    private func perform(_ id: CommandID, pickerIntent: FloatingPickerCoordinator.Intent?) {
         switch id {
         case .gitRefresh: manualRefresh()
         case .gitAllChanges: showDiff(.all)
@@ -667,7 +666,7 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         case .gitStageAll: stageAll()
         case .gitUnstageAll: unstageAll()
         case .gitCommit: controller?.submitCommit()
-        case .gitSwitchBranch: loadBranches()
+        case .gitSwitchBranch: loadBranches(intent: pickerIntent)
         case .gitStashChanges: controller?.promptToCreateStash()
         case .gitPopLatestStash:
             mutate(diskEvent: .repositoryWorktreeChanged) { try await $0.popStash(ref: "stash") }
@@ -894,12 +893,23 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         }
     }
 
-    private func loadBranches() {
-        guard let repository, !mutationInProgress, branchTask == nil else { return }
+    private func loadBranches(intent requested: FloatingPickerCoordinator.Intent? = nil) {
+        guard let repository, !mutationInProgress else { return }
+        let intent: FloatingPickerCoordinator.Intent?
+        if let host = windowHost {
+            guard !host.isClosing, let window = host.window,
+                  let current = requested ?? host.floatingPickers.begin(in: window),
+                  host.floatingPickers.isCurrent(current, in: window) else { return }
+            intent = current
+        } else {
+            guard branchTask == nil else { return }
+            intent = nil
+        }
+        branchTask?.cancel()
         let generation = workspaceGeneration
         branchTask = Task { [weak self] in
             defer {
-                if self?.workspaceGeneration == generation { self?.branchTask = nil }
+                if !Task.isCancelled, self?.workspaceGeneration == generation { self?.branchTask = nil }
             }
             do {
                 let branches = try await repository.branchesForCheckout()
@@ -913,9 +923,13 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
                     case let .create(name):
                         self.mutate(diskEvent: .repositoryCheckout) { try await $0.createBranch(name: name) }
                     }
-                })
+                }, intent: intent)
             } catch {
                 guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
+                if let intent, let host = self?.windowHost {
+                    guard !host.isClosing, let window = host.window,
+                          host.floatingPickers.isCurrent(intent, in: window) else { return }
+                }
                 self?.controller?.showError(error)
                 self?.showBranchIssue(error)
             }

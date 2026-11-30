@@ -108,7 +108,7 @@ extension WindowCoordinator {
             return false
         }
         guard editorVC.presentedDocumentID == document.id else { return false }
-        editorVC.setViewportState(location.resolvedViewport(in: document), for: document.id)
+        editorVC.setViewportState(location.resolvedViewport(in: document), for: document.id, revealingSelection: true)
         recordJump(from: origin)
         return true
     }

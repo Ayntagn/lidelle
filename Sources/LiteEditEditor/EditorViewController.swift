@@ -39,6 +39,9 @@ package struct EditorTextSettings: Equatable {
 }
 
 package final class EditorViewController: NSViewController, NSTextViewDelegate {
+    package static let viewportOcclusionDidChangeNotification =
+        Notification.Name("LiteEdit.EditorViewportOcclusionDidChange")
+
     package weak var delegate: EditorViewControllerDelegate?
     package var onDefinitionClick: ((Int) -> Bool)?
     package var onPeekDefinitionClick: ((Int) -> Bool)?
@@ -47,6 +50,21 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package var onResignEditorFocus: (() -> Void)?
     package var onFocus: (() -> Void)?
     package var onExplicitDocumentEdit: ((Document, Int, [EditorTextEdit]) -> Void)?
+    package weak var findHUD: NSView? {
+        didSet {
+            guard findHUD !== oldValue else { return }
+            if let scrollView, scrollView.contentInsets.top != 0 {
+                scrollView.contentInsets = NSEdgeInsetsZero
+            }
+            notifyViewportOcclusionChanged()
+        }
+    }
+    package var viewportClipView: NSClipView? { scrollView?.contentView }
+
+    package func notifyViewportOcclusionChanged() {
+        clearObsoleteFindInset()
+        NotificationCenter.default.post(name: Self.viewportOcclusionDidChangeNotification, object: self)
+    }
 
     private(set) var scrollView: NSScrollView!
     private(set) var textView: NSTextView!
@@ -99,6 +117,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     var bracketCaret: Int?
     var bracketPair: BracketPairMatch?
     var stickyOffset: Int?
+    var stickyViewportHeight: CGFloat = 0
     var overviewFind: OverviewFind?
     var lineChangeRevision: Int?
 
@@ -170,6 +189,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.clipsToBounds = true
         scrollView.contentView.clipsToBounds = true
+        scrollView.automaticallyAdjustsContentInsets = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -572,9 +592,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         return viewports[id]
     }
 
-    package func setViewportState(_ state: EditorViewportState, for id: DocumentID) {
+    package func setViewportState(_ state: EditorViewportState, for id: DocumentID, revealingSelection: Bool = false) {
         viewports[id] = state
-        if id == boundDocument?.id { scheduleViewportRestore() }
+        if id == boundDocument?.id { scheduleViewportRestore(revealingSelection: revealingSelection) }
     }
 
     package func caretOffset(for id: DocumentID) -> Int {
@@ -613,10 +633,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         exitMultiEdit()
         for range in state.selections { revealFold(for: range) }
         state.restore(textView: textView, scrollView: scrollView)
+        if state.followsCaret { revealRange(selectedUTF16Range) }
         suppressTextChange = false
     }
 
-    private func scheduleViewportRestore() {
+    private func scheduleViewportRestore(revealingSelection: Bool = false) {
         restoreWorkItem?.cancel()
         guard let document = boundDocument else { return }
         let id = document.id
@@ -628,6 +649,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             let state = self.viewports[id] ?? EditorViewportState()
             for range in state.selections { self.revealFold(for: range) }
             state.restore(textView: self.textView, scrollView: self.scrollView)
+            if state.followsCaret || revealingSelection { self.revealRange(self.selectedUTF16Range) }
             self.emitCursor()
         }
         restoreWorkItem = item
@@ -725,6 +747,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     @discardableResult
     package func selectUTF16Range(_ range: NSRange) -> Bool {
+        guard selectNavigationRange(range) else { return false }
+        focus()
+        return true
+    }
+
+    private func selectNavigationRange(_ range: NSRange, findIndicator: Bool = false) -> Bool {
         guard let textView, let length = textView.textStorage?.length, range.fitsUTF16(in: length) else {
             return false
         }
@@ -733,8 +761,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         exitMultiEdit()
         revealFold(for: range)
         textView.setSelectedRange(range)
-        textView.scrollRangeToVisible(range)
-        focus()
+        revealRange(range)
+        if findIndicator, range.length > 0 { textView.showFindIndicator(for: range) }
         return true
     }
 
@@ -825,8 +853,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package func caretScreenRect(at offset: Int) -> NSRect? {
         guard let textView = textView as? EditorTextView, let window = textView.window,
+              !textView.isHiddenOrHasHiddenAncestor,
               let anchor = textView.anchorRect(atUTF16Offset: offset),
-              anchor.intersects(textView.visibleRect) else { return nil }
+              isExposed(anchor, in: textView) else { return nil }
         return window.convertToScreen(textView.convert(anchor, to: nil))
     }
 
@@ -966,94 +995,109 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     // MARK: - Find / Replace
 
     package func findNext(_ text: String, caseSensitive: Bool = false, regex: Bool = false) -> Bool {
-        guard !text.isEmpty else { return false }
-        let ns = textView.string as NSString
-        let start = NSMaxRange(textView.selectedRange())
-        var opts: NSString.CompareOptions = []
-        if !caseSensitive { opts.insert(.caseInsensitive) }
-        if regex { opts.insert(.regularExpression) }
-        var r = ns.range(of: text, options: opts, range: NSRange(location: start, length: ns.length - start))
-        if r.location == NSNotFound {
-            r = ns.range(of: text, options: opts, range: NSRange(location: 0, length: ns.length))
-        }
-        if r.location != NSNotFound {
-            restoreWorkItem?.cancel()
-            restoreWorkItem = nil
-            exitMultiEdit()
-            revealFold(for: r)
-            textView.setSelectedRange(r)
-            textView.scrollRangeToVisible(r)
-            textView.showFindIndicator(for: r)
-            return true
-        }
-        return false
+        find(text, caseSensitive: caseSensitive, regex: regex, backwards: false)
     }
 
     package func findPrev(_ text: String, caseSensitive: Bool = false, regex: Bool = false) -> Bool {
-        guard !text.isEmpty else { return false }
-        let source = textView.string
-        let ns = source as NSString
-        let end = textView.selectedRange().location
-        let range: NSRange
-        if regex {
-            guard let expression = try? NSRegularExpression(pattern: text, options: caseSensitive ? [] : .caseInsensitive) else {
-                return false
-            }
-            var previous: NSRange?
-            var last: NSRange?
-            expression.enumerateMatches(in: source, range: NSRange(location: 0, length: ns.length)) { match, _, stop in
-                guard let match else { return }
-                let range = match.range
-                if NSMaxRange(range) <= end, range.location < end {
-                    previous = range
-                } else if previous != nil {
-                    stop.pointee = true
-                }
-                last = range
-            }
-            guard let match = previous ?? last else { return false }
-            range = match
-        } else {
-            let options: NSString.CompareOptions = caseSensitive ? [.backwards] : [.backwards, .caseInsensitive]
-            let previous = ns.range(of: text, options: options, range: NSRange(location: 0, length: end))
-            range = previous.location == NSNotFound ? ns.range(of: text, options: options) : previous
-            guard range.location != NSNotFound else { return false }
-        }
-        restoreWorkItem?.cancel()
-        restoreWorkItem = nil
-        exitMultiEdit()
-        revealFold(for: range)
-        textView.setSelectedRange(range)
-        textView.scrollRangeToVisible(range)
-        textView.showFindIndicator(for: range)
-        return true
+        find(text, caseSensitive: caseSensitive, regex: regex, backwards: true)
     }
 
-    package func replaceCurrent(_ search: String, with repl: String, caseSensitive: Bool = false) -> Bool {
-        guard textView.isEditable else { return false }
-        let sel = textView.selectedRange()
-        let selected = (textView.string as NSString).substring(with: sel)
+    private func find(_ query: String, caseSensitive: Bool, regex: Bool, backwards: Bool) -> Bool {
+        guard !query.isEmpty else { return false }
+        let source = textView.string
+        let text = source as NSString
+        let selection = textView.selectedRange()
+        if regex {
+            guard let expression = regularExpression(query, caseSensitive: caseSensitive) else { return false }
+            return findRegex(expression, in: source, selection: selection, backwards: backwards)
+        }
+
+        var options: NSString.CompareOptions = caseSensitive ? [] : .caseInsensitive
+        if backwards { options.insert(.backwards) }
+        let searchRange = backwards ? NSRange(location: 0, length: selection.location)
+            : NSRange(location: NSMaxRange(selection), length: text.length - NSMaxRange(selection))
+        let match = text.range(of: query, options: options, range: searchRange)
+        let wrapped = match.location == NSNotFound ? text.range(of: query, options: options) : match
+        return selectNavigationRange(wrapped, findIndicator: true)
+    }
+
+    private func regularExpression(_ query: String, caseSensitive: Bool) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: query, options: caseSensitive ? [] : .caseInsensitive)
+    }
+
+    private func findRegex(_ expression: NSRegularExpression, in source: String, selection: NSRange,
+                           backwards: Bool) -> Bool {
+        var wrapped: NSRange?
+        var adjacent: NSRange?
+        let start = NSMaxRange(selection)
+        expression.enumerateMatches(in: source, range: NSRange(location: 0, length: source.utf16.count)) { match, _, stop in
+            guard let range = match?.range else { return }
+            if backwards {
+                if NSMaxRange(range) <= selection.location, range.location < selection.location { adjacent = range }
+                else if adjacent != nil { stop.pointee = true }
+                wrapped = range
+            } else {
+                if wrapped == nil { wrapped = range }
+                // A zero-width match already at the caret must advance or wrap.
+                if range.location >= start, range.length > 0 || range.location != selection.location {
+                    adjacent = range
+                    stop.pointee = true
+                }
+            }
+        }
+        guard let range = adjacent ?? wrapped else { return false }
+        return selectNavigationRange(range, findIndicator: true)
+    }
+
+    package func replaceCurrent(_ search: String, with repl: String, caseSensitive: Bool = false,
+                                regex: Bool = false) -> Bool {
+        guard textView.isEditable, !textView.hasMarkedText(), !search.isEmpty else { return false }
+        let selection = textView.selectedRange()
+        let source = textView.string
+        var replaced = false
+        if regex {
+            guard let expression = regularExpression(search, caseSensitive: caseSensitive) else { return false }
+            var selectedMatch: NSTextCheckingResult?
+            expression.enumerateMatches(in: source, range: NSRange(location: 0, length: source.utf16.count)) { match, _, stop in
+                guard let match else { return }
+                if match.range == selection { selectedMatch = match }
+                if match.range.location >= selection.location { stop.pointee = true }
+            }
+            if let selectedMatch, let document = boundDocument {
+                let replacement = expression.replacementString(for: selectedMatch, in: source, offset: 0, template: repl)
+                replaced = applyTextEdits([EditorTextEdit(range: selection, newText: replacement)],
+                                          to: document.id, revision: document.revision, actionName: "Replace")
+            }
+            return findRegex(expression, in: textView.string, selection: textView.selectedRange(), backwards: false) || replaced
+        }
+        let selected = (source as NSString).substring(with: selection)
         let match = caseSensitive ? selected == search : selected.caseInsensitiveCompare(search) == .orderedSame
-        if match { textView.insertText(repl, replacementRange: sel) }
+        if match { textView.insertText(repl, replacementRange: selection) }
         return findNext(search, caseSensitive: caseSensitive)
     }
 
-    package func replaceAll(_ search: String, with repl: String, caseSensitive: Bool = false) -> Int {
-        guard textView.isEditable, !search.isEmpty else { return 0 }
-        let ranges = allRanges(search, caseSensitive: caseSensitive)
-        guard !ranges.isEmpty else { return 0 }
-        guard let document = boundDocument, applyTextEdits(
-            ranges.map { EditorTextEdit(range: $0, newText: repl) },
-            to: document.id, revision: document.revision, actionName: "Replace All"
-        ) else { return 0 }
-        return ranges.count
+    package func replaceAll(_ search: String, with repl: String, caseSensitive: Bool = false, regex: Bool = false) -> Int {
+        guard textView.isEditable, !textView.hasMarkedText(), !search.isEmpty, let document = boundDocument else { return 0 }
+        var edits: [EditorTextEdit] = []
+        if regex {
+            guard let expression = regularExpression(search, caseSensitive: caseSensitive) else { return 0 }
+            let source = textView.string
+            expression.enumerateMatches(in: source, range: NSRange(location: 0, length: source.utf16.count)) { match, _, _ in
+                guard let match else { return }
+                let replacement = expression.replacementString(for: match, in: source, offset: 0, template: repl)
+                edits.append(EditorTextEdit(range: match.range, newText: replacement))
+            }
+        } else {
+            edits = allRanges(search, caseSensitive: caseSensitive).map { EditorTextEdit(range: $0, newText: repl) }
+        }
+        guard !edits.isEmpty, applyTextEdits(edits, to: document.id, revision: document.revision, actionName: "Replace All")
+        else { return 0 }
+        return edits.count
     }
 
     package func matchCount(_ text: String, caseSensitive: Bool = false, regex: Bool = false) -> Int {
         guard regex else { return allRanges(text, caseSensitive: caseSensitive).count }
-        guard !text.isEmpty,
-              let expression = try? NSRegularExpression(pattern: text, options: caseSensitive ? [] : .caseInsensitive)
-        else { return 0 }
+        guard !text.isEmpty, let expression = regularExpression(text, caseSensitive: caseSensitive) else { return 0 }
         let source = textView.string
         return expression.numberOfMatches(in: source, range: NSRange(location: 0, length: source.utf16.count))
     }

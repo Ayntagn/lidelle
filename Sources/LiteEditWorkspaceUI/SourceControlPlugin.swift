@@ -9,7 +9,7 @@ package protocol SourceControlPlugin: EditorPlugin {
     var gitBranchPicker: QuickOpenPanel? { get }
 
     func dismissPicker()
-    func run(_ command: CommandID)
+    func run(_ command: CommandID, pickerIntent: FloatingPickerCoordinator.Intent?)
     func openGutterDiff(in paneID: PaneID, line: Int)
     func refreshInlineBlame(line: Int?, force: Bool)
     func updateContext(force: Bool)

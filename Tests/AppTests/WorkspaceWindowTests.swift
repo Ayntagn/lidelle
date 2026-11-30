@@ -94,6 +94,53 @@ final class WorkspaceWindowTests: XCTestCase {
     }
 
     @MainActor
+    func testInspectorReopensWithinACompactWindow() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults,
+                                            pluginDescriptors: { _ in [] })
+        let window = try XCTUnwrap(coordinator.window)
+        window.setFrameAutosaveName("")
+        defer { window.close() }
+        let split = coordinator.splitController.splitView
+
+        func resize(to width: CGFloat) {
+            var frame = window.frame
+            frame.size = coordinator.windowWillResize(window, to: NSSize(width: width, height: 500))
+            window.setFrame(frame, display: false)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        resize(to: 1100)
+        coordinator.toggleInspector()
+        split.layoutSubtreeIfNeeded()
+        XCTAssertEqual(coordinator.inspectorVC.view.frame.width, 260, accuracy: 1)
+
+        // 742 pt is the combined minimum of the three panes and two dividers.
+        for width: CGFloat in [800, 742] {
+            resize(to: 640)
+            XCTAssertFalse(coordinator.isInspectorVisible)
+            resize(to: width)
+            XCTAssertTrue(coordinator.isSidebarVisible)
+            XCTAssertTrue(coordinator.isInspectorVisible)
+            XCTAssertEqual(window.frame.width, width, accuracy: 0.01)
+            XCTAssertLessThanOrEqual(split.bounds.width, width)
+
+            let frame = window.frame
+            coordinator.toggleInspector()
+            XCTAssertFalse(coordinator.isInspectorVisible)
+            XCTAssertEqual(window.frame, frame)
+            coordinator.toggleInspector()
+            XCTAssertTrue(coordinator.isInspectorVisible)
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.frame, frame)
+            XCTAssertLessThanOrEqual(split.bounds.width, width)
+        }
+    }
+
+    @MainActor
     func testDiagnosticsReturnNavigatesToThePublishedRange() async throws {
         _ = NSApplication.shared
         let drawer = BottomDrawerViewController()

@@ -15,6 +15,7 @@ package final class GlassSurfaceView: NSView {
     private let cornerRadius: CGFloat
     private let reduceTransparency: () -> Bool
     private var host: NSView?
+    private var pendingSurfaceUpdate = false
     private var accessibilityObservation: NSObjectProtocol?
 
     package init(material: NSVisualEffectView.Material = .popover,
@@ -46,13 +47,18 @@ package final class GlassSurfaceView: NSView {
     private func updateSurface() {
         let opaque = surfaceMode == .opaqueEditor || reduceTransparency()
         guard host == nil || opaque != isOpaqueSurface else { return }
-        let responder: NSView?
-        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor {
-            responder = editor.delegate as? NSView
-        } else {
-            responder = window?.firstResponder as? NSView
+        let focus = window.flatMap { FieldEditorFocus.capture(in: $0, within: contentView) }
+        if focus?.isComposing == true {
+            if !pendingSurfaceUpdate {
+                pendingSurfaceUpdate = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self] in
+                    guard let self else { return }
+                    self.pendingSurfaceUpdate = false
+                    self.updateSurface()
+                }
+            }
+            return
         }
-        let restore = responder.flatMap { $0.isDescendant(of: contentView) ? $0 : nil }
         contentView.removeFromSuperview()
         host?.removeFromSuperview()
         isOpaqueSurface = opaque
@@ -89,7 +95,7 @@ package final class GlassSurfaceView: NSView {
         }
         host = surface
         pin(surface, to: self)
-        if let restore { window?.makeFirstResponder(restore) }
+        if let window { focus?.restore(in: window) }
     }
 
     private func pin(_ child: NSView, to parent: NSView) {

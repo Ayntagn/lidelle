@@ -98,7 +98,6 @@ package struct EditorViewportState {
                                    affinity: affinity, stillSelecting: false)
         scrollView.contentView.scroll(to: target)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        if followsCaret { textView.scrollRangeToVisible(caret) }
     }
 
     private static func clamp(_ range: NSRange, in text: NSString) -> NSRange {

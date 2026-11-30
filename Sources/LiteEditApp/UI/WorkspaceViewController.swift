@@ -19,8 +19,13 @@ final class WorkspaceViewController: NSViewController {
     private let utilitySplit = NSSplitViewController()
     private let editorHost = NSViewController()
     private let sourceItem: NSSplitViewItem
+    var minimumEditorHeight: CGFloat { sourceItem.minimumThickness }
+    var drawerDividerThickness: CGFloat { utilitySplit.splitView.dividerThickness }
     private let themeManager: ThemeManager
     private var focusedPaneID: PaneID
+    private weak var mountedFindPane: EditorPaneViewController?
+    private var waitingForFindComposition = false
+    private var deferredPaneChange: (() -> Void)?
     private var welcome: WelcomeView?
     var showsWelcome: Bool { welcome?.isHidden == false }
 
@@ -72,6 +77,7 @@ final class WorkspaceViewController: NSViewController {
         addChild(utilitySplit)
 
         findSurface.isHidden = true
+        findSurface.clipsToBounds = true
         findBar.isHidden = true
         let findContent = findSurface.contentView
         findBar.translatesAutoresizingMaskIntoConstraints = false
@@ -82,9 +88,9 @@ final class WorkspaceViewController: NSViewController {
             findBar.trailingAnchor.constraint(equalTo: findContent.trailingAnchor),
             findBar.bottomAnchor.constraint(equalTo: findContent.bottomAnchor),
         ])
-        findBar.onHeightChange = { [weak self] height in
+        findBar.onHeightChange = { [weak self] _ in
             guard let self, !self.findSurface.isHidden else { return }
-            self.focusedPane.mountFindSurface(self.findSurface, height: height)
+            self.mountFindSurface()
         }
         reconcile(tree)
     }
@@ -119,10 +125,13 @@ final class WorkspaceViewController: NSViewController {
     }
 
     func reconcile(_ tree: EditorPaneTree) {
+        let window = findSurface.window
+        let focus = findFocus
         focusedPaneID = tree.focusedPaneID
         splitContainer.reconcile(tree)
         sourceItem.minimumThickness = splitContainer.minimumContentSize.height + 24
         updateFocus(tree.focusedPaneID)
+        if let window, focus?.isComposing != true { focus?.restore(in: window) }
         refreshAppearance()
     }
 
@@ -136,14 +145,61 @@ final class WorkspaceViewController: NSViewController {
     }
 
     func setFindBarVisible(_ visible: Bool) {
+        let changed = findSurface.isHidden == visible
         if visible { mountFindSurface() }
         findSurface.isHidden = !visible
         findBar.isHidden = !visible
+        if changed { mountedFindPane?.editor.notifyViewportOcclusionChanged() }
         if visible { findBar.refreshCount() }
     }
 
+    private var findFocus: FieldEditorFocus? {
+        findSurface.window.flatMap { FieldEditorFocus.capture(in: $0, within: findSurface) }
+    }
+
+    var findHasFocus: Bool { findFocus != nil }
+
+    func deferPaneChangeDuringFindComposition(_ change: @escaping () -> Void) -> Bool {
+        guard findFocus?.isComposing == true else { return false }
+        deferredPaneChange = change
+        waitForFindComposition()
+        return true
+    }
+
+    private func waitForFindComposition() {
+        guard !waitingForFindComposition else { return }
+        waitingForFindComposition = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self] in
+            guard let self else { return }
+            self.waitingForFindComposition = false
+            if self.findFocus?.isComposing == true {
+                self.waitForFindComposition()
+                return
+            }
+            if !self.findSurface.isHidden { self.mountFindSurface() }
+            let change = self.deferredPaneChange
+            self.deferredPaneChange = nil
+            change?()
+        }
+    }
+
     private func mountFindSurface() {
-        focusedPane.mountFindSurface(findSurface, height: findBar.intrinsicContentSize.height)
+        let target = focusedPane
+        let moving = mountedFindPane !== target
+        let window = findSurface.window
+        let focus = moving ? findFocus : nil
+        if focus?.isComposing == true {
+            waitForFindComposition()
+            return
+        }
+        if moving {
+            mountedFindPane?.unmountFindSurface()
+            mountedFindPane = target
+        }
+        target.mountFindSurface(findSurface, height: findBar.intrinsicContentSize.height) { [weak findBar] size in
+            findBar?.adapt(to: size)
+        }
+        if let window { focus?.restore(in: window) }
     }
 
     func refreshAppearance() {
@@ -190,10 +246,6 @@ final class WorkspaceViewController: NSViewController {
         ])
         welcome = canvas
         return canvas
-    }
-
-    func setDrawerVisible(_ visible: Bool) {
-        drawerItem.isCollapsed = !visible
     }
 
     func setMarkdownPreview(_ preview: NSViewController?) {

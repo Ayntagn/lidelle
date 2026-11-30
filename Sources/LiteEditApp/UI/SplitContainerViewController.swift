@@ -26,10 +26,10 @@ final class SplitContainerViewController: NSViewController {
 
     func reconcile(_ tree: EditorPaneTree) {
         let ids = Set(tree.allPanes.map(\.id))
-        let responder = view.window?.firstResponder as? NSView
-        let retainedResponder = responder.flatMap { responder in
-            panes.values.contains { ids.contains($0.id) && responder.isDescendant(of: $0.view) }
-                ? responder : nil
+        let retainedFocus = view.window.flatMap { window in
+            panes.values.lazy.filter { ids.contains($0.id) }.compactMap {
+                FieldEditorFocus.capture(in: window, within: $0.view)
+            }.first
         }
         let oldBranches = branches
         var nextBranches: [[Int]: EditorSplitView] = [:]
@@ -81,10 +81,7 @@ final class SplitContainerViewController: NSViewController {
             pane.removeFromParent()
         }
         view.layoutSubtreeIfNeeded()
-        if let retainedResponder, retainedResponder.window === view.window,
-           view.window?.firstResponder !== retainedResponder {
-            view.window?.makeFirstResponder(retainedResponder)
-        }
+        if let window = view.window { retainedFocus?.restore(in: window) }
     }
 
     func canSplit(_ paneID: PaneID, axis: SplitAxis) -> Bool {

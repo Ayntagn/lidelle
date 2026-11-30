@@ -280,6 +280,8 @@ package final class InspectorViewController: NSViewController {
 
         reveal.bezelStyle = .rounded
         reveal.controlSize = .small
+        reveal.lineBreakMode = .byTruncatingTail
+        reveal.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for button in [reveal, revealIcon] {
             button.target = self
             button.action = #selector(revealFile)
@@ -386,10 +388,8 @@ package final class InspectorViewController: NSViewController {
         let label = value(title)
         label.textColor = .secondaryLabelColor
         control.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let row = NSStackView(views: [label, NSView(), control])
-        row.spacing = 4
-        row.alignment = alignment
-        return row
+        return AdaptiveFormRow(label: label, controls: [control], compactBelow: 216,
+                               spacing: 4, wideAlignment: alignment)
     }
 
     private func value(_ text: String) -> NSTextField {

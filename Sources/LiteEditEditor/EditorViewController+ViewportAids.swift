@@ -84,10 +84,12 @@ extension EditorViewController {
               (textView as? EditorTextView)?.isComposing != true else { return }
         // Also clear the previous revision while the worker is parsing.
         let range = visible ?? visibleCharacters()
-        if sticky && (stickyOffset != range?.location || range == nil) {
+        let viewportHeight = scrollView.contentView.bounds.height
+        if sticky && (stickyOffset != range?.location || range == nil || stickyViewportHeight != viewportHeight) {
             stickyOffset = range?.location
+            stickyViewportHeight = viewportHeight
             let headers = range.map { presentation.syntax.stickyHeaders(for: presentation.document, at: $0.location) } ?? []
-            setStickyHeaders(headers)
+            setStickyHeaders(headers, viewportHeight: viewportHeight)
         }
         if brackets {
             if range != bracketViewport {
@@ -177,8 +179,14 @@ extension EditorViewController {
         bracketCaret = nil
     }
 
-    private func setStickyHeaders(_ headers: [StickyScopeHeader]) {
-        guard !headers.isEmpty, let gutter = lineNumbers else { removeStickyOverlay(); return }
+    private func setStickyHeaders(_ candidates: [StickyScopeHeader], viewportHeight: CGFloat) {
+        guard !candidates.isEmpty, let gutter = lineNumbers else { removeStickyOverlay(); return }
+        let rowHeight = ceil(textView.layoutManager?.defaultLineHeight(for: Theme.editorFont) ?? 17)
+        // The innermost scopes take priority when a split barely fits a few
+        // lines. Always reserve enough clip height for one full line of code.
+        let capacity = max(0, Int((viewportHeight - rowHeight) / rowHeight))
+        let headers = Array(candidates.suffix(capacity))
+        guard !headers.isEmpty else { removeStickyOverlay(); return }
         if stickyOverlay == nil {
             let overlay = StickyScrollOverlayView(frame: .zero)
             overlay.translatesAutoresizingMaskIntoConstraints = false
@@ -201,21 +209,24 @@ extension EditorViewController {
         guard let overlay = stickyOverlay else { return }
         if overlay.headers != headers { overlay.headers = headers }
         if overlay.gutterWidth != gutter.requestedWidth { overlay.gutterWidth = gutter.requestedWidth }
-        overlay.rowHeight = ceil(textView.layoutManager?.defaultLineHeight(for: Theme.editorFont) ?? 17)
-        stickyHeight?.constant = overlay.rowHeight * CGFloat(headers.count)
+        overlay.rowHeight = rowHeight
+        let height = overlay.rowHeight * CGFloat(headers.count)
+        if stickyHeight?.constant != height {
+            stickyHeight?.constant = height
+            notifyViewportOcclusionChanged()
+        }
     }
 
     private func removeStickyOverlay() {
-        stickyOverlay?.removeFromSuperview()
-        stickyOverlay = nil
+        guard let stickyOverlay else { return }
+        stickyOverlay.removeFromSuperview()
+        self.stickyOverlay = nil
         stickyHeight = nil
+        notifyViewportOcclusionChanged()
     }
 
     package func jumpToScope(at offset: Int) {
         restoreNavigationOffset(offset)
-        if let rect = (textView as? EditorTextView)?.anchorRect(atUTF16Offset: offset) {
-            scrollOverview(toY: rect.minY - textView.textContainerOrigin.y)
-        }
     }
 
     package func setLineChanges(_ markers: [LineChangeMarker], for id: DocumentID, revision: Int) {

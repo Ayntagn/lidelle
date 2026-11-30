@@ -175,6 +175,8 @@ extension WindowCoordinator {
     func showSourceControl() { showSidebarPanel(.sourceControl) }
 
     func runGitCommand(_ command: CommandID) {
+        let pickerIntent = command == .gitSwitchBranch ? window.flatMap { floatingPickers.begin(in: $0) } : nil
+        guard command != .gitSwitchBranch || pickerIntent != nil else { return }
         let showPanel = ![.gitSwitchBranch, .toggleInlineBlame, .inspectInlineBlame, .toggleGitBlame].contains(command)
         if showPanel, modules.isEnabled(id: ModuleID.sourceControl.rawValue) {
             requestedPanel = .sourceControl
@@ -182,8 +184,11 @@ extension WindowCoordinator {
         }
         requestPlugin(.sourceControl) { [weak self] in
             guard let self else { return }
+            if let pickerIntent {
+                guard let window = self.window, self.floatingPickers.isCurrent(pickerIntent, in: window) else { return }
+            }
             if showPanel, self.requestedPanel == .sourceControl { self.showRegisteredPanel(.sourceControl) }
-            self.sourceControl?.run(command)
+            self.sourceControl?.run(command, pickerIntent: pickerIntent)
         }
     }
 
@@ -204,15 +209,21 @@ extension WindowCoordinator {
 
     func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
         if command == .formatDocument { _ = formatCurrentDocument(); return }
+        let opensPicker = [.workspaceSymbols, .documentSymbolPicker, .completeCode].contains(command)
+        let pickerIntent = opensPicker ? window.flatMap { floatingPickers.begin(in: $0) } : nil
+        guard !opensPicker || pickerIntent != nil else { return }
         let source = documents.activeDocument.map(PluginDocumentRevision.init)
         let pane = editorLayout.focusedPaneID
         requestPlugin(.languageSupport) { [weak self] in
             guard let self else { return }
-            if offset != nil {
+            if let pickerIntent {
+                guard let window = self.window, self.floatingPickers.isCurrent(pickerIntent, in: window) else { return }
+            }
+            if offset != nil || opensPicker {
                 guard self.editorLayout.focusedPaneID == pane,
                       self.documents.activeDocument.map(PluginDocumentRevision.init) == source else { return }
             }
-            self.languageSupport?.run(command, offset: offset)
+            self.languageSupport?.run(command, offset: offset, pickerIntent: pickerIntent)
         }
     }
 
@@ -272,12 +283,8 @@ extension WindowCoordinator {
         }
     }
 
-    func dismissFloatingPickers() {
-        languageSupport?.dismissPicker()
-        sourceControl?.dismissPicker()
-        quickOpen?.dismiss()
-        commandPalette?.dismiss()
-        recentProjectsPicker?.dismiss()
+    func dismissFloatingPickers(_ outcome: QuickOpenPanel.Dismissal = .cancelled) {
+        floatingPickers.dismiss(outcome)
     }
 
     func handleExplorerShortcut(_ event: NSEvent) -> Bool { explorer?.handleShortcut(event) == true }

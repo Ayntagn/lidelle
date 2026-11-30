@@ -75,7 +75,7 @@ final class SymbolInspectorTests: XCTestCase {
                 guard let document else { return }
                 breadcrumb.updateSymbols(symbols, for: document, offset: focusedEditor()?.selectedUTF16Range.location ?? 0)
                 if !inspectorVisible, breadcrumb.segmentTitles.last == "call" { symbolsReady.fulfill() }
-            }, updateDiagnostics: { _, _, _, _ in }, dismissFilePicker: {})
+            }, updateDiagnostics: { _, _, _, _ in })
         try await module.activate(context: ModuleContext(
             workspace: workspace, documents: documents, commands: CommandRegistry(),
             panels: PanelRegistry(), events: events))

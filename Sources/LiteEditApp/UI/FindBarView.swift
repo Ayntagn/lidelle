@@ -6,8 +6,8 @@ import LiteEditEditor
 protocol FindBarDelegate: AnyObject {
     func findBarNext(_ text: String, caseSensitive: Bool, regex: Bool)
     func findBarPrev(_ text: String, caseSensitive: Bool, regex: Bool)
-    func findBarReplace(_ search: String, with replacement: String, caseSensitive: Bool)
-    func findBarReplaceAll(_ search: String, with replacement: String, caseSensitive: Bool)
+    func findBarReplace(_ search: String, with replacement: String, caseSensitive: Bool, regex: Bool)
+    func findBarReplaceAll(_ search: String, with replacement: String, caseSensitive: Bool, regex: Bool)
     func findBarDismissed()
     func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int
 }
@@ -27,8 +27,20 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
     private let replAllBtn  = NSButton()
     private let closeBtn    = NSButton()
     private let expandBtn   = NSButton()
-    private var showReplace  = false
-    private var replaceRow: NSView!
+    private let optionsBtn = NSButton()
+    private let searchBtn = NSButton()
+    private let closeReplaceBtn = NSButton()
+    private var showReplace = false
+    private var short = false
+    private var narrow = false
+    private var tight = false
+    private var compactShowsReplacement = false
+    private var searchRow: NSStackView!
+    private var replaceRow: NSStackView!
+    private var replacementTop: NSLayoutConstraint!
+    private var searchHeight: NSLayoutConstraint!
+    private var replacementHeight: NSLayoutConstraint!
+    private var buttonHeights: [NSLayoutConstraint] = []
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: showReplace ? 66 : 34)
@@ -95,12 +107,17 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
         configure(closeBtn, symbol: "xmark", tip: L10n.text("Close Find"), action: #selector(doClose))
         configure(replBtn, title: L10n.text("Replace"), tip: L10n.text("Replace"), action: #selector(doReplace))
         configure(replAllBtn, title: L10n.text("All"), tip: L10n.text("Replace All"), action: #selector(doReplaceAll))
+        configure(optionsBtn, symbol: "ellipsis", tip: L10n.text("Find Options"), action: #selector(showOptions))
+        configure(searchBtn, symbol: "magnifyingglass", tip: L10n.text("Find"), action: #selector(showSearchRow))
+        configure(closeReplaceBtn, symbol: "xmark", tip: L10n.text("Close Find"), action: #selector(doClose))
 
-        let searchRow = NSStackView(views: [expandBtn, searchField, matchLabel, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn])
-        let replacement = NSStackView(views: [replaceField, replBtn, replAllBtn])
-        replaceRow = replacement
-        replacement.isHidden = true
-        for row in [searchRow, replacement] {
+        searchRow = NSStackView(views: [expandBtn, optionsBtn, searchField, matchLabel, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn])
+        replaceRow = NSStackView(views: [searchBtn, replaceField, replBtn, replAllBtn, closeReplaceBtn])
+        replaceRow.isHidden = true
+        optionsBtn.isHidden = true
+        searchBtn.isHidden = true
+        closeReplaceBtn.isHidden = true
+        for row in [searchRow!, replaceRow!] {
             row.translatesAutoresizingMaskIntoConstraints = false
             row.alignment = .centerY
             row.spacing = 3
@@ -108,22 +125,25 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
         }
         searchRow.setVisibilityPriority(.init(500), for: matchLabel)
         searchRow.setClippingResistancePriority(.defaultHigh, for: .horizontal)
-        for button in [expandBtn, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn] {
+        for button in [expandBtn, optionsBtn, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn, searchBtn, closeReplaceBtn] {
             button.widthAnchor.constraint(equalToConstant: 18).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 23).isActive = true
+            buttonHeights.append(button.heightAnchor.constraint(equalToConstant: 23))
         }
+        NSLayoutConstraint.activate(buttonHeights)
 
+        replacementTop = replaceRow.topAnchor.constraint(equalTo: topAnchor, constant: 34)
+        searchHeight = searchRow.heightAnchor.constraint(equalToConstant: 34)
+        replacementHeight = replaceRow.heightAnchor.constraint(equalToConstant: 32)
         NSLayoutConstraint.activate([
             searchRow.topAnchor.constraint(equalTo: topAnchor),
             searchRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             searchRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            searchRow.heightAnchor.constraint(equalToConstant: 34),
-            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            searchHeight,
             matchLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 85),
-            replacement.topAnchor.constraint(equalTo: searchRow.bottomAnchor),
-            replacement.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
-            replacement.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor),
-            replacement.heightAnchor.constraint(equalToConstant: 32),
+            replacementTop,
+            replaceRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            replaceRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            replacementHeight,
         ])
     }
 
@@ -132,7 +152,75 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
             .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
     }
 
-    func activate() { window?.makeFirstResponder(searchField) }
+    func activate() { showSearchRow() }
+
+    func adapt(to size: NSSize) {
+        let compactWidth = size.width < 230
+        if compactWidth != narrow {
+            narrow = compactWidth
+            for view in [expandBtn, caseBtn, regexBtn, matchLabel] { view.isHidden = narrow }
+            optionsBtn.isHidden = !narrow
+        }
+        let useIcons = size.width < 205
+        if (replBtn.imagePosition == .imageOnly) != useIcons {
+            setSymbol("arrow.clockwise", on: replBtn)
+            setSymbol("arrow.2.squarepath", on: replAllBtn)
+            for button in [replBtn, replAllBtn] {
+                button.imagePosition = useIcons ? .imageOnly : .noImage
+                button.isBordered = !useIcons
+            }
+        }
+        let compactHeight = size.height < 34
+        if compactHeight != tight {
+            tight = compactHeight
+            searchHeight.constant = tight ? 18 : 34
+            replacementHeight.constant = tight ? 18 : 32
+            for control in [searchField, replaceField, replBtn, replAllBtn] as [NSControl] {
+                control.controlSize = tight ? .mini : .small
+            }
+            for height in buttonHeights { height.constant = tight ? 17 : 23 }
+        }
+        let singleRow = size.height < 66
+        if singleRow != short {
+            short = singleRow
+            compactShowsReplacement = short && showReplace && searchField.currentEditor() == nil
+        }
+        updateRows()
+    }
+
+    private func updateRows() {
+        searchRow.isHidden = short && compactShowsReplacement
+        replaceRow.isHidden = short ? !compactShowsReplacement : !showReplace
+        searchBtn.isHidden = !short
+        closeReplaceBtn.isHidden = !short
+        replacementTop.constant = short ? (tight ? 0 : 1) : 34
+    }
+
+    @objc private func showSearchRow() {
+        compactShowsReplacement = false
+        updateRows()
+        window?.makeFirstResponder(searchField)
+    }
+
+    @objc private func showOptions() {
+        let menu = NSMenu()
+        for (button, action) in [(caseBtn, #selector(toggleCase)), (regexBtn, #selector(toggleRegex)),
+                                 (expandBtn, #selector(toggleReplace))] {
+            let item = NSMenuItem(title: button.toolTip ?? "", action: action, keyEquivalent: "")
+            item.target = self
+            let replaceVisible = short ? compactShowsReplacement : showReplace
+            item.state = button === expandBtn ? (replaceVisible ? .on : .off) : button.state
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: optionsBtn.bounds.minX, y: optionsBtn.bounds.minY), in: optionsBtn)
+    }
+
+    @objc private func toggleCase() { flip(caseBtn) }
+    @objc private func toggleRegex() { flip(regexBtn) }
+    private func flip(_ button: FindOptionButton) {
+        button.state = button.state == .on ? .off : .on
+        toggleOption(button)
+    }
 
     // MARK: - Actions
 
@@ -151,20 +239,25 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
         refreshCount()
     }
     @objc private func doReplace() {
-        delegate?.findBarReplace(searchField.stringValue, with: replaceField.stringValue, caseSensitive: caseBtn.state == .on)
+        delegate?.findBarReplace(searchField.stringValue, with: replaceField.stringValue,
+                                 caseSensitive: caseBtn.state == .on, regex: regexBtn.state == .on)
         refreshCount()
     }
     @objc private func doReplaceAll() {
-        delegate?.findBarReplaceAll(searchField.stringValue, with: replaceField.stringValue, caseSensitive: caseBtn.state == .on)
+        delegate?.findBarReplaceAll(searchField.stringValue, with: replaceField.stringValue,
+                                    caseSensitive: caseBtn.state == .on, regex: regexBtn.state == .on)
         refreshCount()
     }
     @objc private func toggleReplace() {
-        showReplace.toggle()
-        replaceRow.isHidden = !showReplace
+        showReplace = short ? !compactShowsReplacement : !showReplace
         setSymbol(showReplace ? "chevron.down" : "chevron.right", on: expandBtn)
         expandBtn.setAccessibilityValue(showReplace ? 1 : 0)
         invalidateIntrinsicContentSize()
         onHeightChange?(intrinsicContentSize.height)
+        compactShowsReplacement = short && showReplace
+        updateRows()
+        if short, showReplace { window?.makeFirstResponder(replaceField) }
+        if !showReplace, replaceField.currentEditor() != nil { activate() }
     }
 
     func refreshCount() {

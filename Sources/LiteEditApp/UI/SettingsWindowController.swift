@@ -6,7 +6,7 @@ import LiteEditEditor
 import UniformTypeIdentifiers
 
 @MainActor
-final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
+final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     private final class SettingsContentView: NSView {
         override var isFlipped: Bool { true }
     }
@@ -53,7 +53,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         self.themeCatalog = themeCatalog
         self.workspaceWindow = workspaceWindow
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 790),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = L10n.text("LiteEdit Settings")
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -61,6 +61,12 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         populateServerSettings()
         refresh()
         window.center()
+        if let workspaceWindow {
+            window.setFrameOrigin(NSPoint(x: workspaceWindow.frame.midX - window.frame.width / 2,
+                                          y: workspaceWindow.frame.midY - window.frame.height / 2))
+        }
+        clampToScreen(of: workspaceWindow ?? window)
+        window.delegate = self
     }
 
     @available(*, unavailable)
@@ -69,8 +75,21 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     override func showWindow(_ sender: Any?) {
         refresh()
         populateServerSettings()
+        if let window { clampToScreen(of: window) }
         super.showWindow(sender)
         window?.makeKeyAndOrderFront(sender)
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        if let window { clampToScreen(of: window) }
+    }
+
+    private func clampToScreen(of anchor: NSWindow) {
+        guard let window,
+              let visible = FloatingPanelGeometry.visibleFrame(for: anchor.frame, fallback: anchor) else { return }
+        window.minSize = NSSize(width: min(380, visible.width), height: min(300, visible.height))
+        let frame = FloatingPanelGeometry.clamp(window.frame, to: visible)
+        if frame != window.frame { window.setFrame(frame, display: window.isVisible) }
     }
 
     func refresh() {
@@ -124,6 +143,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             button.addItem(withTitle: L10n.format("%@ (Unavailable)", id))
             button.select(button.lastItem)
         }
+        button.toolTip = button.titleOfSelectedItem
     }
 
     private func buildContent(in window: NSWindow) {
@@ -156,6 +176,8 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             popup.target = self
             popup.action = #selector(changeTheme(_:))
             popup.setAccessibilityLabel(title)
+            popup.cell?.lineBreakMode = .byTruncatingMiddle
+            popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         importButton.title = L10n.text("Import Theme…")
         importButton.target = self
@@ -265,6 +287,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         }
         stack.spacing = 13
         let scroll = NSScrollView()
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -291,10 +316,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     private func row(_ title: String, controls: [NSView]) -> NSStackView {
-        let row = NSStackView(views: [NSTextField(labelWithString: title), NSView()] + controls)
-        row.spacing = 8
-        row.alignment = .centerY
-        return row
+        AdaptiveFormRow(label: NSTextField(labelWithString: title), controls: controls, compactBelow: 410, spacing: 8)
     }
 
     private func section(_ title: String, views: [NSView]) -> NSStackView {

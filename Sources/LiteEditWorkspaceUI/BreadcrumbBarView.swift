@@ -4,6 +4,38 @@ import LiteEditCore
 import LiteEditEditor
 
 package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
+    private final class SegmentView: NSView {
+        private let icons: [NSImageView]
+        private let caption: NSView
+
+        init(icons: [NSImageView], caption: NSView) {
+            self.icons = icons
+            self.caption = caption
+            super.init(frame: .zero)
+            for view in (icons as [NSView]) + [caption] { addSubview(view) }
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        var preferredWidth: CGFloat {
+            icons.reduce(caption.fittingSize.width) { $0 + $1.fittingSize.width + 3 }
+        }
+
+        override func layout() {
+            super.layout()
+            var x = bounds.minX
+            for icon in icons {
+                let size = icon.fittingSize
+                icon.frame = NSRect(x: x, y: bounds.midY - size.height / 2,
+                                    width: min(size.width, bounds.maxX - x), height: size.height)
+                x = min(bounds.maxX, icon.frame.maxX + 3)
+            }
+            let height = min(bounds.height, caption.fittingSize.height)
+            caption.frame = NSRect(x: x, y: bounds.midY - height / 2, width: bounds.maxX - x, height: height)
+        }
+    }
+
     private enum Segment {
         case directory(URL)
         case file(URL)
@@ -41,13 +73,12 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
     package var onNavigate: ((DocumentLocation) -> Void)?
 
     private let workspace: WorkspaceService
-    private let trail = NSStackView()
     private var previewButton: NSButton?
-    private var previewGap: NSLayoutConstraint?
     private var onPreviewTable: (() -> Void)?
-    private let symbolTrail = NSStackView()
     private let symbolButton = NSButton(title: "", target: nil, action: nil)
+    private lazy var symbolTrail = SegmentView(icons: [chevron()], caption: symbolButton)
     private var path: [Segment] = []
+    private var pathViews: [SegmentView] = []
     private var documentID: DocumentID?
     private var fileURL: URL?
     private var symbolRevision: Int?
@@ -61,28 +92,18 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
         self.workspace = workspace
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
         fillColor = Theme.background
 
-        trail.spacing = 3
-        trail.alignment = .centerY
-        trail.detachesHiddenViews = true
-        symbolTrail.spacing = 3
-        symbolTrail.alignment = .centerY
-        symbolTrail.addArrangedSubview(chevron())
         configure(symbolButton, title: "", icon: .init(symbol: "function"))
-        symbolTrail.addArrangedSubview(symbolButton)
         symbolTrail.isHidden = true
+        addSubview(symbolTrail)
 
         let separator = NSBox()
         separator.boxType = .separator
-        for child in [trail, separator] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(child)
-        }
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(separator)
         NSLayoutConstraint.activate([
-            trail.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            trail.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            trail.centerYAnchor.constraint(equalTo: centerYAnchor),
             separator.leadingAnchor.constraint(equalTo: leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: trailingAnchor),
             separator.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -98,18 +119,55 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
             let button = NSButton(title: L10n.text("Preview Table"), target: self, action: #selector(previewTable))
             button.controlSize = .small
             button.bezelStyle = .rounded
-            button.translatesAutoresizingMaskIntoConstraints = false
+            button.image = image("tablecells", size: 11)
+            button.imagePosition = .noImage
+            button.toolTip = button.title
+            button.setAccessibilityLabel(button.title)
             addSubview(button)
-            let gap = trail.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -8)
-            previewGap = gap
             previewButton = button
-            NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-                button.centerYAnchor.constraint(equalTo: centerYAnchor),
-            ])
         }
         previewButton?.isHidden = action == nil
-        previewGap?.isActive = action != nil
+        needsLayout = true
+    }
+
+    package override func layout() {
+        super.layout()
+        let inset = min(8, bounds.width / 2)
+        var available = max(0, bounds.width - 2 * inset)
+        if let previewButton, !previewButton.isHidden {
+            let position: NSControl.ImagePosition = bounds.width < 200 ? .imageOnly : .noImage
+            if previewButton.imagePosition != position { previewButton.imagePosition = position }
+            let size = previewButton.fittingSize
+            let width = min(size.width, available)
+            let height = min(size.height, bounds.height)
+            available = max(0, available - width - 8)
+            previewButton.frame = NSRect(x: bounds.maxX - inset - width, y: bounds.midY - height / 2,
+                                         width: width, height: height)
+        }
+        let fileWidth = min(available, pathViews.last?.preferredWidth ?? 0)
+        available -= fileWidth
+        let symbolWidth = symbolTrail.preferredWidth + 3
+        let showSymbol = activeSymbol != nil && symbolWidth <= available
+        if showSymbol { available -= symbolWidth }
+        for ancestor in pathViews.dropLast().reversed() {
+            let width = ancestor.preferredWidth + 3
+            ancestor.isHidden = width > available
+            if !ancestor.isHidden { available -= width }
+        }
+        var x = bounds.minX + inset
+        for ancestor in pathViews.dropLast() where !ancestor.isHidden {
+            let width = ancestor.preferredWidth
+            ancestor.frame = NSRect(x: x, y: bounds.minY, width: width, height: bounds.height)
+            x += width + 3
+        }
+        if let file = pathViews.last {
+            file.frame = NSRect(x: x, y: bounds.minY, width: fileWidth, height: bounds.height)
+            x = file.frame.maxX + 3
+        }
+        symbolTrail.isHidden = !showSymbol
+        if showSymbol {
+            symbolTrail.frame = NSRect(x: x, y: bounds.minY, width: symbolWidth - 3, height: bounds.height)
+        }
     }
 
     @objc private func previewTable() { onPreviewTable?() }
@@ -179,26 +237,24 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
         guard activeSymbol?.range != symbol?.range || activeSymbol?.name != symbol?.name
                 || activeSymbol?.kind != symbol?.kind else { return }
         activeSymbol = symbol
-        symbolTrail.isHidden = symbol == nil
         if let symbol {
             configure(symbolButton, title: symbol.name, icon: .init(symbol: documentSymbolIcon(symbol.kind)))
         }
+        needsLayout = true
     }
 
     private func setPath(_ segments: [Segment]) {
         path = segments
-        trail.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (index, segment) in path.enumerated() {
-            let part = NSStackView()
-            part.spacing = 3
-            part.alignment = .centerY
-            if index > 0 { part.addArrangedSubview(chevron()) }
+        pathViews.forEach { $0.removeFromSuperview() }
+        pathViews = path.enumerated().map { index, segment in
+            var icons = index == 0 ? [] : [chevron()]
+            let caption: NSView
             switch segment {
             case .directory, .file:
                 let button = NSButton(title: "", target: nil, action: nil)
                 configure(button, title: segment.title, icon: segment.icon)
                 button.tag = index
-                part.addArrangedSubview(button)
+                caption = button
             case .context:
                 let label = NSTextField(labelWithString: segment.title)
                 label.font = Theme.uiFontSmall
@@ -207,16 +263,15 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
                 label.toolTip = segment.title
                 let icon = NSImageView()
                 segment.icon.apply(to: icon, size: 10)
-                part.addArrangedSubview(icon)
-                part.addArrangedSubview(label)
+                icons.append(icon)
+                caption = label
             }
-            trail.addArrangedSubview(part)
-            if index < path.count - 1 {
-                trail.setVisibilityPriority(.init(Float(100 + min(index, 500))), for: part)
-            }
+            let part = SegmentView(icons: icons, caption: caption)
+            addSubview(part)
+            return part
         }
-        trail.addArrangedSubview(symbolTrail)
         symbolButton.tag = path.count
+        needsLayout = true
     }
 
     private func configure(_ button: NSButton, title: String, icon: WorkspaceIconBadge) {
@@ -310,7 +365,20 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
     }
 
     @objc private func showMenu(_ sender: NSButton) {
-        menu(forSegment: sender.tag)?.popUp(positioning: nil, at: .zero, in: sender)
+        guard let menu = menu(forSegment: sender.tag) else { return }
+        if sender.tag == path.count - 1 {
+            let hiddenAncestors = pathViews.indices.dropLast().filter { pathViews[$0].isHidden }
+            let hiddenSegments = activeSymbol != nil && symbolTrail.isHidden
+                ? Array(hiddenAncestors) + [path.count] : Array(hiddenAncestors)
+            for index in hiddenSegments.reversed() {
+                guard let submenu = self.menu(forSegment: index) else { continue }
+                let item = NSMenuItem(title: index == path.count ? activeSymbol?.name ?? "" : path[index].title,
+                                      action: nil, keyEquivalent: "")
+                item.submenu = submenu
+                menu.insertItem(item, at: 0)
+            }
+        }
+        menu.popUp(positioning: nil, at: .zero, in: sender)
     }
 
     @objc private func openFile(_ sender: NSMenuItem) {

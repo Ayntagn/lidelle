@@ -19,6 +19,11 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var toolbarController: WindowToolbarController!
     var splitObservations: [NSKeyValueObservation] = []
     var hasOpenedInspector = false
+    var wantsSidebar = true
+    var wantsInspector = false
+    var wantsDrawer = false
+    var applyingPanelVisibility = false
+    var prefersInspectorInNarrowWindow = false
     var sidebarHost: SidebarPanelHost!
     var tabBar: TabBarView { focusedPane.tabBar }
     var focusedPane: EditorPaneViewController { workspaceVC.focusedPane }
@@ -33,6 +38,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var welcomeRequested = false
     let recentDefaults: UserDefaults
     var commandPalette: QuickOpenPanel?
+    lazy var floatingPickers = FloatingPickerCoordinator { [weak self] in self?.focusEditorResponder() }
     private var keyMonitor: Any?
     var workspaceReadTask: Task<Void, Never>?
     var formatTask: Task<Void, Never>?
@@ -281,6 +287,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             item.observe(\.isCollapsed, options: [.new]) { [weak self] item, _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.recordManualPanelVisibility(item)
                     self.toolbarController.refresh()
                     if item === self.inspectorItem { self.refreshInspector() }
                     if item === self.sidebarItem, self.isSidebarVisible { self.updateVisiblePlugins() }
@@ -402,6 +409,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     @discardableResult
     func splitPane(_ axis: SplitAxis) -> Bool {
         guard canSplit(axis), let document = documents.activeDocument else { return false }
+        if deferPaneChangeForFind({ $0.splitPane(axis) }) { return true }
         editorVC.finishMarkedText()
         editorVC.captureViewport()
         let viewport = editorVC.viewportState(for: document.id)
@@ -421,18 +429,18 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
 
     func focusNextPane() {
         documents.updatePaneTree { $0.focusNextPane() }
-        focusEditorResponder()
+        if !workspaceVC.findHasFocus { focusEditorResponder() }
     }
 
     func focusPreviousPane() {
         documents.updatePaneTree { $0.focusPreviousPane() }
-        focusEditorResponder()
+        if !workspaceVC.findHasFocus { focusEditorResponder() }
     }
 
     func focusPane(_ id: PaneID, moveResponder: Bool = true) {
         guard editorLayout.pane(id: id) != nil else { return }
         if id != editorLayout.focusedPaneID { documents.updatePaneTree { $0.focusPane(id) } }
-        if moveResponder { focusEditorResponder() }
+        if moveResponder, !workspaceVC.findHasFocus { focusEditorResponder() }
     }
 
     func focusEditorResponder() {
@@ -451,6 +459,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     func mergeAllPanes() {
         let tree = editorLayout
         guard tree.allPanes.count > 1 else { return }
+        if deferPaneChangeForFind({ $0.mergeAllPanes() }) { return }
         var seen = Set(tree.focusedPane.tabs.map(\.documentID))
         var adopted: [DocumentID: EditorViewportState] = [:]
         for state in tree.allPanes where state.id != tree.focusedPaneID {
@@ -476,7 +485,17 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         }
         documents.updatePaneTree { $0.mergeAllPanes() }
         for (id, viewport) in adopted { editorVC.setViewportState(viewport, for: id) }
-        focusEditorResponder()
+        if !workspaceVC.findHasFocus { focusEditorResponder() }
+    }
+
+    func deferPaneChangeForFind(_ change: @escaping (WindowCoordinator) -> Void) -> Bool {
+        let pane = editorLayout.focusedPaneID
+        let workspace = workspaceToken
+        return workspaceVC.deferPaneChangeDuringFindComposition { [weak self] in
+            guard let self, !self.isClosing, self.workspaceToken == workspace,
+                  self.editorLayout.focusedPaneID == pane else { return }
+            change(self)
+        }
     }
 
     func dragPayload(for tab: TabID, in paneID: PaneID) -> PaneTabDrag? {
@@ -498,6 +517,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                   copy || source.id != target || source.tabs.count > 1 else { return false }
         }
         guard perform else { return true }
+        if deferPaneChangeForFind({ $0.dropTab(drag, onto: target, index: index, edge: edge, copy: copy) }) { return true }
         let from = workspaceVC.splitContainer.panes[source.id]?.editor
         from?.finishMarkedText()
         from?.captureViewport()
@@ -522,7 +542,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             editorVC.setViewportState(viewport, for: drag.documentID)
         }
         setDiffVisible(false)
-        focusEditorResponder()
+        if !workspaceVC.findHasFocus { focusEditorResponder() }
         return true
     }
 
@@ -568,40 +588,12 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var isInspectorVisible: Bool { !inspectorItem.isCollapsed }
     var isDrawerVisible: Bool { !workspaceVC.drawerItem.isCollapsed }
 
-    func toggleInspector() { setInspectorVisible(!isInspectorVisible) }
-    func toggleUtilityDrawer() { setDrawerVisible(!isDrawerVisible) }
-    func showDiagnostics() {
-        drawerVC.showDiagnostics()
-        setDrawerVisible(true)
-    }
-    func setInspectorVisible(_ visible: Bool) {
-        guard isInspectorVisible != visible else { return }
-        let wasFocused = !visible && (window?.firstResponder as? NSView)?.isDescendant(of: inspectorVC.view) == true
-        if visible, !hasOpenedInspector {
-            hasOpenedInspector = true
-            // A collapsed item has no previous width for AppKit to restore.
-            inspectorItem.minimumThickness = 260
-            inspectorItem.isCollapsed = false
-            splitController.view.layoutSubtreeIfNeeded()
-            inspectorItem.minimumThickness = 220
-        } else {
-            inspectorItem.isCollapsed = !visible
-        }
-        if wasFocused, !showingDiff { focusEditorResponder() }
-    }
-
-    func setDrawerVisible(_ visible: Bool) {
-        guard isDrawerVisible != visible else { return }
-        let wasFocused = !visible && (window?.firstResponder as? NSView)?.isDescendant(of: drawerVC.view) == true
-        workspaceVC.setDrawerVisible(visible)
-        if wasFocused, !showingDiff { focusEditorResponder() }
-    }
-
     func updatePaneMinimumSize() {
         let minimum = workspaceVC.splitContainer.minimumContentSize
+        centerItem.minimumThickness = max(320, minimum.width)
         if let window {
             let minimumWindow = NSSize(width: max(640, minimum.width + 2),
-                                       height: max(420, minimum.height + 112))
+                                       height: max(420, workspaceVC.minimumEditorHeight + contentChromeHeight(in: window)))
             window.minSize = minimumWindow
             let size = windowWillResize(window, to: window.frame.size)
             if window.frame.size != size {
@@ -611,30 +603,17 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                 window.setFrame(frame, display: true)
             }
         }
-        centerItem.minimumThickness = max(320, minimum.width)
+        updatePanelVisibility()
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        guard let workspaceVC, sidebarItem != nil, inspectorItem != nil,
-              editorLayout.allPanes.count > 1 else { return frameSize }
-        let minimum = workspaceVC.splitContainer.minimumContentSize
-        let editorWidth = max(320, minimum.width)
-        let sidebarWidth = max(sidebarItem.minimumThickness, sidebarHost.frame.width) + 1
-        let inspectorWidth = max(inspectorItem.minimumThickness, inspectorVC.view.frame.width) + 1
-        let rightWidth = isInspectorVisible ? inspectorWidth : 0
-        let leftWidth = isSidebarVisible ? sidebarWidth : 0
-        if isInspectorVisible && frameSize.width < editorWidth + leftWidth + rightWidth {
-            inspectorItem.isCollapsed = true
-        }
-        if isSidebarVisible && frameSize.width < editorWidth + leftWidth + (isInspectorVisible ? rightWidth : 0) {
-            sidebarItem.isCollapsed = true
-        }
-        if isDrawerVisible && frameSize.height < minimum.height + 112 + workspaceVC.drawerItem.minimumThickness {
-            workspaceVC.setDrawerVisible(false)
-        }
-        return NSSize(width: max(sender.minSize.width, frameSize.width),
-                      height: max(sender.minSize.height, frameSize.height))
+        let size = NSSize(width: max(sender.minSize.width, frameSize.width),
+                          height: max(sender.minSize.height, frameSize.height))
+        updatePanelVisibility(for: size, expanding: false)
+        return size
     }
+
+    func windowDidResize(_ notification: Notification) { updatePanelVisibility() }
     func editorCursorMoved(_ vc: EditorViewController, line: Int, col: Int) {
         guard let workspaceVC, !reconcilingPanes else { return }
         if let pane = workspaceVC.splitContainer.panes.values.first(where: { $0.editor === vc }) {

@@ -43,6 +43,9 @@ package final class MarkdownPreviewViewController: NSViewController {
         hide.toolTip = L10n.text("Hide Preview and return to the Markdown source")
         hide.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false

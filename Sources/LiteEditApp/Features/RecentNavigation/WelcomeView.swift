@@ -11,6 +11,8 @@ final class WelcomeView: NSScrollView {
 
     var onAction: ((Action) -> Void)?
     let openFolderButton = WelcomeButton("Open Folder…", symbol: "folder")
+    private let actions = NSStackView()
+    private var minimumHorizontalWidth: CGFloat = 260
     private let recent = NSStackView()
     private let card = GlassSurfaceView(material: .sidebar, cornerRadius: 16)
     private let closeButton = WelcomeButton("Back to Workspace", symbol: "arrow.uturn.backward")
@@ -23,6 +25,9 @@ final class WelcomeView: NSScrollView {
 
     init() {
         super.init(frame: .zero)
+        clipsToBounds = true
+        contentView.clipsToBounds = true
+        automaticallyAdjustsContentInsets = false
         drawsBackground = false
         hasVerticalScroller = true
         autohidesScrollers = true
@@ -40,8 +45,11 @@ final class WelcomeView: NSScrollView {
 
         let openFile = WelcomeButton("Open File…", symbol: "doc")
         let newFile = WelcomeButton("New File", symbol: "doc.badge.plus")
-        let actions = NSStackView(views: [openFolderButton, openFile, newFile])
+        for button in [openFolderButton, openFile, newFile] { actions.addArrangedSubview(button) }
         actions.spacing = 8
+        minimumHorizontalWidth = max(260, actions.arrangedSubviews.reduce(24 + 2 * actions.spacing) {
+            $0 + $1.intrinsicContentSize.width
+        })
         actions.setHuggingPriority(.required, for: .vertical)
         openFolderButton.onClick = { [weak self] in self?.onAction?(.openFolder) }
         openFile.onClick = { [weak self] in self?.onAction?(.openFile) }
@@ -74,6 +82,7 @@ final class WelcomeView: NSScrollView {
             body.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
             body.leadingAnchor.constraint(greaterThanOrEqualTo: canvas.leadingAnchor, constant: 12),
             body.trailingAnchor.constraint(lessThanOrEqualTo: canvas.trailingAnchor, constant: -12),
+            actions.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor),
             body.topAnchor.constraint(greaterThanOrEqualTo: canvas.topAnchor, constant: 22),
             body.bottomAnchor.constraint(lessThanOrEqualTo: canvas.bottomAnchor, constant: -22),
             icon.widthAnchor.constraint(equalToConstant: 64),
@@ -90,6 +99,16 @@ final class WelcomeView: NSScrollView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        let compact = newSize.width < minimumHorizontalWidth
+        let orientation: NSUserInterfaceLayoutOrientation = compact ? .vertical : .horizontal
+        if actions.orientation != orientation {
+            actions.orientation = orientation
+            actions.alignment = compact ? .centerX : .centerY
+        }
+    }
 
     func update(projects: [URL], canReturn: Bool) {
         closeButton.isHidden = !canReturn

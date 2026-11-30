@@ -230,10 +230,7 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             let anchor = callSite ?? source.flatMap { view in
                 view.window.map { $0.convertToScreen(view.convert(view.visibleRect, to: nil)) }
             }.flatMap { $0.isEmpty ? nil : $0 } ?? owner.frame
-            let screens = NSScreen.screens
-            if let index = ReviewWindowGeometry.screenIndex(for: anchor, screens: screens.map(\.frame)) {
-                let screen = screens[index]
-                let visible = screen.visibleFrame
+            if let visible = FloatingPanelGeometry.visibleFrame(for: anchor, fallback: owner) {
                 panel.minSize = ReviewWindowGeometry.minimum(in: visible)
                 panel.setFrame(ReviewWindowGeometry.placement(anchor: anchor, visibleFrame: visible), display: false)
             } else {
@@ -627,7 +624,7 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     package func windowDidChangeScreen(_ notification: Notification) {
         guard let screen = panel.screen else { return }
         panel.minSize = ReviewWindowGeometry.minimum(in: screen.visibleFrame)
-        let frame = ReviewWindowGeometry.clamp(panel.frame, to: screen.visibleFrame)
+        let frame = FloatingPanelGeometry.clamp(panel.frame, to: screen.visibleFrame)
         if frame != panel.frame { panel.setFrame(frame, display: true) }
     }
 

@@ -2,7 +2,7 @@ import Foundation
 import LiteEditCore
 
 package enum L10n {
-    package struct Catalog {
+    package struct Catalog: Sendable {
         private let active: [String: String]
         private let english: [String: String]
         package let identifier: String
@@ -37,9 +37,21 @@ package enum L10n {
     private static let active = Catalog(mode: UserDefaults.standard.string(forKey: "LiteEdit.LanguageMode")
         .flatMap(AppLanguageMode.init(rawValue:)) ?? .system)
     private static let chinese = Catalog(mode: .simplifiedChinese)
+    private static let catalogKey = "LiteEdit.L10n.CatalogOverride"
 
-    package static func text(_ english: String) -> String { active.text(english) }
-    package static var locale: Locale { Locale(identifier: active.identifier) }
+    private static var catalog: Catalog { Thread.current.threadDictionary[catalogKey] as? Catalog ?? active }
+
+    /// Runs synchronous view construction under a specific catalog without changing preferences.
+    package static func withCatalog<T>(_ catalog: Catalog, perform: () throws -> T) rethrows -> T {
+        let values = Thread.current.threadDictionary
+        let previous = values[catalogKey]
+        values[catalogKey] = catalog
+        defer { values[catalogKey] = previous }
+        return try perform()
+    }
+
+    package static func text(_ english: String) -> String { catalog.text(english) }
+    package static var locale: Locale { Locale(identifier: catalog.identifier) }
 
     package static func format(_ english: String, _ arguments: CVarArg...) -> String {
         String(format: text(english), locale: locale, arguments: arguments)

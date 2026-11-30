@@ -26,6 +26,7 @@ package protocol WorkspacePluginHost: AnyObject {
     var inspectorVC: InspectorViewController { get }
     var isInspectorVisible: Bool { get }
     var drawerVC: BottomDrawerViewController { get }
+    var floatingPickers: FloatingPickerCoordinator { get }
 
     var canShowReviewWindow: Bool { get }
     func showReview(_ request: ReviewRequest, from source: NSView?)
@@ -51,7 +52,6 @@ package protocol WorkspacePluginHost: AnyObject {
     func refreshCommands()
     func refreshSplitButton()
     func scheduleSessionSave()
-    func dismissFloatingPickers()
     func hideFindBar()
     func updateActiveStatusLanguage()
     func refreshInlineBlame(line: Int?, force: Bool)
