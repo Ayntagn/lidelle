@@ -41,6 +41,20 @@ final class LineNumberView: NSView {
     private var background = Theme.gutterBg
     private var foreground = Theme.gutterText
     private var activeForeground = Theme.gutterActiveText
+    private var numberAttributes: [NSAttributedString.Key: Any] = [.font: Theme.lineNumFont, .foregroundColor: Theme.gutterText]
+    private var activeNumberAttributes: [NSAttributedString.Key: Any] = [.font: Theme.lineNumFont, .foregroundColor: Theme.gutterActiveText]
+    private var blameAttributes: [NSAttributedString.Key: Any] = [
+        .font: Theme.lineNumFont, .foregroundColor: Theme.gutterText, .paragraphStyle: truncatingStyle,
+    ]
+    private static let truncatingStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
+    private static let digitSize = "0".size(withAttributes: [.font: Theme.lineNumFont])
+    private static let numberOffset = (Theme.editorFont.ascender - digitSize.height) / 2 + 2
+    private static let defaultFragmentHeight = Theme.editorFont.pointSize + 2
+    private static let blameFontSize = Theme.lineNumFont.pointSize
     private var palette: ThemePalette?
     private(set) var drawsBackground = true
 
@@ -68,11 +82,12 @@ final class LineNumberView: NSView {
     func applyTheme(_ palette: ThemePalette?, drawsBackground: Bool) {
         self.palette = palette
         self.drawsBackground = drawsBackground
-        if let palette {
-            background = palette.gutterBackground
-            foreground = palette.gutterText
-            activeForeground = palette.gutterActiveText
-        }
+        background = palette?.gutterBackground ?? Theme.gutterBg
+        foreground = palette?.gutterText ?? Theme.gutterText
+        activeForeground = palette?.gutterActiveText ?? Theme.gutterActiveText
+        numberAttributes[.foregroundColor] = foreground
+        activeNumberAttributes[.foregroundColor] = activeForeground
+        blameAttributes[.foregroundColor] = foreground
         needsDisplay = true
     }
 
@@ -101,33 +116,35 @@ final class LineNumberView: NSView {
         if string.length == 0 {
             let y = containerOrigin.y - scrollOffset
             drawNumber(1, y: y, active: true)
-            drawLineChange(on: 1, y: y, height: Theme.editorFont.pointSize + 2, firstFragment: true)
-            drawDiagnostic(on: 1, y: y, height: Theme.editorFont.pointSize + 2)
+            drawLineChange(on: 1, y: y, height: Self.defaultFragmentHeight, firstFragment: true)
+            drawDiagnostic(on: 1, y: y, height: Self.defaultFragmentHeight)
             return
         }
 
         let selectedRange = tv.selectedRange()
         guard let sv = tv.enclosingScrollView else { return }
-        let visibleRect = sv.contentView.bounds.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        let glyphRange = lm.glyphRange(forBoundingRect: visibleRect, in: tc)
-
-        let yOffset = scrollOffset
+        let visible = sv.contentView.bounds
+        let yOffset = visible.minY
+        let strip = NSRect(x: visible.minX - containerOrigin.x, y: rect.minY + yOffset - containerOrigin.y,
+                           width: visible.width, height: rect.height)
+        let glyphRange = lm.glyphRange(forBoundingRect: strip, in: tc)
         let hasExtraLine = lm.extraLineFragmentTextContainer === tc
         var gi = glyphRange.location
         while gi < NSMaxRange(glyphRange) {
             var effectiveRange = NSRange()
             let fragRect = lm.lineFragmentRect(forGlyphAt: gi, effectiveRange: &effectiveRange)
-            let cr = lm.characterRange(forGlyphRange: effectiveRange, actualGlyphRange: nil)
             gi = NSMaxRange(effectiveRange)
-            guard fragRect.height > 0,
-                  foldState?.touchesHidden(NSRange(location: cr.location, length: 0)) != true else { continue }
-            let lr = string.lineRange(for: NSRange(location: cr.location, length: 0))
+            guard fragRect.height > 0, fragRect.maxY > strip.minY, fragRect.minY < strip.maxY else { continue }
+            let start = lm.characterIndexForGlyph(at: effectiveRange.location)
+            let offset = NSRange(location: start, length: 0)
+            guard foldState?.touchesHidden(offset) != true else { continue }
+            let lr = string.lineRange(for: offset)
 
             let y = fragRect.origin.y + containerOrigin.y - yOffset
-            let first = cr.location == lr.location
-            let number = first || !lineChanges.isEmpty ? lineNumberAtOffset(cr.location) : 0
+            let first = start == lr.location
+            let number = first || !lineChanges.isEmpty ? lineNumberAtOffset(start) : 0
             if !lineChanges.isEmpty {
-                drawLineChange(on: number, y: y, height: fragRect.height, firstFragment: first || gi == glyphRange.location)
+                drawLineChange(on: number, y: y, height: fragRect.height, firstFragment: first)
             }
             if first {
                 let atEnd = !hasExtraLine && selectedRange.location == string.length && NSMaxRange(lr) == string.length
@@ -140,10 +157,10 @@ final class LineNumberView: NSView {
         }
 
         if hasExtraLine {
-            let line = lineNumberAtOffset(string.length)
             let fragment = lm.extraLineFragmentRect
             let y = fragment.minY + containerOrigin.y - yOffset
-            if y + fragment.height >= rect.minY, y < rect.maxY {
+            if y + fragment.height > rect.minY, y < rect.maxY {
+                let line = lineNumberAtOffset(string.length)
                 drawNumber(line, y: y, active: selectedRange.location == string.length)
                 drawDiagnostic(on: line, y: y, height: fragment.height)
                 drawLineChange(on: line, y: y, height: fragment.height, firstFragment: true)
@@ -233,15 +250,9 @@ final class LineNumberView: NSView {
     }
 
     private func drawNumber(_ num: Int, y: CGFloat, active: Bool) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: Theme.lineNumFont,
-            .foregroundColor: active ? activeForeground : foreground
-        ]
         let str = "\(num)" as NSString
-        let sz = str.size(withAttributes: attrs)
-        let pt = NSPoint(x: bounds.width - sz.width - 10,
-                         y: y + (Theme.editorFont.ascender - sz.height) / 2 + 2)
-        str.draw(at: pt, withAttributes: attrs)
+        let pt = NSPoint(x: bounds.width - Self.digitSize.width * CGFloat(str.length) - 10, y: y + Self.numberOffset)
+        str.draw(at: pt, withAttributes: active ? activeNumberAttributes : numberAttributes)
     }
 
     private func drawDiagnostic(on line: Int, y: CGFloat, height: CGFloat) {
@@ -273,12 +284,9 @@ final class LineNumberView: NSView {
 
     private func drawBlame(on line: Int, y: CGFloat, height: CGFloat) {
         guard bounds.width > 68, let label = blameLabels[line] else { return }
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        let font = Theme.lineNumFont
         (label as NSString).draw(
-            in: NSRect(x: showsFolds ? 25 : 15, y: y + (height - font.pointSize) / 2 - 1,
+            in: NSRect(x: showsFolds ? 25 : 15, y: y + (height - Self.blameFontSize) / 2 - 1,
                        width: bounds.width - 68, height: height),
-            withAttributes: [.font: font, .foregroundColor: foreground, .paragraphStyle: style])
+            withAttributes: blameAttributes)
     }
 }

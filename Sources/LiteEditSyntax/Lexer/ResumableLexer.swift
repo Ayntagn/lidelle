@@ -147,9 +147,10 @@ final class ResumableLexerSession {
 
     func snapshot() -> LexerSnapshot { current }
 
-    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int) throws -> NSRange {
+    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int, baseRevision: Int? = nil) throws -> NSRange {
         let text = content as NSString
-        guard revision == self.revision + 1, edit.oldRange.location == edit.newRange.location,
+        guard (baseRevision ?? revision - 1) == self.revision, revision > self.revision,
+              edit.oldRange.location == edit.newRange.location,
               edit.oldRange.fits(in: units.count), edit.newRange.fits(in: text.length),
               text.length - units.count == edit.delta else { throw TreeSitterError.invalidEdit }
         let oldEnd = NSMaxRange(edit.oldRange)

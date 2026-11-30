@@ -5,6 +5,37 @@ import LiteEditCore
 
 final class SharedDocumentPaneTests: TemporaryDirectoryTestCase {
     @MainActor
+    func testOverlappingPanesKeepPaintOnUntouchedLinesAfterAnEdit() throws {
+        let fixture = try makePanes(text: "package test\nvar first = 1\nvar last = 2\n")
+        let presentation = try XCTUnwrap(fixture.left.documentPresentation)
+        let recorder = PaintRecorder()
+        presentation.setDecorationProvider(recorder, for: .diagnostics)
+        let storage = presentation.storage
+        let original = storage.string as NSString
+        let fullRange = NSRange(location: 0, length: original.length)
+        presentation.highlight(fullRange)
+        recorder.ranges = []
+
+        let first = original.range(of: "first")
+        fixture.left.textView.insertText("👩‍💻", replacementRange: first)
+        let updated = storage.string as NSString
+        let changed = updated.lineRange(for: updated.range(of: "👩‍💻"))
+        let untouched = updated.range(of: "last")
+        try XCTUnwrap(fixture.right.documentPresentation).highlight(untouched)
+        presentation.highlight(changed)
+        XCTAssertEqual(recorder.ranges, [changed])
+    }
+
+    @MainActor
+    private final class PaintRecorder: EditorDecorationProvider {
+        var ranges: [NSRange] = []
+
+        func render(in storage: NSTextStorage, range: NSRange) {
+            ranges.append(range)
+        }
+    }
+
+    @MainActor
     func testTwoPanesShareOneStorageAndCommitInBothDirections() async throws {
         let fixture = try makePanes(text: "package test\nvar name = \"🙂\"\n")
         let (left, right, documents, id) = (fixture.left, fixture.right, fixture.documents, fixture.id)

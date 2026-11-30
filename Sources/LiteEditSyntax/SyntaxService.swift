@@ -13,10 +13,12 @@ package struct SyntaxHighlightBatch: Sendable {
 }
 
 /// Used by the packaged executable's headless resource check.
-package func validateBundledSyntaxQueries() throws {
+package func validateBundledSyntaxQueries() throws -> [(grammar: String, decodeNanoseconds: UInt64)] {
     for language in DocumentLanguage.allCases where LanguageRegistry.supports(language) {
         _ = try LanguageRegistry.shared.grammar(for: language)
     }
+    _ = try LanguageRegistry.shared.grammar(for: .typescript, usesTSX: true)
+    return try ExternalGrammar.allCases.map { ($0.rawValue, try $0.load().decodeNanoseconds) }
 }
 
 @MainActor
@@ -26,6 +28,7 @@ package final class SyntaxService {
     private struct State {
         let revision: Int
         let language: DocumentLanguage
+        let usesTSX: Bool
         let onFoldRegions: @MainActor @Sendable () -> Void
         let id = UUID()
         var previousHighlightRevision: Int?
@@ -33,7 +36,7 @@ package final class SyntaxService {
         var fallbackDamage: NSRange?
 
         func matches(_ document: Document) -> Bool {
-            revision == document.revision && language == document.language
+            revision == document.revision && language == document.language && usesTSX == document.usesTSXGrammar
         }
     }
 
@@ -66,6 +69,7 @@ package final class SyntaxService {
         let previous = states[document.id]
         guard previous?.matches(document) != true else { return nil }
         var state = State(revision: document.revision, language: document.language,
+                          usesTSX: document.usesTSXGrammar,
                           onFoldRegions: onFoldRegions,
                           previousHighlightRevision: previous?.previousHighlightRevision)
         foldRequests.removeValue(forKey: document.id)?.cancel()

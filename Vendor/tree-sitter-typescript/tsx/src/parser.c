@@ -19676,6 +19676,7 @@ static const TSLexMode ts_lex_modes[STATE_COUNT] = {
   [5985] = {.lex_state = 128, .external_lex_state = 2},
 };
 
+#ifndef LITEEDIT_EXTERNAL_TABLES
 static const uint16_t ts_parse_table[LARGE_STATE_COUNT][SYMBOL_COUNT] = {
   [0] = {
     [ts_builtin_sym_end] = ACTIONS(1),
@@ -282808,6 +282809,8 @@ static const TSParseActionEntry ts_parse_actions[] = {
   [9908] = {.entry = {.count = 1, .reusable = true}}, SHIFT(999),
 };
 
+#endif /* LITEEDIT_EXTERNAL_TABLES */
+
 enum ts_external_scanner_symbol_identifiers {
   ts_external_token__automatic_semicolon = 0,
   ts_external_token__template_chars = 1,
@@ -282909,7 +282912,17 @@ void tree_sitter_tsx_external_scanner_deserialize(void *, const char *, unsigned
 #define TS_PUBLIC __attribute__((visibility("default")))
 #endif
 
+#ifdef LITEEDIT_EXTERNAL_TABLES
+#include "LiteEditGrammarTables.h"
+#include "../../../../Sources/CLiteEditGrammarSupport/GrammarLanguage.inc"
+#include "liteedit_tables.inc"
+
+_Static_assert(LANGUAGE_VERSION == 14, "External tables require grammar ABI 14");
+
+TS_PUBLIC const TSLanguage *liteedit_grammar_v1(const void *blob, size_t size, uint64_t *decode_nanos) {
+#else
 TS_PUBLIC const TSLanguage *tree_sitter_tsx(void) {
+#endif
   static const TSLanguage language = {
     .version = LANGUAGE_VERSION,
     .symbol_count = SYMBOL_COUNT,
@@ -282921,10 +282934,12 @@ TS_PUBLIC const TSLanguage *tree_sitter_tsx(void) {
     .production_id_count = PRODUCTION_ID_COUNT,
     .field_count = FIELD_COUNT,
     .max_alias_sequence_length = MAX_ALIAS_SEQUENCE_LENGTH,
+#ifndef LITEEDIT_EXTERNAL_TABLES
     .parse_table = &ts_parse_table[0][0],
     .small_parse_table = ts_small_parse_table,
     .small_parse_table_map = ts_small_parse_table_map,
     .parse_actions = ts_parse_actions,
+#endif
     .symbol_names = ts_symbol_names,
     .field_names = ts_field_names,
     .field_map_slices = ts_field_map_slices,
@@ -282948,7 +282963,11 @@ TS_PUBLIC const TSLanguage *tree_sitter_tsx(void) {
     },
     .primary_state_ids = ts_primary_state_ids,
   };
+#ifdef LITEEDIT_EXTERNAL_TABLES
+  return liteedit_language_with_tables(&language, blob, size, &liteedit_expected_tables, decode_nanos);
+#else
   return &language;
+#endif
 }
 #ifdef __cplusplus
 }

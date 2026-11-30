@@ -38,18 +38,19 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
         var candidates: [Candidate] = []
         candidates.reserveCapacity(min(2048, range.length / 8))
         let rangeEnd = NSMaxRange(range)
+        let styles = grammar.captures
+        let queryPredicates = grammar.predicates
         var hasInterpolation = false
         treeSitterMatches(in: range, tree: tree, query: grammar.query, using: queryCursor) { pattern, captures in
-            let predicates = grammar.predicates[Int(pattern)]
+            let predicates = queryPredicates[Int(pattern)]
             guard predicates.isEmpty || predicates.allSatisfy({ $0.matches(captures, in: text) }) else { return }
             for capture in captures {
-                guard let style = grammar.captures[Int(capture.index)] else { continue }
+                guard let style = styles[Int(capture.index)] else { continue }
                 let captured = utf16Range(of: capture.node)
                 guard captured.location < rangeEnd, NSMaxRange(captured) > range.location,
                       captured.length > 0 else { continue }
                 if style.role == .plain { hasInterpolation = true }
-                candidates.append(Candidate(span: SyntaxTokenSpan(range: captured, role: style.role),
-                                            priority: style.priority, pattern: pattern))
+                candidates.append(Candidate(range: captured, style: style, pattern: pattern))
             }
         }
 
@@ -57,41 +58,53 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
         // the tokens inside that expression. Ordinary variables have lowest priority.
         if hasInterpolation {
             candidates.sort {
-                let lhs = $0.span
-                let rhs = $1.span
-                return (lhs.range.location, -lhs.range.length, lhs.role == .plain ? 0 : 1)
-                    < (rhs.range.location, -rhs.range.length, rhs.role == .plain ? 0 : 1)
+                ($0.start, -$0.length, $0.role == .plain ? 0 : 1) < ($1.start, -$1.length, $1.role == .plain ? 0 : 1)
             }
             var interpolations: [NSRange] = []
             for index in candidates.indices {
-                let span = candidates[index].span
-                while let parent = interpolations.last, NSMaxRange(parent) < NSMaxRange(span.range) {
+                let candidate = candidates[index]
+                let range = NSRange(location: candidate.start, length: candidate.length)
+                while let parent = interpolations.last, NSMaxRange(parent) < NSMaxRange(range) {
                     interpolations.removeLast()
                 }
-                let sameRange = interpolations.last == span.range
+                let sameRange = interpolations.last == range
                 candidates[index].priority += (interpolations.count - (sameRange ? 1 : 0)) * 80
-                if span.role == .plain, !sameRange {
-                    interpolations.append(span.range)
+                if candidate.role == .plain, !sameRange {
+                    interpolations.append(range)
                 }
             }
         }
         candidates.sort { lhs, rhs in
             if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
             if lhs.pattern != rhs.pattern { return lhs.pattern < rhs.pattern }
-            return (lhs.span.range.location, lhs.span.range.length) < (rhs.span.range.location, rhs.span.range.length)
+            return lhs.coordinates < rhs.coordinates
         }
-        var previous: SyntaxTokenSpan?
-        return candidates.compactMap { candidate in
-            guard candidate.span != previous else { return nil }
-            previous = candidate.span
-            return candidate.span
+        var spans: [SyntaxTokenSpan] = []
+        spans.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            let span = SyntaxTokenSpan(range: NSRange(location: candidate.start, length: candidate.length), role: candidate.role)
+            if spans.last != span { spans.append(span) }
         }
+        return spans
     }
 
     private struct Candidate {
-        let span: SyntaxTokenSpan
+        // Tree-sitter addresses input with UInt32 byte offsets. Pack the UTF-16
+        // coordinates in sort order to keep candidates small.
+        let coordinates: UInt64
         var priority: Int
         let pattern: UInt16
+        let role: SyntaxTokenRole
+
+        var start: Int { Int(coordinates >> 32) }
+        var length: Int { Int(UInt32(truncatingIfNeeded: coordinates)) }
+
+        init(range: NSRange, style: TreeSitterCapture, pattern: UInt16) {
+            coordinates = (UInt64(range.location) << 32) | UInt64(range.length)
+            priority = style.priority
+            role = style.role
+            self.pattern = pattern
+        }
     }
 }
 

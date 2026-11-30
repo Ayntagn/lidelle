@@ -181,20 +181,19 @@ final class EditorTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let dirtyRect = dirtyRect.intersection(bounds)
+        guard !dirtyRect.isEmpty else { return }
         // AppKit can skip drawBackground(in:) when drawing into a transparent clip view.
         if !drawsBackground { drawCurrentLine(in: dirtyRect) }
         super.draw(dirtyRect)
         drawWhitespaceAndFolds(in: dirtyRect)
-        drawSecondaryCarets(in: dirtyRect)
+        let dirtyCharacters = dirtyCharacterRange(in: dirtyRect)
+        if let dirtyCharacters { drawSecondaryCarets(in: dirtyRect, characters: dirtyCharacters) }
         inlayHints.draw(in: dirtyRect, textView: self, palette: themePalette)
         if let blame = inlineBlameDrawing(), blame.rect.intersects(dirtyRect) {
             blame.text.draw(with: blame.rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
-        if let layout = layoutManager, let container = textContainer, !activeBrackets.isEmpty {
-            let origin = textContainerOrigin
-            let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y),
-                                          in: container)
-            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        if let characters = dirtyCharacters, !activeBrackets.isEmpty {
             (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.7).setStroke()
             for range in activeBrackets where NSIntersectionRange(characters, range).length > 0 {
                 guard let rect = anchorRect(atUTF16Offset: range.location) else { continue }
@@ -263,14 +262,19 @@ final class EditorTextView: NSTextView {
         if whitespace.mode == .selection || whitespace.showsGuides { setNeedsDisplay(visibleRect) }
     }
 
-    private func drawSecondaryCarets(in dirtyRect: NSRect) {
-        guard !secondaryCarets.isEmpty, let layout = layoutManager, let container = textContainer else { return }
+    private func dirtyCharacterRange(in dirtyRect: NSRect) -> NSRange? {
+        guard !secondaryCarets.isEmpty || !activeBrackets.isEmpty,
+              let layout = layoutManager, let container = textContainer else { return nil }
         let origin = textContainerOrigin
         let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y),
                                                        in: container)
-        let visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        return layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+    }
+
+    private func drawSecondaryCarets(in dirtyRect: NSRect, characters: NSRange) {
+        guard !secondaryCarets.isEmpty else { return }
         (themePalette?.cursor ?? Theme.cursor).setFill()
-        for caret in secondaryCarets where caret.location >= visible.location && caret.location <= NSMaxRange(visible) {
+        for caret in secondaryCarets where caret.location >= characters.location && caret.location <= NSMaxRange(characters) {
             guard let rect = anchorRect(atUTF16Offset: caret.location), rect.intersects(dirtyRect) else { continue }
             NSRect(x: rect.minX.rounded(), y: rect.minY, width: 1, height: rect.height).fill()
         }

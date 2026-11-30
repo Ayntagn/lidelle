@@ -46,8 +46,11 @@ struct DecorationRenderer {
             if let highlights {
                 switch layer {
                 case .syntax:
-                    storage.addAttribute(.foregroundColor, value: palette?.foreground ?? Theme.foreground, range: range)
+                    let foreground = palette?.foreground ?? Theme.foreground
+                    storage.addAttribute(.foregroundColor, value: foreground, range: range)
                     var paintsForeground = false
+                    var lastRole: SyntaxTokenRole = .plain
+                    var color = foreground
                     for span in highlights.syntax {
                         // The reset already painted leading plain/variable captures.
                         // Later foreground captures can cover syntax inside interpolations.
@@ -57,11 +60,16 @@ struct DecorationRenderer {
                             default: paintsForeground = true
                             }
                         }
-                        paint(span.role, span.range, within: range, in: storage)
+                        if span.role != lastRole {
+                            lastRole = span.role
+                            color = palette?.color(for: span.role) ?? Theme.color(for: span.role)
+                        }
+                        paint(color, span.range, within: range, in: storage)
                     }
                 case .semantic:
                     for span in highlights.semantic {
-                        paint(span.role, span.range, within: range, in: storage)
+                        paint(palette?.color(for: span.role) ?? Theme.color(for: span.role),
+                              span.range, within: range, in: storage)
                     }
                 case .diagnostics, .inlayHints: break
                 }
@@ -70,10 +78,11 @@ struct DecorationRenderer {
         }
     }
 
-    private func paint(_ role: SyntaxTokenRole, _ span: NSRange, within range: NSRange, in storage: NSTextStorage) {
-        let clipped = NSIntersectionRange(span, range)
-        guard clipped.length > 0 else { return }
-        storage.addAttribute(.foregroundColor, value: palette?.color(for: role) ?? Theme.color(for: role), range: clipped)
+    private func paint(_ color: NSColor, _ span: NSRange, within range: NSRange, in storage: NSTextStorage) {
+        let start = max(span.location, range.location)
+        let end = min(NSMaxRange(span), NSMaxRange(range))
+        guard start < end else { return }
+        storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: end - start))
     }
 }
 

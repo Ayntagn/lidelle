@@ -1,5 +1,6 @@
 import Foundation
 import LiteEditCore
+import os
 
 enum SyntaxSnapshot: Sendable {
     case treeSitter(TreeSitterHighlightSnapshot)
@@ -26,10 +27,37 @@ enum SyntaxSnapshot: Sendable {
 }
 
 final class SyntaxWorker: Sendable {
-    private let queue = DispatchQueue(label: "LiteEdit.Syntax", qos: .userInitiated)
-    private let worker: Worker
+    typealias Completion = @MainActor @Sendable (Result<ParsedSyntax, Error>) -> Void
 
-    init(registry: LanguageRegistry) {
+    private struct Request {
+        let id = UUID()
+        let baseRevision: Int
+        var document: Document
+        var edit: SyntaxEdit?
+        var previousHighlightRevision: Int?
+        var completion: Completion
+
+        mutating func append(_ document: Document, edit: SyntaxEdit?, previousHighlightRevision: Int?,
+                             completion: @escaping Completion) {
+            if document.revision == self.document.revision + 1, document.language == self.document.language,
+               document.usesTSXGrammar == self.document.usesTSXGrammar,
+               let edit, let accumulated = self.edit {
+                self.edit = accumulated.followed(by: edit, intermediate: self.document.content, updated: document.content)
+            } else {
+                self.edit = nil
+            }
+            self.document = document
+            self.previousHighlightRevision = previousHighlightRevision
+            self.completion = completion
+        }
+    }
+
+    private let queue: DispatchQueue
+    private let worker: Worker
+    private let pending = OSAllocatedUnfairLock(initialState: [DocumentID: Request]())
+
+    init(registry: LanguageRegistry, queue: DispatchQueue = DispatchQueue(label: "LiteEdit.Syntax", qos: .userInitiated)) {
+        self.queue = queue
         worker = Worker(registry: registry)
     }
 
@@ -39,18 +67,37 @@ final class SyntaxWorker: Sendable {
 
     func update(
         _ document: Document, edit: SyntaxEdit?, previousHighlightRevision: Int?,
-        completion: @escaping @MainActor @Sendable (Result<ParsedSyntax, Error>) -> Void
+        completion: @escaping Completion
     ) {
-        queue.async { [worker] in
-            let outcome = Result {
-                try worker.update(document, edit: edit, previousHighlightRevision: previousHighlightRevision)
+        let id = document.id
+        pending.withLock { requests in
+            if requests[id] != nil {
+                requests[id]?.append(document, edit: edit, previousHighlightRevision: previousHighlightRevision,
+                                     completion: completion)
+                return
             }
-            DispatchQueue.main.async { completion(outcome) }
+            let request = Request(baseRevision: document.revision - 1, document: document, edit: edit,
+                                  previousHighlightRevision: previousHighlightRevision, completion: completion)
+            requests[id] = request
+            queue.async { [self, ticket = request.id] in
+                let next = pending.withLock { requests in
+                    requests[id]?.id == ticket ? requests.removeValue(forKey: id) : nil
+                }
+                guard let next else { return }
+                let outcome = Result {
+                    try worker.update(next.document, edit: next.edit, baseRevision: next.baseRevision,
+                                      previousHighlightRevision: next.previousHighlightRevision)
+                }
+                DispatchQueue.main.async { next.completion(outcome) }
+            }
         }
     }
 
     func remove(_ id: DocumentID) {
-        queue.async { [worker] in worker.remove(id) }
+        pending.withLock { requests in
+            requests[id] = nil
+            queue.async { [worker] in worker.remove(id) }
+        }
     }
 
     func treeSnapshot(for document: Document) async -> TreeSitterHighlightSnapshot? {
@@ -84,12 +131,20 @@ final class SyntaxWorker: Sendable {
                 }
             }
 
-            func apply(_ edit: SyntaxEdit, document: Document) throws -> [NSRange] {
+            func matchesLanguage(of document: Document) -> Bool {
+                guard language == document.language else { return false }
+                if case let .treeSitter(session) = self { return session.usesTSX == document.usesTSXGrammar }
+                return true
+            }
+
+            func apply(_ edit: SyntaxEdit, document: Document, baseRevision: Int) throws -> [NSRange] {
                 switch self {
                 case let .treeSitter(session):
-                    return try session.applyEdit(edit, content: document.content, revision: document.revision)
+                    return try session.applyEdit(edit, content: document.content, revision: document.revision,
+                                                 baseRevision: baseRevision)
                 case let .lexer(session):
-                    return [try session.applyEdit(edit, content: document.content, revision: document.revision)]
+                    return [try session.applyEdit(edit, content: document.content, revision: document.revision,
+                                                  baseRevision: baseRevision)]
                 }
             }
 
@@ -117,14 +172,15 @@ final class SyntaxWorker: Sendable {
             self.registry = registry
         }
 
-        func update(_ document: Document, edit: SyntaxEdit?, previousHighlightRevision: Int?) throws -> ParsedSyntax {
+        func update(_ document: Document, edit: SyntaxEdit?, baseRevision: Int,
+                    previousHighlightRevision: Int?) throws -> ParsedSyntax {
             let prepareFolds = document.content.utf8.count < SyntaxService.backgroundFoldThreshold
-            if let edit, var entry = entries[document.id], entry.session.language == document.language,
-               entry.session.revision + 1 == document.revision {
+            if let edit, var entry = entries[document.id], entry.session.matchesLanguage(of: document),
+               entry.session.revision == baseRevision {
                 do {
                     let previousDamage = previousHighlightRevision == entry.session.revision
                         ? [] : entry.damage.map(edit.translating)
-                    let damage = try entry.session.apply(edit, document: document)
+                    let damage = try entry.session.apply(edit, document: document, baseRevision: baseRevision)
                     entry.damage = merge(previousDamage + damage)
                     entries[document.id] = entry
                     return ParsedSyntax(snapshot: entry.session.snapshot(prepareFolds: prepareFolds), damage: entry.damage)
@@ -140,7 +196,8 @@ final class SyntaxWorker: Sendable {
                 session = .lexer(lexer)
             } else {
                 session = .treeSitter(try TreeSitterDocumentSession(language: document.language, content: document.content,
-                                                                   revision: document.revision, registry: registry))
+                                                                   revision: document.revision, registry: registry,
+                                                                   usesTSX: document.usesTSXGrammar))
             }
             let damage = [NSRange(location: 0, length: document.content.utf16.count)]
             entries[document.id] = Entry(session: session, damage: damage)
@@ -153,11 +210,12 @@ final class SyntaxWorker: Sendable {
 
         func treeSnapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
             if let session = entries[document.id]?.session, session.revision == document.revision,
-               session.language == document.language, case let .treeSitter(tree) = session {
+               session.matchesLanguage(of: document), case let .treeSitter(tree) = session {
                 return tree.snapshot()
             }
             return try? TreeSitterDocumentSession(language: document.language, content: document.content,
-                                                  revision: document.revision, registry: registry).snapshot()
+                                                  revision: document.revision, registry: registry,
+                                                  usesTSX: document.usesTSXGrammar).snapshot()
         }
 
         private func merge(_ ranges: [NSRange]) -> [NSRange] {

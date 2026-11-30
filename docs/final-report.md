@@ -376,3 +376,86 @@ codesign --verify --deep --strict "$moved/Relocated LiteEdit.app"
 "$moved/Relocated LiteEdit.app/Contents/Helpers/lite" --version
 "$moved/Relocated LiteEdit.app/Contents/Helpers/lite" --help
 ```
+
+## Phase W3-2 · Binary size and editor performance
+
+The signed arm64 app is **8,384,251 bytes**, down **4,861,631 bytes (36.7%)** from W3-1 and **2,115,749 bytes** under the 10,500,000-byte limit. The ledger sums regular-file lengths after signing. It excludes filesystem block overhead.
+
+| Signed bundle component | W3-1 bytes | W3-2 bytes | Change |
+| --- | ---: | ---: | ---: |
+| Main executable | 12,752,992 | 6,658,208 | −6,094,784 |
+| `lite` | 167,840 | 168,496 | +656 |
+| Swift grammar image | 0 | 575,920 | +575,920 |
+| TypeScript grammar image | 0 | 115,888 | +115,888 |
+| TSX grammar image | 0 | 132,320 | +132,320 |
+| LZFSE blobs including headers | 0 | 472,948 | +472,948 |
+| Icon | 227,226 | 159,483 | −67,743 |
+| Localization catalogs | 64,898 | 64,898 | 0 |
+| Syntax query files | 15,107 | 15,107 | 0 |
+| Plists, licenses and outer signature resources | 17,819 | 20,983 | +3,164 |
+| **Total** | **13,245,882** | **8,384,251** | **−4,861,631** |
+
+### Grammar and build verification
+
+The exporter compiles the vendored ABI 14 parsers with their original tables and extracts the four arrays in native layout. Each 72-byte header records the format version, source fingerprint, ABI, encoded and decoded lengths, CRC32, and section offsets and sizes. The loader validates the header against the native image and checks the decoded length and CRC32 before creating the language. The background syntax worker loads each grammar on demand. Swift's per-image initialization retains the language, table memory, and dylib for the process lifetime. The `.tsx` path uses a separate image built from the vendored JSX dialect. Go, Rust, and Python continue to link their native tables. The four-table design is credited in the bundled licenses. [TreeSitterLanguages](https://github.com/simonbs/TreeSitterLanguages)
+
+| ABI 14 grammar | Decoded table bytes | LZFSE blob bytes with header |
+| --- | ---: | ---: |
+| Swift | 3,641,876 | 262,324 |
+| TypeScript | 1,325,084 | 104,185 |
+| TSX | 1,350,560 | 106,439 |
+
+The generator reproduced every blob byte and verified round-trip equality with the native table arrays. A separate comparison of the original and compressed ABI 14 parsers produced identical concrete syntax trees for Swift, TypeScript, and TSX, including incremental error recovery. XCTest also covers malformed and mismatched blobs, syntax colors, Sticky Scroll, bracket depth and pairing, fold regions, and local document symbols.
+
+The isolated AppKit workspace test observed zero grammar images at the welcome screen and after opening Go. The first Swift and TypeScript opens each added exactly one image. Opening a second file in either language kept its image count at one. Opening TSX then added its own image. The relocated signed executable had zero grammar load commands and mapped zero grammar images during the localization check. Its syntax check mapped each image once and compiled all five language query sets, including the TSX variant. The standalone GUI launch attempt aborted during macOS application registration in this sandbox, so the AppKit workspace test supplied the blank-window and file-open mapping evidence.
+
+The original and relocated bundles passed `codesign --verify --deep --strict`. The relocated helper returned `lite 1.0.0` and both localization catalogs had 654 matching keys. `strip -S -x` runs on packaged binaries before signing. The app, helper, and all three dylibs retained matching dSYM UUIDs in `.build`. All eight PNG slots have identical dimensions and decoded RGBA data, and the three other icon slots are byte-identical. Each packaged PNG passed `pngcheck`.
+
+Release uses `-Osize` for the app, plugins, workspace UI, Git, LSP, and CLI targets. Syntax and Editor use `-O`, and the C Tree-sitter runtime uses `-O3`. The manifest and source checks verified the specified import boundaries, zero remote package dependencies, zero WebViews and PTY APIs, and `LiteEditCLIProtocol` as the helper's only target dependency.
+
+### Tests and release benchmarks
+
+The full debug suite recorded **380 tests, 4 skips, and 0 failures**. The skips were the release-only scroll benchmark and sandbox restrictions on FSEvents, pasteboard writes, and the system Trash. The release benchmark ran the scroll benchmark successfully.
+
+While parsing is busy, the syntax worker keeps the latest unstarted revision per document. It composes touching UTF-16 edits for a single reparse and uses the latest full snapshot when the edit chain cannot form a single local replacement. The document presentation rebases painted coverage, invalidates damaged lines, and reserves queued query ranges so overlapping panes share the result. Gutter drawing visits only fragments in the dirty strip and reuses font metrics and text attributes. The text view shares a dirty character range across secondary carets and bracket outlines.
+
+Benchmarks ran on arm64 macOS 27.0.1 with Xcode 27.2 and Swift 6.4.2. The Go fixture has 100,000 lines and a buffered 6,764-UTF-16-unit viewport. The viewport timings use nine measured samples after warm-up. Cold decode timings use five fresh processes and measure LZFSE decompression.
+
+| Measurement | W3-1 median / p95 (ms) | W3-2 median / p95 (ms) |
+| --- | ---: | ---: |
+| Go viewport query | 0.385 / 0.422 | 0.342 / 0.349 |
+| Go query + AppKit paint | 0.641 / 0.687 | **0.586 / 0.630** |
+| Go query + paint + N3 decorations | 0.687 / 0.721 | **0.622 / 0.657** |
+| C query + paint | 0.160 / 0.184 | 0.159 / 0.171 |
+| Shell query + paint | 0.230 / 0.238 | 0.235 / 0.240 |
+| HTML query + paint | 0.351 / 0.359 | 0.341 / 0.354 |
+| Markdown query + paint | 0.068 / 0.075 | 0.073 / 0.077 |
+| Swift cold LZFSE decode | — | 0.895 / 0.921 |
+| TypeScript cold LZFSE decode | — | 0.231 / 0.245 |
+| TSX cold LZFSE decode | — | 0.230 / 0.234 |
+
+The full release build and all four benchmark tests passed before the repeat above. That run measured Go query plus paint at 0.614 / 0.645 ms and N3 at 0.655 / 0.688 ms. Swift decode had a 0.958 ms median with one 2.337 ms sample.
+
+### Reproducing W3-2 verification
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export CLANG_MODULE_CACHE_PATH=/tmp/lite-clang-mc
+export SWIFTPM_MODULECACHE_OVERRIDE=/tmp/lite-swiftpm-mc
+flags=(--disable-sandbox --build-system native
+  --cache-path /tmp/lite-spm-cache --config-path /tmp/lite-spm-config
+  --security-path /tmp/lite-spm-security)
+Scripts/regenerate-grammar-tables.sh --check
+swift test "${flags[@]}"
+swift test -c release --filter TreeSitterPerformanceTests "${flags[@]}"
+bash build.sh "${flags[@]}"
+find LiteEdit.app -type f -exec stat -f '%z' {} + | awk '{total += $1} END {print total}'
+otool -L LiteEdit.app/Contents/MacOS/LiteEdit
+codesign --verify --deep --strict LiteEdit.app
+moved=$(mktemp -d)
+ditto LiteEdit.app "$moved/LiteEdit.app"
+codesign --verify --deep --strict "$moved/LiteEdit.app"
+DYLD_PRINT_LIBRARIES=1 "$moved/LiteEdit.app/Contents/MacOS/LiteEdit" --check-syntax-queries
+"$moved/LiteEdit.app/Contents/MacOS/LiteEdit" --check-localizations
+"$moved/LiteEdit.app/Contents/Helpers/lite" --version
+```

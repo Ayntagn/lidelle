@@ -5,6 +5,7 @@ import LiteEditCore
 /// Owns the mutable parser, tree and input buffer on the syntax worker.
 final class TreeSitterDocumentSession {
     let language: DocumentLanguage
+    let usesTSX: Bool
     private(set) var revision: Int
     private let grammar: TreeSitterGrammar
     private let parser: OpaquePointer
@@ -12,8 +13,8 @@ final class TreeSitterDocumentSession {
     private var buffer: UTF16Buffer
     private var content: String
 
-    init(language: DocumentLanguage, content: String, revision: Int, registry: LanguageRegistry) throws {
-        guard let grammar = try registry.grammar(for: language) else {
+    init(language: DocumentLanguage, content: String, revision: Int, registry: LanguageRegistry, usesTSX: Bool = false) throws {
+        guard let grammar = try registry.grammar(for: language, usesTSX: usesTSX) else {
             throw TreeSitterError.unsupportedLanguage(language)
         }
         let buffer = try UTF16Buffer(content)
@@ -27,6 +28,7 @@ final class TreeSitterDocumentSession {
             throw TreeSitterError.parseFailed
         }
         self.language = language
+        self.usesTSX = usesTSX
         self.grammar = grammar
         self.parser = parser
         self.tree = tree
@@ -41,9 +43,9 @@ final class TreeSitterDocumentSession {
     }
 
     /// Includes the replacement itself even if the tree shape stayed the same.
-    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int) throws -> [NSRange] {
+    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int, baseRevision: Int? = nil) throws -> [NSRange] {
         let updated = content as NSString
-        guard revision == self.revision + 1,
+        guard (baseRevision ?? revision - 1) == self.revision, revision > self.revision,
               edit.oldRange.location == edit.newRange.location,
               edit.oldRange.fits(in: buffer.count), edit.newRange.fits(in: updated.length),
               updated.length - buffer.count == edit.delta else { throw TreeSitterError.invalidEdit }

@@ -128,9 +128,38 @@ final class TreeSitterPerformanceTests: XCTestCase {
             report("\(mode.rawValue) cached palette viewport query + AppKit paint", timings)
         }
         #if !DEBUG
-        XCTAssertLessThanOrEqual(highlights.sorted()[highlights.count / 2], 0.70)
-        XCTAssertLessThanOrEqual(aidsPaint.sorted()[aidsPaint.count / 2], 0.70)
+        XCTAssertLessThanOrEqual(highlights.sorted()[highlights.count / 2], 0.62)
+        XCTAssertLessThanOrEqual(aidsPaint.sorted()[aidsPaint.count / 2], 0.66)
         #endif
+    }
+
+    func testColdGrammarDecodeInFreshProcesses() throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        var timings: [String: [Double]] = [:]
+        for _ in 0..<5 {
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = products.appendingPathComponent("LiteEdit")
+            process.arguments = ["--check-syntax-queries"]
+            process.standardOutput = output
+            try process.run()
+            let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, result)
+            for line in result.split(separator: "\n") {
+                let fields = line.split(separator: " ")
+                guard fields.count == 5, fields[1] == "LZFSE", let milliseconds = Double(fields[3]) else { continue }
+                timings[String(fields[0]), default: []].append(milliseconds)
+            }
+        }
+        for grammar in ["swift", "typescript", "tsx"] {
+            let samples = try XCTUnwrap(timings[grammar], grammar)
+            XCTAssertEqual(samples.count, 5)
+            report("\(grammar) cold LZFSE decode", samples)
+            #if !DEBUG
+            XCTAssertLessThan(samples.sorted()[samples.count / 2], 2, grammar)
+            #endif
+        }
     }
 
     private func timed<T>(_ operation: () throws -> T) rethrows -> (T, Double) {

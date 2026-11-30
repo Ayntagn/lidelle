@@ -5,6 +5,36 @@ import XCTest
 
 final class ViewportClippingTests: XCTestCase {
     @MainActor
+    func testGutterOnlyVisitsFragmentsInTheDirtyStrip() throws {
+        _ = NSApplication.shared
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 800))
+        text.string = String(repeating: "hello\n", count: 40)
+        scroll.documentView = text
+        var queried: [Int] = []
+        let gutter = LineNumberView(textView: text) { offset in
+            queried.append(offset)
+            return offset / 6 + 1
+        }
+        gutter.frame = NSRect(x: 0, y: 0, width: 48, height: 200)
+        let layout = try XCTUnwrap(text.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        layout.ensureLayout(for: container)
+        let offset = 6 * 5
+        let glyph = layout.glyphIndexForCharacter(at: offset)
+        let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        XCTAssertLessThan(fragment.midY, scroll.contentView.bounds.maxY)
+
+        let bitmap = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        gutter.draw(NSRect(x: 0, y: fragment.midY + text.textContainerOrigin.y, width: 80, height: 1))
+        XCTAssertEqual(queried, [offset])
+    }
+
+    @MainActor
     func testOversizedDirtyRectKeepsEditorChromeInsideItsBounds() throws {
         _ = NSApplication.shared
         let frame = NSRect(x: 0, y: 0, width: 48, height: 17)

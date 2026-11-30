@@ -27,6 +27,24 @@ package struct SyntaxEdit: Sendable {
 
     var delta: Int { newRange.length - oldRange.length }
 
+    /// Collapse touching replacements in their successive coordinate spaces.
+    /// A disjoint edit uses the latest snapshot so we don't mark an unrelated
+    /// span between two distant edits as a single replacement.
+    func followed(by next: SyntaxEdit, intermediate: String, updated: String) -> SyntaxEdit? {
+        let intermediateLength = (intermediate as NSString).length
+        let updatedLength = (updated as NSString).length
+        guard oldRange.location == newRange.location, newRange.fits(in: intermediateLength),
+              next.oldRange.location == next.newRange.location, next.oldRange.fits(in: intermediateLength),
+              next.newRange.fits(in: updatedLength), updatedLength - intermediateLength == next.delta,
+              next.oldRange.location <= NSMaxRange(newRange), newRange.location <= NSMaxRange(next.oldRange) else {
+            return nil
+        }
+        let start = min(oldRange.location, next.oldRange.location)
+        let end = max(NSMaxRange(oldRange), NSMaxRange(next.oldRange) - delta)
+        return SyntaxEdit(oldRange: NSRange(location: start, length: end - start),
+                          newRange: NSRange(location: start, length: end - start + delta + next.delta))
+    }
+
     func translating(_ range: NSRange) -> NSRange {
         if NSMaxRange(range) <= oldRange.location { return range }
         if range.location >= NSMaxRange(oldRange) {

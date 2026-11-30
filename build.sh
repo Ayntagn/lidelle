@@ -13,12 +13,19 @@ BUILD="$(swift build -c release --show-bin-path "$@")"
 echo "▸ Packaging ${BUNDLE}…"
 rm -rf "${BUNDLE}"
 mkdir -p "${BUNDLE}/Contents/MacOS"
-mkdir -p "${BUNDLE}/Contents/Resources" "${BUNDLE}/Contents/Helpers"
+mkdir -p "${BUNDLE}/Contents/Resources" "${BUNDLE}/Contents/Helpers" "${BUNDLE}/Contents/Frameworks"
 
 cp "${BUILD}/${APP}" "${BUNDLE}/Contents/MacOS/"
 cp "${BUILD}/lite" "${BUNDLE}/Contents/Helpers/lite"
 chmod +x "${BUNDLE}/Contents/Helpers/lite"
 cp -R "${BUILD}/LiteEdit_LiteEditSyntax.bundle" "${BUNDLE}/Contents/Resources/"
+
+for language in Swift TypeScript TSX; do
+  library="${BUNDLE}/Contents/Frameworks/libLiteEditGrammar${language}.dylib"
+  cp "${BUILD}/libLiteEditGrammar${language}.dylib" "$library"
+  xcrun strip -S -x "$library"
+  codesign --force --sign - "$library"
+done
 
 for language in en zh-Hans; do
   cp -R "Sources/LiteEditPluginAPI/Resources/${language}.lproj" "${BUNDLE}/Contents/Resources/"
@@ -28,6 +35,7 @@ mkdir -p "${BUNDLE}/Contents/Resources/Licenses"
 for project in tree-sitter tree-sitter-{go,swift,rust,typescript,javascript,python}; do
   cp "Vendor/${project}/LICENSE" "${BUNDLE}/Contents/Resources/Licenses/${project}.txt"
 done
+cp "Vendor/TreeSitterLanguages.LICENSE" "${BUNDLE}/Contents/Resources/Licenses/TreeSitterLanguages.txt"
 
 if [ -f "LiteEdit.icns" ]; then
   cp "LiteEdit.icns" "${BUNDLE}/Contents/Resources/AppIcon.icns"

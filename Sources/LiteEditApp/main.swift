@@ -4,8 +4,11 @@ import LiteEditSyntax
 
 if CommandLine.arguments.dropFirst().elementsEqual(["--check-syntax-queries"]) {
     do {
-        try validateBundledSyntaxQueries()
-        print("Go, Swift, Rust, TypeScript and Python queries compiled.")
+        let timings = try validateBundledSyntaxQueries()
+        print("Go, Swift, Rust, TypeScript (TS and TSX) and Python queries compiled.")
+        for (grammar, nanoseconds) in timings {
+            print(String(format: "%@ LZFSE decode %.3f ms", grammar, Double(nanoseconds) / 1_000_000))
+        }
         exit(EXIT_SUCCESS)
     } catch {
         FileHandle.standardError.write(Data("LiteEdit: \(error.localizedDescription)\n".utf8))

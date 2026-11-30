@@ -151,6 +151,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     private var applying = false
     private var closed = false
     private var painted = IndexSet()
+    private var pendingPaint = IndexSet()
     private var renderer: DecorationRenderer
 
     private struct CapturedViewport {
@@ -334,6 +335,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     func synchronize(with updated: Document, force: Bool = false) {
         guard !publishing, force || updated.revision != document.revision else { return }
+        let canRebasePaint = !force && !hasPendingText
 
         // A disk reload or external producer invalidates incompatible inverse edits.
         undo.removeAllActions(withTarget: self)
@@ -348,17 +350,17 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         pending = nil
         prepareEdit(origin: nil)
         if let live { storage.replaceCharacters(in: live.range, with: live.newText) }
-        let changedLanguage = document.language != updated.language
+        let changedLanguage = document.language != updated.language || document.usesTSXGrammar != updated.usesTSXGrammar
         document = updated
         if var pending {
             self.pending = nil
-            if changedLanguage { pending.syntaxEdit = nil }
+            if changedLanguage || !canRebasePaint { pending.syntaxEdit = nil }
             completeChange(pending, edits: live.map { [$0] } ?? [], rebasingCachedWith: committed)
         }
     }
 
     func updateMetadata(_ updated: Document) {
-        let changedLanguage = document.language != updated.language
+        let changedLanguage = document.language != updated.language || document.usesTSXGrammar != updated.usesTSXGrammar
         document = updated
         for editor in attachedEditors { editor.refreshEditorConfig() }
         guard changedLanguage else { return }
@@ -483,12 +485,32 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     @discardableResult
     private func updateSyntax(edit: SyntaxEdit? = nil) -> NSRange? {
-        painted.removeAll()
-        return syntax.update(document, edit: edit, onFoldRegions: { [weak self] in
+        pendingPaint.removeAll()
+        if let edit {
+            let start = edit.oldRange.location
+            let end = NSMaxRange(edit.oldRange)
+            let delta = edit.newRange.length - edit.oldRange.length
+            var rebased = IndexSet()
+            for range in painted.rangeView {
+                if range.lowerBound < start {
+                    rebased.insert(integersIn: range.lowerBound..<min(range.upperBound, start))
+                }
+                if range.upperBound > end {
+                    rebased.insert(integersIn: (max(range.lowerBound, end) + delta)..<(range.upperBound + delta))
+                }
+            }
+            painted = rebased
+            painted.subtract(coverage(of: [edit.newRange]))
+        } else {
+            painted.removeAll()
+        }
+        let semanticDamage = syntax.update(document, edit: edit, onFoldRegions: { [weak self] in
             self?.attachedEditors.forEach { $0.syntaxViewportChanged() }
         }) { [weak self, document] damage in
             self?.treeSitterReady(for: document, damage: damage)
         }
+        if let semanticDamage { painted.subtract(coverage(of: [semanticDamage])) }
+        return semanticDamage
     }
 
     func highlight(_ requestedRange: NSRange) {
@@ -497,6 +519,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         let range = (storage.string as NSString).lineRange(for: requestedRange)
         var requested = IndexSet(integersIn: range.location..<NSMaxRange(range))
         requested.subtract(painted)
+        requested.subtract(pendingPaint)
         for coverage in requested.rangeView {
             let range = NSRange(coverage)
             let batch = syntax.highlights(for: document, in: range)
@@ -533,18 +556,23 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     private func treeSitterReady(for document: Document, damage: [NSRange]) {
         guard !closed, pending?.editCount ?? 0 == 0,
-              self.document.revision == document.revision, self.document.language == document.language else {
+              self.document.revision == document.revision, self.document.language == document.language,
+              self.document.usesTSXGrammar == document.usesTSXGrammar else {
             return
         }
         for editor in attachedEditors { editor.syntaxViewportChanged() }
-        painted.subtract(coverage(of: damage))
-        let ranges = visibleRanges(damage: damage).rangeView.map(NSRange.init)
-        guard !ranges.isEmpty else {
+        let invalidated = coverage(of: damage)
+        painted.subtract(invalidated)
+        let visibleDamage = visibleRanges().intersection(invalidated)
+        guard !visibleDamage.isEmpty else {
             syntax.acknowledgeTreeSitterHighlights(for: document)
             return
         }
-        syntax.prepareTreeSitterHighlights(for: document, ranges: ranges) { [weak self] batches in
-            guard let self, !self.closed, self.pending?.editCount ?? 0 == 0 else { return }
+        pendingPaint.formUnion(visibleDamage)
+        syntax.prepareTreeSitterHighlights(for: document, ranges: visibleDamage.rangeView.map(NSRange.init)) { [weak self] batches in
+            guard let self else { return }
+            self.pendingPaint.subtract(visibleDamage)
+            guard !self.closed, self.pending?.editCount ?? 0 == 0 else { return }
             let visible = self.visibleRanges()
             for batch in batches {
                 let requested = IndexSet(integersIn: batch.range.location..<NSMaxRange(batch.range))

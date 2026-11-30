@@ -2,8 +2,6 @@ import CTreeSitter
 import CTreeSitterGo
 import CTreeSitterPython
 import CTreeSitterRust
-import CTreeSitterSwift
-import CTreeSitterTypeScript
 import Foundation
 import LiteEditCore
 
@@ -12,50 +10,47 @@ final class LanguageRegistry: @unchecked Sendable {
     static let supportedLanguages: Set<DocumentLanguage> = [.go, .swift, .rust, .typescript, .python]
 
     private let lock = NSLock()
-    private var grammars: [DocumentLanguage: Result<TreeSitterGrammar, Error>] = [:]
+    private struct Key: Hashable {
+        let language: DocumentLanguage
+        let usesTSX: Bool
+    }
+    private var grammars: [Key: Result<TreeSitterGrammar, Error>] = [:]
 
     var loadedLanguages: Set<DocumentLanguage> {
-        lock.withLock { Set(grammars.keys) }
+        lock.withLock { Set(grammars.keys.map(\.language)) }
     }
 
     static func supports(_ language: DocumentLanguage) -> Bool {
         supportedLanguages.contains(language)
     }
 
-    func grammar(for language: DocumentLanguage) throws -> TreeSitterGrammar? {
+    func grammar(for language: DocumentLanguage, usesTSX: Bool = false) throws -> TreeSitterGrammar? {
         guard Self.supports(language) else { return nil }
+        let key = Key(language: language, usesTSX: language == .typescript && usesTSX)
         return try lock.withLock {
-            if let cached = grammars[language] { return try cached.get() }
-            let grammar = Result { try Self.load(language) }
-            grammars[language] = grammar
+            if let cached = grammars[key] { return try cached.get() }
+            let grammar = Result { try Self.load(key) }
+            grammars[key] = grammar
             return try grammar.get()
         }
     }
 
-    private static func load(_ language: DocumentLanguage) throws -> TreeSitterGrammar {
+    private static func load(_ key: Key) throws -> TreeSitterGrammar {
+        let language = key.language
         let specification: (OpaquePointer?, [String])
         switch language {
         case .go: specification = (tree_sitter_go(), ["go"])
-        case .swift: specification = (tree_sitter_swift(), ["swift"])
+        case .swift: specification = (try ExternalGrammar.swift.load().language, ["swift"])
         case .rust: specification = (tree_sitter_rust(), ["rust"])
-        case .typescript: specification = (tree_sitter_typescript(), ["javascript", "typescript"])
+        case .typescript:
+            let grammar = key.usesTSX ? ExternalGrammar.tsx : .typescript
+            specification = (try grammar.load().language, ["javascript", "typescript"])
         case .python: specification = (tree_sitter_python(), ["python"])
         default: throw TreeSitterError.unsupportedLanguage(language)
         }
 
         guard let grammar = specification.0 else { throw TreeSitterError.unsupportedLanguage(language) }
-        // SwiftPM lays out test resources next to its test bundle. build.sh puts
-        // the same resource bundle inside the application's Resources directory.
-        let bundle: Bundle
-        if Bundle.main.bundleURL.pathExtension == "app" {
-            guard let url = Bundle.main.url(forResource: "LiteEdit_LiteEditSyntax", withExtension: "bundle"),
-                  let resources = Bundle(url: url) else {
-                throw TreeSitterError.missingQueryBundle
-            }
-            bundle = resources
-        } else {
-            bundle = Bundle.module
-        }
+        let bundle = try resources()
         let query = try specification.1.map { name in
             guard let url = bundle.url(forResource: name, withExtension: "scm", subdirectory: "Queries") else {
                 throw TreeSitterError.missingQuery(name)
@@ -63,6 +58,24 @@ final class LanguageRegistry: @unchecked Sendable {
             return try String(contentsOf: url, encoding: .utf8)
         }.joined(separator: "\n")
         return try TreeSitterGrammar(language: grammar, name: language, source: query)
+    }
+
+    // Both the query files and compressed tables live in the same resource bundle.
+    static func resources() throws -> Bundle {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            guard let url = Bundle.main.url(forResource: "LiteEdit_LiteEditSyntax", withExtension: "bundle"),
+                  let resources = Bundle(url: url) else {
+                throw TreeSitterError.missingQueryBundle
+            }
+            return resources
+        }
+        return Bundle.module
+    }
+}
+
+extension Document {
+    package var usesTSXGrammar: Bool {
+        language == .typescript && fileURL?.pathExtension.lowercased() == "tsx"
     }
 }
 
