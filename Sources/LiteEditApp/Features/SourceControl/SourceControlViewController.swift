@@ -118,6 +118,9 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         branchBar.spacing = 6
 
         let commitEditor = NSScrollView()
+        commitEditor.clipsToBounds = true
+        commitEditor.contentView.clipsToBounds = true
+        commitEditor.automaticallyAdjustsContentInsets = false
         commitEditor.borderType = .noBorder
         commitEditor.hasVerticalScroller = true
         commitEditor.autohidesScrollers = true
@@ -200,6 +203,9 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         table.addTableColumn(column)
 
         let scroll = NSScrollView()
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true

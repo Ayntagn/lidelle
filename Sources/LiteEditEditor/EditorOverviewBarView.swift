@@ -23,6 +23,7 @@ final class EditorOverviewBarView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.slider)
         setAccessibilityLabel("Document Overview")
@@ -73,9 +74,14 @@ final class EditorOverviewBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard bounds.height > 0 else { return }
+        let rect = dirtyRect.intersection(bounds)
+        guard !rect.isEmpty else { return }
+        NSGraphicsContext.saveGraphicsState()
+        rect.clip()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
         (palette?.gutterBackground ?? Theme.gutterBg).withAlphaComponent(0.72).setFill()
-        dirtyRect.fill()
+        rect.fill()
         let thumbY = viewport.lowerBound * bounds.height
         let thumbHeight = min(bounds.height, max(4, (viewport.upperBound - viewport.lowerBound) * bounds.height))
         let thumb = NSRect(x: 1, y: min(thumbY, bounds.height - thumbHeight), width: bounds.width - 2, height: thumbHeight)
@@ -91,7 +97,7 @@ final class EditorOverviewBarView: NSView {
         ]
         for (index, mask) in ticks.enumerated() where mask != 0 {
             let y = CGFloat(index) * pixel
-            guard y >= dirtyRect.minY - pixel, y < dirtyRect.maxY else { continue }
+            guard y >= rect.minY - pixel, y < rect.maxY else { continue }
             for (bit, color) in colors where mask & bit != 0 {
                 let x: CGFloat = bit <= Self.deleted ? 2 : (bit == Self.find ? 8 : 5)
                 color.setFill()

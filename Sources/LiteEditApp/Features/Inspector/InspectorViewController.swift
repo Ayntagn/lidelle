@@ -343,6 +343,9 @@ final class InspectorViewController: NSViewController {
     }
 
     private func configureScroll(_ scroll: NSScrollView, content: NSStackView) {
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true

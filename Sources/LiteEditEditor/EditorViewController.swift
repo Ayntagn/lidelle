@@ -158,9 +158,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package override func loadView() {
         let wrapper = FlippedView()
+        wrapper.clipsToBounds = true
 
         scrollView = EditorTextView.scrollableTextView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.clipsToBounds = true
+        scrollView.contentView.clipsToBounds = true
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true

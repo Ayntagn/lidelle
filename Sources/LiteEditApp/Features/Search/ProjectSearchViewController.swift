@@ -230,6 +230,9 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         outline.setAccessibilityLabel(L10n.text("Project search results"))
 
         let scroll = NSScrollView()
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = outline
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true

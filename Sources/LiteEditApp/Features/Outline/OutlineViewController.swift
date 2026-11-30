@@ -94,6 +94,9 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         outline.onReturn = { [weak self] in self?.openItem(at: self?.outline.selectedRow ?? -1) }
 
         let scroll = NSScrollView()
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false

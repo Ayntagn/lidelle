@@ -51,6 +51,7 @@ final class LineNumberView: NSView {
         self.textView = textView
         self.lineNumberAtOffset = lineNumberAtOffset
         super.init(frame: .zero)
+        clipsToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         gutterWidth = widthAnchor.constraint(equalToConstant: 48)
         gutterWidth.isActive = true
@@ -76,9 +77,15 @@ final class LineNumberView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let rect = dirtyRect.intersection(bounds)
+        guard !rect.isEmpty else { return }
+        NSGraphicsContext.saveGraphicsState()
+        rect.clip()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+
         if drawsBackground {
             background.setFill()
-            dirtyRect.fill()
+            rect.fill()
         }
 
         guard let tv = textView,
@@ -136,7 +143,7 @@ final class LineNumberView: NSView {
             let line = lineNumberAtOffset(string.length)
             let fragment = lm.extraLineFragmentRect
             let y = fragment.minY + containerOrigin.y - yOffset
-            if y + fragment.height >= dirtyRect.minY, y < dirtyRect.maxY {
+            if y + fragment.height >= rect.minY, y < rect.maxY {
                 drawNumber(line, y: y, active: selectedRange.location == string.length)
                 drawDiagnostic(on: line, y: y, height: fragment.height)
                 drawGitChange(on: line, y: y, height: fragment.height, firstFragment: true)

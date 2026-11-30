@@ -30,6 +30,9 @@ final class CommitGraphViewController: NSViewController, NSTableViewDataSource, 
         column.maxWidth = CGFloat.greatestFiniteMagnitude
         table.addTableColumn(column)
 
+        scroll.clipsToBounds = true
+        scroll.contentView.clipsToBounds = true
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true

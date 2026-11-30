@@ -135,6 +135,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
         let sv = NSScrollView()
         sv.translatesAutoresizingMaskIntoConstraints = false
+        sv.clipsToBounds = true
+        sv.contentView.clipsToBounds = true
+        sv.automaticallyAdjustsContentInsets = false
         sv.hasVerticalScroller = true
         sv.autohidesScrollers = true
         sv.borderType = .noBorder
