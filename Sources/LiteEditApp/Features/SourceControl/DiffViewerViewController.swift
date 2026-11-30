@@ -12,32 +12,41 @@ struct DiffSection: Sendable {
 
 @MainActor
 final class DiffViewerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private struct HunkID: Hashable, Sendable {
+        let section: Int
+        let hunk: Int
+    }
+
     private enum Row: Sendable {
         case file(DiffSection)
-        case hunk(DiffSection, GitDiffHunk)
-        case split(GitDiffRow)
-        case unified(GitDiffLine)
+        case hunk(HunkID, DiffSection, GitDiffHunk)
+        case split(GitDiffRow, HunkID?)
+        case unified(GitDiffLine, HunkID?, lineIndex: Int?)
         case note(String)
 
         static func build(sections: [DiffSection], sideBySide: Bool) throws -> (rows: [Row], longestLine: Int) {
             var rows: [Row] = []
             var longestLine = 0
-            for section in sections {
+            for (sectionIndex, section) in sections.enumerated() {
                 try Task.checkCancellation()
                 rows.append(.file(section))
                 if section.file.hunks.isEmpty {
                     rows.append(.note(section.file.isBinary ? "Binary file" : "File metadata changed"))
                 }
-                for hunk in section.file.hunks {
+                for (hunkIndex, hunk) in section.file.hunks.enumerated() {
                     try Task.checkCancellation()
-                    rows.append(.hunk(section, hunk))
+                    let id = HunkID(section: sectionIndex, hunk: hunkIndex)
+                    let selectable = section.canApplyHunks ? id : nil
+                    rows.append(.hunk(id, section, hunk))
                     for line in hunk.lines {
                         longestLine = max(longestLine, line.text.utf16.count)
                     }
                     if sideBySide {
-                        rows.append(contentsOf: hunk.sideBySideRows.map(Row.split))
+                        rows.append(contentsOf: hunk.sideBySideRows.map { .split($0, selectable) })
                     } else {
-                        rows.append(contentsOf: hunk.lines.map(Row.unified))
+                        rows.append(contentsOf: hunk.lines.enumerated().map { index, line in
+                            .unified(line, selectable, lineIndex: line.kind == .addition || line.kind == .deletion ? index : nil)
+                        })
                     }
                 }
             }
@@ -47,6 +56,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
 
     var onClose: (() -> Void)?
     var onHunkAction: ((DiffSection, GitDiffHunk) -> Void)?
+    var onLineAction: ((DiffSection, GitDiffHunk, IndexSet) -> Void)?
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let scopeLabel = NSTextField(labelWithString: "")
@@ -62,6 +72,8 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     private var requiredWidth: CGFloat = 0
     private var busy = false
     private var hunksReady = false
+    private var readOnly = false
+    private var selectedLines: [HunkID: IndexSet] = [:]
 
     override func loadView() {
         let container = NSView()
@@ -140,11 +152,12 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         message.isHidden = true
     }
 
-    func setSelection(title: String, scope: String) {
+    func setSelection(title: String, scope: String, readOnly: Bool = false) {
         _ = view
         titleLabel.stringValue = title
         titleLabel.toolTip = title
         scopeLabel.stringValue = scope
+        self.readOnly = readOnly
         sections = []
         beginReload()
         rows = []
@@ -173,16 +186,38 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     func beginReload() {
         cancelRender()
         hunksReady = false
+        selectedLines.removeAll()
         updateHunkControls()
     }
 
     private func updateHunkControls() {
         guard isViewLoaded else { return }
-        table.enumerateAvailableRowViews { row, _ in
+        table.enumerateAvailableRowViews { row, index in
+            guard self.rows.indices.contains(index) else { return }
             for cell in row.subviews.compactMap({ $0 as? DiffHunkCell }) {
                 cell.button.isEnabled = self.hunksReady && !self.busy
+                if case let .hunk(id, _, _) = self.rows[index] {
+                    cell.selectedButton.isEnabled = self.canApplySelection(id)
+                }
+            }
+            for cell in row.subviews.compactMap({ $0 as? DiffCodeCell }) {
+                cell.setSelectionEnabled(self.hunksReady && !self.busy, clear: !self.hunksReady)
             }
         }
+    }
+
+    private func canApplySelection(_ id: HunkID) -> Bool {
+        hunksReady && !busy && selectedLines[id]?.isEmpty == false
+    }
+
+    private func toggleLine(_ line: Int, in id: HunkID, selected: Bool) {
+        guard hunksReady, !busy else { return }
+        if selected {
+            selectedLines[id, default: []].insert(line)
+        } else {
+            selectedLines[id]?.remove(line)
+        }
+        updateHunkControls()
     }
 
     func cancelRender() {
@@ -213,7 +248,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
                 guard let result = try? await builder.value, !Task.isCancelled, let self else { return }
                 self.rows = result.rows
                 self.hunksReady = true
-                self.requiredWidth = sideBySide ? 0 : CGFloat(result.longestLine) * 8 + 112
+                self.requiredWidth = sideBySide ? 0 : CGFloat(result.longestLine) * 8 + 136
                 self.scroll.hasHorizontalScroller = !sideBySide
                 self.updateWidth()
                 self.table.reloadData()
@@ -248,10 +283,11 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         switch rows[row] {
         case let .file(section):
             let cell: DiffHunkCell = reuse("file", make: { DiffHunkCell(background: Theme.findBarBg) })
-            cell.setLabel("\(section.staged ? "Staged" : "Unstaged")  ·  \(section.path)")
+            cell.setLabel(readOnly ? section.path : "\(section.staged ? "Staged" : "Unstaged")  ·  \(section.path)")
             cell.button.isHidden = true
+            cell.selectedButton.isHidden = true
             return cell
-        case let .hunk(section, hunk):
+        case let .hunk(id, section, hunk):
             let cell: DiffHunkCell = reuse("hunk", make: { DiffHunkCell(background: Theme.gutterBg) })
             let coordinates = "@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@"
             cell.setLabel(coordinates + (hunk.heading.map { "  " + $0 } ?? ""))
@@ -259,20 +295,40 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
             cell.button.isEnabled = hunksReady && !busy
             cell.button.isHidden = !section.canApplyHunks
             cell.onClick = { [weak self] in self?.onHunkAction?(section, hunk) }
+            cell.selectedButton.title = section.staged ? "Unstage Selected Lines" : "Stage Selected Lines"
+            cell.selectedButton.isHidden = !section.canApplyHunks
+            cell.selectedButton.isEnabled = canApplySelection(id)
+            cell.onSelectedClick = { [weak self] in
+                guard let self, self.canApplySelection(id), let indices = self.selectedLines[id] else { return }
+                self.onLineAction?(section, hunk, indices)
+            }
             return cell
         case let .note(text):
             let cell: DiffHunkCell = reuse("note", make: { DiffHunkCell(background: Theme.background) })
             cell.setLabel(text)
             cell.button.isHidden = true
+            cell.selectedButton.isHidden = true
             return cell
-        case let .split(row):
-            let cell: DiffCodeCell = reuse("code", make: { DiffCodeCell() })
+        case let .split(row, id):
+            let cell: DiffCodeCell = reuse("code", make: { DiffCodeCell(frame: .zero) })
             cell.show(row)
+            configureSelection(cell, id: id, left: row.left?.lineIndex, right: row.right?.lineIndex)
             return cell
-        case let .unified(line):
-            let cell: DiffCodeCell = reuse("code", make: { DiffCodeCell() })
+        case let .unified(line, id, index):
+            let cell: DiffCodeCell = reuse("code", make: { DiffCodeCell(frame: .zero) })
             cell.show(line)
+            configureSelection(cell, id: id, left: index, right: nil)
             return cell
+        }
+    }
+
+    private func configureSelection(_ cell: DiffCodeCell, id: HunkID?, left: Int?, right: Int?) {
+        cell.configureSelection(showGutter: id != nil,
+                                left: id == nil ? nil : left, right: id == nil ? nil : right,
+                                selected: id.flatMap { selectedLines[$0] } ?? [])
+        cell.setSelectionEnabled(hunksReady && !busy, clear: !hunksReady)
+        cell.onLineToggle = { [weak self] index, selected in
+            if let id { self?.toggleLine(index, in: id, selected: selected) }
         }
     }
 
@@ -287,7 +343,9 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
 @MainActor
 private final class DiffHunkCell: NSView {
     let button = NSButton(title: "", target: nil, action: nil)
+    let selectedButton = NSButton(title: "", target: nil, action: nil)
     var onClick: (() -> Void)?
+    var onSelectedClick: (() -> Void)?
     private let label = NSTextField(labelWithString: "")
 
     init(background: NSColor) {
@@ -301,7 +359,11 @@ private final class DiffHunkCell: NSView {
         button.bezelStyle = .rounded
         button.target = self
         button.action = #selector(click)
-        let stack = NSStackView(views: [button, label])
+        selectedButton.controlSize = .small
+        selectedButton.bezelStyle = .rounded
+        selectedButton.target = self
+        selectedButton.action = #selector(clickSelected)
+        let stack = NSStackView(views: [button, selectedButton, label])
         stack.spacing = 9
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -322,6 +384,7 @@ private final class DiffHunkCell: NSView {
     }
 
     @objc private func click() { onClick?() }
+    @objc private func clickSelected() { onSelectedClick?() }
 }
 
 @MainActor
@@ -332,6 +395,10 @@ private final class DiffCodeCell: NSView {
     }
 
     private var content: Content?
+    private let leftButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let rightButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private var checkboxInset: CGFloat = 0
+    var onLineToggle: ((Int, Bool) -> Void)?
     private let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private let paragraph: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
@@ -340,6 +407,63 @@ private final class DiffCodeCell: NSView {
         style.lineBreakMode = .byClipping
         return style
     }()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for button in [leftButton, rightButton] {
+            button.controlSize = .small
+            button.target = self
+            button.action = #selector(selectionChanged(_:))
+            button.toolTip = "Select this line for staging or unstaging"
+            addSubview(button)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configureSelection(showGutter: Bool, left: Int?, right: Int?, selected: IndexSet) {
+        checkboxInset = showGutter ? 22 : 0
+        for (button, index) in [(leftButton, left), (rightButton, right)] {
+            button.isHidden = index == nil
+            if let index {
+                button.tag = index
+                button.state = selected.contains(index) ? .on : .off
+                let lineDescription: String
+                switch content {
+                case let .split(row):
+                    let line = button === leftButton ? row.left : row.right
+                    lineDescription = "\(line?.lineNumber ?? 0) \(line?.text ?? "")"
+                case let .unified(line):
+                    lineDescription = "\(line.newLineNumber ?? line.oldLineNumber ?? 0) \(line.text)"
+                case nil: lineDescription = ""
+                }
+                button.setAccessibilityLabel("Select diff line \(lineDescription)")
+            }
+        }
+        setAccessibilityElement(left == nil && right == nil)
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    func setSelectionEnabled(_ enabled: Bool, clear: Bool) {
+        for button in [leftButton, rightButton] {
+            button.isEnabled = enabled
+            if clear { button.state = .off }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let height: CGFloat = 18
+        let y = (bounds.height - height) / 2
+        leftButton.frame = NSRect(x: 4, y: y, width: 16, height: height)
+        rightButton.frame = NSRect(x: (bounds.width / 2).rounded(.down) + 4, y: y, width: 16, height: height)
+    }
+
+    @objc private func selectionChanged(_ sender: NSButton) {
+        onLineToggle?(sender.tag, sender.state == .on)
+    }
 
     func show(_ row: GitDiffRow) {
         content = .split(row)
@@ -375,15 +499,15 @@ private final class DiffCodeCell: NSView {
             NSRect(x: half, y: 0, width: 1, height: bounds.height).fill()
         case let .unified(line):
             fill(bounds, kind: line.kind)
-            drawNumber(line.oldLineNumber, x: 0)
-            drawNumber(line.newLineNumber, x: 48)
+            drawNumber(line.oldLineNumber, x: checkboxInset)
+            drawNumber(line.newLineNumber, x: 48 + checkboxInset)
             let prefix: String
             switch line.kind {
             case .addition: prefix = "+ "
             case .deletion: prefix = "− "
             case .context, .noNewline: prefix = "  "
             }
-            drawText(prefix + line.text, spans: [], kind: line.kind, in: bounds, inset: 101)
+            drawText(prefix + line.text, spans: [], kind: line.kind, in: bounds, inset: 101 + checkboxInset)
         case nil:
             break
         }
@@ -396,8 +520,8 @@ private final class DiffCodeCell: NSView {
             return
         }
         fill(rect, kind: cell.kind)
-        drawNumber(cell.lineNumber, x: rect.minX)
-        drawText(cell.text, spans: cell.changedSpans, kind: cell.kind, in: rect, inset: 55)
+        drawNumber(cell.lineNumber, x: rect.minX + checkboxInset)
+        drawText(cell.text, spans: cell.changedSpans, kind: cell.kind, in: rect, inset: 55 + checkboxInset)
     }
 
     private func fill(_ rect: NSRect, kind: GitDiffLineKind) {

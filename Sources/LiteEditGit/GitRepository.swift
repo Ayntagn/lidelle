@@ -127,6 +127,44 @@ public struct GitRepository: Sendable {
         try await unstageHunk(hunk.patchData(forFilePath: filePath, staged: true))
     }
 
+    public func stageLines(_ lineIndices: IndexSet, in hunk: GitDiffHunk, filePath: String) async throws {
+        try await apply(hunk.patchData(forLineIndices: lineIndices, filePath: filePath), reverse: false)
+    }
+
+    public func unstageLines(_ lineIndices: IndexSet, in hunk: GitDiffHunk, filePath: String) async throws {
+        try await apply(hunk.patchData(forLineIndices: lineIndices, filePath: filePath, staged: true), reverse: true)
+    }
+
+    public func history(maxCount: Int = 200) async throws -> [GitCommit] {
+        guard maxCount > 0 else { return [] }
+        let format = "tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%D%x00%s"
+        let result = try await runner.run(
+            ["log", "--all", "--topo-order", "--max-count=\(maxCount)", "--decorate=short", "--no-color", "--no-show-signature",
+             "--encoding=UTF-8", "-z", "--format=\(format)", "--"],
+            cwd: root
+        )
+        return try GitHistory.parse(result.stdout)
+    }
+
+    public func commitDiff(hash: String) async throws -> [GitFileDiff] {
+        guard GitHistory.isHex(hash), (4...64).contains(hash.utf8.count) else {
+            throw GitError.malformedOutput("Invalid commit hash.")
+        }
+        let result = try await runner.run(
+            diffArguments(command: "show", context: 3) +
+                ["--format=", "--no-show-signature", "--diff-merges=first-parent", "\(hash)^{commit}", "--"],
+            cwd: root
+        )
+        return try GitDiff.parse(result.stdout)
+    }
+
+    public func blame(path: String, contents: String? = nil) async throws -> [GitBlameLine] {
+        var arguments = ["--literal-pathspecs", "blame", "--line-porcelain", "--encoding=UTF-8"]
+        if contents != nil { arguments += ["--contents", "-"] }
+        let result = try await runner.run(arguments + ["--", path], cwd: root, input: contents.map { Data($0.utf8) })
+        return try GitBlame.parse(result.stdout)
+    }
+
     private static func resolve(_ argument: String, cwd: URL, runner: GitCommandRunner) async throws -> URL {
         let result = try await runner.run(["rev-parse", "--path-format=absolute", argument], cwd: cwd)
         guard result.stdout.last == 0x0A,
@@ -173,9 +211,9 @@ public struct GitRepository: Sendable {
         return try GitDiff.parse(result.stdout)
     }
 
-    private func diffArguments(context: Int) -> [String] {
+    private func diffArguments(command: String = "diff", context: Int) -> [String] {
         [
-            "--literal-pathspecs", "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", "diff",
+            "--literal-pathspecs", "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", command,
             "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--word-diff=none",
             "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--unified=\(max(0, context))",
             "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",

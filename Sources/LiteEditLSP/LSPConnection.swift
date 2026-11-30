@@ -27,7 +27,7 @@ enum LSPConnectionError: LocalizedError {
             return detail.isEmpty ? "The language server disconnected." : detail
         case .timedOut(let method): return "The language server timed out waiting for \(method)."
         case .invalidPosition: return "This position is outside a valid UTF-16 line range."
-        case .executableNotFound: return "gopls is unavailable. Set its executable path from the Language menu."
+        case .executableNotFound: return "gopls is unavailable. Set its executable path in Settings."
         case .unsupportedDocument: return "Choose a saved Go file or Go workspace."
         case .staleDocument: return "The Go document changed while the request was running."
         case .positionEncoding(let value): return "The language server selected unsupported position encoding \(value)."
@@ -174,6 +174,16 @@ actor LSPConnection {
         let result: T = try await request(method, params: .object(fields))
         guard documents.matches(document, uri: uri) else { throw LSPConnectionError.staleDocument }
         return result
+    }
+
+    func request<T: Decodable & Sendable>(
+        _ method: String, document: Document, offset: Int, params: [String: JSONValue] = [:]
+    ) async throws -> T {
+        let map = TextCoordinateMap(lspText: document.content)
+        guard let coordinate = map.exactPosition(atUTF16Offset: offset) else { throw LSPConnectionError.invalidPosition }
+        var fields = params
+        fields["position"] = try .from(LSPPosition(coordinate))
+        return try await request(method, document: document, params: fields)
     }
 
     private func requestPayload(

@@ -29,12 +29,19 @@ final class LanguageSupportModule: EditorModule {
         Action(.toggleInlayHints, "Toggle Inlay Hints"),
         Action(.configureGopls, "Configure gopls Path…"),
     ]
+    static let callHierarchyActions = [
+        Action(.showIncomingCalls, "Incoming Calls"),
+        Action(.showOutgoingCalls, "Outgoing Calls"),
+    ]
+    static let typeHierarchyActions = [
+        Action(.showSupertypes, "Supertypes"),
+        Action(.showSubtypes, "Subtypes"),
+    ]
 
-    let id = panel.id.rawValue
-    private static let inlayDefaultsKey = "LiteEdit.Go.InlayHints"
+    let id = ModuleID.languageSupport.rawValue
     private static let diagnosticsAction = CommandDescriptor(id: .showDiagnostics, title: "Show Diagnostics")
-    static var showsInlayHints: Bool {
-        UserDefaults.standard.object(forKey: inlayDefaultsKey) as? Bool ?? true
+    private static var descriptors: [CommandDescriptor] {
+        (actions + callHierarchyActions + typeHierarchyActions).map(\.descriptor) + [diagnosticsAction]
     }
 
     private struct Failure: LocalizedError {
@@ -44,6 +51,7 @@ final class LanguageSupportModule: EditorModule {
 
     private let editor: EditorViewController
     private weak var window: NSWindow?
+    private let settings: ModuleSettingsStore
     private let isEditorVisible: () -> Bool
     private let prefersWorkspaceRoot: () -> Bool
     private let navigate: (LSPLocation) -> Void
@@ -65,7 +73,6 @@ final class LanguageSupportModule: EditorModule {
     private var startupFailure: String?
     private var openedDocuments: [DocumentID: String] = [:]
     private var diagnostics: [String: [LSPDiagnostic]] = [:]
-    private var inlayHintsEnabled = showsInlayHints
 
     private var pendingContextUpdate = false
     private var sessionTask: Task<Void, Never>?
@@ -75,13 +82,15 @@ final class LanguageSupportModule: EditorModule {
     private var commandTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
 
-    init(editor: EditorViewController, window: NSWindow?, isEditorVisible: @escaping () -> Bool,
+    init(editor: EditorViewController, window: NSWindow?, settings: ModuleSettingsStore,
+         isEditorVisible: @escaping () -> Bool,
          prefersWorkspaceRoot: @escaping () -> Bool,
          navigate: @escaping (LSPLocation) -> Void, revealPanel: @escaping () -> Void,
          isPanelVisible: @escaping () -> Bool, updateStatus: @escaping (String?, Int, Int) -> Void,
          dismissFilePicker: @escaping () -> Void) {
         self.editor = editor
         self.window = window
+        self.settings = settings
         self.isEditorVisible = isEditorVisible
         self.prefersWorkspaceRoot = prefersWorkspaceRoot
         self.navigate = navigate
@@ -101,7 +110,7 @@ final class LanguageSupportModule: EditorModule {
         controller = outline
         context.panels.register(PanelDescriptor(id: Self.panel.id, placement: .sidebar,
                                                 title: Self.panel.title, icon: Self.panel.symbol) { outline })
-        for descriptor in Self.actions.map(\.descriptor) + [Self.diagnosticsAction] {
+        for descriptor in Self.descriptors {
             context.commands.register(descriptor) { [weak self] in
                 self?.run(descriptor.id)
             }
@@ -113,7 +122,7 @@ final class LanguageSupportModule: EditorModule {
     func deactivate() {
         if let subscription { context?.events.unsubscribe(subscription) }
         context?.panels.unregister(Self.panel.id)
-        for descriptor in Self.actions.map(\.descriptor) + [Self.diagnosticsAction] {
+        for descriptor in Self.descriptors {
             context?.commands.unregister(descriptor.id)
         }
         clearEditorDecorations()
@@ -150,6 +159,15 @@ final class LanguageSupportModule: EditorModule {
     private func handle(_ event: EditorEvent) {
         guard let context else { return }
         switch event {
+        case .moduleSettingsChanged(.inlayHints):
+            if !settings.inlayHintsEnabled {
+                for document in context.documents.documents where LanguageServerManager.supports(document) {
+                    editor.setInlayHints([], for: document.id, revision: document.revision)
+                }
+            }
+            scheduleDecorations()
+        case .moduleSettingsChanged(.goplsPath):
+            scheduleContextUpdate()
         case .workspaceOpened, .documentOpened, .documentClosed:
             scheduleContextUpdate()
         case .activeDocumentChanged:
@@ -167,6 +185,7 @@ final class LanguageSupportModule: EditorModule {
                   let url = document.fileURL, LanguageServerManager.supports(document) else { return }
             if diagnostics.removeValue(forKey: LSPFileURI.encode(url)) != nil { publishDiagnostics() }
             if let root, Self.contains(url, in: root) {
+                controller?.invalidateHierarchy()
                 enqueueSync { module, server in
                     if module.openedDocuments[id] == LSPFileURI.encode(url),
                        let latest = module.context?.documents.document(id: id), latest.revision == revision {
@@ -222,7 +241,7 @@ final class LanguageSupportModule: EditorModule {
     }
 
     private func reconcileSession(for desiredRoot: URL?) async {
-        let path = UserDefaults.standard.string(forKey: LanguageServerManager.configuredPathKey)
+        let path = settings.goplsPath
         if let desiredRoot, desiredRoot == root, path == configuredPath, ready {
             synchronizeOpenDocuments()
             scheduleDecorations()
@@ -255,7 +274,9 @@ final class LanguageSupportModule: EditorModule {
         session = manager
         do {
             guard let executable = await LanguageServerManager.discover(configuredPath: path) else {
-                throw Failure(message: "gopls could not be found. Use Language → Configure gopls Path to select it.")
+                let message = path.map { "The configured gopls path is unavailable or not executable: \($0)" }
+                    ?? "gopls could not be found."
+                throw Failure(message: message + " Update the Go Language Server path in Settings.")
             }
             try Task.checkCancellation()
             try await manager.start(root: desiredRoot, executable: executable)
@@ -295,6 +316,7 @@ final class LanguageSupportModule: EditorModule {
             clearEditorDecorations()
             controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
             controller?.setItems([], for: .references, emptyMessage: "Use Find References to look up a Go symbol.")
+            controller?.setHierarchy([], title: "", emptyMessage: "Choose a call or type hierarchy from the Language menu.")
         }
         publishDiagnostics()
         return previousSession
@@ -438,7 +460,7 @@ final class LanguageSupportModule: EditorModule {
               LanguageServerManager.supports(document), Self.contains(url, in: root) else { return }
 
         let wantsOutline = isPanelVisible() && controller?.mode == .outline
-        let wantsHints = inlayHintsEnabled
+        let wantsHints = settings.inlayHintsEnabled
         let sync = syncTask
         decorationsTask = Task { [weak self] in
             do {
@@ -512,14 +534,7 @@ final class LanguageSupportModule: EditorModule {
             revealPanel()
             controller?.show(.diagnostics)
         case .toggleInlayHints:
-            inlayHintsEnabled.toggle()
-            UserDefaults.standard.set(inlayHintsEnabled, forKey: Self.inlayDefaultsKey)
-            if !inlayHintsEnabled {
-                for document in context?.documents.documents ?? [] where LanguageServerManager.supports(document) {
-                    editor.setInlayHints([], for: document.id, revision: document.revision)
-                }
-            }
-            scheduleDecorations()
+            settings.inlayHintsEnabled.toggle()
         case .configureGopls:
             configurePath()
         case .workspaceSymbols:
@@ -570,6 +585,8 @@ final class LanguageSupportModule: EditorModule {
             controller?.setItems(rows, for: .references, emptyMessage: "No references found.")
             revealPanel()
             controller?.show(.references)
+        case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
+            try await showHierarchy(command, session: session, token: token, document: document, offset: offset)
         case .hoverDocumentation:
             let hover = try await session.hover(document: document, offset: offset)
             guard isCurrent(document, token: token) else { return }
@@ -666,6 +683,59 @@ final class LanguageSupportModule: EditorModule {
               children: (symbol.children ?? []).map { outlineItem($0, uri: uri) })
     }
 
+    private func showHierarchy(_ command: CommandID, session: LanguageServerManager, token: UUID,
+                               document: Document, offset: Int) async throws {
+        let title = Self.descriptors.first { $0.id == command }?.title ?? "Hierarchy"
+        let items: [OutlineViewController.Item]
+        switch command {
+        case .showIncomingCalls, .showOutgoingCalls:
+            let roots = try await session.prepareCallHierarchy(document: document, offset: offset)
+            items = roots.map { item in
+                hierarchyItem(item, token: token) { session, item in
+                    if command == .showIncomingCalls {
+                        return try await session.incomingCalls(item: item).map(\.from)
+                    }
+                    return try await session.outgoingCalls(item: item).map(\.to)
+                }
+            }
+        default:
+            let roots = try await session.prepareTypeHierarchy(document: document, offset: offset)
+            items = roots.map { item in
+                hierarchyItem(item, token: token) { session, item in
+                    if command == .showSupertypes { return try await session.supertypes(item: item) }
+                    return try await session.subtypes(item: item)
+                }
+            }
+        }
+        guard isCurrent(document, token: token) else { return }
+        controller?.setHierarchy(items, title: title, emptyMessage: "No hierarchy at the selected position.")
+        revealPanel()
+        controller?.show(.hierarchy)
+    }
+
+    private func hierarchyItem<Symbol: HierarchySymbol>(
+        _ symbol: Symbol, token: UUID, ancestors: [LSPLocation] = [],
+        loadRelated: @escaping @MainActor (LanguageServerManager, Symbol) async throws -> [Symbol]
+    ) -> OutlineViewController.Item {
+        let location = LSPLocation(uri: symbol.uri, range: symbol.selectionRange)
+        if ancestors.contains(location) {
+            return .init(symbol.name, detail: "Already in this branch", icon: "arrow.uturn.backward", location: location)
+        }
+        return .init(symbol.name, detail: symbol.detail ?? fileLabel(symbol.uri),
+                     icon: Self.symbolIcon(symbol.kind), location: location) { [weak self] in
+            guard let self, self.ready, self.sessionToken == token, let session = self.session else {
+                throw Failure(message: "Run the hierarchy command again to refresh these results.")
+            }
+            await self.syncTask?.value
+            try Task.checkCancellation()
+            let items = try await loadRelated(session, symbol)
+            guard self.sessionToken == token else { throw CancellationError() }
+            return items.map {
+                self.hierarchyItem($0, token: token, ancestors: ancestors + [location], loadRelated: loadRelated)
+            }
+        }
+    }
+
     private func showWorkspaceSymbols() {
         guard let window else { return }
         if picker?.isVisible == true {
@@ -717,17 +787,12 @@ final class LanguageSupportModule: EditorModule {
     }
 
     private func configurePath() {
-        let value = UserDefaults.standard.string(forKey: LanguageServerManager.configuredPathKey) ?? ""
+        let value = settings.goplsPath ?? ""
         Task { [weak self] in
             guard let self, let path = await self.prompt(title: "Configure gopls Path", button: "Save",
                                                          placeholder: "Discover automatically", value: value) else { return }
             guard self.context != nil else { return }
-            if path.isEmpty {
-                UserDefaults.standard.removeObject(forKey: LanguageServerManager.configuredPathKey)
-            } else {
-                UserDefaults.standard.set(path, forKey: LanguageServerManager.configuredPathKey)
-            }
-            self.scheduleContextUpdate()
+            self.settings.goplsPath = path
         }
     }
 
@@ -795,6 +860,17 @@ final class LanguageSupportModule: EditorModule {
     }
 }
 
+private protocol HierarchySymbol {
+    var name: String { get }
+    var detail: String? { get }
+    var kind: Int { get }
+    var uri: String { get }
+    var selectionRange: LSPRange { get }
+}
+
+extension LSPCallHierarchyItem: HierarchySymbol {}
+extension LSPTypeHierarchyItem: HierarchySymbol {}
+
 private final class CodeActionMenuItem: NSMenuItem {
     private let choose: () -> Void
 
@@ -813,6 +889,10 @@ private final class CodeActionMenuItem: NSMenuItem {
 extension CommandID {
     static let goToDefinition = CommandID("language.definition")
     static let findReferences = CommandID("language.references")
+    static let showIncomingCalls = CommandID("language.callHierarchy.incoming")
+    static let showOutgoingCalls = CommandID("language.callHierarchy.outgoing")
+    static let showSupertypes = CommandID("language.typeHierarchy.supertypes")
+    static let showSubtypes = CommandID("language.typeHierarchy.subtypes")
     static let hoverDocumentation = CommandID("language.hover")
     static let showOutline = CommandID("language.outline")
     static let showDiagnostics = CommandID("language.diagnostics")
@@ -826,6 +906,8 @@ extension CommandID {
     var requiresGoSource: Bool {
         switch self {
         case .goToDefinition, .findReferences, .hoverDocumentation, .renameSymbol, .formatDocument, .codeActions:
+            return true
+        case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
             return true
         default:
             return false

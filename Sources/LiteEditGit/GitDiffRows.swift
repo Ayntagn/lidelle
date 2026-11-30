@@ -2,12 +2,14 @@ import Foundation
 
 public struct GitDiffCell: Sendable {
     public let lineNumber: Int?
+    public let lineIndex: Int?
     public let text: String
     public let kind: GitDiffLineKind
     public let changedSpans: [NSRange]
 
-    fileprivate init(_ line: GitDiffLine, lineNumber: Int?, changedSpans: [NSRange] = []) {
+    fileprivate init(_ line: GitDiffLine, lineNumber: Int?, lineIndex: Int? = nil, changedSpans: [NSRange] = []) {
         self.lineNumber = lineNumber
+        self.lineIndex = lineIndex
         text = line.text
         kind = line.kind
         self.changedSpans = changedSpans
@@ -22,8 +24,8 @@ public struct GitDiffRow: Sendable {
 public extension GitDiffHunk {
     var sideBySideRows: [GitDiffRow] {
         var rows: [GitDiffRow] = []
-        var deleted: [GitDiffLine] = []
-        var added: [GitDiffLine] = []
+        var deleted: [(index: Int, line: GitDiffLine)] = []
+        var added: [(index: Int, line: GitDiffLine)] = []
         var oldEnd: GitDiffLine?
         var newEnd: GitDiffLine?
         var previous: GitDiffLineKind?
@@ -32,9 +34,11 @@ public extension GitDiffHunk {
             for i in 0..<max(deleted.count, added.count) {
                 let left = deleted.indices.contains(i) ? deleted[i] : nil
                 let right = added.indices.contains(i) ? added[i] : nil
-                let spans = left.flatMap { left in right.map { WordChanges.spans(old: left.text, new: $0.text) } }
-                let leftCell = left.map { GitDiffCell($0, lineNumber: $0.oldLineNumber, changedSpans: spans?.old ?? []) }
-                let rightCell = right.map { GitDiffCell($0, lineNumber: $0.newLineNumber, changedSpans: spans?.new ?? []) }
+                let spans = left.flatMap { left in right.map { WordChanges.spans(old: left.line.text, new: $0.line.text) } }
+                let leftCell = left.map { GitDiffCell($0.line, lineNumber: $0.line.oldLineNumber,
+                                                     lineIndex: $0.index, changedSpans: spans?.old ?? []) }
+                let rightCell = right.map { GitDiffCell($0.line, lineNumber: $0.line.newLineNumber,
+                                                        lineIndex: $0.index, changedSpans: spans?.new ?? []) }
                 rows.append(GitDiffRow(left: leftCell, right: rightCell))
             }
             if oldEnd != nil || newEnd != nil {
@@ -47,14 +51,14 @@ public extension GitDiffHunk {
             newEnd = nil
         }
 
-        for line in lines {
+        for (index, line) in lines.enumerated() {
             switch line.kind {
             case .context:
                 appendChanges()
                 rows.append(GitDiffRow(left: GitDiffCell(line, lineNumber: line.oldLineNumber),
                                        right: GitDiffCell(line, lineNumber: line.newLineNumber)))
-            case .deletion: deleted.append(line)
-            case .addition: added.append(line)
+            case .deletion: deleted.append((index, line))
+            case .addition: added.append((index, line))
             case .noNewline:
                 switch previous {
                 case .deletion: oldEnd = line

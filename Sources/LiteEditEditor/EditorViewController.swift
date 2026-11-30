@@ -443,6 +443,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         if isPresenting(document) { displayDiagnostics(values) }
     }
 
+    package func setBlameAnnotations(_ labels: [Int: String], visible: Bool, onSelect: ((Int) -> Void)? = nil) {
+        lineNumbers?.blameLabels = labels
+        lineNumbers?.showsBlame = visible
+        lineNumbers?.onBlameClick = onSelect
+    }
+
     package func setInlayHints(_ hints: [EditorInlayHint], for id: DocumentID, revision: Int) {
         guard let document = documents.document(id: id), document.revision == revision else { return }
         let length = document.content.utf16.count

@@ -54,6 +54,107 @@ final class LSPConnectionTests: XCTestCase {
         }
     }
 
+    func testCallHierarchyPreservesItemDataAndDecodesCallSites() async throws {
+        try await withMockConnection { connection, server in
+            let document = Document(fileURL: URL(fileURLWithPath: "/tmp/世界.go"), content: "// 🙂 call")
+            let uri = LSPFileURI.encode(try XCTUnwrap(document.fileURL))
+            let position: JSONValue = .object(["line": .integer(0), "character": .integer(6)])
+            let range: JSONValue = .object([
+                "start": position, "end": .object(["line": .integer(0), "character": .integer(10)]),
+            ])
+            let item: JSONValue = .object([
+                "name": .string("call"), "kind": .integer(12), "uri": .string(uri),
+                "detail": .string("test package"), "tags": .array([.integer(1)]),
+                "range": range, "selectionRange": range,
+                "data": .object(["opaque": .array([.string("世界"), .null, .bool(true)])]),
+            ])
+
+            var messages = server.outgoing.makeAsyncIterator()
+            async let prepared = connection.prepareCallHierarchy(document: document, offset: 6)
+            let didOpen = try await messages.next()
+            XCTAssertEqual(didOpen?.method, "textDocument/didOpen")
+            let pendingPrepare = try await messages.next()
+            let prepare = try XCTUnwrap(pendingPrepare)
+            XCTAssertEqual(prepare.method, "textDocument/prepareCallHierarchy")
+            XCTAssertEqual(prepare.params, .object(["textDocument": .object(["uri": .string(uri)]), "position": position]))
+            try server.reply(to: prepare, with: .array([item]))
+            let roots = try await prepared
+            let root = try XCTUnwrap(roots.first)
+            XCTAssertEqual(root.name, "call")
+            XCTAssertEqual(root.detail, "test package")
+            XCTAssertEqual(root.tags, [1])
+
+            async let incoming = connection.incomingCalls(item: root)
+            let pendingIncoming = try await messages.next()
+            let incomingRequest = try XCTUnwrap(pendingIncoming)
+            XCTAssertEqual(incomingRequest.method, "callHierarchy/incomingCalls")
+            XCTAssertEqual(incomingRequest.params, .object(["item": item]))
+            try server.reply(to: incomingRequest, with: .array([.object(["from": item, "fromRanges": .array([range])])]))
+            let callers = try await incoming
+            XCTAssertEqual(callers.first?.from, root)
+            XCTAssertEqual(callers.first?.fromRanges.first?.start, LSPPosition(line: 0, character: 6))
+
+            async let outgoing = connection.outgoingCalls(item: root)
+            let pendingOutgoing = try await messages.next()
+            let outgoingRequest = try XCTUnwrap(pendingOutgoing)
+            XCTAssertEqual(outgoingRequest.method, "callHierarchy/outgoingCalls")
+            XCTAssertEqual(outgoingRequest.params, .object(["item": item]))
+            try server.reply(to: outgoingRequest, with: .array([.object(["to": item, "fromRanges": .array([range])])]))
+            let callees = try await outgoing
+            XCTAssertEqual(callees.first?.to, root)
+            XCTAssertEqual(callees.first?.fromRanges.first?.end, LSPPosition(line: 0, character: 10))
+        }
+    }
+
+    func testTypeHierarchyPreservesItemDataAndAcceptsNullChildren() async throws {
+        try await withMockConnection { connection, server in
+            let document = goDocument()
+            let uri = LSPFileURI.encode(try XCTUnwrap(document.fileURL))
+            let position: JSONValue = .object(["line": .integer(0), "character": .integer(8)])
+            let range: JSONValue = .object(["start": position, "end": position])
+            let item: JSONValue = .object([
+                "name": .string("Shape"), "kind": .integer(11), "uri": .string(uri),
+                "range": range, "selectionRange": range, "data": .string("server continuation"),
+            ])
+
+            var messages = server.outgoing.makeAsyncIterator()
+            async let prepared = connection.prepareTypeHierarchy(document: document, offset: 8)
+            let didOpen = try await messages.next()
+            XCTAssertEqual(didOpen?.method, "textDocument/didOpen")
+            let pendingPrepare = try await messages.next()
+            let prepare = try XCTUnwrap(pendingPrepare)
+            XCTAssertEqual(prepare.method, "textDocument/prepareTypeHierarchy")
+            XCTAssertEqual(prepare.params, .object(["textDocument": .object(["uri": .string(uri)]), "position": position]))
+            try server.reply(to: prepare, with: .array([item]))
+            let roots = try await prepared
+            let root = try XCTUnwrap(roots.first)
+            XCTAssertEqual(root.name, "Shape")
+            XCTAssertEqual(root.kind, 11)
+            XCTAssertEqual(root.selectionRange.start, LSPPosition(line: 0, character: 8))
+
+            async let supertypes = connection.supertypes(item: root)
+            let pendingSupertypes = try await messages.next()
+            let supertypeRequest = try XCTUnwrap(pendingSupertypes)
+            XCTAssertEqual(supertypeRequest.method, "typeHierarchy/supertypes")
+            XCTAssertEqual(supertypeRequest.params, .object(["item": item]))
+            try server.reply(to: supertypeRequest, with: .null)
+            let parents = try await supertypes
+            XCTAssertTrue(parents.isEmpty)
+
+            async let subtypes = connection.subtypes(item: root)
+            let pendingSubtypes = try await messages.next()
+            let subtypeRequest = try XCTUnwrap(pendingSubtypes)
+            XCTAssertEqual(subtypeRequest.method, "typeHierarchy/subtypes")
+            XCTAssertEqual(subtypeRequest.params, .object(["item": item]))
+            try server.reply(to: subtypeRequest, with: .array([.object([
+                "name": .string("Circle"), "kind": .integer(23), "uri": .string(uri),
+                "range": range, "selectionRange": range,
+            ])]))
+            let children = try await subtypes
+            XCTAssertEqual(children.map(\.name), ["Circle"])
+        }
+    }
+
     func testCancellationUsesRequestIDAndLateResponseLeavesConnectionUsable() async throws {
         try await withMockConnection { connection, server in
             let task = Task { () throws -> String in try await connection.request("wait") }

@@ -60,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About LiteEdit", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        appMenu.addItem(commandItem(.settings, "Settings…", ",") { $0.showSettings() })
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit LiteEdit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -114,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b") { $0.toggleSidebar() })
+        viewMenu.addItem(commandItem(.toggleMarkdownPreview, "Toggle Markdown Preview", "V") {
+            $0.toggleMarkdownPreview()
+        })
+        viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "B") { $0.toggleGitBlame() })
         viewMenu.addItem(.separator())
         for panel in SidebarPanel.allCases where panel != .outline {
             viewMenu.addItem(menuItem(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)))
@@ -126,14 +132,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         for command in SourceControlModule.actions {
             gitMenu.addItem(menuItem(command, action: #selector(runGitCommand(_:))))
         }
+        gitMenu.addItem(menuItem(CommandDescriptor(id: .toggleGitBlame, title: "Git Blame")))
         gitItem.submenu = gitMenu
         main.addItem(gitItem)
 
         let languageItem = NSMenuItem()
         let languageMenu = NSMenu(title: "Language")
-        for action in LanguageSupportModule.actions {
-            let item = menuItem(action.descriptor, action: #selector(runLanguageCommand(_:)))
-            item.keyEquivalentModifierMask = action.modifiers
+        addLanguageActions(LanguageSupportModule.actions, to: languageMenu)
+        for (title, actions) in [
+            ("Show Call Hierarchy", LanguageSupportModule.callHierarchyActions),
+            ("Show Type Hierarchy", LanguageSupportModule.typeHierarchyActions),
+        ] {
+            let submenu = NSMenu(title: title)
+            addLanguageActions(actions, to: submenu)
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.submenu = submenu
             languageMenu.addItem(item)
         }
         languageItem.submenu = languageMenu
@@ -149,6 +162,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         NSApp.mainMenu = main
         NSApp.windowsMenu = winMenu
+    }
+
+    private func addLanguageActions(_ actions: [LanguageSupportModule.Action], to menu: NSMenu) {
+        for action in actions {
+            let item = menuItem(action.descriptor, action: #selector(runLanguageCommand(_:)))
+            item.keyEquivalentModifierMask = action.modifiers
+            menu.addItem(item)
+        }
     }
 
     private func commandItem(_ id: CommandID, _ title: String, _ key: String,
@@ -185,14 +206,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(runLanguageCommand(_:)),
-              let id = menuItem.representedObject as? CommandID else { return true }
-        if id == .toggleInlayHints {
-            menuItem.state = LanguageSupportModule.showsInlayHints ? .on : .off
+        guard let id = menuItem.representedObject as? CommandID,
+              let controller = windowController else { return true }
+        switch id {
+        case .toggleMarkdownPreview:
+            menuItem.state = controller.showsMarkdownPreview ? .on : .off
+            return controller.canToggleMarkdownPreview
+        case .toggleGitBlame:
+            menuItem.state = controller.showsGitBlame ? .on : .off
+            return controller.canToggleGitBlame || controller.showsGitBlame
+        case .showSearch:
+            return controller.settings.isEnabled(.search)
+        case .showSourceControl:
+            return controller.settings.isEnabled(.sourceControl)
+        default:
+            break
         }
+        if menuItem.action == #selector(runGitCommand(_:)) {
+            return controller.settings.isEnabled(.sourceControl)
+        }
+        guard menuItem.action == #selector(runLanguageCommand(_:)) else { return true }
+        if id == .toggleInlayHints {
+            menuItem.state = controller.settings.inlayHintsEnabled ? .on : .off
+        }
+        guard controller.settings.isEnabled(.languageSupport) else { return false }
         if id == .hoverDocumentation, NSApp.currentEvent?.type == .keyDown,
-           windowController?.editorHasFocus != true { return false }
-        return !id.requiresGoSource || windowController?.canUseGoSourceEditor == true
+           !controller.editorHasFocus { return false }
+        return !id.requiresGoSource || controller.canUseGoSourceEditor
     }
 
     // MARK: - NSMenuDelegate (Open Recent)
@@ -264,6 +304,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 }
 
 extension CommandID {
+    static let settings = CommandID("settings")
+    static let toggleMarkdownPreview = CommandID("toggleMarkdownPreview")
+    static let toggleGitBlame = CommandID("toggleGitBlame")
     static let newFile = CommandID("newFile")
     static let openFile = CommandID("openFile")
     static let openFolder = CommandID("openFolder")

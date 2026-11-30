@@ -1,0 +1,152 @@
+# LiteEdit Modular IDE · Phase 0–5
+
+LiteEdit uses AppKit and TextKit for editing, local Tree-sitter grammars for incremental highlighting, system Git for source control, and `gopls` over stdio for Go language services. Source Control, Project Search, Go Language Support and Markdown Preview are built in and start on demand. Settings can disable each feature at runtime.
+
+## Architecture
+
+| Phase | Delivered architecture |
+| --- | --- |
+| 0 · `88db6d3` | Audited the original AppKit editor, document/session ownership, and large-file behavior. Added XCTest and a reproducible 100,000-line Go fixture. [Architecture audit and baseline](architecture-audit.md) |
+| 1 · `b1f1836` | Split SwiftPM targets into Core, Syntax, Editor and App. Introduced `DocumentStore`, `WorkspaceService`, command/panel/module registries, a queued event bus, UTF-16 coordinates, and an editor surface for viewport and decoration state. |
+| 2 · `e78b8fc` | Added `LiteEditGit`, native Source Control, side-by-side/unified diff with word highlights, file/hunk staging, branch checkout and a file watcher. Project Search added Git-ignore-aware workspace scanning in list and tree modes. |
+| 3 · `7e66145` | Vendored Tree-sitter and Go, Swift, Rust, TypeScript and Python grammars. Added incremental parsing and query-based highlighting over the visible viewport, with a regex fallback and a separate semantic layer. |
+| 4 · `aafe815` | Added `LiteEditLSP` with JSON-RPC transport, `gopls` discovery and shutdown, document synchronization, symbol and edit commands, diagnostics, semantic tokens, and virtual inlay hints. |
+| 5 | Added line staging and unstaging, commit graph and read-only commit diffs, a blame gutter, Go hierarchy trees, a native Markdown split, and persistent module settings. |
+
+Arrows point from consumers to their dependencies. The dotted arrows show subprocess communication.
+
+```mermaid
+flowchart TD
+  App["LiteEditApp · AppKit menus, modules, panels, windows"]
+  Editor["LiteEditEditor · AppKit / TextKit and native rendering"]
+  Core["LiteEditCore · documents, coordinates, workspace, settings, registries"]
+  Syntax["LiteEditSyntax · highlights, incremental parsing, queries"]
+  Git["LiteEditGit · status, diff/patch, history, graph, blame"]
+  LSP["LiteEditLSP · JSON-RPC, synchronization, Go requests"]
+  Tree["Vendored Tree-sitter C runtime + five compiled grammars"]
+  GitCLI["System Git"]
+  Gopls["External gopls"]
+  App --> Editor & Core & Syntax & Git & LSP
+  Editor --> Core & Syntax
+  Syntax --> Core & Tree
+  Git --> Core
+  LSP --> Core & Syntax
+  Git -.-> GitCLI
+  LSP -.-> Gopls
+```
+
+Core, Syntax, Git and LSP have zero UI framework imports. The Git watcher uses the existing Darwin and CoreServices FSEvents APIs, and Syntax wraps the local C targets. SwiftPM resolves zero remote dependencies. The app links native system frameworks and Swift runtime libraries, with no Electron or WebView. A disabled feature is unloaded through its module lifecycle. Its statically linked code remains in the executable.
+
+## Feature checklist
+
+The acceptance scope comes from the [LiteEdit master plan](../../plan.md), including its Winc alignment section. Winc documents Git line operations, graph, blame, word-level side-by-side diff, Git-ignore-aware project search, one-click return from preview, and feature toggles. Winc's README publishes its own startup and frame measurements under a different methodology. [Winc README](https://github.com/DEEIX-AI/Winc#features)
+
+| Area | LiteEdit through Phase 5 | Plan and Winc alignment |
+| --- | --- | --- |
+| Editor and navigation | Multi-cursor editing, find/replace, Quick Open, file tree, persistent sessions, UTF-16 navigation | Covers the plan's existing editor workflow and Winc's lightweight navigation patterns. |
+| Project Search | Git-ignore-aware workspace search, list/tree results, jump to match | Covers the Phase 2 and Winc search workflow. |
+| Source Control | Status, uncommitted diff across the project, side-by-side with word highlights or unified diff, file/hunk/line stage and unstage, commit and branch checkout | Covers the planned local Git workflow and the targeted Winc diff interactions. |
+| Git history and blame | Branch lanes with merge edges and ref badges, commit selection opens a read-only diff, gutter annotations include uncommitted buffers and open the corresponding commit | Covers Phase 5 history and blame. Git remains the source for repository data. |
+| Go intelligence | Definition, references, hover, workspace and document symbols, rename, formatting, code actions, diagnostics, inlay hints, semantic tokens, incoming/outgoing calls, supertypes and subtypes | Covers the plan's Go LSP work. Hierarchy nodes expand on demand and navigate to the symbol range. [LSP 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/) |
+| Syntax | Incremental Go, Swift, Rust, TypeScript and Python parsing with regex highlighting for additional supported file types | Covers the five-language Tree-sitter scope. Go is the integrated language server. |
+| Markdown preview | Native split, debounced rendering, Hide Preview, headings, emphasis, inline code, syntax-colored fences, quotes, lists, links, rules and tables | Covers the planned Markdown workflow and Winc's quick return to source. |
+| Settings and extensions | Four optional feature toggles, inlay hints and custom `gopls` path, documented internal module interfaces | Covers runtime enable/disable. The plan defers separately installed/XPC extensions. |
+| Other Winc workflows | Terminal, SSH/WSL, Vim mode, rich preview formats, and signed in-app updates remain outside this LiteEdit scope | The plan prioritizes native editing, local Git, Go and Markdown. |
+
+## Menus and shortcuts
+
+| Menu | Commands |
+| --- | --- |
+| LiteEdit | About LiteEdit · Settings… `⌘,` · Quit LiteEdit `⌘Q` |
+| File | New File `⌘N` · Open… `⌘O` · Open Folder… `⌘⌥O` · Open Recent with Clear Recent · Save `⌘S` · Save As… `⌘⇧S` · Close Tab `⌘W` |
+| Edit | Undo `⌘Z` · Redo `⌘⇧Z` · Cut `⌘X` · Copy `⌘C` · Paste `⌘V` · Select All `⌘A` |
+| Find | Find… `⌘F` · Go to Line… `⌘G` · Quick Open… `⌘P` |
+| View | Toggle Sidebar `⌘B` · Toggle Markdown Preview `⌘⇧V` · Git Blame `⌘⇧B` · Explorer `⌘⇧E` · Project Search `⌘⇧F` · Source Control `⌘⇧G` |
+| Git | Refresh Source Control · Show All Uncommitted Changes · Stage All · Unstage All · Commit… · Git Blame |
+| Language | Go to Definition `F12` · Find References `⇧F12` · Hover Documentation `⌥Space` · Document Outline `⌘⇧O` · Workspace Symbols… `⌘T` · Rename Symbol… `F2` · Format Document `⌥⇧F` · Code Actions… `⌘.` · Toggle Inlay Hints · Configure gopls Path… |
+| Language › Show Call Hierarchy | Incoming Calls · Outgoing Calls |
+| Language › Show Type Hierarchy | Supertypes · Subtypes |
+| Window | Minimize `⌘M` · Zoom |
+
+| Context | Interaction |
+| --- | --- |
+| Source | `⌥↑` / `⌥↓` move a line · `⌘⇧K` deletes a line · `⌘⇧L` selects all occurrences · `Tab` / `⇧Tab` indent/unindent a selection · `Esc` exits multi-cursor editing · `⌘click` follows a Go definition. |
+| Find bar, Quick Open and search | `Return` advances the find match or opens the selected Quick Open/Project Search result. `↑` / `↓` move through Quick Open results. `Esc` dismisses Find or Quick Open. |
+| Go sidebar | Outline, References, Diagnostics and Hierarchy modes. Disclosure controls expand nodes. Click or `Return` navigates to the source location. |
+| Git sidebar | Switch Changes / History. Changes offers branch and commit controls. History opens the commit under selection. In a writable diff, check changed lines within a hunk, then choose Stage Selected Lines or Unstage Selected Lines. |
+| Blame and preview | Click a committed blame label to open its diff. Hide Preview returns the editor to source-only mode. |
+
+## Test and bundle progression
+
+Historical counts come from the archived XCTest runs. Executable sizes are measured on the release binary inside each app bundle. Bundle logical size sums regular file lengths. Allocated size comes from `du -sk`. The unbundled Phase 5 SwiftPM release executable was 11,704,344 bytes.
+
+| Phase | XCTest discovered | Passed | Skipped | Failed | Packaged executable (bytes) | Bundle (bytes) | Bundle allocated (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 21 | 21 | 0 | 0 | 542,920 | 771,444 | 760 |
+| 1 | 45 | 45 | 0 | 0 | 896,872 | 1,125,339 | 1,104 |
+| 2 | 73 | 72 | 1 | 0 | 1,728,872 | 1,957,345 | 1,920 |
+| 3 | 87 | 86 | 1 | 0 | 9,509,616 | 9,765,219 | 9,576 |
+| 4 | 115 | 114 | 1 | 0 | 11,026,624 | 11,283,944 | 11,064 |
+| 5 | 131 | 130 | 1 | 0 | 11,636,432 | 11,893,752 | 11,656 |
+
+| Phase 5 target | Discovered | Passed | Skipped |
+| --- | ---: | ---: | ---: |
+| CoreTests | 34 | 34 | 0 |
+| EditorTests | 30 | 30 | 0 |
+| GitTests | 27 | 26 | 1 |
+| LSPTests | 28 | 28 | 0 |
+| SyntaxTests | 11 | 11 | 0 |
+
+Phase 5 included the real `gopls v0.24.0` integration tests and the mock LSP transport tests. The managed test host refused to start FSEvents streams, so XCTest skipped the watcher case. The release benchmark run passed all three selected XCTest cases.
+
+Four additional AppKit smoke cases ran in a temporary checkout. They exercised Markdown resizing and live edits, blame gutter navigation without source changes, line selection through index update and History diff opening, and Settings controls. A separate Outline harness checked lazy hierarchy expansion and Return-key navigation.
+
+Phase 5 verification used arm64 macOS 27.0.1, Xcode 27.2 and Apple Swift 6.4.2. The release build and `bash build.sh` succeeded. `otool -L` reported system and Swift runtime libraries. The app bundle passed strict deep signature verification and its plist passed linting. A copy launched from a temporary directory compiled all five packaged syntax queries with `--check-syntax-queries`.
+
+## 100,000-line Go release benchmarks
+
+The fixture contains 100,000 lines, 2,500,000 bytes, and 1,900,000 UTF-16 units, with CJK text and emoji. Benchmarks use a warm-up and nine measured samples per operation. File reads generally use the OS cache. TextKit glyph layout, launch to first frame, and idle memory are outside these headless timings. The regex viewport requests 6,760 UTF-16 units. The Tree-sitter viewport spans 6,764 units after line alignment. [Baseline methodology](architecture-audit.md#measured-baseline)
+
+| Operation, median ms | Phase 0 | Phase 1 | Phase 2 | Phase 3 | Phase 4 | Phase 5 median [min–max] |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| File read and UTF-8 decode | 1.125 | 1.093 | 1.058 | 1.134 | 1.059 | 1.227 [1.069–1.417] |
+| Standalone `NSTextStorage` initialization | 3.087 | 3.136 | 3.106 | 3.110 | 3.114 | 3.543 [3.408–3.665] |
+| Buffered viewport regex highlighting | 0.791 | 0.798 | 0.794 | 0.805 | 0.801 | 0.889 [0.834–0.939] |
+| Tree-sitter initial UTF-16 buffer and parse | — | — | — | 118.382 | 116.157 | 132.035 [129.171–138.652] |
+| Single-line edit, incremental reparse and changed ranges | — | — | — | 35.405 | 34.670 | 39.101 [37.710–43.853] |
+| Buffered viewport Tree-sitter query | — | — | — | 0.365 | 0.365 | 0.403 [0.390–0.411] |
+| Tree-sitter query and AppKit attribute painting | — | — | — | 0.610 | 0.614 | 0.686 [0.657–0.741] |
+| Line-aligned regex fallback and AppKit attribute painting | — | — | — | 0.883 | 0.894 | 0.971 [0.933–1.020] |
+
+The first Phase 5 benchmark run measured higher latencies across these operations. A follow-up rebuilt Phase 4 from `aafe815` and ran the two release test bundles sequentially in Phase 4, Phase 5, Phase 5, Phase 4 order. Each cell below contains the two run medians in milliseconds. In those back-to-back runs, the rendered Tree-sitter viewport measured 0.608–0.610 ms in Phase 5 and 0.613–0.615 ms in Phase 4. Incremental reparse measured 34.470–34.597 ms in Phase 5 and 34.435–34.439 ms in Phase 4.
+
+| Operation | Phase 4 | Phase 5 |
+| --- | ---: | ---: |
+| File read and UTF-8 decode | 1.120 / 1.188 | 1.120 / 1.104 |
+| Standalone `NSTextStorage` initialization | 3.258 / 3.147 | 3.141 / 3.153 |
+| Buffered viewport regex highlighting | 0.799 / 0.804 | 0.783 / 0.794 |
+| Tree-sitter initial UTF-16 buffer and parse | 116.506 / 117.160 | 116.339 / 116.117 |
+| Single-line edit, incremental reparse and changed ranges | 34.439 / 34.435 | 34.597 / 34.470 |
+| Buffered viewport Tree-sitter query | 0.349 / 0.349 | 0.350 / 0.358 |
+| Tree-sitter query and AppKit attribute painting | 0.613 / 0.615 | 0.610 / 0.608 |
+| Line-aligned regex fallback and AppKit attribute painting | 0.871 / 0.879 | 0.861 / 0.888 |
+
+### Reproducing Phase 5
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export CLANG_MODULE_CACHE_PATH=/tmp/lite-clang-mc
+export SWIFTPM_MODULECACHE_OVERRIDE=/tmp/lite-swiftpm-mc
+flags=(--disable-sandbox --build-system native
+  --cache-path /tmp/lite-spm-cache --config-path /tmp/lite-spm-config
+  --security-path /tmp/lite-spm-security)
+swift test "${flags[@]}"
+swift test -c release --filter 'PerformanceBaselineTests|TreeSitterPerformanceTests' "${flags[@]}"
+swift build -c release "${flags[@]}"
+bash build.sh "${flags[@]}"
+otool -L LiteEdit.app/Contents/MacOS/LiteEdit
+codesign --verify --deep --strict LiteEdit.app
+relocated=$(mktemp -d)
+ditto LiteEdit.app "$relocated/LiteEdit.app"
+(cd "$relocated" && ./LiteEdit.app/Contents/MacOS/LiteEdit --check-syntax-queries)
+```

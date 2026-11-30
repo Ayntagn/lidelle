@@ -234,6 +234,189 @@ final class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testStagesAndUnstagesSelectedLinesInOneHunk() async throws {
+        try await withRepository { fixture in
+            let path = "example.txt"
+            let original = "start\nold-a\nold-b\nkeep\nold-c\nend\n"
+            let modified = "start\nnew-a\nnew-b\nkeep\nnew-c\nend\n"
+            try fixture.write(original, to: path)
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            try fixture.write(modified, to: path)
+            let changes = try await fixture.repository.diff(staged: false)
+            let hunk = try XCTUnwrap(changes.first?.hunks.first)
+            XCTAssertEqual(changes.first?.hunks.count, 1)
+
+            try await fixture.repository.stageLines([1, 4, 6, 7], in: hunk, filePath: path)
+            let staged = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(staged.stdout, Data("start\nold-b\nnew-b\nkeep\nnew-c\nend\n".utf8))
+            let stagedChanges = try await fixture.repository.diff(staged: true)
+            let stagedHunk = try XCTUnwrap(stagedChanges.first?.hunks.first)
+            let indices = IndexSet(stagedHunk.lines.indices.filter {
+                ["old-a", "new-b"].contains(stagedHunk.lines[$0].text)
+            })
+            try await fixture.repository.unstageLines(indices, in: stagedHunk, filePath: path)
+            let index = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(index.stdout, Data("start\nold-a\nold-b\nkeep\nnew-c\nend\n".utf8))
+            XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent(path)), Data(modified.utf8))
+        }
+    }
+
+    func testSelectedLinesPreserveCRLFAndMissingFinalNewline() async throws {
+        try await withRepository { fixture in
+            let path = "改动 🙂.txt"
+            let original = "one\r\nold\r\nkeep\r\nlast"
+            let modified = "one\r\nnew\r\nkeep\r\n尾巴🙂"
+            try fixture.write(original, to: path)
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            try fixture.write(modified, to: path)
+            let changes = try await fixture.repository.diff(staged: false)
+            let hunk = try XCTUnwrap(changes.first?.hunks.first)
+
+            try await fixture.repository.stageLines([1, 2, 4, 6], in: hunk, filePath: path)
+            let changesInIndex = try await fixture.repository.diff(staged: true)
+            let staged = try XCTUnwrap(changesInIndex.first?.hunks.first)
+            try await fixture.repository.unstageLines([1, 2], in: staged, filePath: path)
+            let index = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(index.stdout, Data("one\r\nold\r\nkeep\r\n尾巴🙂".utf8))
+            XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent(path)), Data(modified.utf8))
+        }
+    }
+
+    func testStagesNewFilePartiallyAndKeepsItsRemainingStagedLines() async throws {
+        try await withRepository { fixture in
+            let path = "new.txt"
+            try fixture.write("one\ntwo\nthree", to: path)
+            let entry = try await fixture.repository.status().entries.first
+            let changes = try await fixture.repository.diff(for: XCTUnwrap(entry), staged: false)
+            try await fixture.repository.stageLines([0, 2], in: XCTUnwrap(changes.first?.hunks.first), filePath: path)
+            let staged = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(staged.stdout, Data("one\nthree".utf8))
+            let stagedChanges = try await fixture.repository.diff(staged: true)
+            try await fixture.repository.unstageLines([0], in: XCTUnwrap(stagedChanges.first?.hunks.first), filePath: path)
+            let index = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(index.stdout, Data("three".utf8))
+        }
+    }
+
+    func testSelectedInsertionAfterAnUnterminatedLineKeepsTheExistingText() async throws {
+        try await withRepository { fixture in
+            let path = "example.txt"
+            let original = "one\r\nlast"
+            let modified = "one\r\nlast\r\nselected\r\nunstaged"
+            try fixture.write(original, to: path)
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            try fixture.write(modified, to: path)
+            let changes = try await fixture.repository.diff(staged: false)
+            let hunk = try XCTUnwrap(changes.first?.hunks.first)
+            let index = try XCTUnwrap(hunk.lines.firstIndex { $0.text == "selected" })
+
+            try await fixture.repository.stageLines(IndexSet(integer: index), in: hunk, filePath: path)
+            let staged = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(staged.stdout, Data("one\r\nlast\r\nselected\r\n".utf8))
+            XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent(path)), Data(modified.utf8))
+        }
+    }
+
+    func testPartialDeletionPreservesIndexPathAndUnstagingCanRestoreIt() async throws {
+        try await withRepository { fixture in
+            let path = "removed.txt"
+            try fixture.write("one\ntwo\nthree", to: path)
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            let file = fixture.root.appendingPathComponent(path)
+            try FileManager.default.removeItem(at: file)
+            let changes = try await fixture.repository.diff(staged: false)
+            let hunk = try XCTUnwrap(changes.first?.hunks.first)
+
+            try await fixture.repository.stageLines([1], in: hunk, filePath: path)
+            let partial = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(partial.stdout, Data("one\nthree".utf8))
+
+            try await fixture.repository.stageFile(path)
+            let staged = try await fixture.repository.diff(staged: true)
+            let stagedHunk = try XCTUnwrap(staged.first?.hunks.first)
+            try await fixture.repository.unstageLines([1], in: stagedHunk, filePath: path)
+            let index = try await fixture.git(["show", ":\(path)"])
+            XCTAssertEqual(index.stdout, Data("two\n".utf8))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    func testHistoryGraphAndCommitDiffInBranchedRepository() async throws {
+        try await withRepository { fixture in
+            try fixture.write("root\n", to: "root.txt")
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Root")
+            try await fixture.repository.createBranch(name: "topic")
+            try fixture.write("topic work\n", to: "topic.txt")
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Topic")
+            try await fixture.git(["tag", "v1"])
+            try await fixture.repository.checkout(branch: "main")
+            try fixture.write("main work\n", to: "main.txt")
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Main")
+            try await fixture.git(["merge", "--no-ff", "-m", "合并 🙂", "topic"])
+
+            let history = try await fixture.repository.history(maxCount: 10)
+            let merge = try XCTUnwrap(history.first)
+            XCTAssertEqual(history.count, 4)
+            XCTAssertEqual(merge.subject, "合并 🙂")
+            XCTAssertEqual(merge.author, "LiteEdit Test")
+            XCTAssertEqual(merge.refs, ["HEAD -> main"])
+            let bySubject = Dictionary(uniqueKeysWithValues: history.map { ($0.subject, $0) })
+            let main = try XCTUnwrap(bySubject["Main"])
+            let topic = try XCTUnwrap(bySubject["Topic"])
+            let root = try XCTUnwrap(bySubject["Root"])
+            XCTAssertEqual(merge.parentHashes, [main.hash, topic.hash])
+            XCTAssertEqual(Set(topic.refs), ["tag: v1", "topic"])
+
+            let graph = GitCommitGraphLayout(commits: history)
+            XCTAssertEqual(graph, GitCommitGraphLayout(commits: history))
+            let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.commit.hash, $0) })
+            XCTAssertEqual(nodes[main.hash]?.lane, nodes[merge.hash]?.lane)
+            XCTAssertNotEqual(nodes[main.hash]?.lane, nodes[topic.hash]?.lane)
+            XCTAssertNotEqual(nodes[main.hash]?.colorIndex, nodes[topic.hash]?.colorIndex)
+            XCTAssertTrue(try XCTUnwrap(nodes[root.hash]).outgoing.isEmpty)
+            XCTAssertEqual(Set(graph.edges.map { [$0.childHash, $0.parentHash] }), [
+                [merge.hash, main.hash], [merge.hash, topic.hash], [main.hash, root.hash], [topic.hash, root.hash],
+            ])
+            let mergedDiff = try await fixture.repository.commitDiff(hash: merge.hash)
+            XCTAssertEqual(mergedDiff.first?.newPath, "topic.txt")
+            XCTAssertEqual(mergedDiff.first?.hunks.first?.lines.first?.text, "topic work")
+            let short = try await fixture.repository.history(maxCount: 1)
+            XCTAssertEqual(short, [merge])
+        }
+    }
+
+    func testBlameAttributesCommittedAndWorkingTreeLinesWithUnicode() async throws {
+        try await withRepository { fixture in
+            let path = "文件.txt"
+            try await fixture.git(["config", "user.name", "程小明"])
+            try fixture.write("first\nsecond\nthird\n", to: path)
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "提交 🙂")
+            try fixture.write("first\n修改 🙂\nthird\n", to: path)
+
+            let lines = try await fixture.repository.blame(path: path)
+            XCTAssertEqual(lines.map(\.lineNumber), [1, 2, 3])
+            XCTAssertEqual(lines.map(\.isUncommitted), [false, true, false])
+            XCTAssertEqual(lines[0].author, "程小明")
+            XCTAssertEqual(lines[0].summary, "提交 🙂")
+            XCTAssertEqual(lines[0].shortHash, String(lines[0].commitHash.prefix(8)))
+            XCTAssertNotNil(lines[0].timestamp)
+            XCTAssertEqual(lines[1].shortHash, "00000000")
+            XCTAssertNil(lines[1].timestamp)
+            let unsaved = try await fixture.repository.blame(path: path, contents: "first\nsecond\n第三\n")
+            XCTAssertEqual(unsaved.map(\.isUncommitted), [false, false, true])
+            XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent(path)),
+                           Data("first\n修改 🙂\nthird\n".utf8))
+        }
+    }
+
     private func withRepository(_ test: (GitFixture) async throws -> Void) async throws {
         let container = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("LiteEditGitTests-\(UUID().uuidString)")
@@ -244,6 +427,7 @@ final class GitRepositoryTests: XCTestCase {
         _ = try await runner.run(["init", "-b", "main"], cwd: root)
         _ = try await runner.run(["config", "user.name", "LiteEdit Test"], cwd: root)
         _ = try await runner.run(["config", "user.email", "liteedit@example.com"], cwd: root)
+        _ = try await runner.run(["config", "core.autocrlf", "false"], cwd: root)
         let found = try await GitRepository.discover(at: root, runner: runner)
         try await test(GitFixture(container: container, root: root, repository: XCTUnwrap(found), runner: runner))
     }

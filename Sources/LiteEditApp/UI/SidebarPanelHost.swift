@@ -41,6 +41,15 @@ enum SidebarPanel: Int, CaseIterable {
         }
     }
 
+    var module: ModuleID? {
+        switch self {
+        case .explorer: return nil
+        case .search: return .search
+        case .sourceControl: return .sourceControl
+        case .outline: return .languageSupport
+        }
+    }
+
     var shortcut: String {
         switch self {
         case .explorer: return "E"
@@ -106,6 +115,10 @@ final class SidebarPanelHost: NSView {
         view.frame = content.bounds
         view.autoresizingMask = [.width, .height]
         content.addSubview(view)
+    }
+
+    func setEnabled(_ enabled: Bool, for panel: SidebarPanel) {
+        switcher.setEnabled(enabled, forSegment: panel.rawValue)
     }
 
     @objc private func selectPanel() {

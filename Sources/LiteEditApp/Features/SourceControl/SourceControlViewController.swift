@@ -19,7 +19,16 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     var onBranches: (() -> Void)?
     var onCheckout: ((String) -> Void)?
     var onCreateBranch: ((String) -> Void)?
+    var onHistory: ((Bool) -> Void)?
+    var onCommitSelected: ((GitCommit) -> Void)?
+    var onBlame: (() -> Void)?
 
+    var historyVisible: Bool { mode.selectedSegment == 1 }
+
+    private let mode = NSSegmentedControl(labels: ["Changes", "History"], trackingMode: .selectOne, target: nil, action: nil)
+    private let blame = NSButton(title: "Blame", target: nil, action: nil)
+    private let changes = NSView()
+    private var graphController: CommitGraphViewController?
     private let branch = NSButton(title: "Branch", target: nil, action: nil)
     private let comparison = NSTextField(labelWithString: "")
     private let refresh = NSButton()
@@ -39,6 +48,19 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     override func loadView() {
         let container = NSView()
         view = container
+        mode.controlSize = .small
+        mode.selectedSegment = 0
+        mode.target = self
+        mode.action = #selector(modeChanged)
+        mode.setAccessibilityLabel("Source Control mode")
+        blame.controlSize = .small
+        blame.bezelStyle = .rounded
+        blame.target = self
+        blame.action = #selector(blameClicked)
+        blame.toolTip = "Toggle Git Blame (⌘⇧B)"
+        blame.setAccessibilityLabel("Toggle Git Blame")
+        let modeBar = NSStackView(views: [mode, NSView(), blame])
+        modeBar.spacing = 4
         branch.target = self
         branch.action = #selector(branchesClicked)
         branch.bezelStyle = .rounded
@@ -137,18 +159,29 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
 
-        for child in [controls, scroll] {
+        for child in [modeBar, changes] {
             child.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(child)
         }
+        for child in [controls, scroll] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            changes.addSubview(child)
+        }
         NSLayoutConstraint.activate([
-            controls.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-            controls.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            controls.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            modeBar.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            modeBar.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            modeBar.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            changes.topAnchor.constraint(equalTo: modeBar.bottomAnchor, constant: 6),
+            changes.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            changes.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            changes.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            controls.topAnchor.constraint(equalTo: changes.topAnchor, constant: 3),
+            controls.leadingAnchor.constraint(equalTo: changes.leadingAnchor, constant: 8),
+            controls.trailingAnchor.constraint(equalTo: changes.trailingAnchor, constant: -8),
             scroll.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 6),
-            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: changes.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: changes.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: changes.bottomAnchor),
         ])
         updateStatus()
     }
@@ -158,6 +191,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         status = nil
         if isViewLoaded {
             updateStatus()
+            graphController?.reset(message: hint)
         }
     }
 
@@ -184,6 +218,16 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         banner.stringValue = error.localizedDescription
         banner.toolTip = banner.stringValue
         banner.textColor = .systemOrange
+    }
+
+    func showHistory(_ layout: GitCommitGraphLayout) {
+        guard historyVisible else { return }
+        graphController?.show(layout)
+    }
+
+    func showHistoryMessage(_ text: String) {
+        guard historyVisible else { return }
+        graphController?.reset(message: text)
     }
 
     func clearMessage() {
@@ -268,6 +312,31 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     @objc private func unstageAllClicked() { onUnstageAll?() }
     @objc private func commitClicked() { submitCommit() }
     @objc private func branchesClicked() { onBranches?() }
+    @objc private func blameClicked() { onBlame?() }
+
+    @objc private func modeChanged() {
+        changes.isHidden = historyVisible
+        if historyVisible {
+            if graphController == nil {
+                let controller = CommitGraphViewController()
+                controller.onCommit = { [weak self] commit in self?.onCommitSelected?(commit) }
+                graphController = controller
+                addChild(controller)
+                let graphView = controller.view
+                graphView.translatesAutoresizingMaskIntoConstraints = false
+                view.addSubview(graphView)
+                NSLayoutConstraint.activate([
+                    graphView.topAnchor.constraint(equalTo: changes.topAnchor),
+                    graphView.bottomAnchor.constraint(equalTo: changes.bottomAnchor),
+                    graphView.leadingAnchor.constraint(equalTo: changes.leadingAnchor),
+                    graphView.trailingAnchor.constraint(equalTo: changes.trailingAnchor),
+                ])
+            }
+            if status == nil { graphController?.reset(message: workspaceHint) }
+        }
+        graphController?.view.isHidden = !historyVisible
+        onHistory?(historyVisible)
+    }
 
     func submitCommit() {
         guard isViewLoaded, commit.isEnabled else {

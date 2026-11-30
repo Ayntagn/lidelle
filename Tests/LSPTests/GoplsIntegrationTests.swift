@@ -5,6 +5,81 @@ import LiteEditSyntax
 import XCTest
 
 final class GoplsIntegrationTests: XCTestCase {
+    func testCallAndTypeHierarchyOverRealStdio() async throws {
+        guard let gopls = await LanguageServerManager.discover() else {
+            throw XCTSkip("gopls is unavailable")
+        }
+        let workspace = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LiteEdit Go Hierarchy 世界 \(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let declarationsURL = workspace.appendingPathComponent("declarations.go")
+        let callerURL = workspace.appendingPathComponent("caller.go")
+        let declarations = """
+            package hierarchy
+
+            type Speaker interface { Speak() string }
+            type Dog struct{}
+            func (Dog) Speak() string { return "世界🙂" }
+            func leaf() string { return Dog{}.Speak() }
+            func middle() string { return leaf() }
+
+            """
+        let caller = """
+            package hierarchy
+
+            func top() string { return middle() }
+
+            """
+        try "module example.com/liteedit/hierarchy\n\ngo 1.22\n".write(
+            to: workspace.appendingPathComponent("go.mod"), atomically: true, encoding: .utf8
+        )
+        try declarations.write(to: declarationsURL, atomically: true, encoding: .utf8)
+        try caller.write(to: callerURL, atomically: true, encoding: .utf8)
+
+        let manager = LanguageServerManager(environment: try goEnvironment(in: workspace))
+        do {
+            try await manager.start(root: workspace, executable: gopls)
+            let callerDocument = try Document.open(url: callerURL)
+            let declarationsDocument = try Document.open(url: declarationsURL)
+
+            let roots = try await manager.prepareCallHierarchy(
+                document: callerDocument, offset: (caller as NSString).range(of: "middle").location
+            )
+            let middle = try XCTUnwrap(roots.first)
+            XCTAssertEqual(middle.name, "middle")
+            XCTAssertEqual(middle.uri, LSPFileURI.encode(declarationsURL))
+            XCTAssertEqual(middle.selectionRange.start, LSPPosition(line: 6, character: 5))
+            let callers = try await manager.incomingCalls(item: middle)
+            let top = try XCTUnwrap(callers.first { $0.from.name == "top" })
+            XCTAssertEqual(top.from.uri, LSPFileURI.encode(callerURL))
+            XCTAssertEqual(top.fromRanges.first?.start, LSPPosition(line: 2, character: 27))
+            let callees = try await manager.outgoingCalls(item: middle)
+            let leaf = try XCTUnwrap(callees.first { $0.to.name == "leaf" })
+            XCTAssertEqual(leaf.to.uri, LSPFileURI.encode(declarationsURL))
+            XCTAssertEqual(leaf.to.selectionRange.start, LSPPosition(line: 5, character: 5))
+
+            let typeRoots = try await manager.prepareTypeHierarchy(
+                document: declarationsDocument, offset: (declarations as NSString).range(of: "Dog").location
+            )
+            let dog = try XCTUnwrap(typeRoots.first)
+            XCTAssertEqual(dog.name, "Dog")
+            XCTAssertEqual(dog.selectionRange.start, LSPPosition(line: 3, character: 5))
+            let interfaces = try await manager.supertypes(item: dog)
+            let speaker = try XCTUnwrap(interfaces.first { $0.name == "Speaker" })
+            XCTAssertEqual(speaker.uri, LSPFileURI.encode(declarationsURL))
+            let implementations = try await manager.subtypes(item: speaker)
+            XCTAssertTrue(implementations.contains {
+                $0.name == "Dog" && $0.uri == dog.uri && $0.selectionRange == dog.selectionRange
+            })
+        } catch {
+            await manager.shutdown()
+            throw error
+        }
+        await manager.shutdown()
+    }
+
     func testGoCodeIntelligenceOverRealStdio() async throws {
         guard let gopls = await LanguageServerManager.discover() else {
             throw XCTSkip("gopls is unavailable")

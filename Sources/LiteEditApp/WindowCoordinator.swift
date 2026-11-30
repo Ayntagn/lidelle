@@ -1,6 +1,7 @@
 import AppKit
 import LiteEditCore
 import LiteEditEditor
+import LiteEditGit
 import LiteEditLSP
 
 final class WindowCoordinator: NSWindowController,
@@ -14,6 +15,8 @@ final class WindowCoordinator: NSWindowController,
     private var sidebarVC: SidebarViewController!
     private var sidebarHost: SidebarPanelHost!
     private var editorHost: NSView!
+    private var sourceSplit: NSSplitView!
+    private var markdownPreviewView: NSView?
     private var tabBar: TabBarView!
     private var findBar: FindBarView!
     private var editorVC: EditorViewController!
@@ -24,6 +27,11 @@ final class WindowCoordinator: NSWindowController,
     private var searchNavigationTask: Task<Void, Never>?
     private var languageActivationTask: Task<Void, Never>?
     private weak var languageSupport: LanguageSupportModule?
+    private weak var sourceControl: SourceControlModule?
+    private weak var markdownPreview: MarkdownPreviewModule?
+    private var settingsWindow: SettingsWindowController?
+    private var blameTask: Task<Void, Never>?
+    private(set) var showsGitBlame = false
     private var terminating = false
     private var prefersGoWorkspace = false
 
@@ -32,6 +40,7 @@ final class WindowCoordinator: NSWindowController,
     private let commands: CommandRegistry
     private let panels = PanelRegistry()
     let modules: ModuleRegistry
+    let settings: ModuleSettingsStore
     private let sessions = SessionStore()
     private var sidebarManuallyCollapsed = false
     private var sidebarWidth: CGFloat = 220
@@ -58,9 +67,11 @@ final class WindowCoordinator: NSWindowController,
         documents = DocumentStore(events: events)
         workspace = WorkspaceService(events: events)
         self.commands = commands
+        let settings = ModuleSettingsStore(events: events)
+        self.settings = settings
         modules = ModuleRegistry(context: ModuleContext(
             workspace: workspace, documents: documents, commands: commands,
-            panels: panels, events: events))
+            panels: panels, events: events), settings: settings)
         super.init(window: w)
         buildUI(events: events)
         installSidebarModules()
@@ -78,7 +89,8 @@ final class WindowCoordinator: NSWindowController,
 
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self = self else { return event }
+            guard let self else { return event }
+            if let settingsWindow = self.settingsWindow?.window, event.window === settingsWindow { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if flags == .command, event.charactersIgnoringModifiers == "p" {
                 self.commands.execute(.quickOpen)
@@ -133,16 +145,23 @@ final class WindowCoordinator: NSWindowController,
             else { self?.commands.execute(panel.command) }
         }
         sidebarHost.show(.explorer, view: sidebarVC.view)
+        updateSidebarAvailability()
 
         editorVC = EditorViewController(documents: documents, events: events)
         editorVC.delegate = self
-        editorVC.onDefinitionClick = { [weak self] offset in self?.runLanguageCommand(.goToDefinition, offset: offset) }
+        updateDefinitionClick()
         editorHost = NSView(frame: NSRect(x: 0, y: 0, width: splitView.bounds.width - sidebarWidth - 1,
                                          height: splitView.bounds.height))
+        sourceSplit = NSSplitView(frame: editorHost.bounds)
+        sourceSplit.isVertical = true
+        sourceSplit.dividerStyle = .thin
+        sourceSplit.autoresizingMask = [.width, .height]
+        editorHost.addSubview(sourceSplit)
         let editorView = editorVC.view
-        editorView.frame = editorHost.bounds
+        editorView.frame = sourceSplit.bounds
         editorView.autoresizingMask = [.width, .height]
-        editorHost.addSubview(editorView)
+        sourceSplit.addArrangedSubview(editorView)
+        sourceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 0)
 
         splitView.addSubview(sidebarHost)
         splitView.addSubview(editorHost)
@@ -184,14 +203,23 @@ final class WindowCoordinator: NSWindowController,
             SearchModule { [weak self] url, line, range in self?.openSearchMatch(url, line: line, range: range) }
         }
         modules.register(id: SourceControlModule.panel.id.rawValue) { [weak self] in
-            SourceControlModule(
+            let module = SourceControlModule(
                 presentDiff: { [weak self] title, viewer in self?.presentDiff(title, viewer: viewer) },
-                dismissDiff: { [weak self] viewer in self?.dismissDiff(viewer) })
+                dismissDiff: { [weak self] viewer in self?.dismissDiff(viewer) },
+                toggleBlame: { [weak self] in self?.toggleGitBlame() })
+            self?.sourceControl = module
+            return module
+        }
+        modules.register(id: MarkdownPreviewModule.moduleID) { [weak self] in
+            let module = MarkdownPreviewModule { [weak self] view in self?.presentMarkdownPreview(view) }
+            self?.markdownPreview = module
+            return module
         }
         let editor = editorVC!
-        modules.register(id: LanguageSupportModule.panel.id.rawValue) { [weak self, weak window] in
+        let settings = self.settings
+        modules.register(id: ModuleID.languageSupport.rawValue) { [weak self, weak window] in
             let module = LanguageSupportModule(
-                editor: editor, window: window,
+                editor: editor, window: window, settings: settings,
                 isEditorVisible: { [weak self] in self?.showingDiff == false },
                 prefersWorkspaceRoot: { [weak self] in self?.prefersGoWorkspace == true },
                 navigate: { [weak self] in self?.openLanguageLocation($0) },
@@ -219,14 +247,14 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
-        guard !terminating else { return }
-        let id = LanguageSupportModule.panel.id.rawValue
+        guard !terminating, settings.isEnabled(.languageSupport) else { return }
+        let id = ModuleID.languageSupport.rawValue
         let source = documents.activeDocument
         Task { [weak self] in
             guard let self, !self.terminating else { return }
             do {
                 try await self.modules.activate(id: id)
-                guard !self.terminating else { return }
+                guard !self.terminating, self.settings.isEnabled(.languageSupport) else { return }
                 if command.requiresGoSource, self.prefersGoWorkspace, self.canUseGoSourceEditor {
                     self.prefersGoWorkspace = false
                     self.languageSupport?.scheduleContextUpdate()
@@ -239,6 +267,8 @@ final class WindowCoordinator: NSWindowController,
                     self.commands.execute(command)
                 }
             } catch is CancellationError {
+                return
+            } catch ModuleRegistry.ActivationError.disabled {
                 return
             } catch {
                 if let window = self.window { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
@@ -257,8 +287,8 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func activateLanguageForContext() {
-        let id = LanguageSupportModule.panel.id.rawValue
-        guard !terminating, !modules.isActive(id: id) else { return }
+        let id = ModuleID.languageSupport.rawValue
+        guard !terminating, settings.isEnabled(.languageSupport), !modules.isActive(id: id) else { return }
         languageActivationTask?.cancel()
         let file = documents.activeDocument?.fileURL
         let root = workspace.rootURL
@@ -305,12 +335,13 @@ final class WindowCoordinator: NSWindowController,
         terminating = true
         languageActivationTask?.cancel()
         let language = languageSupport
-        modules.deactivate(id: LanguageSupportModule.panel.id.rawValue)
+        modules.deactivate(id: ModuleID.languageSupport.rawValue)
         await languageActivationTask?.value
         await language?.waitForShutdown()
     }
 
     private func showSidebarPanel(_ panel: SidebarPanel, command: CommandID? = nil) {
+        guard panel.module.map(settings.isEnabled) ?? true else { return }
         requestedPanel = panel
         revealSidebar()
         if panel == .explorer {
@@ -321,8 +352,13 @@ final class WindowCoordinator: NSWindowController,
             guard let self else { return }
             do {
                 try await self.modules.activate(id: panel.id.rawValue)
+                guard panel.module.map(self.settings.isEnabled) ?? true else { return }
                 if self.requestedPanel == panel { self.showRegisteredPanel(panel) }
                 if let command { self.commands.execute(command) }
+            } catch ModuleRegistry.ActivationError.disabled {
+                return
+            } catch is CancellationError {
+                return
             } catch {
                 guard self.requestedPanel == panel else { return }
                 self.requestedPanel = self.currentPanel
@@ -341,10 +377,140 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func deactivateSidebarModules() {
+        blameTask?.cancel()
         modules.deactivate(id: SearchModule.panel.id.rawValue)
         modules.deactivate(id: SourceControlModule.panel.id.rawValue)
+        modules.deactivate(id: MarkdownPreviewModule.moduleID)
         showRegisteredPanel(.explorer)
     }
+
+    // MARK: - Settings and source panels
+
+    func showSettings() {
+        let controller = settingsWindow ?? SettingsWindowController(settings: settings)
+        settingsWindow = controller
+        controller.showWindow(nil)
+    }
+
+    private func updateSidebarAvailability() {
+        for panel in SidebarPanel.allCases {
+            sidebarHost.setEnabled(panel.module.map(settings.isEnabled) ?? true, for: panel)
+        }
+    }
+
+    private func handleSettingsChange(_ change: ModuleSettingsStore.Change) {
+        settingsWindow?.refresh()
+        guard case let .enabled(module, enabled) = change else { return }
+        updateSidebarAvailability()
+        if module == .languageSupport { updateDefinitionClick() }
+        if !enabled {
+            if requestedPanel.module == module { requestedPanel = .explorer }
+            if currentPanel.module == module { showRegisteredPanel(.explorer) }
+            if module == .sourceControl {
+                showsGitBlame = false
+                refreshGitBlame()
+            }
+            if module == .languageSupport { languageActivationTask?.cancel() }
+        } else if module == .languageSupport {
+            activateLanguageForContext()
+        }
+    }
+
+    private func updateDefinitionClick() {
+        editorVC.onDefinitionClick = settings.isEnabled(.languageSupport) ? { [weak self] offset in
+            self?.runLanguageCommand(.goToDefinition, offset: offset)
+        } : nil
+    }
+
+    var canToggleMarkdownPreview: Bool {
+        settings.isEnabled(.markdownPreview) && !showingDiff &&
+            documents.activeDocument.map(MarkdownPreviewModule.supports) == true
+    }
+
+    var showsMarkdownPreview: Bool { !showingDiff && markdownPreviewView != nil }
+
+    func toggleMarkdownPreview() {
+        guard canToggleMarkdownPreview else { return }
+        let documentID = documents.activeDocumentID
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.modules.activate(id: MarkdownPreviewModule.moduleID)
+            guard self.canToggleMarkdownPreview, self.documents.activeDocumentID == documentID else { return }
+            self.markdownPreview?.togglePreview()
+        }
+    }
+
+    private func presentMarkdownPreview(_ preview: NSView?) {
+        guard markdownPreviewView !== preview else { return }
+        var previewHadFocus = false
+        if let old = markdownPreviewView {
+            previewHadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: old) == true
+            sourceSplit.removeArrangedSubview(old)
+            old.removeFromSuperview()
+        }
+        markdownPreviewView = preview
+        if let preview {
+            let bounds = sourceSplit.bounds
+            let divider = sourceSplit.dividerThickness
+            let halfWidth = max(0, (bounds.width - divider) / 2)
+            preview.frame = NSRect(x: halfWidth + divider, y: 0, width: halfWidth, height: bounds.height)
+            sourceSplit.addArrangedSubview(preview)
+            sourceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+            sourceSplit.adjustSubviews()
+            sourceSplit.setPosition(halfWidth, ofDividerAt: 0)
+        } else {
+            sourceSplit.adjustSubviews()
+        }
+        if previewHadFocus, !showingDiff { editorVC.focus() }
+    }
+
+    var canToggleGitBlame: Bool {
+        settings.isEnabled(.sourceControl) && !showingDiff && documents.activeDocument?.fileURL != nil
+    }
+
+    func toggleGitBlame() {
+        guard showsGitBlame || canToggleGitBlame else { return }
+        showsGitBlame.toggle()
+        refreshGitBlame(reportFailure: showsGitBlame)
+    }
+
+    private func refreshGitBlame(after delay: Duration = .zero, reportFailure: Bool = false) {
+        blameTask?.cancel()
+        guard showsGitBlame, settings.isEnabled(.sourceControl),
+              let document = documents.activeDocument, let url = document.fileURL else {
+            editorVC.setBlameAnnotations([:], visible: false)
+            return
+        }
+        editorVC.setBlameAnnotations([:], visible: true)
+        blameTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                if delay > .zero { try await Task.sleep(for: delay) }
+                try await self.modules.activate(id: ModuleID.sourceControl.rawValue)
+                try Task.checkCancellation()
+                guard let module = self.sourceControl else { return }
+                let lines = try await module.blame(fileURL: url, contents: document.content)
+                try Task.checkCancellation()
+                let byLine = Dictionary(lines.map { ($0.lineNumber, $0) }, uniquingKeysWith: { _, line in line })
+                let labels = byLine.mapValues {
+                    $0.isUncommitted ? "Uncommitted" : "\($0.shortHash) · \($0.author)"
+                }
+                self.editorVC.setBlameAnnotations(labels, visible: true) { [weak module] lineNumber in
+                    guard let line = byLine[lineNumber], !line.isUncommitted else { return }
+                    module?.showCommitDiff(hash: line.commitHash, fileURL: url)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.editorVC.setBlameAnnotations([:], visible: false)
+                if reportFailure, let window = self.window {
+                    self.showsGitBlame = false
+                    NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    // MARK: - Diff tab
 
     private func presentDiff(_ title: String, viewer: DiffViewerViewController) {
         if diffViewer !== viewer {
@@ -375,7 +541,7 @@ final class WindowCoordinator: NSWindowController,
             editorVC.captureViewport()
             if let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
         }
-        editorVC.view.isHidden = visible
+        sourceSplit.isHidden = visible
         diffViewer?.view.isHidden = !visible
         tabBar.selectTab(id: selectedTab)
         if !visible { editorVC.focus() }
@@ -635,6 +801,7 @@ final class WindowCoordinator: NSWindowController,
             prefersGoWorkspace = true
             showSidebarAndOpen(url)
             activateLanguageForContext()
+            if showsGitBlame { refreshGitBlame() }
         case .documentOpened, .documentClosed:
             rebuildTabs()
         case .activeDocumentChanged:
@@ -645,8 +812,10 @@ final class WindowCoordinator: NSWindowController,
             window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
             if let url = document?.fileURL { sidebarVC.revealFile(url) }
             activateLanguageForContext()
+            if showsGitBlame { refreshGitBlame() }
         case let .documentContentChanged(id, _):
             if let document = documents.document(id: id) { tabBar.updateTab(tabItem(document)) }
+            if showsGitBlame, id == documents.activeDocumentID { refreshGitBlame(after: .milliseconds(250)) }
         case let .documentSaved(id, _, _):
             guard let document = documents.document(id: id) else { return }
             tabBar.updateTab(tabItem(document))
@@ -654,7 +823,12 @@ final class WindowCoordinator: NSWindowController,
                 statusBar.updateLanguage(document.language)
                 window?.title = "LiteEdit — \(document.displayName)"
                 activateLanguageForContext()
+                if showsGitBlame { refreshGitBlame() }
             }
+        case .repositoryCheckout, .repositoryCommitted:
+            if showsGitBlame { refreshGitBlame() }
+        case let .moduleSettingsChanged(change):
+            handleSettingsChange(change)
         default:
             break
         }

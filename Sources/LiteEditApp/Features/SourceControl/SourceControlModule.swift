@@ -18,11 +18,18 @@ final class SourceControlModule: EditorModule {
     private enum DiffSelection: Equatable, Sendable {
         case all
         case file(path: String, staged: Bool)
+        case commit(hash: String, fileURL: URL?)
+
+        var isCommit: Bool {
+            if case .commit = self { return true }
+            return false
+        }
 
         var title: String {
             switch self {
             case .all: return "All Uncommitted Changes"
             case let .file(path, _): return path
+            case let .commit(hash, _): return "Commit \(hash.prefix(8))"
             }
         }
 
@@ -30,11 +37,12 @@ final class SourceControlModule: EditorModule {
             switch self {
             case .all: return "Staged / Unstaged"
             case let .file(_, staged): return staged ? "Staged" : "Unstaged"
+            case .commit: return "Commit"
             }
         }
 
-        func load(from repository: GitRepository, status: GitStatus) async throws -> [DiffSection] {
-            let conflicts = Set(status.entries.filter { $0.kind == .unmerged }.map(\.path))
+        func load(from repository: GitRepository?, status: GitStatus?) async throws -> [DiffSection] {
+            let conflicts = Set((status?.entries ?? []).filter { $0.kind == .unmerged }.map(\.path))
             func sections(_ files: [GitFileDiff], staged: Bool) -> [DiffSection] {
                 files.map { file in
                     let conflict = conflicts.contains(file.newPath ?? file.oldPath ?? "")
@@ -44,9 +52,10 @@ final class SourceControlModule: EditorModule {
 
             switch self {
             case let .file(path, staged):
-                guard let entry = status.entries.first(where: { $0.path == path }) else { return [] }
+                guard let repository, let entry = status?.entries.first(where: { $0.path == path }) else { return [] }
                 return sections(try await repository.diff(for: entry, staged: staged), staged: staged)
             case .all:
+                guard let repository, let status else { return [] }
                 async let staged = repository.diff(staged: true)
                 async let unstaged = repository.diff(staged: false)
                 async let untracked = Self.previewUntracked(
@@ -55,6 +64,17 @@ final class SourceControlModule: EditorModule {
                 result += try await sections(unstaged, staged: false)
                 result += try await sections(untracked, staged: false)
                 return result
+            case let .commit(hash, fileURL):
+                let commitRepository: GitRepository
+                if let fileURL {
+                    commitRepository = try await SourceControlModule.repository(containing: fileURL)
+                } else if let repository {
+                    commitRepository = repository
+                } else {
+                    return []
+                }
+                let files = try await commitRepository.commitDiff(hash: hash)
+                return files.map { DiffSection(file: $0, staged: false, canApplyHunks: false) }
             }
         }
 
@@ -83,6 +103,7 @@ final class SourceControlModule: EditorModule {
 
     private let presentDiff: (String, DiffViewerViewController) -> Void
     private let dismissDiff: (DiffViewerViewController) -> Void
+    private let toggleBlame: () -> Void
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
     private var registeredCommands: [CommandID] = []
@@ -97,14 +118,17 @@ final class SourceControlModule: EditorModule {
     private var refreshTask: Task<Void, Never>?
     private var diffTask: Task<Void, Never>?
     private var branchTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
     private var refreshRequested = false
     private var mutationInProgress = false
     private var failure: Error?
 
     init(presentDiff: @escaping (String, DiffViewerViewController) -> Void,
-         dismissDiff: @escaping (DiffViewerViewController) -> Void) {
+         dismissDiff: @escaping (DiffViewerViewController) -> Void,
+         toggleBlame: @escaping () -> Void = {}) {
         self.presentDiff = presentDiff
         self.dismissDiff = dismissDiff
+        self.toggleBlame = toggleBlame
     }
 
     func activate(context: ModuleContext) async throws {
@@ -126,6 +150,16 @@ final class SourceControlModule: EditorModule {
             self?.mutate(clearCommitMessage: true) { try await $0.commit(message: message) }
         }
         controller.onBranches = { [weak self] in self?.loadBranches() }
+        controller.onHistory = { [weak self] visible in
+            if visible {
+                self?.refreshHistory()
+            } else {
+                self?.historyTask?.cancel()
+                self?.historyTask = nil
+            }
+        }
+        controller.onCommitSelected = { [weak self] commit in self?.showCommitDiff(hash: commit.hash) }
+        controller.onBlame = toggleBlame
         controller.onCheckout = { [weak self] name in
             self?.mutate(refreshOpenFiles: true) { try await $0.checkout(branch: name) }
         }
@@ -176,6 +210,31 @@ final class SourceControlModule: EditorModule {
         context = nil
     }
 
+    func blame(fileURL: URL, contents: String? = nil) async throws -> [GitBlameLine] {
+        let repository = try await Self.repository(containing: fileURL)
+        let directory = fileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        let components = directory.appendingPathComponent(fileURL.lastPathComponent).standardizedFileURL.pathComponents
+        let root = repository.root.resolvingSymlinksInPath().pathComponents
+        guard components.starts(with: root), components.count > root.count else {
+            throw GitError.malformedOutput("The file is outside this Git repository.")
+        }
+        let path = components.dropFirst(root.count).joined(separator: "/")
+        return try await repository.blame(path: path, contents: contents)
+    }
+
+    func showCommitDiff(hash: String, fileURL: URL? = nil) {
+        guard repository != nil || fileURL != nil else { return }
+        showDiff(.commit(hash: hash, fileURL: fileURL))
+    }
+
+    private nonisolated static func repository(containing fileURL: URL) async throws -> GitRepository {
+        let directory = fileURL.deletingLastPathComponent()
+        guard let repository = try await GitRepository.discover(at: directory) else {
+            throw GitError.malformedOutput("The file is outside a Git repository.")
+        }
+        return repository
+    }
+
     private func run(_ id: CommandID) {
         switch id {
         case .gitRefresh: manualRefresh()
@@ -195,6 +254,8 @@ final class SourceControlModule: EditorModule {
         refreshTask = nil
         branchTask?.cancel()
         branchTask = nil
+        historyTask?.cancel()
+        historyTask = nil
         watcher?.stop()
         watcher = nil
         repository = nil
@@ -248,6 +309,7 @@ final class SourceControlModule: EditorModule {
                 guard !Task.isCancelled, let self, self.workspaceGeneration == generation else { return }
                 self.discoveryTask = nil
                 self.controller?.showError(error)
+                self.controller?.showHistoryMessage(error.localizedDescription)
             }
         }
     }
@@ -283,10 +345,12 @@ final class SourceControlModule: EditorModule {
                 self.status = status
                 self.controller?.show(status)
                 if let failure = self.failure { self.controller?.showError(failure) }
-                self.refreshDiff()
+                if self.selection?.isCommit == false { self.refreshDiff() }
+                self.refreshHistory()
             } catch {
                 guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
                 self?.controller?.showError(error)
+                self?.refreshHistory()
             }
             guard let self, self.workspaceGeneration == generation, !Task.isCancelled else { return }
             self.refreshTask = nil
@@ -304,10 +368,13 @@ final class SourceControlModule: EditorModule {
         failure = nil
         refreshTask?.cancel()
         refreshTask = nil
-        diffTask?.cancel()
+        let managingDiff = selection?.isCommit == false
+        if managingDiff { diffTask?.cancel() }
         controller?.setBusy(true)
-        diffViewer?.beginReload()
-        diffViewer?.setBusy(true)
+        if managingDiff {
+            diffViewer?.beginReload()
+            diffViewer?.setBusy(true)
+        }
         let generation = workspaceGeneration
         let context = self.context
         Task { [weak self] in
@@ -319,12 +386,15 @@ final class SourceControlModule: EditorModule {
                     try await operation(repository)
                 }
                 guard let self, self.workspaceGeneration == generation else { return }
-                if clearCommitMessage { self.controller?.clearMessage() }
+                if clearCommitMessage {
+                    self.controller?.clearMessage()
+                    context?.events.emit(.repositoryCommitted)
+                }
             } catch {
                 guard let self, self.workspaceGeneration == generation else { return }
                 self.failure = error
                 self.controller?.showError(error)
-                self.diffViewer?.showError(error)
+                if self.selection?.isCommit == false { self.diffViewer?.showError(error) }
             }
             guard let self, self.workspaceGeneration == generation else { return }
             self.mutationInProgress = false
@@ -351,8 +421,26 @@ final class SourceControlModule: EditorModule {
         }
     }
 
+    private func refreshHistory() {
+        guard let repository, controller?.historyVisible == true else { return }
+        historyTask?.cancel()
+        let generation = workspaceGeneration
+        historyTask = Task { [weak self] in
+            do {
+                let commits = try await repository.history()
+                let graph = await Task.detached { GitCommitGraphLayout(commits: commits) }.value
+                try Task.checkCancellation()
+                guard let self, self.workspaceGeneration == generation else { return }
+                self.controller?.showHistory(graph)
+            } catch {
+                guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
+                self?.controller?.showHistoryMessage(error.localizedDescription)
+            }
+        }
+    }
+
     private func showDiff(_ selection: DiffSelection) {
-        guard repository != nil else { return }
+        guard repository != nil || selection.isCommit else { return }
         let viewer = diffViewer ?? DiffViewerViewController()
         viewer.onClose = { [weak self] in self?.closeDiff() }
         viewer.onHunkAction = { [weak self] section, hunk in
@@ -361,18 +449,28 @@ final class SourceControlModule: EditorModule {
                 else { try await repository.stageHunk(hunk, filePath: section.path) }
             }
         }
+        viewer.onLineAction = { [weak self] section, hunk, indices in
+            self?.mutate { repository in
+                if section.staged { try await repository.unstageLines(indices, in: hunk, filePath: section.path) }
+                else { try await repository.stageLines(indices, in: hunk, filePath: section.path) }
+            }
+        }
         if self.selection != selection {
-            viewer.setSelection(title: selection.title, scope: selection.scope)
+            viewer.setSelection(title: selection.title, scope: selection.scope, readOnly: selection.isCommit)
         }
         self.selection = selection
         diffViewer = viewer
-        viewer.setBusy(mutationInProgress)
+        viewer.setBusy(mutationInProgress && !selection.isCommit)
         presentDiff(selection.title, viewer)
         refreshDiff()
     }
 
     private func refreshDiff() {
-        guard let repository, let status, let selection, let viewer = diffViewer, !mutationInProgress else { return }
+        guard let selection, let viewer = diffViewer, selection.isCommit || (status != nil && !mutationInProgress) else {
+            return
+        }
+        let repository = self.repository
+        let status = self.status
         diffTask?.cancel()
         viewer.beginReload()
         diffTask = Task { [weak viewer, weak self] in
@@ -380,7 +478,7 @@ final class SourceControlModule: EditorModule {
                 let sections = try await selection.load(from: repository, status: status)
                 try Task.checkCancellation()
                 viewer?.show(sections: sections)
-                if let failure = self?.failure { viewer?.showError(failure) }
+                if !selection.isCommit, let failure = self?.failure { viewer?.showError(failure) }
             } catch {
                 guard !Task.isCancelled else { return }
                 viewer?.showError(error)

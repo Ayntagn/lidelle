@@ -5,13 +5,14 @@ import LiteEditLSP
 @MainActor
 final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     enum Mode: Int, CaseIterable {
-        case outline, references, diagnostics
+        case outline, references, diagnostics, hierarchy
 
         var title: String {
             switch self {
             case .outline: return "Outline"
             case .references: return "References"
             case .diagnostics: return "Diagnostics"
+            case .hierarchy: return "Hierarchy"
             }
         }
     }
@@ -21,20 +22,26 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         let detail: String?
         let icon: String?
         let location: LSPLocation?
-        let children: [Item]
+        var children: [Item]
+        var loadChildren: (@MainActor () async throws -> [Item])?
+        var loadingTask: Task<Void, Never>?
 
         init(_ title: String, detail: String? = nil, icon: String? = nil, location: LSPLocation? = nil,
-             children: [Item] = []) {
+             children: [Item] = [], loadChildren: (@MainActor () async throws -> [Item])? = nil) {
             self.title = title
             self.detail = detail
             self.icon = icon
             self.location = location
-            self.children = children
+            self.children = loadChildren == nil ? children : [Item("Loading…")]
+            self.loadChildren = loadChildren
         }
+
+        deinit { loadingTask?.cancel() }
     }
 
-    private let modes = NSSegmentedControl(labels: Mode.allCases.map(\.title), trackingMode: .selectOne,
-                                          target: nil, action: nil)
+    private let modes = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let hierarchyHeading = NSTextField(labelWithString: "")
+    private let header = NSStackView()
     private let outline = LanguageOutlineView()
     private let message = NSTextField(wrappingLabelWithString: "")
     private var sections: [Mode: [Item]] = [:]
@@ -42,6 +49,7 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         .outline: "Open a Go file to see its symbols.",
         .references: "Use Find References to look up a Go symbol.",
         .diagnostics: "No workspace diagnostics.",
+        .hierarchy: "Choose a call or type hierarchy from the Language menu.",
     ]
 
     private(set) var mode: Mode = .outline
@@ -50,12 +58,22 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
 
     override func loadView() {
         view = NSView()
-        modes.selectedSegment = mode.rawValue
-        modes.controlSize = .mini
-        modes.segmentStyle = .rounded
+        modes.addItems(withTitles: Mode.allCases.map(\.title))
+        modes.selectItem(at: mode.rawValue)
+        modes.controlSize = .small
         modes.target = self
         modes.action = #selector(selectLanguageSection)
         modes.setAccessibilityLabel("Language panel")
+
+        hierarchyHeading.font = Theme.uiFontSmall
+        hierarchyHeading.textColor = Theme.statusText
+        hierarchyHeading.lineBreakMode = .byTruncatingTail
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 7
+        header.addArrangedSubview(modes)
+        header.addArrangedSubview(hierarchyHeading)
+        modes.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Language item"))
         column.resizingMask = .autoresizingMask
@@ -83,16 +101,15 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         message.textColor = Theme.statusText
         message.maximumNumberOfLines = 0
 
-        for subview in [modes, scroll, message] {
+        for subview in [header, scroll, message] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            modes.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            modes.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            modes.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 4),
-            modes.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -4),
-            scroll.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 6),
+            header.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -105,7 +122,7 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func show(_ mode: Mode) {
         self.mode = mode
-        modes.selectedSegment = mode.rawValue
+        if isViewLoaded { modes.selectItem(at: mode.rawValue) }
         if isViewLoaded { refresh() }
         onModeChange?(mode)
     }
@@ -116,21 +133,37 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         if self.mode == mode && isViewLoaded { refresh() }
     }
 
+    func setHierarchy(_ items: [Item], title: String, emptyMessage: String) {
+        hierarchyHeading.stringValue = title
+        setItems(items, for: .hierarchy, emptyMessage: emptyMessage)
+    }
+
+    func invalidateHierarchy() {
+        guard sections[.hierarchy]?.isEmpty == false else { return }
+        setHierarchy([], title: "", emptyMessage: "Run the hierarchy command again after editing.")
+    }
+
     private var items: [Item] { sections[mode] ?? [] }
 
     private func refresh() {
         outline.reloadData()
-        for item in items where !item.children.isEmpty { outline.expandItem(item) }
+        if mode != .hierarchy {
+            for item in items where !item.children.isEmpty { outline.expandItem(item) }
+        } else if let root = items.first, items.count == 1 {
+            outline.expandItem(root)
+        }
+        hierarchyHeading.isHidden = mode != .hierarchy || hierarchyHeading.stringValue.isEmpty
         message.stringValue = messages[mode] ?? ""
         message.isHidden = !items.isEmpty
     }
 
     @objc private func selectLanguageSection() {
-        guard let mode = Mode(rawValue: modes.selectedSegment) else { return }
+        guard let mode = Mode(rawValue: modes.indexOfSelectedItem) else { return }
         show(mode)
     }
 
     @objc private func openClickedItem() {
+        guard !outline.isClickingDisclosure else { return }
         openItem(at: outline.clickedRow)
     }
 
@@ -149,6 +182,29 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         (item as? Item)?.children.isEmpty == false
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldExpandItem object: Any) -> Bool {
+        guard let item = object as? Item, let load = item.loadChildren else { return true }
+        item.loadChildren = nil
+        item.loadingTask = Task { [weak self, weak item] in
+            let children: [Item]
+            do {
+                let results = try await load()
+                children = results.isEmpty ? [Item("No related symbols")] : results
+            } catch is CancellationError {
+                return
+            } catch {
+                children = [Item(error.localizedDescription, icon: "exclamationmark.circle")]
+            }
+            guard !Task.isCancelled, let self, let item else { return }
+            item.children = children
+            item.loadingTask = nil
+            if self.mode == .hierarchy, self.outline.row(forItem: item) >= 0 {
+                self.outline.reloadItem(item, reloadChildren: true)
+            }
+        }
+        return true
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
@@ -184,6 +240,15 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
 
 private final class LanguageOutlineView: NSOutlineView {
     var onReturn: (() -> Void)?
+    private(set) var isClickingDisclosure = false
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = row(at: point)
+        isClickingDisclosure = row >= 0 && frameOfOutlineCell(atRow: row).contains(point)
+        defer { isClickingDisclosure = false }
+        super.mouseDown(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.charactersIgnoringModifiers == "\r" {

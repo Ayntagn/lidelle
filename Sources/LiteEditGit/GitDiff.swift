@@ -25,10 +25,77 @@ public struct GitDiffHunk: Sendable {
     fileprivate let file: GitDiffFileHeader
 
     public func patchData(forFilePath path: String, staged: Bool = false) throws -> Data {
+        try validate(filePath: path)
+        return try patchData(staged: staged)
+    }
+
+    /// Indices refer to `lines`, including context and end-of-file markers.
+    public func patchData(forLineIndices indices: IndexSet, filePath: String, staged: Bool = false) throws -> Data {
+        try validate(filePath: filePath)
+        guard !indices.isEmpty, indices.allSatisfy({ lines.indices.contains($0) && lines[$0].isChange }) else {
+            throw GitDiffError.invalidLineSelection
+        }
+
+        var selected: [(prefix: UInt8, bytes: Data, marker: Data?)] = []
+        var oldLineCount = 0
+        var newLineCount = 0
+        for (index, line) in lines.enumerated() {
+            let prefix: UInt8
+            switch line.kind {
+            case .context: prefix = 0x20
+            case .deletion where indices.contains(index): prefix = 0x2D
+            case .addition where indices.contains(index): prefix = 0x2B
+            case .deletion where !staged, .addition where staged: prefix = 0x20
+            default: continue
+            }
+            let next = index + 1
+            let marker = lines.indices.contains(next) && lines[next].kind == .noNewline ? lines[next].bytes : nil
+            selected.append((prefix, line.bytes.dropFirst(), marker))
+            if prefix != 0x2B { oldLineCount += 1 }
+            if prefix != 0x2D { newLineCount += 1 }
+        }
+
+        let lastOld = selected.lastIndex { $0.prefix != 0x2B }
+        let lastNew = selected.lastIndex { $0.prefix != 0x2D }
+        var header = file
+        if oldLineCount > 0, header.oldPath == nil { header.oldPath = header.newPath }
+        if newLineCount > 0, header.newPath == nil { header.newPath = header.oldPath }
+        var body = Data()
+
+        func append(_ prefix: UInt8, _ bytes: Data, marker: Data?) {
+            body.append(prefix)
+            body.append(bytes)
+            body.append(0x0A)
+            if let marker {
+                body.append(marker)
+                body.append(0x0A)
+            }
+        }
+
+        for (index, line) in selected.enumerated() {
+            let oldMarker = index == lastOld ? line.marker : nil
+            let newMarker = index == lastNew ? line.marker : nil
+            if line.prefix == 0x20, oldMarker != newMarker {
+                // Keeping an unterminated line while adding another after it makes
+                // that line interior on one side of the patch. Write its delimiter
+                // explicitly, using the surrounding CRLF convention if present.
+                let usesCRLF = selected[..<index].last(where: { $0.marker == nil })?.bytes.last == 0x0D ||
+                    selected.dropFirst(index + 1).first(where: { $0.marker == nil })?.bytes.last == 0x0D
+                var terminated = line.bytes
+                if usesCRLF, terminated.last != 0x0D { terminated.append(0x0D) }
+                append(0x2D, oldMarker == nil ? terminated : line.bytes, marker: oldMarker)
+                append(0x2B, newMarker == nil ? terminated : line.bytes, marker: newMarker)
+            } else {
+                append(line.prefix, line.bytes, marker: oldMarker ?? newMarker)
+            }
+        }
+        return try patchData(header: header, staged: staged, oldCount: oldLineCount, newCount: newLineCount, body: body)
+    }
+
+    private func validate(filePath path: String) throws {
         guard file.oldPath?.text == path || file.newPath?.text == path else {
             throw GitDiffError.filePathMismatch(path)
         }
-        return try patchData(staged: staged)
     }
 
     fileprivate func patchData(staged: Bool) throws -> Data {
@@ -36,19 +103,27 @@ public struct GitDiffHunk: Sendable {
             throw GitDiffError.invalidHunk
         }
 
+        // Keep the hunk's context so Git can verify the location of a pending change.
+        var body = Data()
+        for line in lines {
+            body.append(line.bytes)
+            body.append(0x0A)
+        }
+        return try patchData(header: file, staged: staged, oldCount: oldCount, newCount: newCount, body: body)
+    }
+
+    private func patchData(
+        header: GitDiffFileHeader, staged: Bool, oldCount: Int, newCount: Int, body: Data
+    ) throws -> Data {
         // The side that is already in the index supplies the insertion boundary for both ranges.
         let indexStart = staged ? newStart : oldStart
-        let indexCount = staged ? newCount : oldCount
+        let indexCount = staged ? self.newCount : self.oldCount
         let boundary = indexStart - (indexCount == 0 ? 0 : 1)
         let oldRange = Self.range(at: boundary, count: oldCount)
         let newRange = Self.range(at: boundary, count: newCount)
-        var patch = try file.patchHeader(staged: staged)
+        var patch = try header.patchHeader(staged: staged)
         patch.append(contentsOf: "@@ -\(oldRange) +\(newRange) @@\n".utf8)
-        // Keep the hunk's context so Git can verify the location of a pending change.
-        for line in lines {
-            patch.append(line.bytes)
-            patch.append(0x0A)
-        }
+        patch.append(body)
         return patch
     }
 
@@ -77,6 +152,7 @@ public struct GitFileDiff: Sendable {
 public enum GitDiffError: LocalizedError {
     case malformedHunk(String)
     case invalidHunk
+    case invalidLineSelection
     case missingFilePath
     case filePathMismatch(String)
 
@@ -84,6 +160,7 @@ public enum GitDiffError: LocalizedError {
         switch self {
         case .malformedHunk(let header): return "Invalid Git diff hunk: \(header)"
         case .invalidHunk: return "The selected Git diff hunk is unavailable."
+        case .invalidLineSelection: return "Select one or more added or deleted lines from this hunk."
         case .missingFilePath: return "The Git diff is missing its file path."
         case .filePathMismatch(let path): return "The Git diff hunk does not belong to \(path)."
         }

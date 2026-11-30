@@ -8,6 +8,19 @@ final class LineNumberView: NSView {
         didSet { needsDisplay = true }
     }
     var onDiagnosticClick: ((Int) -> Void)?
+    var blameLabels: [Int: String] = [:] {
+        didSet { needsDisplay = true }
+    }
+    var showsBlame = false {
+        didSet {
+            guard oldValue != showsBlame else { return }
+            gutterWidth.constant = showsBlame ? 192 : 48
+            toolTip = showsBlame ? "Click a blame annotation to inspect its commit" : nil
+            needsDisplay = true
+        }
+    }
+    var onBlameClick: ((Int) -> Void)?
+    private var gutterWidth: NSLayoutConstraint!
 
     override var isFlipped: Bool { true }
 
@@ -16,7 +29,8 @@ final class LineNumberView: NSView {
         self.lineNumberAtOffset = lineNumberAtOffset
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 48).isActive = true
+        gutterWidth = widthAnchor.constraint(equalToConstant: 48)
+        gutterWidth.isActive = true
     }
 
     @available(*, unavailable)
@@ -65,6 +79,7 @@ final class LineNumberView: NSView {
                 let number = lineNumberAtOffset(cr.location)
                 drawNumber(number, y: y, active: active)
                 drawDiagnostic(on: number, y: y, height: fragRect.height)
+                drawBlame(on: number, y: y, height: fragRect.height)
             }
             gi = NSMaxRange(effectiveRange)
         }
@@ -78,7 +93,9 @@ final class LineNumberView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard point.x < 12, !diagnosticSeverities.isEmpty, let view = textView,
+        let inBlameColumn = !blameLabels.isEmpty && point.x >= 14 && point.x < bounds.width - 48
+        let inDiagnosticColumn = point.x < 12 && !diagnosticSeverities.isEmpty
+        guard (inBlameColumn || inDiagnosticColumn), let view = textView,
               let layout = view.layoutManager, let container = view.textContainer else {
             super.mouseDown(with: event)
             return
@@ -92,7 +109,11 @@ final class LineNumberView: NSView {
             offset = view.textStorage?.length ?? 0
         }
         let line = lineNumberAtOffset(offset)
-        if diagnosticSeverities[line] != nil { onDiagnosticClick?(line) }
+        if inBlameColumn, glyphs.length > 0, blameLabels[line] != nil {
+            onBlameClick?(line)
+        } else if inDiagnosticColumn, diagnosticSeverities[line] != nil {
+            onDiagnosticClick?(line)
+        }
     }
 
     private var scrollOffset: CGFloat {
@@ -115,5 +136,16 @@ final class LineNumberView: NSView {
         guard let severity = diagnosticSeverities[line] else { return }
         severity.color.setFill()
         NSBezierPath(ovalIn: NSRect(x: 4, y: y + (height - 5) / 2, width: 5, height: 5)).fill()
+    }
+
+    private func drawBlame(on line: Int, y: CGFloat, height: CGFloat) {
+        guard bounds.width > 68, let label = blameLabels[line] else { return }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let font = Theme.lineNumFont
+        (label as NSString).draw(
+            in: NSRect(x: 15, y: y + (height - font.pointSize) / 2 - 1,
+                       width: bounds.width - 68, height: height),
+            withAttributes: [.font: font, .foregroundColor: Theme.gutterText, .paragraphStyle: style])
     }
 }

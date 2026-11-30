@@ -10,9 +10,8 @@ enum GoServerDiscovery {
     ]
 
     static func executable(configuredPath: String?, environment: [String: String]) async -> URL? {
-        if let path = configuredPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty,
-           let executable = executable(at: (path as NSString).expandingTildeInPath) {
-            return executable
+        if let path = configuredPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            return executable(at: (path as NSString).expandingTildeInPath)
         }
         let pathDirectories = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
         for directory in pathDirectories + fallbackDirectories {

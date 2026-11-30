@@ -1,0 +1,93 @@
+import AppKit
+import LiteEditEditor
+
+@MainActor
+final class MarkdownPreviewViewController: NSViewController {
+    // TextKit 1 lays out NSTextTableBlock paragraphs in native tables.
+    private let textView = NSTextView(usingTextLayoutManager: false)
+    private let scroll = NSScrollView()
+    private let onHide: () -> Void
+
+    init(onHide: @escaping () -> Void) {
+        self.onHide = onHide
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = NSView()
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.wantsLayer = true
+        view.layer?.backgroundColor = Theme.sidebarBg.cgColor
+
+        let title = NSTextField(labelWithString: "Markdown Preview")
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = Theme.sidebarText
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let hide = NSButton(title: "Hide Preview", target: self, action: #selector(closePreview))
+        hide.bezelStyle = .recessed
+        hide.controlSize = .small
+        hide.toolTip = "Return to the Markdown source"
+        hide.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = textView
+
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.allowsUndo = false
+        textView.drawsBackground = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainerInset = NSSize(width: 20, height: 14)
+        textView.linkTextAttributes = [
+            .foregroundColor: Theme.type, .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
+        textView.setAccessibilityLabel("Rendered Markdown")
+
+        let separator = NSBox()
+        separator.boxType = .separator
+        for subview in [title, hide, separator, scroll] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            title.centerYAnchor.constraint(equalTo: hide.centerYAnchor),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: hide.leadingAnchor, constant: -8),
+            hide.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            hide.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
+            separator.topAnchor.constraint(equalTo: hide.bottomAnchor, constant: 5),
+            separator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: separator.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    func display(_ preview: NSAttributedString, resetViewport: Bool) {
+        let clip = scroll.contentView
+        var previous = clip.bounds
+        if resetViewport { previous.origin = .zero }
+        textView.textStorage?.setAttributedString(preview)
+        if resetViewport { textView.setSelectedRange(NSRange(location: 0, length: 0)) }
+        clip.scroll(to: clip.constrainBoundsRect(previous).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    @objc private func closePreview() {
+        onHide()
+    }
+}

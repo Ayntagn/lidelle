@@ -3,8 +3,6 @@ import LiteEditCore
 import LiteEditSyntax
 
 package actor LanguageServerManager {
-    package static let configuredPathKey = "LiteEdit.goplsPath"
-
     private struct Session {
         let root: URL
         let executable: URL
@@ -39,9 +37,13 @@ package actor LanguageServerManager {
         self.applyEdit = applyEdit
     }
 
-    package static func discover(configuredPath: String? = nil) async -> URL? {
-        let path = configuredPath ?? UserDefaults.standard.string(forKey: configuredPathKey)
-        return await GoServerDiscovery.executable(configuredPath: path, environment: ProcessInfo.processInfo.environment)
+    package static func discover() async -> URL? {
+        let path = await MainActor.run { UserDefaults.standard.string(forKey: ModuleSettingsStore.goplsPathKey) }
+        return await discover(configuredPath: path)
+    }
+
+    package static func discover(configuredPath: String?) async -> URL? {
+        await GoServerDiscovery.executable(configuredPath: configuredPath, environment: ProcessInfo.processInfo.environment)
     }
 
     package static func supports(_ document: Document) -> Bool {
@@ -128,14 +130,15 @@ package actor LanguageServerManager {
         onEvent: @escaping @Sendable (LSPServerEvent) -> Void,
         applyEdit: (@Sendable (LSPWorkspaceEdit) async -> LSPApplyEditResult)?
     ) async throws -> Session {
-        let path = UserDefaults.standard.string(forKey: configuredPathKey)
         let server: URL
         if let executable {
             server = executable
-        } else if let discovered = await GoServerDiscovery.executable(configuredPath: path, environment: environment) {
-            server = discovered
         } else {
-            throw LSPConnectionError.executableNotFound
+            let path = await MainActor.run { UserDefaults.standard.string(forKey: ModuleSettingsStore.goplsPathKey) }
+            guard let discovered = await GoServerDiscovery.executable(configuredPath: path, environment: environment) else {
+                throw LSPConnectionError.executableNotFound
+            }
+            server = discovered
         }
         let launchEnvironment = await GoServerDiscovery.launchEnvironment(environment, executable: server)
         try Task.checkCancellation()
@@ -229,6 +232,30 @@ package actor LanguageServerManager {
         try await at("textDocument/hover", document: document, offset: offset)
     }
 
+    package func prepareCallHierarchy(document: Document, offset: Int) async throws -> [LSPCallHierarchyItem] {
+        try await connection().prepareCallHierarchy(document: document, offset: offset)
+    }
+
+    package func incomingCalls(item: LSPCallHierarchyItem) async throws -> [LSPCallHierarchyIncomingCall] {
+        try await connection().incomingCalls(item: item)
+    }
+
+    package func outgoingCalls(item: LSPCallHierarchyItem) async throws -> [LSPCallHierarchyOutgoingCall] {
+        try await connection().outgoingCalls(item: item)
+    }
+
+    package func prepareTypeHierarchy(document: Document, offset: Int) async throws -> [LSPTypeHierarchyItem] {
+        try await connection().prepareTypeHierarchy(document: document, offset: offset)
+    }
+
+    package func supertypes(item: LSPTypeHierarchyItem) async throws -> [LSPTypeHierarchyItem] {
+        try await connection().supertypes(item: item)
+    }
+
+    package func subtypes(item: LSPTypeHierarchyItem) async throws -> [LSPTypeHierarchyItem] {
+        try await connection().subtypes(item: item)
+    }
+
     package func documentSymbols(document: Document) async throws -> [LSPDocumentSymbol] {
         let result: DocumentSymbolResult? = try await connection().request("textDocument/documentSymbol", document: document, params: [:])
         return result?.symbols ?? []
@@ -287,11 +314,7 @@ package actor LanguageServerManager {
     private func at<T: Decodable & Sendable>(
         _ method: String, document: Document, offset: Int, params: [String: JSONValue] = [:]
     ) async throws -> T {
-        let map = TextCoordinateMap(lspText: document.content)
-        guard let coordinate = map.exactPosition(atUTF16Offset: offset) else { throw LSPConnectionError.invalidPosition }
-        var fields = params
-        fields["position"] = try .from(LSPPosition(coordinate))
-        return try await connection().request(method, document: document, params: fields)
+        try await connection().request(method, document: document, offset: offset, params: params)
     }
 
     private struct InitializeResult: Decodable, Sendable {
@@ -317,6 +340,8 @@ package actor LanguageServerManager {
             "workspaceEdit": .object(["documentChanges": .bool(true), "failureHandling": .string("transactional")]),
         ]),
         "textDocument": .object([
+            "callHierarchy": .object(["dynamicRegistration": .bool(false)]),
+            "typeHierarchy": .object(["dynamicRegistration": .bool(false)]),
             "definition": .object(["linkSupport": .bool(true)]),
             "documentSymbol": .object(["hierarchicalDocumentSymbolSupport": .bool(true)]),
             "hover": .object(["contentFormat": .array([.string("plaintext"), .string("markdown")])]),

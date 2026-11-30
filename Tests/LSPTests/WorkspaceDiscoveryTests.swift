@@ -1,5 +1,5 @@
 import Foundation
-import LiteEditLSP
+@testable import LiteEditLSP
 import XCTest
 
 final class WorkspaceDiscoveryTests: XCTestCase {
@@ -29,6 +29,25 @@ final class WorkspaceDiscoveryTests: XCTestCase {
 
         try Data().write(to: folder.appendingPathComponent("go.work"))
         XCTAssertEqual(LanguageServerManager.workspaceRoot(for: file)?.path, LSPFileURI.canonicalURL(folder).path)
+    }
+
+    func testConfiguredGoplsPathDoesNotFallBackToAnotherExecutable() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let automatic = folder.appendingPathComponent("gopls")
+        let explicit = folder.appendingPathComponent("custom-gopls")
+        try FileManager.default.createSymbolicLink(at: automatic, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        try FileManager.default.createSymbolicLink(at: explicit, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        let environment = ["PATH": folder.path]
+
+        let discovered = await GoServerDiscovery.executable(configuredPath: nil, environment: environment)
+        XCTAssertEqual(discovered, automatic.standardizedFileURL)
+        let configured = await GoServerDiscovery.executable(configuredPath: explicit.path, environment: environment)
+        XCTAssertEqual(configured, explicit.standardizedFileURL)
+        let missing = await GoServerDiscovery.executable(
+            configuredPath: folder.appendingPathComponent("missing").path, environment: environment
+        )
+        XCTAssertNil(missing)
     }
 
     private func makeFolder() throws -> URL {

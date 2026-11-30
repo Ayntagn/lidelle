@@ -8,8 +8,10 @@ package enum EditorEvent: Equatable, Sendable {
     case documentSaved(id: DocumentID, url: URL, languageChanged: Bool)
     case documentClosed(DocumentID)
     case repositoryCheckout
+    case repositoryCommitted
     case moduleActivated(String)
     case moduleDeactivated(String)
+    case moduleSettingsChanged(ModuleSettingsStore.Change)
 }
 
 @MainActor

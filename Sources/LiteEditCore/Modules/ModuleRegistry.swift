@@ -29,16 +29,24 @@ package struct ModuleContext {
 package final class ModuleRegistry {
     package enum ActivationError: Error, Equatable {
         case unknownModule(String)
+        case disabled(String)
         case mismatchedID(expected: String, actual: String)
     }
 
     private let context: ModuleContext
+    private let settings: ModuleSettingsStore?
     private var factories: [String: () -> any EditorModule] = [:]
     private var activating: [String: Task<Void, Error>] = [:]
     private var active: [String: any EditorModule] = [:]
 
-    package init(context: ModuleContext) {
+    package init(context: ModuleContext, settings: ModuleSettingsStore? = nil) {
         self.context = context
+        self.settings = settings
+        settings?.events.subscribe { [weak self] event in
+            if case let .moduleSettingsChanged(.enabled(id, false)) = event {
+                self?.deactivate(id: id.rawValue)
+            }
+        }
     }
 
     @discardableResult
@@ -49,6 +57,13 @@ package final class ModuleRegistry {
     }
 
     package func activate(id: String) async throws {
+        try checkEnabled(id: id)
+        // A re-enable can arrive while the canceled activation is still cleaning up.
+        while let task = activating[id], task.isCancelled {
+            _ = await task.result
+            try Task.checkCancellation()
+            try checkEnabled(id: id)
+        }
         if active[id] != nil { return }
         if let task = activating[id] {
             try await task.value
@@ -86,5 +101,11 @@ package final class ModuleRegistry {
 
     package func isActive(id: String) -> Bool {
         active[id] != nil
+    }
+
+    private func checkEnabled(id: String) throws {
+        if let module = ModuleID(rawValue: id), settings?.isEnabled(module) == false {
+            throw ActivationError.disabled(id)
+        }
     }
 }
