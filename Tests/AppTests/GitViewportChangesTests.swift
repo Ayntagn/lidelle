@@ -1,10 +1,43 @@
+@testable import LiteEditWorkspaceUI
+@testable import LiteEditPluginAPI
+@testable import LiteEditPluginSourceControl
+import AppKit
 import Foundation
 @testable import LiteEditApp
 import LiteEditCore
+@testable import LiteEditEditor
 import LiteEditGit
 import XCTest
 
 final class GitViewportChangesTests: XCTestCase {
+    @MainActor
+    func testSourceControlGutterDecorationIsRemovedWhenPluginIsDisabled() async throws {
+        _ = NSApplication.shared
+        let suite = "GitViewportWindow-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runner = GitCommandRunner()
+        _ = try await runner.run(["init", "-q"], cwd: folder)
+        let file = folder.appendingPathComponent("tracked.txt")
+        try "first\nold\n".write(to: file, atomically: true, encoding: .utf8)
+        _ = try await runner.run(["add", "--", "tracked.txt"], cwd: folder)
+        try "first\nnew\n".write(to: file, atomically: true, encoding: .utf8)
+        let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults)
+        defer { coordinator.deactivateSidebarModules(); coordinator.window?.close() }
+
+        coordinator.openFile(file)
+        for _ in 0..<150 where coordinator.activeEditor.lineNumbers?.hasLineChange(on: 2) != true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(coordinator.activeEditor.lineNumbers?.hasLineChange(on: 2) == true)
+
+        coordinator.settings.setEnabled(false, for: .sourceControl)
+        XCTAssertFalse(coordinator.activeEditor.lineNumbers?.hasLineChange(on: 2) == true)
+    }
+
     @MainActor
     func testDebouncedRefreshDiscardsEarlierRevisionAndClearsAfterStaging() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("GitViewport-\(UUID())")

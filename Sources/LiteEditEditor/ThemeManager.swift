@@ -18,7 +18,7 @@ package final class ThemePalette {
     package let tabActive: NSColor
     package let accent: NSColor
 
-    let previewSecondaryText: NSColor
+    package let previewSecondaryText: NSColor
     let scrimFloor: Double
 
     private let comment: NSColor

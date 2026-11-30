@@ -1,5 +1,5 @@
 import AppKit
-import LiteEditGit
+import LiteEditCore
 
 final class EditorOverviewBarView: NSView {
     static let added: UInt8 = 1 << 0
@@ -114,14 +114,14 @@ final class EditorOverviewBarView: NSView {
         return min(count - 1, (min(total, max(1, line)) - 1) * count / total)
     }
 
-    static func bins(count: Int, lineCount: Int, git: [GitLineChangeMarker],
+    static func bins(count: Int, lineCount: Int, changes: [LineChangeMarker],
                      diagnostics: [Int: EditorDiagnostic.Severity]) -> [UInt8] {
         guard count > 0 else { return [] }
         var result = [UInt8](repeating: 0, count: count)
-        if git.isEmpty, diagnostics.isEmpty { return result }
+        if changes.isEmpty, diagnostics.isEmpty { return result }
         // Each source covers at most the display height, even for large hunks.
         var coverage = [IndexSet(), IndexSet(), IndexSet()]
-        for marker in git {
+        for marker in changes {
             let start = bin(for: marker.line, lineCount: lineCount, count: count)
             let end = bin(for: marker.endLine, lineCount: lineCount, count: count)
             let channel: Int

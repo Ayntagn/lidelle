@@ -59,86 +59,6 @@ package enum JSONValue: Codable, Equatable, Sendable {
     }
 }
 
-package struct LSPPosition: Codable, Hashable, Comparable, Sendable {
-    package let line: Int
-    package let character: Int
-
-    package init(line: Int, character: Int) {
-        self.line = line
-        self.character = character
-    }
-
-    init(_ position: TextPosition) {
-        self.init(line: position.line, character: position.utf16Column)
-    }
-
-    fileprivate var coordinate: TextPosition { TextPosition(line: line, utf16Column: character) }
-
-    package func utf16Offset(using map: TextCoordinateMap) -> Int? {
-        map.exactUTF16Offset(for: coordinate)
-    }
-
-    package static func < (lhs: Self, rhs: Self) -> Bool {
-        (lhs.line, lhs.character) < (rhs.line, rhs.character)
-    }
-}
-
-package struct LSPRange: Codable, Equatable, Sendable {
-    package let start: LSPPosition
-    package let end: LSPPosition
-
-    package init(start: LSPPosition, end: LSPPosition) {
-        self.start = start
-        self.end = end
-    }
-
-    package init?(utf16Range: NSRange, in text: String) {
-        guard utf16Range.length >= 0 else { return nil }
-        let (end, overflow) = utf16Range.location.addingReportingOverflow(utf16Range.length)
-        guard !overflow else { return nil }
-        let map = TextCoordinateMap(lspText: text)
-        guard let start = map.exactPosition(atUTF16Offset: utf16Range.location),
-              let end = map.exactPosition(atUTF16Offset: end) else { return nil }
-        self.init(start: LSPPosition(start), end: LSPPosition(end))
-    }
-
-    package func utf16Range(in text: String) -> NSRange? {
-        utf16Range(using: TextCoordinateMap(lspText: text))
-    }
-
-    package func utf16Range(using map: TextCoordinateMap) -> NSRange? {
-        guard let first = map.exactUTF16Offset(for: start.coordinate),
-              let last = map.exactUTF16Offset(for: end.coordinate),
-              first <= last else { return nil }
-        return NSRange(location: first, length: last - first)
-    }
-}
-
-package enum LSPFileURI {
-    package static func canonicalURL(_ url: URL) -> URL {
-        url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
-    }
-
-    package static func encode(_ url: URL) -> String { canonicalURL(url).absoluteString }
-
-    package static func decode(_ uri: String) -> URL? {
-        guard let url = URL(string: uri), url.isFileURL, url.path.hasPrefix("/"),
-              url.host == nil || url.host == "" || url.host == "localhost",
-              url.query == nil, url.fragment == nil else { return nil }
-        return canonicalURL(URL(fileURLWithPath: url.path))
-    }
-}
-
-package struct LSPLocation: Codable, Equatable, Sendable {
-    package let uri: String
-    package let range: LSPRange
-
-    package init(uri: String, range: LSPRange) {
-        self.uri = uri
-        self.range = range
-    }
-}
-
 struct LSPLocationLink: Decodable, Sendable {
     let targetUri: String
     let targetSelectionRange: LSPRange
@@ -213,10 +133,6 @@ package struct LSPApplyEditResult: Codable, Sendable {
     }
 }
 
-package enum LSPDiagnosticSeverity: Int, Codable, Sendable {
-    case error = 1, warning, information, hint
-}
-
 package struct LSPDiagnostic: Codable, Equatable, Sendable {
     package let range: LSPRange
     package let severity: LSPDiagnosticSeverity?
@@ -246,15 +162,6 @@ package struct LSPHover: Codable, Sendable {
         default: return ""
         }
     }
-}
-
-package struct LSPDocumentSymbol: Codable, Sendable {
-    package let name: String
-    package let detail: String?
-    package let kind: Int
-    package let range: LSPRange
-    package let selectionRange: LSPRange
-    package let children: [LSPDocumentSymbol]?
 }
 
 package struct LSPSymbolInformation: Codable, Sendable {
@@ -454,3 +361,10 @@ enum LSPModelError: LocalizedError {
         }
     }
 }
+
+package typealias LSPPosition = NavigationPosition
+package typealias LSPRange = NavigationRange
+package typealias LSPFileURI = FileDocumentURI
+package typealias LSPLocation = DocumentLocation
+package typealias LSPDocumentSymbol = DocumentSymbol
+package typealias LSPDiagnosticSeverity = DiagnosticSeverity

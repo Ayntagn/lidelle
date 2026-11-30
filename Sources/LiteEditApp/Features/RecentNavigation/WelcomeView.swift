@@ -1,3 +1,5 @@
+import LiteEditPluginAPI
+import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
 

@@ -1,0 +1,190 @@
+import AppKit
+import LiteEditCore
+import LiteEditEditor
+import LiteEditLSP
+import LiteEditPluginAPI
+import LiteEditWorkspaceUI
+
+@MainActor
+package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
+    package let id = ModuleID.languageSupport.rawValue
+    private weak var window: (any WorkspacePluginHost)?
+    private weak var host: (any PluginHost)?
+    private var module: LanguageSupportModule?
+    private var formattingTask: Task<Void, Never>?
+
+    private init(window: (any WorkspacePluginHost)?) { self.window = window }
+
+    package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
+        PluginDescriptor(id: ModuleID.languageSupport.rawValue, title: L10n.text("Language Support"),
+                         keywords: ["LSP", L10n.text("Document Outline")],
+                         menuCommands: LanguageSupportModule.allActions.map(\.descriptor),
+                         triggers: [.pane(.inspector(LanguageSupportModule.panelID))]) { [weak window] in
+            LanguageSupportWindowPlugin(window: window)
+        }
+    }
+
+    package static func shouldActivate(for document: Document, settings: ModuleSettingsStore) -> Bool {
+        let language = LanguageServerManager.effectiveLanguage(for: document)
+        return LanguageServerManager.supports(document, configuration: settings.languageServerConfigurations[language])
+    }
+
+    package static func canRun(_ command: CommandID, in window: any WorkspacePluginHost) -> Bool {
+        guard !window.isClosing else { return false }
+        if command == .formatDocument { return canFormatCurrentDocument(in: window) }
+        guard window.settings.isEnabled(.languageSupport) else { return false }
+        if command == .documentSymbolPicker {
+            return window.documents.activeDocument != nil && !window.showingDiff && !window.showsMediaPreview
+        }
+        if !command.requiresLanguageServer { return true }
+        guard !window.showingDiff, !window.showsMediaPreview, window.window?.attachedSheet == nil,
+              let document = window.documents.activeDocument else { return false }
+        return shouldActivate(for: document, settings: window.settings)
+    }
+
+    package static func canFormatCurrentDocument(in window: any WorkspacePluginHost) -> Bool {
+        guard !window.isClosing, window.canSaveCurrentDocument, window.window?.attachedSheet == nil,
+              let document = window.documents.activeDocument, document.allowsLanguageAutomation else { return false }
+        return !ExternalFormatterService.tools(for: document.language).isEmpty ||
+            (window.settings.isEnabled(.languageSupport) && shouldActivate(for: document, settings: window.settings))
+    }
+
+    package static func formatCurrentDocument(in window: any WorkspacePluginHost) -> Task<Void, Never>? {
+        formatCurrentDocument(in: window, module: nil)
+    }
+
+    package func activate(in host: any PluginHost) async throws {
+        guard let window, !window.isClosing else { throw CancellationError() }
+        self.host = host
+        let module = LanguageSupportModule(
+            editor: { [weak window] in window?.activeEditor }, window: window.window, settings: window.settings,
+            isEditorVisible: { [weak window] in window?.showingDiff == false && window?.showsMediaPreview == false },
+            navigate: { [weak window] in window?.openLanguageLocation($0) },
+            navigateInDocument: { [weak window] id, range in
+                guard let window, !window.showingDiff, !window.showsMediaPreview,
+                      window.documents.activeDocumentID == id else { return }
+                let origin = window.displayedLocation
+                if window.activeEditor.selectUTF16Range(range) { window.recordJump(from: origin) }
+            },
+            revealPanel: { [weak self] in self?.showLanguagePanel() },
+            isPanelVisible: { [weak window] in
+                window?.isInspectorVisible == true && window?.inspectorVC.section == .navigation
+            },
+            isSymbolInspectorVisible: { [weak window] in
+                window?.isInspectorVisible == true && window?.inspectorVC.section == .quickHelp
+            },
+            updateSymbol: { [weak window] in window?.inspectorVC.setSymbol($0) },
+            updateDocumentSymbols: { [weak window] document, symbols in
+                guard let window, !window.showingDiff else { return }
+                let breadcrumbs = window.focusedPane.breadcrumbs
+                if let document {
+                    breadcrumbs.updateSymbols(symbols, for: document, offset: window.activeEditor.selectedUTF16Range.location)
+                } else {
+                    breadcrumbs.clearSymbols()
+                }
+            },
+            updateDiagnostics: { [weak window] status, rows, errors, warnings in
+                window?.updateLanguageServer(status, rows: rows, errors: errors, warnings: warnings)
+            },
+            dismissFilePicker: { [weak window] in window?.dismissFloatingPickers() },
+            log: { [weak window] in window?.drawerVC.log($0) }
+        )
+        self.module = module
+        module.activate(in: host)
+        host.onTeardown { [weak self, weak window, weak module] in
+            self?.formattingTask?.cancel()
+            module?.deactivate()
+            guard let window else { return }
+            window.inspectorVC.setOutline(nil)
+            window.inspectorVC.setSymbol(nil)
+            for pane in window.panes.values { pane.breadcrumbs.clearSymbols() }
+        }
+        host.registerView(in: .inspector(LanguageSupportModule.panelID)) { [weak module] in module?.outlineController }
+        guard host.isValid else { throw CancellationError() }
+        for pane in window.panes.values { configureDefinitionClick(for: pane) }
+    }
+
+    package func deactivate() async {
+        let module = self.module
+        self.module = nil
+        module?.deactivate()
+        await module?.waitForShutdown()
+    }
+
+    package func run(_ command: CommandID, offset: Int?) {
+        guard host?.isValid == true else { return }
+        if command == .formatDocument { _ = formatCurrentDocument() }
+        else { module?.run(command, offset: offset) }
+    }
+
+    package func formatCurrentDocument() -> Task<Void, Never>? {
+        guard let window, host?.isValid == true else { return nil }
+        let task = Self.formatCurrentDocument(in: window, module: module)
+        formattingTask = task
+        return task
+    }
+
+    private static func formatCurrentDocument(in window: any WorkspacePluginHost,
+                                              module: LanguageSupportModule?) -> Task<Void, Never>? {
+        guard canFormatCurrentDocument(in: window) else { return nil }
+        let editor = window.activeEditor
+        editor.finishMarkedText()
+        guard let document = window.documents.activeDocument else { return nil }
+        let provider = module?.formattingProvider(for: document)
+        let overrides = window.settings.formatterOverrides
+        let root = window.workspace.rootURL
+        return window.applyFormatting(to: document, in: editor, named: "Format Document") {
+            try await DocumentFormatter().edits(for: document, workspace: root,
+                                                overrides: overrides, serverProvider: provider)
+        }
+    }
+
+    package func configureDefinitionClick(for pane: EditorPaneViewController) {
+        let id = pane.id
+        pane.editor.onDefinitionClick = { [weak self] offset in
+            guard let self, self.host?.isValid == true, let window = self.window,
+                  window.settings.isEnabled(.languageSupport), let documentID = window.editorLayout.activeDocumentID(in: id),
+                  let document = window.documents.document(id: documentID),
+                  Self.shouldActivate(for: document, settings: window.settings) else { return false }
+            window.focusPane(id, moveResponder: true)
+            self.run(.goToDefinition, offset: offset)
+            return true
+        }
+        pane.editor.onTypeLanguageCharacter = { [weak self] character in
+            guard let self, self.host?.isValid == true, self.window?.editorLayout.focusedPaneID == id else { return }
+            self.module?.typedLanguageCharacter(character)
+        }
+        pane.editor.onCancelLanguageHelp = { [weak self] in
+            self?.host?.isValid == true && self?.module?.dismissSignatureHelp() == true
+        }
+        pane.editor.onResignEditorFocus = { [weak self] in
+            guard let self, self.host?.isValid == true, self.window?.editorLayout.focusedPaneID == id else { return }
+            self.module?.dismissSignatureHelp()
+        }
+    }
+
+    package func refreshInspector() {
+        module?.refreshSymbolInspection()
+        guard let window, window.isInspectorVisible, window.inspectorVC.section == .navigation else { return }
+        window.inspectorVC.setOutline(module?.outlineController)
+        module?.refreshOutline()
+    }
+
+    package func documentSymbols(for document: Document) -> [DocumentSymbol]? { module?.documentSymbols(for: document) }
+
+    package func cursorMoved() {
+        module?.signatureCursorMoved()
+        module?.refreshSymbolInspection()
+    }
+
+    package func dismissPicker() { module?.dismissPicker() }
+
+    package func updatePickerSurface() { module?.updatePickerSurface() }
+
+    private func showLanguagePanel() {
+        guard let window else { return }
+        window.inspectorVC.setOutline(module?.outlineController)
+        window.inspectorVC.show(.navigation)
+        window.setInspectorVisible(true)
+    }
+}

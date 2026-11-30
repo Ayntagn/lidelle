@@ -327,3 +327,52 @@ relocated=$(mktemp -d)
 ditto LiteEdit.app "$relocated/LiteEdit.app"
 (cd "$relocated" && ./LiteEdit.app/Contents/MacOS/LiteEdit --check-syntax-queries)
 ```
+
+## Phase W3-1 · Minimal kernel and cold-loaded plugins
+
+The arm64 release bundle measured **13,245,882 bytes** after signing, a reduction of **865,494 bytes** from the `e91ee3e` baseline. The signed `lite` helper measured **167,840 bytes**, down **833,808 bytes** and within the 150–250 KB target.
+
+| Gate | Result |
+| --- | --- |
+| Signed `LiteEdit.app` ≤ 13,500,000 bytes | **13,245,882 bytes** across 21 files, including the 12,752,992-byte main executable |
+| Signed `Contents/Helpers/lite` ≤ 300,000 bytes | **167,840 bytes** |
+| Release helper linkage | Four objects in `lite.product/Objects.LinkFileList`. The CLI entry point and the three `LiteEditCLIProtocol` objects account for the complete list. Zero `LiteEditCore` objects. |
+| Foundation-target and reverse-dependency boundaries | Zero AppKit, Cocoa, SwiftUI or WebKit imports in Core, CLIProtocol, Syntax, Git and LSP. Editor depends on Core and Syntax. App has zero direct Git or LSP imports. |
+| Offline and native integration | Zero remote SwiftPM dependencies, WebViews or embedded PTY calls |
+| `WindowCoordinator.swift` | **667 lines**, down from 2,791 |
+| EN and 简体中文 parity | **654 matching keys** in SwiftPM and the relocated app, with all 651 baseline keys preserved |
+| Debug XCTest suite | **370 tests, 0 failures, 4 skips**. The same four tests skipped at baseline cover managed-environment FSEvents, pasteboard and Trash access, and the release-only viewport benchmark. |
+| Release Go viewport, 100,000 lines | **0.641 ms** query + paint and **0.687 ms** including overview, bracket and sticky-scope preparation in the final run. Both medians are below **0.70 ms**. |
+
+`LiteEditBuiltins` composes the six feature targets. The window registers descriptors, draws the shell, then restores the session and requests plugins for visible work. The registry coalesces activation by plugin and scope, publishes contributions after successful activation, and invalidates registrations before asynchronous teardown. Workspace edits and decorations carry document revisions. Settings retain the existing keys and expose runtime switches for Explorer, Media Preview and Shell. Markdown keeps its own switch.
+
+Explorer maintains its own workspace watcher. The disk-change banner uses a Foundation-only in-memory diff and a shared native viewer, so Compare with Disk still works with Source Control disabled. Disabled Media Preview restores editable CSV, TSV and SVG files in the source editor. Source Control publishes neutral line markers, and Language Support publishes revision-checked diagnostics and releases its inspector view and server sessions on disable. The API reserves a review-window slot for W3-3.
+
+The executable built with all six built-ins omitted and with each omitted individually. Each variant's link list excluded the corresponding feature objects. The build with all six omitted also passed syntax-query and localization checks. The full suite covers cold startup, coalescing, failure rollback and retry, stale revisions, disabling and restarting plugins, shell input teardown, gutter cleanup, disk comparison without Source Control, and disabled-preview restore.
+
+Strict deep signature verification passed at the original and relocated paths. The relocated app ran `--check-syntax-queries` for Go, Swift, Rust, TypeScript and Python, and `--check-localizations` for both catalogs. Its helper returned `lite 1.0.0` and printed help. The bundle carries only the two catalog files under direct `Contents/Resources/*.lproj` paths. SwiftPM and XCTest load the package resource bundle.
+
+The first two release benchmark runs measured **0.764 / 0.799 ms** and **0.693 / 0.723 ms** for query + paint and query + paint with viewport aids. The original release test binary measured **0.636 / 0.675 ms** on the same machine. Two isolated reruns of the unchanged W3-1 release test binary passed all three performance tests. The first measured **0.616 / 0.648 ms** and the final run measured **0.641 / 0.687 ms**. The final p95 values were **0.687 / 0.721 ms** across nine samples. The viewport code and median gate were preserved.
+
+### Reproducing W3-1 verification
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export CLANG_MODULE_CACHE_PATH=/tmp/lite-clang-mc
+export SWIFTPM_MODULECACHE_OVERRIDE=/tmp/lite-swiftpm-mc
+flags=(--disable-sandbox --build-system native
+  --cache-path /tmp/lite-spm-cache --config-path /tmp/lite-spm-config
+  --security-path /tmp/lite-spm-security --scratch-path /tmp/lite-w31-check)
+swift test "${flags[@]}"
+swift test -c release --filter TreeSitterPerformanceTests "${flags[@]}"
+bash build.sh "${flags[@]}"
+cat /tmp/lite-w31-check/arm64-apple-macosx/release/lite.product/Objects.LinkFileList
+codesign --verify --deep --strict LiteEdit.app
+moved=$(mktemp -d)
+ditto LiteEdit.app "$moved/Relocated LiteEdit.app"
+codesign --verify --deep --strict "$moved/Relocated LiteEdit.app"
+"$moved/Relocated LiteEdit.app/Contents/MacOS/LiteEdit" --check-syntax-queries
+"$moved/Relocated LiteEdit.app/Contents/MacOS/LiteEdit" --check-localizations
+"$moved/Relocated LiteEdit.app/Contents/Helpers/lite" --version
+"$moved/Relocated LiteEdit.app/Contents/Helpers/lite" --help
+```

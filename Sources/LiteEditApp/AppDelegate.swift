@@ -1,3 +1,6 @@
+import LiteEditBuiltins
+import LiteEditPluginAPI
+import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
 import LiteEditEditor
@@ -7,7 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var windowController: WindowCoordinator?
     private let commands = CommandRegistry(present: L10n.command)
     private var recentMenu: NSMenu!
-    private var cliHandoff: CLIHandoff?
     private var waitingForTermination = false
 
     @discardableResult
@@ -16,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let wc = WindowCoordinator(commands: commands, startsWithWelcome: true)
         windowController = wc
         wc.showWindow(nil)
-        wc.restoreSession()
+        wc.restoreAfterFirstFrame()
         return wc
     }
 
@@ -53,25 +55,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        windowController?.saveSession()
         windowController?.deactivateSidebarModules()
     }
 
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        let url = URL(fileURLWithPath: filename)
-        let coordinator = ensureWindowControllerReady()
-        if url.pathExtension == CLIRendezvous.fileExtension {
-            if cliHandoff == nil { cliHandoff = CLIHandoff() }
-            cliHandoff?.accept(url, in: coordinator)
-        } else {
-            coordinator.openFile(url)
-        }
-        return true
+        ensureWindowControllerReady().openExternalFile(URL(fileURLWithPath: filename))
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        for filename in filenames { _ = application(sender, openFile: filename) }
-        sender.reply(toOpenOrPrint: .success)
+        var accepted = false
+        for filename in filenames {
+            if application(sender, openFile: filename) { accepted = true }
+        }
+        sender.reply(toOpenOrPrint: accepted ? .success : .failure)
     }
 
     // MARK: - Menu bar
@@ -134,8 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             editMenu.addItem(menuItem(action.descriptor, modifiers: action.modifiers))
         }
         editMenu.addItem(.separator())
-        editMenu.addItem(menuItem(StructuredDataCommands.pretty))
-        editMenu.addItem(menuItem(StructuredDataCommands.minify))
+        for command in Builtins.structuredDataActions where command.id != .previewTable { editMenu.addItem(menuItem(command)) }
         editItem.submenu = editMenu
         main.addItem(editItem)
 
@@ -177,15 +172,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         viewMenu.addItem(commandItem(.openSVGPreview, "Open SVG Preview", "", category: "View") {
             $0.toggleSVGSource(showSource: false)
         })
-        viewMenu.addItem(menuItem(StructuredDataCommands.table))
+        if let table = Builtins.structuredDataActions.first(where: { $0.id == .previewTable }) { viewMenu.addItem(menuItem(table)) }
         viewMenu.addItem(commandItem(.mediaZoomIn, "Zoom In", "=", category: "View") {
-            $0.activeMediaPreview?.zoom(.inwards)
+            $0.mediaPreview?.zoom(.inwards)
         })
         viewMenu.addItem(commandItem(.mediaZoomOut, "Zoom Out", "-", category: "View") {
-            $0.activeMediaPreview?.zoom(.outwards)
+            $0.mediaPreview?.zoom(.outwards)
         })
         viewMenu.addItem(commandItem(.mediaZoomFit, "Zoom to Fit", "0", category: "View") {
-            $0.activeMediaPreview?.zoom(.fit)
+            $0.mediaPreview?.zoom(.fit)
         })
         viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "b", category: "Git",
                                      modifiers: [.command, .shift]) { $0.toggleGitBlame() })
@@ -204,21 +199,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let gitItem = NSMenuItem()
         let gitMenu = NSMenu(title: L10n.text("Git"))
-        for command in SourceControlModule.actions {
+        for command in Builtins.gitActions {
             gitMenu.addItem(menuItem(command))
         }
         gitMenu.addItem(menuItem(CommandDescriptor(id: .toggleGitBlame, title: "Git Blame")))
-        gitMenu.addItem(menuItem(.inlineBlameToggle))
-        gitMenu.addItem(menuItem(.inlineBlameInspect))
         gitItem.submenu = gitMenu
-        main.addItem(gitItem)
+        if !Builtins.gitActions.isEmpty { main.addItem(gitItem) }
 
         let languageItem = NSMenuItem()
         let languageMenu = NSMenu(title: L10n.text("Language"))
-        addLanguageActions(LanguageSupportModule.actions, to: languageMenu)
+        addLanguageActions(Builtins.languageActions(.main), to: languageMenu)
         for (title, actions) in [
-            (L10n.text("Show Call Hierarchy"), LanguageSupportModule.callHierarchyActions),
-            (L10n.text("Show Type Hierarchy"), LanguageSupportModule.typeHierarchyActions),
+            (L10n.text("Show Call Hierarchy"), Builtins.languageActions(.callHierarchy)),
+            (L10n.text("Show Type Hierarchy"), Builtins.languageActions(.typeHierarchy)),
         ] {
             let submenu = NSMenu(title: L10n.text(title))
             addLanguageActions(actions, to: submenu)
@@ -227,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             languageMenu.addItem(item)
         }
         languageItem.submenu = languageMenu
-        main.addItem(languageItem)
+        if !Builtins.languageActions(.main).isEmpty { main.addItem(languageItem) }
 
         // Window menu
         let winItem = NSMenuItem()
@@ -241,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         NSApp.windowsMenu = winMenu
     }
 
-    private func addLanguageActions(_ actions: [LanguageSupportModule.Action], to menu: NSMenu) {
+    private func addLanguageActions(_ actions: [Builtins.MenuAction], to menu: NSMenu) {
         for action in actions {
             menu.addItem(menuItem(action.descriptor, modifiers: action.modifiers))
         }
@@ -280,15 +273,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         switch id {
         case .toggleMarkdownPreview: return controller.canToggleMarkdownPreview
         case .toggleGitBlame: return controller.canToggleGitBlame || controller.showsGitBlame
-        case .installCLI: return controller.window?.attachedSheet == nil
+        case .installCLI: return controller.modules.isEnabled(id: ModuleID.shell.rawValue) && controller.window?.attachedSheet == nil
         case .openSVGSource: return (controller.canToggleSVGSource || controller.canToggleTableSource) && controller.showsMediaPreview
         case .openSVGPreview: return controller.canToggleSVGSource && !controller.showsMediaPreview
         case .mediaZoomIn, .mediaZoomOut, .mediaZoomFit:
-            return controller.activeMediaPreview != nil && controller.showsMediaPreview &&
-                controller.activeMediaPreview?.asset.kind.tableDelimiter == nil
+            return controller.showsMediaPreview && controller.mediaPreview?.canZoom == true
         case .save, .saveAs: return controller.canSaveCurrentDocument
         case .find:
-            return controller.showsMediaPreview ? controller.activeMediaPreview?.asset.kind == .pdf
+            return controller.showsMediaPreview ? controller.mediaPreview?.canSearch == true
                 : controller.editorLayout.focusedDocumentID != nil
         case .goToLine: return !controller.showsMediaPreview && controller.editorLayout.focusedDocumentID != nil
         case .closeTab: return controller.hasSelectedTab
@@ -397,15 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 }
 
 extension CommandID {
-    static let installCLI = CommandID("installCLI")
-    static let openSVGSource = CommandID("openSVGSource")
-    static let openSVGPreview = CommandID("openSVGPreview")
-    static let mediaZoomIn = CommandID("mediaZoomIn")
-    static let mediaZoomOut = CommandID("mediaZoomOut")
-    static let mediaZoomFit = CommandID("mediaZoomFit")
     static let settings = CommandID("settings")
-    static let toggleMarkdownPreview = CommandID("toggleMarkdownPreview")
-    static let toggleGitBlame = CommandID("toggleGitBlame")
     static let newFile = CommandID("newFile")
     static let openFile = CommandID("openFile")
     static let openFolder = CommandID("openFolder")
@@ -415,7 +399,6 @@ extension CommandID {
     static let find = CommandID("find")
     static let goToLine = CommandID("goToLine")
     static let quickOpen = CommandID("quickOpen")
-    static let commandPalette = CommandID("commandPalette")
     static let toggleSidebar = CommandID("toggleSidebar")
     static let toggleInspector = CommandID("toggleInspector")
     static let toggleUtilityDrawer = CommandID("toggleUtilityDrawer")
@@ -454,21 +437,4 @@ enum PaneCommand: String, CaseIterable {
         default: .command
         }
     }
-}
-
-func shortcutDisplay(_ key: String?, modifiers: NSEvent.ModifierFlags) -> String? {
-    guard let key, !key.isEmpty else { return nil }
-    let symbol: String
-    switch key.unicodeScalars.first.map({ Int($0.value) }) {
-    case NSLeftArrowFunctionKey: symbol = "←"
-    case NSRightArrowFunctionKey: symbol = "→"
-    case NSUpArrowFunctionKey: symbol = "↑"
-    case NSDownArrowFunctionKey: symbol = "↓"
-    case let value? where (NSF1FunctionKey...NSF35FunctionKey).contains(value):
-        symbol = "F\(value - NSF1FunctionKey + 1)"
-    case 32: symbol = "Space"
-    default: symbol = key.uppercased()
-    }
-    let glyphs: [(NSEvent.ModifierFlags, String)] = [(.command, "⌘"), (.option, "⌥"), (.shift, "⇧"), (.control, "⌃")]
-    return glyphs.filter { modifiers.contains($0.0) }.map(\.1).joined() + symbol
 }

@@ -1,3 +1,6 @@
+@testable import LiteEditWorkspaceUI
+@testable import LiteEditPluginAPI
+import LiteEditPluginSourceControl
 import AppKit
 @testable import LiteEditApp
 import LiteEditCore

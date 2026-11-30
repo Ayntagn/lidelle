@@ -1,5 +1,5 @@
+import LiteEditCLIProtocol
 import XCTest
-@testable import LiteEditCore
 
 final class CLISocketTests: TemporaryDirectoryTestCase {
     func testClientTruncatesAtSixteenMiBWithBoundedFrames() async throws {

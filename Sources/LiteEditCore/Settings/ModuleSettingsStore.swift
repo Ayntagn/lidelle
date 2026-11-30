@@ -5,6 +5,9 @@ package enum ModuleID: String, CaseIterable, Sendable {
     case search
     case languageSupport
     case markdownPreview
+    case explorer
+    case mediaPreview
+    case shell
 }
 
 package enum AppLanguageMode: String, Codable, CaseIterable, Sendable {
@@ -105,7 +108,11 @@ package final class ModuleSettingsStore {
     }
 
     package func isEnabled(_ module: ModuleID) -> Bool {
-        defaults.object(forKey: key(for: module)) as? Bool ?? true
+        isEnabled(module, defaultValue: true)
+    }
+
+    package func isEnabled(_ module: ModuleID, defaultValue: Bool) -> Bool {
+        defaults.object(forKey: key(for: module)) as? Bool ?? defaultValue
     }
 
     package var languageMode: AppLanguageMode {
@@ -166,7 +173,11 @@ package final class ModuleSettingsStore {
     }
 
     package func setEnabled(_ enabled: Bool, for module: ModuleID) {
-        guard enabled != isEnabled(module) else { return }
+        setEnabled(enabled, for: module, defaultValue: true)
+    }
+
+    package func setEnabled(_ enabled: Bool, for module: ModuleID, defaultValue: Bool) {
+        guard enabled != isEnabled(module, defaultValue: defaultValue) else { return }
         defaults.set(enabled, forKey: key(for: module))
         events.emit(.moduleSettingsChanged(.enabled(module, enabled)))
     }

@@ -1,5 +1,6 @@
+import LiteEditCLIProtocol
+import LiteEditCore
 import XCTest
-@testable import LiteEditCore
 
 final class CLIParserTests: TemporaryDirectoryTestCase {
     func testPathsAndRightmostCoordinates() throws {

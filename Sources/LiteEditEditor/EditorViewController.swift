@@ -1,6 +1,5 @@
 import AppKit
 import LiteEditCore
-import LiteEditGit
 import LiteEditSyntax
 
 package protocol EditorViewControllerDelegate: AnyObject {
@@ -84,7 +83,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     let settings: ModuleSettingsStore?
     var enabledViewportAids = Set(ViewportAid.allCases)
     package var onScopeJump: ((Int) -> Void)?
-    package var onGitChangeClick: (() -> Void)?
+    package var onLineChangeClick: (() -> Void)?
     var stickyOverlay: StickyScrollOverlayView?
     var stickyHeight: NSLayoutConstraint?
     var overviewBar: EditorOverviewBarView?
@@ -95,7 +94,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     var bracketPair: BracketPairMatch?
     var stickyOffset: Int?
     var overviewFind: OverviewFind?
-    var gitMarkerRevision: Int?
+    var lineChangeRevision: Int?
 
 
     private static let fullHighlightThreshold = 100_000
@@ -240,7 +239,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         }
         lineNumbers?.foldState = paneFolds
         lineNumbers?.onFoldClick = { [weak self] line in self?.toggleFold(at: line) }
-        lineNumbers?.onGitChangeClick = { [weak self] in self?.onGitChangeClick?() }
+        lineNumbers?.onLineChangeClick = { [weak self] in self?.onLineChangeClick?() }
         scrollTrailing = scrollView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
         lineNumbers?.onDiagnosticClick = { [weak self] line in self?.showDiagnostics(on: line) }
 
@@ -573,8 +572,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         dismissHover()
         clearInlineBlame()
         refreshLanguageDecorations()
-        if let document = boundDocument, gitMarkerRevision != document.revision || document.isModified {
-            clearGitLineChanges()
+        if let document = boundDocument, lineChangeRevision != document.revision || document.isModified {
+            clearLineChanges()
         }
         syntaxViewportChanged()
         scheduleOccurrenceHighlight()

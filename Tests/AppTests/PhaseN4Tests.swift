@@ -1,10 +1,15 @@
+@testable import LiteEditWorkspaceUI
+@testable import LiteEditPluginMediaPreview
 import AppKit
 import ImageIO
 import PDFKit
 import XCTest
 @testable import LiteEditApp
+import LiteEditCLIProtocol
 @testable import LiteEditCore
 @testable import LiteEditEditor
+import LiteEditPluginAPI
+import LiteEditPluginShell
 
 @MainActor
 final class PhaseN4Tests: XCTestCase {
@@ -14,28 +19,30 @@ final class PhaseN4Tests: XCTestCase {
         let file = directory.appendingPathComponent("test.txt")
         try "zero\n中😀尾\n".write(to: file, atomically: true, encoding: .utf8)
         let id = UUID()
-        let opened = try coordinator.openCLIRequest(.init(targets: [.init(path: file.path, line: 2, column: 3)], wait: true))
+        let shell = try await activateShell(in: coordinator)
+        let opened = try shell.openCLIRequest(.init(targets: [.init(path: file.path, line: 2, column: 3)], wait: true))
         XCTAssertEqual(coordinator.activeEditor.selectedUTF16Range.location, 6)
         let original = try XCTUnwrap(coordinator.editorLayout.focusedPane.activeTab)
-        coordinator.cliAttachments.attach(id, tabs: opened.tabs, input: nil)
+        shell.attachments.attach(id, tabs: opened.tabs, input: nil)
         XCTAssertTrue(coordinator.splitPane(.sideBySide))
         let copy = try XCTUnwrap(coordinator.editorLayout.focusedPane.activeTab)
         coordinator.closeCurrentTab()
-        XCTAssertEqual(coordinator.cliAttachments.tabs(for: id), [original.id])
+        XCTAssertEqual(shell.attachments.tabs(for: id), [original.id])
         XCTAssertTrue(coordinator.splitPane(.sideBySide))
         let survivor = try XCTUnwrap(coordinator.editorLayout.focusedPane.activeTab)
         XCTAssertNotEqual(copy.id, survivor.id)
         coordinator.mergeAllPanes()
-        XCTAssertEqual(coordinator.cliAttachments.tabs(for: id), [survivor.id])
+        XCTAssertEqual(shell.attachments.tabs(for: id), [survivor.id])
         coordinator.closeCurrentTab()
-        XCTAssertTrue(coordinator.cliAttachments.tabs(for: id).isEmpty)
+        XCTAssertTrue(shell.attachments.tabs(for: id).isEmpty)
     }
 
     func testStdinUTF8AndSessionExclusion() async throws {
         let (coordinator, directory, defaults) = try fixture()
         defer { cleanup(coordinator, directory, defaults) }
         let recentFiles = RecentItems.files
-        let opened = try coordinator.openCLIRequest(.init(stdin: true))
+        let shell = try await activateShell(in: coordinator)
+        let opened = try shell.openCLIRequest(.init(stdin: true))
         let document = try XCTUnwrap(opened.input)
         XCTAssertFalse(coordinator.activeEditor.isDocumentEditable)
         let bytes = Array("中😀尾".utf8)
@@ -45,11 +52,11 @@ final class PhaseN4Tests: XCTestCase {
         XCTAssertEqual(first, "中")
         let rest = decoder.decode(Data(bytes[5...]), finished: true)
         XCTAssertEqual(rest, "😀尾")
-        coordinator.updateCLIInput(document, text: first + rest)
+        shell.updateCLIInput(document, text: first + rest)
         coordinator.saveSession()
         XCTAssertTrue(SessionStore(defaults: defaults).load().files.isEmpty)
         XCTAssertEqual(RecentItems.files, recentFiles)
-        coordinator.finishCLIInput(document, truncated: true)
+        shell.finishCLIInput(document, truncated: true)
         XCTAssertTrue(coordinator.activeEditor.isDocumentEditable)
         XCTAssertEqual(coordinator.activeEditor.displayedText, "中😀尾")
     }
@@ -57,22 +64,23 @@ final class PhaseN4Tests: XCTestCase {
     func testStdinDetectionRepaintsTextReceivedBeforeTheLanguageSignal() async throws {
         let (coordinator, directory, defaults) = try fixture()
         defer { cleanup(coordinator, directory, defaults) }
-        let opened = try coordinator.openCLIRequest(.init(stdin: true))
+        let shell = try await activateShell(in: coordinator)
+        let opened = try shell.openCLIRequest(.init(stdin: true))
         let input = try XCTUnwrap(opened.input)
         let editor = coordinator.activeEditor
         let first = "int count = 7; // 中🙂\r\n"
-        coordinator.updateCLIInput(input, text: first)
+        shell.updateCLIInput(input, text: first)
         XCTAssertEqual(editor.selectedLanguage, .plainText)
         let storage = try XCTUnwrap(editor.textView.textStorage)
         let numberOffset = (first as NSString).range(of: "7").location
         let plain = storage.attribute(.foregroundColor, at: numberOffset, effectiveRange: nil) as? NSColor
 
-        coordinator.updateCLIInput(input, text: first + "/* vim:ft=c: */\r\n")
+        shell.updateCLIInput(input, text: first + "/* vim:ft=c: */\r\n")
         XCTAssertEqual(editor.selectedLanguage, .c)
         try await eventually {
             storage.attribute(.foregroundColor, at: numberOffset, effectiveRange: nil) as? NSColor != plain
         }
-        coordinator.finishCLIInput(input, truncated: false)
+        shell.finishCLIInput(input, truncated: false)
         XCTAssertTrue(editor.isDocumentEditable)
     }
 
@@ -264,21 +272,22 @@ final class PhaseN4Tests: XCTestCase {
         defer { cleanup(coordinator, directory, defaults) }
         let file = directory.appendingPathComponent("existing.txt")
         try "content".write(to: file, atomically: true, encoding: .utf8)
-        let first = try connection(in: coordinator)
-        let second = try connection(in: coordinator)
+        let shell = try await activateShell(in: coordinator)
+        let first = try connection(in: shell)
+        let second = try connection(in: shell)
         defer { first.socket.interrupt(); second.socket.interrupt() }
         let request = CLIRequest(targets: [.init(path: directory.path, directory: true), .init(path: file.path)], wait: true)
         async let openedFirst: Void = requestOpen(first, request)
         async let openedSecond: Void = requestOpen(second, request)
         _ = try await (openedFirst, openedSecond)
         let tab = try XCTUnwrap(coordinator.editorLayout.focusedPane.activeTab)
-        XCTAssertEqual(coordinator.cliAttachments.tabs(for: first.id), [tab.id])
-        XCTAssertEqual(coordinator.cliAttachments.tabs(for: second.id), [tab.id])
+        XCTAssertEqual(shell.attachments.tabs(for: first.id), [tab.id])
+        XCTAssertEqual(shell.attachments.tabs(for: second.id), [tab.id])
         coordinator.saveSession()
         XCTAssertEqual(SessionStore(defaults: defaults).load().folder?.standardizedFileURL.path, directory.standardizedFileURL.path)
         first.socket.interrupt()
-        try await eventually { coordinator.cliAttachments.tabs(for: first.id).isEmpty }
-        XCTAssertEqual(coordinator.cliAttachments.tabs(for: second.id), [tab.id])
+        try await eventually { shell.attachments.tabs(for: first.id).isEmpty }
+        XCTAssertEqual(shell.attachments.tabs(for: second.id), [tab.id])
         coordinator.closeCurrentTab()
         let reply = try await second.socket.receiveAsync(for: second.id)
         XCTAssertEqual(reply.kind, .finished)
@@ -290,7 +299,8 @@ final class PhaseN4Tests: XCTestCase {
         defer { cleanup(coordinator, directory, defaults) }
         let file = directory.appendingPathComponent("edit.txt")
         try "content".write(to: file, atomically: true, encoding: .utf8)
-        let peer = try connection(in: coordinator)
+        let shell = try await activateShell(in: coordinator)
+        let peer = try connection(in: shell)
         defer { peer.socket.interrupt() }
         try await requestOpen(peer, .init(targets: [.init(path: file.path)], wait: true))
         let tab = try XCTUnwrap(coordinator.editorLayout.focusedPane.activeTab)
@@ -298,7 +308,7 @@ final class PhaseN4Tests: XCTestCase {
             to: tab.documentID, revision: 0, actionName: "Typing"))
         coordinator.closeCurrentTab()
         try XCTUnwrap(decision)(.alertThirdButtonReturn)
-        XCTAssertEqual(coordinator.cliAttachments.tabs(for: peer.id), [tab.id])
+        XCTAssertEqual(shell.attachments.tabs(for: peer.id), [tab.id])
         coordinator.closeCurrentTab()
         try XCTUnwrap(decision)(.alertSecondButtonReturn)
         let reply = try await peer.socket.receiveAsync(for: peer.id)
@@ -308,7 +318,8 @@ final class PhaseN4Tests: XCTestCase {
     func testCLIStreamingFramesUnlockStdinAtEOF() async throws {
         let (coordinator, directory, defaults) = try fixture()
         defer { cleanup(coordinator, directory, defaults) }
-        let peer = try connection(in: coordinator)
+        let shell = try await activateShell(in: coordinator)
+        let peer = try connection(in: shell)
         defer { peer.socket.interrupt() }
         try await requestOpen(peer, .init(stdin: true))
         XCTAssertFalse(coordinator.activeEditor.isDocumentEditable)
@@ -328,7 +339,8 @@ final class PhaseN4Tests: XCTestCase {
     func testClosingStreamingTabCancelsAnIdleClient() async throws {
         let (coordinator, directory, defaults) = try fixture()
         defer { cleanup(coordinator, directory, defaults) }
-        let peer = try connection(in: coordinator)
+        let shell = try await activateShell(in: coordinator)
+        let peer = try connection(in: shell)
         defer { peer.socket.interrupt() }
         try await requestOpen(peer, .init(stdin: true))
         try peer.socket.send(.init(kind: .chunk, id: peer.id, bytes: Data("begun".utf8)))
@@ -338,6 +350,25 @@ final class PhaseN4Tests: XCTestCase {
         let reply = try await peer.socket.receiveAsync(for: peer.id)
         XCTAssertEqual(reply.kind, .failure)
         XCTAssertFalse(coordinator.editorLayout.referencedDocumentIDs.contains(tab.documentID))
+    }
+
+    func testDisablingShellFinishesAnActiveInputStream() async throws {
+        let (coordinator, directory, defaults) = try fixture()
+        defer { cleanup(coordinator, directory, defaults) }
+        let shell = try await activateShell(in: coordinator)
+        let peer = try connection(in: shell)
+        defer { peer.socket.interrupt() }
+        try await requestOpen(peer, .init(stdin: true))
+        try peer.socket.send(.init(kind: .chunk, id: peer.id, bytes: Data("partial".utf8)))
+        try await eventually { coordinator.activeEditor.displayedText == "partial" }
+
+        coordinator.settings.setEnabled(false, for: .shell)
+        let reply = try await peer.socket.receiveAsync(for: peer.id)
+        XCTAssertEqual(reply.kind, .failure)
+        XCTAssertEqual(reply.message, L10n.text("Shell Integration was disabled before standard input finished."))
+        XCTAssertTrue(coordinator.activeEditor.isDocumentEditable)
+        XCTAssertEqual(coordinator.activeEditor.displayedText, "partial")
+        XCTAssertFalse(coordinator.modules.isActive(id: WorkspaceShellPlugin.pluginID))
     }
 
     func testChangingLanguagePreferencePreservesIMEComposition() throws {
@@ -375,7 +406,12 @@ final class PhaseN4Tests: XCTestCase {
 
     private typealias Peer = (id: UUID, socket: CLISocket)
 
-    private func connection(in coordinator: WindowCoordinator) throws -> Peer {
+    private func activateShell(in coordinator: WindowCoordinator) async throws -> WorkspaceShellPlugin {
+        let plugin = try await coordinator.modules.activate(id: WorkspaceShellPlugin.pluginID)
+        return try XCTUnwrap(plugin as? WorkspaceShellPlugin)
+    }
+
+    private func connection(in shell: WorkspaceShellPlugin) throws -> Peer {
         var fds = [Int32](repeating: -1, count: 2)
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw POSIXError(.EIO) }
         let helper = CLISocket(adopting: fds[0])
@@ -383,7 +419,7 @@ final class PhaseN4Tests: XCTestCase {
         try helper.setTimeout(seconds: 5)
         try app.setTimeout(seconds: 5)
         let id = UUID()
-        Task { await CLIHandoff.serve(app, id: id, in: coordinator) }
+        Task { await CLIHandoff.serve(app, id: id, in: shell) }
         return (id, helper)
     }
 

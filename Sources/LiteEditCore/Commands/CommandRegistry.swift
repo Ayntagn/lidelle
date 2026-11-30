@@ -43,6 +43,7 @@ package final class CommandRegistry {
 
     private let present: (CommandDescriptor) -> CommandDescriptor
     private var entries: [CommandID: Entry] = [:]
+    private var fallbacks: [CommandID: Entry] = [:]
     private var recent: [CommandID] = []
 
     package init(present: @escaping (CommandDescriptor) -> CommandDescriptor = { $0 }) {
@@ -53,11 +54,30 @@ package final class CommandRegistry {
     package func register(_ descriptor: CommandDescriptor, recordInHistory: Bool = true,
                           action: @escaping () -> Void) -> Bool {
         guard entries[descriptor.id] == nil else { return false }
+        entries[descriptor.id] = makeEntry(descriptor, recordInHistory: recordInHistory, action: action)
+        return true
+    }
+
+    /// A descriptor remains searchable while the plugin that implements it is cold.
+    package func registerFallback(_ descriptor: CommandDescriptor, action: @escaping () -> Void) {
+        fallbacks[descriptor.id] = makeEntry(descriptor, recordInHistory: true, action: action)
+    }
+
+    package func hasBinding(for id: CommandID) -> Bool { entries[id] != nil }
+
+    private func entry(for id: CommandID) -> Entry? { entries[id] ?? fallbacks[id] }
+
+    private func makeEntry(_ descriptor: CommandDescriptor, recordInHistory: Bool,
+                           action: @escaping () -> Void) -> Entry {
         let descriptor = present(descriptor)
         let fields = [descriptor.title] + descriptor.aliases + [descriptor.category] + descriptor.keywords
-        entries[descriptor.id] = Entry(descriptor: descriptor, searchableFields: fields.map(Self.folded),
-                                       recordInHistory: recordInHistory, action: action)
-        return true
+        return Entry(descriptor: descriptor, searchableFields: fields.map(Self.folded),
+                     recordInHistory: recordInHistory, action: action)
+    }
+
+    package func executeRegistered(_ id: CommandID) {
+        guard let entry = entries[id], entry.descriptor.isEnabled?() ?? true else { return }
+        entry.action()
     }
 
     package func unregister(_ id: CommandID) {
@@ -66,24 +86,24 @@ package final class CommandRegistry {
     }
 
     package func descriptor(for id: CommandID) -> CommandDescriptor? {
-        entries[id]?.descriptor
+        entry(for: id)?.descriptor
     }
 
     package func isEnabled(_ id: CommandID) -> Bool {
-        guard let entry = entries[id] else { return false }
+        guard let entry = entry(for: id) else { return false }
         return entry.descriptor.isEnabled?() ?? true
     }
 
     @discardableResult
     package func execute(_ id: CommandID) -> Bool {
-        guard isEnabled(id), let action = entries[id]?.action else { return false }
+        guard isEnabled(id), let action = entry(for: id)?.action else { return false }
         recordExecution(id)
         action()
         return true
     }
 
     package func recordExecution(_ id: CommandID) {
-        guard entries[id]?.recordInHistory == true else { return }
+        guard entry(for: id)?.recordInHistory == true else { return }
         recent.removeAll { $0 == id }
         recent.insert(id, at: 0)
         if recent.count > 5 { recent.removeLast() }
@@ -91,7 +111,8 @@ package final class CommandRegistry {
 
     package func searchCommands(query: String) -> [CommandDescriptor] {
         let terms = Self.folded(query).split(whereSeparator: \.isWhitespace)
-        let matches = entries.values.compactMap { entry -> (CommandDescriptor, Int)? in
+        let available = fallbacks.merging(entries) { _, active in active }
+        let matches = available.values.compactMap { entry -> (CommandDescriptor, Int)? in
             let descriptor = entry.descriptor
             guard descriptor.isEnabled?() ?? true else { return nil }
             var score = 0

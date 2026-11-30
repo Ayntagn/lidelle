@@ -1,3 +1,6 @@
+@testable import LiteEditPluginAPI
+@testable import LiteEditPluginExplorer
+import LiteEditWorkspaceUI
 import AppKit
 import CoreServices
 import XCTest
@@ -38,6 +41,7 @@ final class N5WorkspaceTests: XCTestCase {
         try await withWorkspace(prepare: { root in
             try "first\nsecond\nthird\n".write(to: root.appendingPathComponent("watched.txt"), atomically: true, encoding: .utf8)
         }) { coordinator, root, view in
+            coordinator.settings.setEnabled(false, for: .sourceControl)
             let file = root.appendingPathComponent("watched.txt")
             coordinator.openFile(file)
             let id = try XCTUnwrap(coordinator.activeEditor.presentedDocumentID)
@@ -67,6 +71,7 @@ final class N5WorkspaceTests: XCTestCase {
             let viewer = try XCTUnwrap(pane.children.compactMap { $0 as? DiffViewerViewController }.first)
             let table = try XCTUnwrap(descendants(viewer.view).compactMap { $0 as? NSTableView }.first)
             try await eventually { table.numberOfRows >= 3 }
+            XCTAssertFalse(coordinator.modules.isActive(id: ModuleID.sourceControl.rawValue))
             coordinator.closeCurrentTab()
             XCTAssertFalse(pane.showingDiff)
             XCTAssertFalse(banner.isHidden)
@@ -194,6 +199,8 @@ final class N5WorkspaceTests: XCTestCase {
         let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
         let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
         coordinator.openFolderDirect(root)
+        try await coordinator.modules.activate(id: ModuleID.explorer.rawValue)
+        coordinator.showRegisteredPanel(.explorer)
         try await block(coordinator, root, workspace)
     }
 

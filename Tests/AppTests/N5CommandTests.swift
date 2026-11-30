@@ -1,5 +1,7 @@
+@testable import LiteEditWorkspaceUI
 import LiteEditCore
 import LiteEditEditor
+import LiteEditPluginAPI
 @testable import LiteEditApp
 import XCTest
 

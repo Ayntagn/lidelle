@@ -1,11 +1,7 @@
 import Foundation
+import LiteEditCore
 
-public enum GitDiffLineKind: Sendable {
-    case context
-    case addition
-    case deletion
-    case noNewline
-}
+public typealias GitDiffLineKind = DiffLineKind
 
 public struct GitDiffLine: Sendable {
     public let kind: GitDiffLineKind
@@ -13,6 +9,10 @@ public struct GitDiffLine: Sendable {
     public let oldLineNumber: Int?
     public let newLineNumber: Int?
     fileprivate let bytes: Data
+
+    fileprivate var presentation: DiffLine {
+        DiffLine(kind: kind, text: text, oldLineNumber: oldLineNumber, newLineNumber: newLineNumber)
+    }
 }
 
 public struct GitDiffHunk: Sendable {
@@ -23,6 +23,11 @@ public struct GitDiffHunk: Sendable {
     public let heading: String?
     public let lines: [GitDiffLine]
     fileprivate let file: GitDiffFileHeader
+
+    var presentation: DiffHunk {
+        DiffHunk(oldStart: oldStart, oldCount: oldCount, newStart: newStart, newCount: newCount,
+                 heading: heading, lines: lines.map(\.presentation))
+    }
 
     public func patchData(forFilePath path: String, staged: Bool = false) throws -> Data {
         try validate(filePath: path)
@@ -138,6 +143,10 @@ public struct GitFileDiff: Sendable {
     public let newPath: String?
     public let hunks: [GitDiffHunk]
     public let isBinary: Bool
+
+    package var presentation: FileDiff {
+        FileDiff(oldPath: oldPath, newPath: newPath, hunks: hunks.map(\.presentation), isBinary: isBinary)
+    }
 
     public func patchData(forHunkAt index: Int, staged: Bool = false) throws -> Data {
         guard hunks.indices.contains(index) else { throw GitDiffError.invalidHunk }

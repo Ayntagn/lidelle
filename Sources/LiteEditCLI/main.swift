@@ -1,5 +1,5 @@
 import Foundation
-import LiteEditCore
+import LiteEditCLIProtocol
 import MachO
 
 private let help = """

@@ -1,6 +1,9 @@
+import LiteEditPluginAPI
+import LiteEditWorkspaceUI
 import AppKit
 import LiteEditEditor
 
+@MainActor
 final class WindowToolbarController: NSObject, NSToolbarDelegate {
     private let splitView: NSSplitView
     private weak var coordinator: WindowCoordinator?

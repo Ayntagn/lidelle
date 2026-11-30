@@ -1,5 +1,6 @@
+@testable import LiteEditPluginAPI
+import LiteEditWorkspaceUI
 import LiteEditGit
-@testable import LiteEditApp
 import XCTest
 
 final class N6ChangedFileReviewTests: XCTestCase {
@@ -15,7 +16,7 @@ final class N6ChangedFileReviewTests: XCTestCase {
                 +after
 
                 """).first)
-            return .init(file: diff, staged: staged, canApplyHunks: true)
+            return .init(file: diff.presentation, staged: staged)
         }
         let viewer = DiffViewerViewController()
         viewer.setSelection(title: "Changes", scope: "", allowsReview: true)

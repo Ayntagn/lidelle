@@ -1,5 +1,5 @@
 import AppKit
-import LiteEditCore
+import LiteEditPluginAPI
 import LiteEditSyntax
 
 if CommandLine.arguments.dropFirst().elementsEqual(["--check-syntax-queries"]) {
@@ -16,7 +16,8 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--check-syntax-queries"]) {
 if CommandLine.arguments.dropFirst().elementsEqual(["--check-localizations"]) {
     let english = L10n.Catalog(mode: .english)
     let chinese = L10n.Catalog(mode: .simplifiedChinese)
-    guard !english.keys.isEmpty, english.keys == chinese.keys,
+    guard english.keys.contains("Open Source"), english.keys == chinese.keys,
+          english.text("Open Source") == "Open Source",
           chinese.text("Open Source") == "打开源代码" else {
         FileHandle.standardError.write(Data("LiteEdit: localizations are missing or have different keys.\n".utf8))
         exit(EXIT_FAILURE)

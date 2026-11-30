@@ -12,7 +12,7 @@ package enum Theme {
     package static let currentLineBg = defaultColor("editor.currentLine")
     package static let selection = defaultColor("editor.selection")
     package static let cursor = defaultColor("editor.cursor")
-    static let previewCodeBackground = dynamic(0xF0F2F5, 0x282B30)
+    package static let previewCodeBackground = dynamic(0xF0F2F5, 0x282B30)
 
     package static let comment = defaultColor("syntax.comment")
     package static let string = defaultColor("syntax.string")
@@ -23,7 +23,7 @@ package enum Theme {
     static let member = defaultColor("syntax.member")
     static let syntaxAccent = defaultColor("syntax.accent")
 
-    static func color(for role: SyntaxTokenRole) -> NSColor {
+    package static func color(for role: SyntaxTokenRole) -> NSColor {
         switch role {
         case .plain, .variable, .punctuation: return foreground
         case .keyword, .operatorToken: return keyword

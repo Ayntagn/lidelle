@@ -75,7 +75,7 @@ final class TreeSitterPerformanceTests: XCTestCase {
                                                      forCharacterRange: token.range)
                     }
                     _ = snapshot.bracketPair(at: middle)
-                    _ = EditorOverviewBarView.bins(count: 960, lineCount: 100_000, git: [], diagnostics: [:])
+                    _ = EditorOverviewBarView.bins(count: 960, lineCount: 100_000, changes: [], diagnostics: [:])
                 }
                 let fallbackStorage = NSTextStorage(string: text, attributes: attributes)
                 let (_, fallbackTime) = timed {

@@ -11,6 +11,14 @@ func grammar(
                    publicHeadersPath: headers, cSettings: [.headerSearchPath(sourceDirectory)])
 }
 
+// The composition list controls which feature factories and targets ship in the app.
+let builtins = [
+    "LiteEditPluginProjectSearch", "LiteEditPluginExplorer", "LiteEditPluginMediaPreview",
+    "LiteEditPluginShell", "LiteEditPluginSourceControl", "LiteEditPluginLanguageSupport",
+]
+let builtinDependencies: [Target.Dependency] = builtins.map { .target(name: $0) }
+let builtinDefines: [SwiftSetting] = builtins.map { .define($0) }
+
 let package = Package(
     name: "LiteEdit",
     defaultLocalization: "en",
@@ -36,21 +44,40 @@ let package = Package(
             "LiteEditCore", "CTreeSitter", "CTreeSitterGo", "CTreeSitterSwift", "CTreeSitterRust",
             "CTreeSitterTypeScript", "CTreeSitterPython",
         ], resources: [.copy("Queries")]),
-        .target(name: "LiteEditEditor", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditGit"]),
+        .target(name: "LiteEditEditor", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
         .target(name: "LiteEditGit", dependencies: ["LiteEditCore"]),
         .target(name: "LiteEditLSP", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
-        .executableTarget(name: "LiteEditCLI", dependencies: ["LiteEditCore"], linkerSettings: [
+        .target(name: "LiteEditCLIProtocol"),
+        .executableTarget(name: "LiteEditCLI", dependencies: ["LiteEditCLIProtocol"], linkerSettings: [
             // The helper is an executable: only its entry point needs exporting.
             .unsafeFlags(["-Xlinker", "-dead_strip", "-Xlinker", "-exported_symbol", "-Xlinker", "_main"],
                          .when(configuration: .release)),
         ]),
-        .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"],
-                          resources: [.process("Resources")]),
-        .testTarget(name: "AppTests", dependencies: ["LiteEditApp", "LiteEditCore", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
-        .testTarget(name: "CoreTests", dependencies: ["LiteEditCore"]),
+        .target(name: "LiteEditPluginAPI", dependencies: ["LiteEditCore"], resources: [.process("Resources")]),
+        .target(name: "LiteEditWorkspaceUI", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditPluginAPI"]),
+        .target(name: "LiteEditPluginProjectSearch", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditPluginAPI", "LiteEditWorkspaceUI"]),
+        .target(name: "LiteEditPluginExplorer", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditPluginAPI", "LiteEditWorkspaceUI"]),
+        .target(name: "LiteEditPluginMediaPreview", dependencies: [
+            "LiteEditCore", "LiteEditEditor", "LiteEditSyntax", "LiteEditPluginAPI", "LiteEditWorkspaceUI",
+        ]),
+        .target(name: "LiteEditPluginShell", dependencies: ["LiteEditCore", "LiteEditCLIProtocol", "LiteEditPluginAPI", "LiteEditWorkspaceUI"]),
+        .target(name: "LiteEditPluginSourceControl", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditGit", "LiteEditPluginAPI", "LiteEditWorkspaceUI"]),
+        .target(name: "LiteEditPluginLanguageSupport", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditLSP", "LiteEditSyntax", "LiteEditPluginAPI", "LiteEditWorkspaceUI"]),
+        .target(name: "LiteEditBuiltins", dependencies: ["LiteEditCore", "LiteEditPluginAPI", "LiteEditWorkspaceUI"] + builtinDependencies, swiftSettings: builtinDefines),
+        .executableTarget(name: "LiteEditApp", dependencies: [
+            "LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditPluginAPI", "LiteEditWorkspaceUI", "LiteEditBuiltins",
+        ], linkerSettings: [
+            // SwiftPM targets link into the executable. No plugin needs a dynamic symbol export.
+            .unsafeFlags(["-Xlinker", "-dead_strip", "-Xlinker", "-exported_symbol", "-Xlinker", "_main"],
+                         .when(configuration: .release)),
+        ]),
+        .testTarget(name: "AppTests", dependencies: [
+            "LiteEditApp", "LiteEditCore", "LiteEditEditor", "LiteEditGit", "LiteEditLSP", "LiteEditCLIProtocol", "LiteEditPluginAPI", "LiteEditWorkspaceUI",
+        ] + builtinDependencies),
+        .testTarget(name: "CoreTests", dependencies: ["LiteEditCore", "LiteEditCLIProtocol"]),
         .testTarget(name: "GitTests", dependencies: ["LiteEditCore", "LiteEditGit"]),
         .testTarget(name: "SyntaxTests", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
-        .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit"]),
+        .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor"]),
         .testTarget(name: "LSPTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditLSP"]),
     ]
 )

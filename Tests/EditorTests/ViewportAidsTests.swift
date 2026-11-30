@@ -1,6 +1,5 @@
 import AppKit
 import LiteEditCore
-import LiteEditGit
 @testable import LiteEditEditor
 import XCTest
 
@@ -9,7 +8,7 @@ final class ViewportAidsTests: XCTestCase {
     func testOverviewStorageIsBoundedForLargeFiles() {
         let bar = EditorOverviewBarView(frame: NSRect(x: 0, y: 0, width: 12, height: 90))
         let bins = EditorOverviewBarView.bins(count: bar.pixelCount, lineCount: 100_000,
-            git: [.init(line: 1, endLine: 100_000, kind: .added)], diagnostics: [99_999: .error])
+            changes: [.init(line: 1, endLine: 100_000, kind: .added)], diagnostics: [99_999: .error])
         XCTAssertEqual(bins.count, bar.pixelCount)
         XCTAssertTrue(bins.allSatisfy { $0 & EditorOverviewBarView.added != 0 })
         XCTAssertEqual(bins.last.map { $0 & EditorOverviewBarView.error }, EditorOverviewBarView.error)
@@ -67,14 +66,14 @@ final class ViewportAidsTests: XCTestCase {
                                                                         effectiveRange: nil))
         XCTAssertNil(right.textView.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: first,
                                                                       effectiveRange: nil))
-        left.setGitLineChanges([.init(line: 9, endLine: 12, kind: .modified)], for: doc.id, revision: doc.revision)
-        XCTAssertTrue(left.lineNumbers?.hasGitChange(on: 9) == true)
-        XCTAssertTrue(left.lineNumbers?.hasGitChange(on: 12) == true)
-        XCTAssertFalse(left.lineNumbers?.hasGitChange(on: 13) == true)
-        left.setGitLineChanges([], for: doc.id, revision: doc.revision + 1)
-        XCTAssertTrue(left.lineNumbers?.hasGitChange(on: 9) == true)
+        left.setLineChanges([.init(line: 9, endLine: 12, kind: .modified)], for: doc.id, revision: doc.revision)
+        XCTAssertTrue(left.lineNumbers?.hasLineChange(on: 9) == true)
+        XCTAssertTrue(left.lineNumbers?.hasLineChange(on: 12) == true)
+        XCTAssertFalse(left.lineNumbers?.hasLineChange(on: 13) == true)
+        left.setLineChanges([], for: doc.id, revision: doc.revision + 1)
+        XCTAssertTrue(left.lineNumbers?.hasLineChange(on: 9) == true)
         documents.updateContent(id: doc.id, content: "// draft\n" + source)
-        XCTAssertFalse(left.lineNumbers?.hasGitChange(on: 9) == true)
+        XCTAssertFalse(left.lineNumbers?.hasLineChange(on: 9) == true)
     }
 
     @MainActor

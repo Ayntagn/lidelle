@@ -1,7 +1,8 @@
+import LiteEditPluginAPI
+import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
 import LiteEditEditor
-import LiteEditLSP
 import UniformTypeIdentifiers
 
 @MainActor
@@ -19,6 +20,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private let formatterTool = NSPopUpButton()
     private let formatterPath = NSTextField()
     private var formatterIndex = 0
+    private var pluginModules: Set<ModuleID>
     private var moduleButtons: [ModuleID: NSButton] = [:]
     private let inlayHints = NSButton(checkboxWithTitle: L10n.text("Show Inlay Hints"), target: nil, action: nil)
     private let serverLanguage = NSPopUpButton()
@@ -44,7 +46,8 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private var catalogBusy = false
 
     init(settings: ModuleSettingsStore, themeManager: ThemeManager, themeCatalog: ThemeCatalog,
-         workspaceWindow: NSWindow? = nil) {
+         workspaceWindow: NSWindow? = nil, pluginModules: Set<ModuleID> = Set(ModuleID.allCases)) {
+        self.pluginModules = pluginModules
         self.settings = settings
         self.themeManager = themeManager
         self.themeCatalog = themeCatalog
@@ -180,8 +183,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         let modules: [(ModuleID, String)] = [
             (.sourceControl, L10n.text("Source Control")), (.search, L10n.text("Project Search")),
             (.languageSupport, L10n.text("Language Support")), (.markdownPreview, L10n.text("Markdown Preview")),
+            (.explorer, L10n.text("Explorer")), (.mediaPreview, L10n.text("Media Preview")), (.shell, L10n.text("Shell Integration")),
         ]
-        let optionalModules = modules.map { module, title in
+        let optionalModules = modules.filter { pluginModules.contains($0.0) }.map { module, title in
             let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(toggleModule(_:)))
             moduleButtons[module] = button
             return button

@@ -1,3 +1,5 @@
+import LiteEditPluginAPI
+import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
 import LiteEditEditor
@@ -194,7 +196,7 @@ final class WorkspaceViewController: NSViewController {
         drawerItem.isCollapsed = !visible
     }
 
-    func setMarkdownPreview(_ preview: MarkdownPreviewViewController?) {
+    func setMarkdownPreview(_ preview: NSViewController?) {
         focusedPane.setMarkdownPreview(preview)
     }
 

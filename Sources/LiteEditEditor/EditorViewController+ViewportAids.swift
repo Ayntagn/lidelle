@@ -1,6 +1,5 @@
 import AppKit
 import LiteEditCore
-import LiteEditGit
 import LiteEditSyntax
 
 struct OverviewFind {
@@ -42,7 +41,7 @@ extension EditorViewController {
             scrollTrailing?.constant = 0
             overviewFind?.markedBins = []
         }
-        if !aidEnabled(.gitGutterBars) { clearGitLineChanges() }
+        if !aidEnabled(.gitGutterBars) { clearLineChanges() }
         if !aidEnabled(.codeFolding) {
             paneFolds.unfoldAll(in: textView)
             lineNumbers?.showsFolds = false
@@ -60,7 +59,7 @@ extension EditorViewController {
 
     func resetViewportAids() {
         overviewFind = nil
-        clearGitLineChanges()
+        clearLineChanges()
         clearBracketViewport()
         clearBracketPair()
         removeStickyOverlay()
@@ -219,20 +218,20 @@ extension EditorViewController {
         }
     }
 
-    package func setGitLineChanges(_ markers: [GitLineChangeMarker], for id: DocumentID, revision: Int) {
+    package func setLineChanges(_ markers: [LineChangeMarker], for id: DocumentID, revision: Int) {
         guard let document = boundDocument, document.id == id, document.revision == revision,
               !document.isModified, aidEnabled(.gitGutterBars) else { return }
-        gitMarkerRevision = revision
-        if lineNumbers?.gitChanges != markers {
-            lineNumbers?.gitChanges = markers
+        lineChangeRevision = revision
+        if lineNumbers?.lineChanges != markers {
+            lineNumbers?.lineChanges = markers
             rebuildOverview()
         }
     }
 
-    package func clearGitLineChanges() {
-        gitMarkerRevision = nil
-        guard lineNumbers?.gitChanges.isEmpty == false else { return }
-        lineNumbers?.gitChanges = []
+    package func clearLineChanges() {
+        lineChangeRevision = nil
+        guard lineNumbers?.lineChanges.isEmpty == false else { return }
+        lineNumbers?.lineChanges = []
         rebuildOverview()
     }
 
@@ -241,7 +240,7 @@ extension EditorViewController {
         let count = overviewBar.pixelCount
         let lineCount = coordinates().lineCount
         var bins = EditorOverviewBarView.bins(count: count, lineCount: lineCount,
-                                             git: lineNumbers?.gitChanges ?? [],
+                                             changes: lineNumbers?.lineChanges ?? [],
                                              diagnostics: lineNumbers?.diagnosticSeverities ?? [:])
         if !document.content.isEmpty, let marks = overviewFind?.markedBins, marks.count == count {
             for i in bins.indices { bins[i] |= marks[i] }

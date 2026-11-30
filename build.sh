@@ -20,12 +20,8 @@ cp "${BUILD}/lite" "${BUNDLE}/Contents/Helpers/lite"
 chmod +x "${BUNDLE}/Contents/Helpers/lite"
 cp -R "${BUILD}/LiteEdit_LiteEditSyntax.bundle" "${BUNDLE}/Contents/Resources/"
 
-APP_RESOURCES="${BUILD}/LiteEdit_LiteEditApp.bundle"
-if [ -d "${APP_RESOURCES}" ]; then
-  cp -R "${APP_RESOURCES}" "${BUNDLE}/Contents/Resources/"
-fi
 for language in en zh-Hans; do
-  cp -R "Sources/LiteEditApp/Resources/${language}.lproj" "${BUNDLE}/Contents/Resources/"
+  cp -R "Sources/LiteEditPluginAPI/Resources/${language}.lproj" "${BUNDLE}/Contents/Resources/"
 done
 
 mkdir -p "${BUNDLE}/Contents/Resources/Licenses"

@@ -1,4 +1,5 @@
 import Foundation
+import LiteEditCore
 
 // Search local installation directories and the inherited absolute PATH. Tools
 // explicitly chosen in Settings may live elsewhere, including inside a project.

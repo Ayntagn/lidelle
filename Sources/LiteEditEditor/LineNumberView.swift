@@ -1,5 +1,5 @@
 import AppKit
-import LiteEditGit
+import LiteEditCore
 
 /// Line number gutter drawn alongside the visible TextKit line fragments.
 final class LineNumberView: NSView {
@@ -8,7 +8,7 @@ final class LineNumberView: NSView {
     var diagnosticSeverities: [Int: EditorDiagnostic.Severity] = [:] {
         didSet { needsDisplay = true }
     }
-    var gitChanges: [GitLineChangeMarker] = [] { didSet { needsDisplay = true } }
+    var lineChanges: [LineChangeMarker] = [] { didSet { needsDisplay = true } }
     weak var foldState: PaneFoldState?
     var onFoldClick: ((Int) -> Void)?
     var showsFolds = false {
@@ -17,7 +17,7 @@ final class LineNumberView: NSView {
             updateWidth()
         }
     }
-    var onGitChangeClick: (() -> Void)?
+    var onLineChangeClick: (() -> Void)?
     var requestedWidth: CGFloat { gutterWidth.constant }
     var onDiagnosticClick: ((Int) -> Void)?
     var blameLabels: [Int: String] = [:] {
@@ -101,7 +101,7 @@ final class LineNumberView: NSView {
         if string.length == 0 {
             let y = containerOrigin.y - scrollOffset
             drawNumber(1, y: y, active: true)
-            drawGitChange(on: 1, y: y, height: Theme.editorFont.pointSize + 2, firstFragment: true)
+            drawLineChange(on: 1, y: y, height: Theme.editorFont.pointSize + 2, firstFragment: true)
             drawDiagnostic(on: 1, y: y, height: Theme.editorFont.pointSize + 2)
             return
         }
@@ -125,9 +125,9 @@ final class LineNumberView: NSView {
 
             let y = fragRect.origin.y + containerOrigin.y - yOffset
             let first = cr.location == lr.location
-            let number = first || !gitChanges.isEmpty ? lineNumberAtOffset(cr.location) : 0
-            if !gitChanges.isEmpty {
-                drawGitChange(on: number, y: y, height: fragRect.height, firstFragment: first || gi == glyphRange.location)
+            let number = first || !lineChanges.isEmpty ? lineNumberAtOffset(cr.location) : 0
+            if !lineChanges.isEmpty {
+                drawLineChange(on: number, y: y, height: fragRect.height, firstFragment: first || gi == glyphRange.location)
             }
             if first {
                 let atEnd = !hasExtraLine && selectedRange.location == string.length && NSMaxRange(lr) == string.length
@@ -146,7 +146,7 @@ final class LineNumberView: NSView {
             if y + fragment.height >= rect.minY, y < rect.maxY {
                 drawNumber(line, y: y, active: selectedRange.location == string.length)
                 drawDiagnostic(on: line, y: y, height: fragment.height)
-                drawGitChange(on: line, y: y, height: fragment.height, firstFragment: true)
+                drawLineChange(on: line, y: y, height: fragment.height, firstFragment: true)
             }
         }
     }
@@ -156,8 +156,8 @@ final class LineNumberView: NSView {
         let inFoldColumn = showsFolds && (12..<24).contains(point.x)
         let inBlameColumn = !blameLabels.isEmpty && point.x >= (showsFolds ? 24 : 14) && point.x < bounds.width - 48
         let inDiagnosticColumn = point.x < 12 && !diagnosticSeverities.isEmpty
-        let inGitColumn = point.x >= bounds.width - 7 && !gitChanges.isEmpty
-        guard (inFoldColumn || inBlameColumn || inDiagnosticColumn || inGitColumn), let view = textView,
+        let inChangeColumn = point.x >= bounds.width - 7 && !lineChanges.isEmpty
+        guard (inFoldColumn || inBlameColumn || inDiagnosticColumn || inChangeColumn), let view = textView,
               let layout = view.layoutManager, let container = view.textContainer else {
             super.mouseDown(with: event)
             return
@@ -180,10 +180,10 @@ final class LineNumberView: NSView {
             if fragment.minY == firstFragment.minY && (fragment.minY..<fragment.maxY).contains(localY) {
                 onFoldClick?(line)
             }
-        } else if inGitColumn, hasGitChange(on: line) {
+        } else if inChangeColumn, hasLineChange(on: line) {
             if glyphs.length > 0 || view.string.isEmpty || layout.extraLineFragmentRect.offsetBy(
                 dx: 0, dy: view.textContainerOrigin.y - scrollOffset).contains(NSPoint(x: 0, y: point.y)) {
-                onGitChangeClick?()
+                onLineChangeClick?()
             }
         } else if inBlameColumn, glyphs.length > 0, blameLabels[line] != nil {
             onBlameClick?(line)
@@ -192,23 +192,23 @@ final class LineNumberView: NSView {
         }
     }
 
-    private func firstGitMarker(on line: Int) -> Int {
+    private func firstChangeMarker(on line: Int) -> Int {
         var lower = 0
-        var upper = gitChanges.count
+        var upper = lineChanges.count
         while lower < upper {
             let index = (lower + upper) / 2
-            if gitChanges[index].endLine < line { lower = index + 1 } else { upper = index }
+            if lineChanges[index].endLine < line { lower = index + 1 } else { upper = index }
         }
         return lower
     }
 
-    func hasGitChange(on line: Int) -> Bool {
-        let first = firstGitMarker(on: line)
-        return first < gitChanges.count && gitChanges[first].line <= line
+    func hasLineChange(on line: Int) -> Bool {
+        let first = firstChangeMarker(on: line)
+        return first < lineChanges.count && lineChanges[first].line <= line
     }
 
-    private func drawGitChange(on line: Int, y: CGFloat, height: CGFloat, firstFragment: Bool) {
-        for marker in gitChanges[firstGitMarker(on: line)...].prefix(while: { $0.line <= line }) {
+    private func drawLineChange(on line: Int, y: CGFloat, height: CGFloat, firstFragment: Bool) {
+        for marker in lineChanges[firstChangeMarker(on: line)...].prefix(while: { $0.line <= line }) {
             let x = bounds.width - 3
             switch marker.kind {
             case .added, .modified:
