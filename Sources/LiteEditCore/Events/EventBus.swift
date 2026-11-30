@@ -5,6 +5,7 @@ package enum EditorEvent: Equatable, Sendable {
     case documentOpened(DocumentID)
     case activeDocumentChanged(DocumentID?)
     case documentContentChanged(id: DocumentID, revision: Int)
+    case documentLanguageChanged(DocumentID)
     case documentSaved(id: DocumentID, url: URL, languageChanged: Bool)
     case documentClosed(DocumentID)
     case repositoryCheckout

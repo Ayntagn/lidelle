@@ -77,6 +77,8 @@ final class MarkdownPreviewModule: EditorModule {
             refresh(debounce: false)
         case let .documentSaved(id, _, _) where id == context?.documents.activeDocumentID:
             refresh(debounce: false)
+        case let .documentLanguageChanged(id) where id == context?.documents.activeDocumentID:
+            refresh(debounce: false)
         case let .documentContentChanged(id, _) where id == context?.documents.activeDocumentID:
             refresh(debounce: true)
         default:

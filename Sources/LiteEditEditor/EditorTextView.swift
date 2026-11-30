@@ -3,7 +3,49 @@ import AppKit
 @MainActor
 final class EditorTextView: NSTextView {
     var definitionClick: ((Int) -> Bool)?
+    var indentWithSpaces: (() -> Bool)?
     private(set) var inlayHints = InlayHintOverlay()
+    private var lastDrawnCurrentLine = NSRect.zero
+
+    override func insertTab(_ sender: Any?) {
+        if indentWithSpaces?() != true { super.insertTab(sender) }
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        let band = currentLineBand()
+        lastDrawnCurrentLine = band
+        if band.intersects(rect) {
+            Theme.currentLineBg.setFill()
+            band.intersection(rect).fill()
+        }
+    }
+
+    func invalidateCurrentLine() {
+        setNeedsDisplay(lastDrawnCurrentLine)
+        setNeedsDisplay(currentLineBand())
+    }
+
+    func currentLineBand() -> NSRect {
+        guard isEditable, let layout = layoutManager, let container = textContainer,
+              let storage = textStorage else { return .zero }
+        let offset = selectedRange().location
+        guard offset <= storage.length else { return .zero }
+
+        let fragment: NSRect
+        if offset == storage.length, layout.extraLineFragmentTextContainer === container {
+            fragment = layout.extraLineFragmentRect
+        } else if storage.length == 0 {
+            fragment = NSRect(x: 0, y: 0, width: 1, height: layout.defaultLineHeight(for: Theme.editorFont))
+        } else {
+            let character = min(offset, storage.length - 1)
+            guard character < layout.firstUnlaidCharacterIndex() else { return .zero }
+            let glyph = layout.glyphIndexForCharacter(at: character)
+            fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
+        }
+        return NSRect(x: bounds.minX, y: fragment.minY + textContainerOrigin.y,
+                      width: bounds.width, height: fragment.height)
+    }
 
     func setInlayHints(_ hints: [EditorInlayHint]) {
         inlayHints = InlayHintOverlay(hints)

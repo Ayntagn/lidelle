@@ -2,7 +2,7 @@ import AppKit
 import LiteEditCore
 
 final class StatusBarView: AppearanceBackgroundView {
-    private let lineColLabel = NSTextField(labelWithString: "Ln 1, Col 1")
+    private let lineColLabel = NSTextField(labelWithString: "Line: 1  Col: 1")
     private let langLabel = NSTextField(labelWithString: "Plain Text")
     private let errorCount = NSTextField(labelWithString: "0")
     private let warningCount = NSTextField(labelWithString: "0")
@@ -12,8 +12,10 @@ final class StatusBarView: AppearanceBackgroundView {
     private let diagnostics = NSView()
     let branchButton = NSButton(title: "", target: nil, action: nil)
     let diagnosticsButton = NSButton(title: "", target: nil, action: nil)
+    let drawerButton = ChromeIconButton("rectangle.bottomthird.inset.filled", label: "Toggle Utility Drawer (⌘⇧Y)")
     var onShowSourceControl: (() -> Void)?
     var onShowDiagnostics: (() -> Void)?
+    var onToggleDrawer: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -58,9 +60,7 @@ final class StatusBarView: AppearanceBackgroundView {
         lspLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         counters.setVisibilityPriority(.init(300), for: lspLabel)
 
-        let encoding = NSTextField(labelWithString: "UTF-8")
-        let indent = NSTextField(labelWithString: "Spaces: 4")
-        for label in [lineColLabel, langLabel, encoding, indent, errorCount, warningCount, lspLabel] {
+        for label in [lineColLabel, langLabel, errorCount, warningCount, lspLabel] {
             label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             label.textColor = .secondaryLabelColor
         }
@@ -75,18 +75,17 @@ final class StatusBarView: AppearanceBackgroundView {
         diagnostics.isHidden = true
         diagnosticsButton.isHidden = true
 
-        let encodingGroup = separated(encoding)
-        let indentGroup = separated(indent)
-        let languageGroup = separated(langLabel)
+        drawerButton.target = self
+        drawerButton.action = #selector(toggleDrawer)
+        let divider = NSBox()
+        divider.boxType = .separator
         let row = NSStackView(views: [
-            branchButton, diagnostics, NSView(), languageGroup, encodingGroup, indentGroup, lineColLabel,
+            branchButton, diagnostics, NSView(), langLabel, lineColLabel, divider, drawerButton,
         ])
         row.alignment = .centerY
         row.spacing = 8
         row.detachesHiddenViews = true
-        row.setVisibilityPriority(.init(800), for: languageGroup)
-        row.setVisibilityPriority(.init(600), for: encodingGroup)
-        row.setVisibilityPriority(.init(400), for: indentGroup)
+        row.setVisibilityPriority(.init(600), for: langLabel)
         row.setClippingResistancePriority(.defaultHigh, for: .horizontal)
         lineColLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         for child in [row, separator] {
@@ -94,6 +93,10 @@ final class StatusBarView: AppearanceBackgroundView {
             addSubview(child)
         }
         NSLayoutConstraint.activate([
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            divider.heightAnchor.constraint(equalToConstant: 13),
+            drawerButton.widthAnchor.constraint(equalToConstant: 23),
+            drawerButton.heightAnchor.constraint(equalToConstant: 22),
             branchButton.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
             diagnostics.widthAnchor.constraint(lessThanOrEqualToConstant: 205),
             counters.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor, constant: 4),
@@ -113,15 +116,6 @@ final class StatusBarView: AppearanceBackgroundView {
         ])
     }
 
-    private func separated(_ label: NSTextField) -> NSStackView {
-        let dot = NSTextField(labelWithString: "·")
-        dot.textColor = .tertiaryLabelColor
-        dot.setAccessibilityElement(false)
-        let group = NSStackView(views: [label, dot])
-        group.spacing = 8
-        return group
-    }
-
     private func symbol(_ name: String) -> NSImage? {
         NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
@@ -135,7 +129,7 @@ final class StatusBarView: AppearanceBackgroundView {
     }
 
     func updateCursor(line: Int, col: Int) {
-        lineColLabel.stringValue = "Ln \(line), Col \(col)"
+        lineColLabel.stringValue = "Line: \(line)  Col: \(col)"
     }
 
     func updateLanguage(_ lang: DocumentLanguage) {
@@ -161,4 +155,13 @@ final class StatusBarView: AppearanceBackgroundView {
 
     @objc private func showSourceControl() { onShowSourceControl?() }
     @objc private func showDiagnostics() { onShowDiagnostics?() }
+    @objc private func toggleDrawer() { onToggleDrawer?() }
+
+    func setDrawerVisible(_ visible: Bool) {
+        drawerButton.contentTintColor = visible ? .controlAccentColor : .secondaryLabelColor
+        let label = visible ? "Hide Utility Drawer (⌘⇧Y)" : "Show Utility Drawer (⌘⇧Y)"
+        drawerButton.toolTip = label
+        drawerButton.setAccessibilityLabel(label)
+        drawerButton.setAccessibilityValue(visible ? 1 : 0)
+    }
 }

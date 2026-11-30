@@ -10,6 +10,20 @@ private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+package struct EditorTextSettings: Equatable {
+    package var wrapsLines: Bool
+    package var usesTabs: Bool
+    package var tabWidth: Int
+    package var indentWidth: Int
+
+    package init(wrapsLines: Bool = true, usesTabs: Bool = false, tabWidth: Int = 4, indentWidth: Int = 4) {
+        self.wrapsLines = wrapsLines
+        self.usesTabs = usesTabs
+        self.tabWidth = min(16, max(1, tabWidth))
+        self.indentWidth = min(16, max(1, indentWidth))
+    }
+}
+
 package final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextStorageDelegate {
     package weak var delegate: EditorViewControllerDelegate?
     package var onDefinitionClick: ((Int) -> Void)?
@@ -23,6 +37,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     private let documents: DocumentStore
     private var boundDocumentID: DocumentID?
     private var boundRevision = 0
+    private var documentTextSettings: [DocumentID: EditorTextSettings] = [:]
+    package private(set) var textSettings = EditorTextSettings()
+    package var selectedLanguage: DocumentLanguage? { documents.activeDocument?.language }
     private let events: EventBus
     private var subscription: EventBus.Token?
     private var restoreWorkItem: DispatchWorkItem?
@@ -113,17 +130,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             action(offset)
             return true
         }
-
-        let tabW = " ".size(withAttributes: [.font: Theme.editorFont]).width * 4
-        let para = NSMutableParagraphStyle()
-        para.tabStops = []
-        para.defaultTabInterval = tabW
-        textView.defaultParagraphStyle = para
-        textView.typingAttributes = [
-            .font: Theme.editorFont,
-            .foregroundColor: Theme.foreground,
-            .paragraphStyle: para,
-        ]
+        (textView as? EditorTextView)?.indentWithSpaces = { [weak self] in
+            guard let self, !self.textSettings.usesTabs, self.textView.isEditable else { return false }
+            self.textView.insertText(self.indentUnit, replacementRange: self.textView.selectedRange())
+            return true
+        }
+        configureTextView()
 
         lineNumbers = LineNumberView(textView: textView) { [weak self] offset in
             self?.coordinates().uiPosition(atUTF16Offset: offset).line ?? 1
@@ -173,6 +185,48 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: item)
     }
 
+    package func setTextSettings(_ settings: EditorTextSettings) {
+        guard let id = boundDocumentID, settings != textSettings else { return }
+        textSettings = settings
+        documentTextSettings[id] = settings
+        configureTextView()
+        if let paragraph = textView.defaultParagraphStyle { surface.applyParagraphStyle(paragraph, to: id) }
+        lineNumbers?.needsDisplay = true
+        (textView as? EditorTextView)?.invalidateCurrentLine()
+    }
+
+    var indentUnit: String {
+        textSettings.usesTabs ? "\t" : String(repeating: " ", count: textSettings.indentWidth)
+    }
+
+    private func configureTextView() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = " ".size(withAttributes: [.font: Theme.editorFont]).width
+            * CGFloat(textSettings.tabWidth)
+        paragraph.lineBreakMode = .byWordWrapping
+        textView.defaultParagraphStyle = paragraph
+        textView.typingAttributes = [
+            .font: Theme.editorFont, .foregroundColor: Theme.foreground, .paragraphStyle: paragraph,
+        ]
+
+        guard let container = textView.textContainer else { return }
+        let wraps = textSettings.wrapsLines
+        textView.isHorizontallyResizable = !wraps
+        scrollView.hasHorizontalScroller = !wraps
+        textView.autoresizingMask = wraps ? [.width] : []
+        if wraps { textView.setFrameSize(NSSize(width: scrollView.contentSize.width, height: textView.frame.height)) }
+        container.widthTracksTextView = wraps
+        let width = wraps ? max(1, scrollView.contentSize.width - 2 * textView.textContainerInset.width) : CGFloat.greatestFiniteMagnitude
+        if container.containerSize.width != width {
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        }
+        if wraps, scrollView.contentView.bounds.minX != 0 {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: scrollView.contentView.bounds.minY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
     // MARK: - Document
 
     private func handle(_ event: EditorEvent) {
@@ -185,6 +239,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             surface.remove(id)
             diagnostics[id] = nil
             inlayHints[id] = nil
+            documentTextSettings[id] = nil
 
         case let .documentContentChanged(id, revision):
             guard let document = documents.document(id: id), document.revision == revision else { return }
@@ -203,7 +258,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
                 presentActiveDocument()
             }
 
-        case let .documentSaved(id, _, languageChanged) where languageChanged:
+        case let .documentSaved(id, _, true), let .documentLanguageChanged(id):
             syntax.invalidate(id)
             surface.resetSyntax(for: id)
             diagnostics[id] = nil
@@ -235,6 +290,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         boundDocumentID = document?.id
         boundRevision = document?.revision ?? 0
+        let settings = document.flatMap { documentTextSettings[$0.id] } ?? EditorTextSettings()
+        if settings != textSettings {
+            textSettings = settings
+            configureTextView()
+        }
         let paragraph = textView.defaultParagraphStyle ?? .default
         let storage = document.map { surface.storage(for: $0, paragraph: paragraph) } ?? NSTextStorage()
         textView.textStorage?.delegate = nil
@@ -422,6 +482,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView?.selectedRange() ?? NSRange(location: 0, length: 0)
     }
 
+    package var navigationOffset: Int {
+        if restoreWorkItem != nil, let id = boundDocumentID { return surface.caretOffset(for: id) }
+        return selectedUTF16Range.location
+    }
+
     @discardableResult
     package func selectUTF16Range(_ range: NSRange) -> Bool {
         guard let textView, let length = textView.textStorage?.length, range.fitsUTF16(in: length) else {
@@ -434,6 +499,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.scrollRangeToVisible(range)
         focus()
         return true
+    }
+
+    package func restoreNavigationOffset(_ offset: Int) {
+        guard let storage = textView.textStorage else { return }
+        let offset = TextCoordinateMap.clampToCharacterBoundary(offset, in: storage.string as NSString)
+        selectUTF16Range(NSRange(location: offset, length: 0))
     }
 
     package func setDiagnostics(_ diagnostics: [EditorDiagnostic], for id: DocumentID, revision: Int) {
@@ -658,6 +729,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     package func textViewDidChangeSelection(_ n: Notification) {
         lineNumbers?.needsDisplay = true
+        (textView as? EditorTextView)?.invalidateCurrentLine()
         emitCursor()
     }
 
@@ -686,6 +758,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             r = ns.range(of: text, options: opts, range: NSRange(location: 0, length: ns.length))
         }
         if r.location != NSNotFound {
+            restoreWorkItem?.cancel()
+            restoreWorkItem = nil
             textView.setSelectedRange(r)
             textView.scrollRangeToVisible(r)
             textView.showFindIndicator(for: r)
@@ -724,6 +798,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             range = previous.location == NSNotFound ? ns.range(of: text, options: options) : previous
             guard range.location != NSNotFound else { return false }
         }
+        restoreWorkItem?.cancel()
+        restoreWorkItem = nil
         textView.setSelectedRange(range)
         textView.scrollRangeToVisible(range)
         textView.showFindIndicator(for: range)
@@ -779,8 +855,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     package func goToLine(_ line: Int) {
         guard let range = coordinates().lineRange(forOneBasedLine: line) else { return }
-        textView.setSelectedRange(NSRange(location: range.location, length: 0))
-        textView.scrollRangeToVisible(range)
+        selectUTF16Range(NSRange(location: range.location, length: 0))
     }
 
     @discardableResult

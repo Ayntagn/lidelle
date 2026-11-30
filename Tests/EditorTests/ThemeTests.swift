@@ -37,3 +37,25 @@ final class ThemeTests: XCTestCase {
         }
     }
 }
+
+extension ThemeTests {
+    @MainActor
+    func testCurrentLineBandAndUpdatedCanvasInBothAppearances() async throws {
+        for (appearance, canvas) in [(NSAppearance.Name.aqua, 0xFFFFFF), (.darkAqua, 0x1F2024)] {
+            try XCTUnwrap(NSAppearance(named: appearance)).performAsCurrentDrawingAppearance {
+                guard let background = Theme.background.usingColorSpace(.sRGB),
+                      let band = Theme.currentLineBg.usingColorSpace(.sRGB) else {
+                    return XCTFail("Could not resolve the editor palette")
+                }
+                let rgb = Int(round(background.redComponent * 255)) << 16
+                    | Int(round(background.greenComponent * 255)) << 8
+                    | Int(round(background.blueComponent * 255))
+                XCTAssertEqual(rgb, canvas)
+                XCTAssertEqual(Theme.gutterBg.usingColorSpace(.sRGB), background)
+                let delta = abs(background.redComponent - band.redComponent)
+                XCTAssertGreaterThan(delta, 0.01)
+                XCTAssertLessThan(delta, 0.05)
+            }
+        }
+    }
+}

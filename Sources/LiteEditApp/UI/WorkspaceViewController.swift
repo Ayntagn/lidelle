@@ -26,7 +26,15 @@ final class WorkspaceViewController: NSViewController {
 
         editorHost.view = AppearanceBackgroundView(fillColor: Theme.background)
         editorHost.addChild(sourceSplit)
-        pin(sourceSplit.view, to: editorHost.view)
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        editorHost.view.addSubview(statusBar)
+        NSLayoutConstraint.activate([
+            statusBar.leadingAnchor.constraint(equalTo: editorHost.view.leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: editorHost.view.trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: editorHost.view.bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        pinEditor(sourceSplit.view)
 
         utilitySplit.splitView.isVertical = false
         utilitySplit.splitView.dividerStyle = .thin
@@ -57,7 +65,7 @@ final class WorkspaceViewController: NSViewController {
         }
 
         let split = utilitySplit.view
-        for child in [tabBar, breadcrumbs, findBar, split, statusBar] {
+        for child in [tabBar, breadcrumbs, findBar, split] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
             NSLayoutConstraint.activate([
@@ -67,15 +75,13 @@ final class WorkspaceViewController: NSViewController {
         }
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: safeArea.topAnchor),
-            tabBar.heightAnchor.constraint(equalToConstant: 32),
+            tabBar.heightAnchor.constraint(equalToConstant: 29),
             breadcrumbs.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             breadcrumbs.heightAnchor.constraint(equalToConstant: 25),
             findBar.topAnchor.constraint(equalTo: breadcrumbs.bottomAnchor),
             findBarHeight,
             split.topAnchor.constraint(equalTo: findBar.bottomAnchor),
-            split.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: 24),
-            statusBar.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor),
+            split.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor),
         ])
     }
 
@@ -105,7 +111,7 @@ final class WorkspaceViewController: NSViewController {
 
     func addDiff(_ diff: DiffViewerViewController) {
         editorHost.addChild(diff)
-        pin(diff.view, to: editorHost.view)
+        pinEditor(diff.view)
     }
 
     func removeDiff(_ diff: DiffViewerViewController) {
@@ -117,12 +123,13 @@ final class WorkspaceViewController: NSViewController {
         sourceSplit.view.isHidden = visible
     }
 
-    private func pin(_ child: NSView, to container: NSView) {
+    private func pinEditor(_ child: NSView) {
+        let container = editorHost.view
         child.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(child)
         NSLayoutConstraint.activate([
             child.topAnchor.constraint(equalTo: container.topAnchor),
-            child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            child.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
             child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])

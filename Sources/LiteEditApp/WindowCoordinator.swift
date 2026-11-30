@@ -56,6 +56,10 @@ final class WindowCoordinator: NSWindowController,
     private var diffViewer: DiffViewerViewController?
     private var diffTitle = ""
     private var showingDiff = false
+    private(set) var navigationHistory = NavigationHistory()
+    private var traversingHistory = false
+    private var languageServerActivity: String?
+    var activeEditor: EditorViewController { editorVC }
 
     init(commands: CommandRegistry, defaults: UserDefaults = .standard) {
         let w = NSWindow(
@@ -117,6 +121,7 @@ final class WindowCoordinator: NSWindowController,
     private func buildUI(events: EventBus) {
         sidebarVC = SidebarViewController(workspace: workspace)
         sidebarVC.sidebarDelegate = self
+        sidebarVC.onNewFile = { [weak self] in self?.newDocument() }
         sidebarHost = SidebarPanelHost()
         sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
         sidebarHost.show(.explorer, view: sidebarVC.view)
@@ -131,16 +136,28 @@ final class WindowCoordinator: NSWindowController,
         workspaceVC.breadcrumbs.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
         tabBar = workspaceVC.tabBar
         tabBar.delegate = self
+        tabBar.onBack = { [weak self] in self?.navigateHistory(back: true) }
+        tabBar.onForward = { [weak self] in self?.navigateHistory(back: false) }
+        tabBar.onToggleSplit = { [weak self] in self?.toggleEditorSplit() }
         findBar = workspaceVC.findBar
         findBar.delegate = self
         statusBar = workspaceVC.statusBar
-        statusBar.onShowSourceControl = { [weak self] in self?.showSidebarPanel(.sourceControl) }
+        statusBar.onShowSourceControl = { [weak self] in self?.showSourceControl() }
+        statusBar.onToggleDrawer = { [weak self] in self?.toggleUtilityDrawer() }
         statusBar.onShowDiagnostics = { [weak self] in self?.showDiagnostics() }
         drawerVC.onClose = { [weak self] in self?.setDrawerVisible(false) }
         drawerVC.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
         inspectorVC.onSectionChange = { [weak self] _ in self?.refreshInspector() }
         inspectorVC.onShowReferences = { [weak self] offset in
             self?.runLanguageCommand(.findReferences, offset: offset)
+        }
+        inspectorVC.onLanguageChange = { [weak self] language in
+            guard let self, !self.showingDiff, let id = self.documents.activeDocumentID else { return }
+            self.documents.setLanguage(language, for: id)
+        }
+        inspectorVC.onTextSettingsChange = { [weak self] settings in
+            guard let self, !self.showingDiff else { return }
+            self.editorVC.setTextSettings(settings)
         }
 
         let navigator = NSViewController()
@@ -182,6 +199,7 @@ final class WindowCoordinator: NSWindowController,
                     guard let self else { return }
                     self.toolbarController.refresh()
                     if item === self.inspectorItem { self.refreshInspector() }
+                    if item === self.workspaceVC.drawerItem { self.statusBar.setDrawerVisible(self.isDrawerVisible) }
                 }
             }
         }
@@ -189,6 +207,7 @@ final class WindowCoordinator: NSWindowController,
         splitController.view.layoutSubtreeIfNeeded()
         sidebarItem.minimumThickness = 200
         toolbarController.refresh()
+        statusBar.setDrawerVisible(isDrawerVisible)
     }
 
     private func installSidebarModules() {
@@ -233,7 +252,7 @@ final class WindowCoordinator: NSWindowController,
                 },
                 isSymbolInspectorVisible: { [weak self] in
                     guard let self else { return false }
-                    return self.isInspectorVisible && self.inspectorVC.section == .information
+                    return self.isInspectorVisible && self.inspectorVC.section == .quickHelp
                 },
                 updateSymbol: { [weak self] in self?.inspectorVC.setSymbol($0) },
                 updateDocumentSymbols: { [weak self] document, symbols in
@@ -248,6 +267,7 @@ final class WindowCoordinator: NSWindowController,
                 updateDiagnostics: { [weak self] status, rows, errors, warnings in
                     self?.statusBar.updateLanguageServer(status, errors: errors, warnings: warnings)
                     self?.drawerVC.update(rows, errors: errors, warnings: warnings)
+                    self?.logLanguageServer(status, errors: errors, warnings: warnings)
                 },
                 dismissFilePicker: { [weak self] in
                     if let picker = self?.quickOpen, picker.isVisible { picker.dismiss() }
@@ -341,7 +361,12 @@ final class WindowCoordinator: NSWindowController,
 
     func toggleInspector() { setInspectorVisible(!isInspectorVisible) }
     func toggleUtilityDrawer() { setDrawerVisible(!isDrawerVisible) }
-    func showDiagnostics() { setDrawerVisible(true) }
+    func showDiagnostics() {
+        drawerVC.showDiagnostics()
+        setDrawerVisible(true)
+    }
+
+    func showSourceControl() { showSidebarPanel(.sourceControl) }
 
     private func setInspectorVisible(_ visible: Bool) {
         guard isInspectorVisible != visible else { return }
@@ -372,40 +397,42 @@ final class WindowCoordinator: NSWindowController,
             fileDetailsTask?.cancel()
             return
         }
-        if inspectorVC.section == .navigation {
+        switch inspectorVC.section {
+        case .navigation:
             fileDetailsTask?.cancel()
             attachOutline()
             languageSupport?.refreshOutline()
-        } else {
+        case .information:
             refreshInspectorFile()
+        case .quickHelp:
+            fileDetailsTask?.cancel()
         }
     }
 
     private func refreshInspectorFile(after delay: Duration = .zero) {
         fileDetailsTask?.cancel()
         guard isInspectorVisible, inspectorVC.section == .information else { return }
-        guard !showingDiff, let document = documents.activeDocument else {
-            inspectorVC.setFile(nil)
-            return
-        }
-        let relativePath = document.fileURL.flatMap(workspace.relativePath(for:))
+        let document = showingDiff ? nil : documents.activeDocument
+        if delay == .zero { inspectorVC.setDocument(document, settings: editorVC.textSettings) }
+        guard let document else { return }
         fileDetailsTask = Task { [weak self] in
             if delay > .zero {
                 do { try await Task.sleep(for: delay) }
                 catch { return }
             }
-            let details = await Task.detached(priority: .utility) {
-                InspectorViewController.FileDetails(document: document, relativePath: relativePath)
+            let endings = await Task.detached(priority: .utility) {
+                InspectorViewController.lineEndings(in: document.content)
             }.value
             guard let self, !Task.isCancelled,
                   self.documents.activeDocumentID == document.id,
                   self.documents.activeDocument?.revision == document.revision else { return }
-            self.inspectorVC.setFile(details)
+            self.inspectorVC.setLineEndings(endings, for: document.id)
         }
     }
 
     private func openLanguageLocation(_ location: LSPLocation) {
         guard let url = LSPFileURI.decode(location.uri) else { return }
+        let origin = displayedLocation
         do {
             let document: Document
             let uri = LSPFileURI.encode(url)
@@ -418,7 +445,7 @@ final class WindowCoordinator: NSWindowController,
             setDiffVisible(false)
             RecentItems.addFile(url)
             if let range = location.range.utf16Range(in: document.content) {
-                editorVC.selectUTF16Range(range)
+                if editorVC.selectUTF16Range(range) { recordJump(from: origin) }
             }
         } catch {
             if let window { NSAlert(error: error).beginSheetModal(for: window) }
@@ -500,7 +527,7 @@ final class WindowCoordinator: NSWindowController,
         if module == .sourceControl {
             refreshBranch()
         }
-        defer { toolbarController.refresh() }
+        defer { refreshSplitButton() }
         if module == .languageSupport { updateDefinitionClick() }
         if !enabled {
             if requestedPanel.module == module { requestedPanel = .explorer }
@@ -523,6 +550,7 @@ final class WindowCoordinator: NSWindowController,
         let appearance = settings.appearanceMode.appKitAppearance
         NSApp.appearance = appearance
         window?.appearance = appearance
+        toolbarController?.refreshAppearance()
     }
 
     private func updateToolbarTitle() {
@@ -531,6 +559,7 @@ final class WindowCoordinator: NSWindowController,
             ?? "LiteEdit"
         toolbarController.updateTitle(title, branch: branch)
         toolbarController.refresh()
+        refreshSplitButton()
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
@@ -538,9 +567,19 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func setBranch(_ name: String?) {
+        if name != branch {
+            drawerVC.log(name.map { "Git · \($0)" } ?? "Git · Repository disconnected")
+        }
         branch = name
         statusBar.updateBranch(name)
         updateToolbarTitle()
+    }
+
+    private func logLanguageServer(_ status: String?, errors: Int, warnings: Int) {
+        let message = status.map { "LSP · \($0) · \(errors) errors, \(warnings) warnings" }
+        guard languageServerActivity != message else { return }
+        languageServerActivity = message
+        drawerVC.log(message ?? "LSP · Disconnected")
     }
 
     private func refreshBranch(force: Bool = true) {
@@ -595,6 +634,21 @@ final class WindowCoordinator: NSWindowController,
 
     var showsMarkdownPreview: Bool { !showingDiff && markdownPreviewController != nil }
 
+    private func refreshSplitButton() {
+        if showingDiff, let diffViewer {
+            tabBar.updateSplit(label: diffViewer.isSideBySide ? "Show Unified Diff" : "Show Side-by-Side Diff",
+                               active: diffViewer.isSideBySide)
+        } else {
+            let label = showsMarkdownPreview ? "Hide Markdown Preview (⌘⇧V)" : "Show Markdown Preview (⌘⇧V)"
+            tabBar.updateSplit(label: canToggleMarkdownPreview ? label : nil, active: showsMarkdownPreview)
+        }
+    }
+
+    private func toggleEditorSplit() {
+        if showingDiff { diffViewer?.toggleLayout() }
+        else { toggleMarkdownPreview() }
+    }
+
     func toggleMarkdownPreview() {
         guard canToggleMarkdownPreview else { return }
         let documentID = documents.activeDocumentID
@@ -614,7 +668,7 @@ final class WindowCoordinator: NSWindowController,
         }
         markdownPreviewController = preview
         workspaceVC.setMarkdownPreview(preview)
-        toolbarController.refresh()
+        refreshSplitButton()
         if previewHadFocus, !showingDiff { editorVC.focus() }
     }
 
@@ -672,6 +726,7 @@ final class WindowCoordinator: NSWindowController,
         if diffViewer !== viewer {
             if let diffViewer { workspaceVC.removeDiff(diffViewer) }
             diffViewer = viewer
+            viewer.onLayoutChange = { [weak self] in self?.refreshSplitButton() }
             workspaceVC.addDiff(viewer)
         }
         diffTitle = title
@@ -685,6 +740,7 @@ final class WindowCoordinator: NSWindowController,
         guard diffViewer === viewer else { return }
         workspaceVC.removeDiff(viewer)
         diffViewer = nil
+        navigationHistory.remove(.diff)
         setDiffVisible(false)
         rebuildTabs()
     }
@@ -701,6 +757,7 @@ final class WindowCoordinator: NSWindowController,
         diffViewer?.view.isHidden = !visible
         refreshBreadcrumbs()
         tabBar.selectTab(id: selectedTab)
+        recordTabVisit()
         if !visible { editorVC.focus() }
         updateToolbarTitle()
         refreshInspector()
@@ -708,6 +765,48 @@ final class WindowCoordinator: NSWindowController,
 
     private var selectedTab: TabID? {
         showingDiff ? .diff : documents.activeDocumentID.map(TabID.document)
+    }
+
+    private var displayedLocation: NavigationHistory.Location? {
+        selectedTab.map { .init(tab: $0, offset: showingDiff ? 0 : editorVC.navigationOffset) }
+    }
+
+    private func recordTabVisit() {
+        guard !traversingHistory else { return }
+        if let tab = selectedTab, tab != navigationHistory.current?.tab {
+            let offset: Int
+            switch tab {
+            case let .document(id): offset = editorVC.caretOffset(for: id)
+            case .diff: offset = 0
+            }
+            navigationHistory.record(.init(tab: tab, offset: offset))
+        }
+        refreshHistoryButtons()
+    }
+
+    private func recordJump(from origin: NavigationHistory.Location?) {
+        guard !traversingHistory, let destination = displayedLocation, destination != origin else { return }
+        if let origin, origin.tab == destination.tab {
+            navigationHistory.updateCurrent(origin)
+            navigationHistory.record(destination)
+        } else {
+            navigationHistory.updateCurrent(destination)
+        }
+        refreshHistoryButtons()
+    }
+
+    private func refreshHistoryButtons() {
+        tabBar.updateHistory(back: navigationHistory.canGoBack, forward: navigationHistory.canGoForward)
+    }
+
+    private func navigateHistory(back: Bool) {
+        if let current = displayedLocation { navigationHistory.updateCurrent(current) }
+        guard let location = back ? navigationHistory.goBack() : navigationHistory.goForward() else { return }
+        traversingHistory = true
+        tabBarDidSelectTab(id: location.tab)
+        if case .document = location.tab { editorVC.restoreNavigationOffset(location.offset) }
+        traversingHistory = false
+        refreshHistoryButtons()
     }
 
     private func rebuildTabs() {
@@ -749,16 +848,23 @@ final class WindowCoordinator: NSWindowController,
 
     private func openSearchMatch(_ url: URL, line: WorkspaceSearchLineMatch, range: NSRange) {
         searchNavigationTask?.cancel()
+        let origin = displayedLocation
         do {
             let document = try documents.openFile(url: url, inNewTab: true)
             setDiffVisible(false)
             RecentItems.addFile(url)
-            guard !editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview) else { return }
+            if editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview) {
+                recordJump(from: origin)
+                return
+            }
             searchNavigationTask = Task { [weak self, documents] in
                 await documents.refreshFileFromDisk(id: document.id)
-                guard !Task.isCancelled, let self, documents.activeDocumentID == document.id, !self.showingDiff,
-                      !self.editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview),
-                      let window = self.window else { return }
+                guard !Task.isCancelled, let self, documents.activeDocumentID == document.id, !self.showingDiff else { return }
+                if self.editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview) {
+                    self.recordJump(from: origin)
+                    return
+                }
+                guard let window = self.window else { return }
                 let alert = NSAlert()
                 alert.messageText = "The match has changed in the editor."
                 alert.informativeText = "Project Search reads files from disk. Run the search again after saving or discarding any edits."
@@ -905,8 +1011,10 @@ final class WindowCoordinator: NSWindowController,
         input.placeholderString = "Line number"
         a.accessoryView = input
         a.beginSheetModal(for: window!) { [weak self] r in
-            guard r == .alertFirstButtonReturn, let ln = Int(input.stringValue) else { return }
-            self?.editorVC.goToLine(ln)
+            guard let self, r == .alertFirstButtonReturn, let ln = Int(input.stringValue) else { return }
+            let origin = self.displayedLocation
+            self.editorVC.goToLine(ln)
+            self.recordJump(from: origin)
         }
     }
 
@@ -942,7 +1050,11 @@ final class WindowCoordinator: NSWindowController,
             refreshInspectorFile()
             activateLanguageForContext()
             if showsGitBlame { refreshGitBlame() }
-        case .documentOpened, .documentClosed:
+        case .documentOpened:
+            rebuildTabs()
+        case let .documentClosed(id):
+            navigationHistory.remove(.document(id))
+            refreshHistoryButtons()
             rebuildTabs()
         case .activeDocumentChanged:
             prefersGoWorkspace = false
@@ -953,9 +1065,9 @@ final class WindowCoordinator: NSWindowController,
             statusBar.updateLanguage(document?.language ?? .plainText)
             window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
             updateToolbarTitle()
-            inspectorVC.setFile(nil)
             inspectorVC.setSymbol(nil)
             refreshInspectorFile()
+            recordTabVisit()
             if let url = document?.fileURL { sidebarVC.revealFile(url) }
             activateLanguageForContext()
             if showsGitBlame { refreshGitBlame() }
@@ -979,10 +1091,19 @@ final class WindowCoordinator: NSWindowController,
                 activateLanguageForContext()
                 if showsGitBlame { refreshGitBlame() }
             }
+        case let .documentLanguageChanged(id):
+            guard let document = documents.activeDocument, document.id == id else { return }
+            workspaceVC.breadcrumbs.clearSymbols()
+            inspectorVC.setSymbol(nil)
+            statusBar.updateLanguage(document.language)
+            refreshInspectorFile()
+            refreshSplitButton()
+            activateLanguageForContext()
         case .moduleActivated(ModuleID.languageSupport.rawValue):
             attachOutline()
             languageSupport?.refreshSymbolInspection()
         case .repositoryCheckout, .repositoryCommitted:
+            drawerVC.log(event == .repositoryCheckout ? "Git · Checked out revision" : "Git · Commit created")
             refreshBranch()
             if showsGitBlame { refreshGitBlame() }
         case let .moduleSettingsChanged(change):
@@ -994,13 +1115,14 @@ final class WindowCoordinator: NSWindowController,
 
     private func tabItem(_ document: Document) -> TabItem {
         TabItem(id: .document(document.id), title: document.displayName, isModified: document.isModified,
-                iconName: document.fileURL.map(workspaceFileIcon) ?? "doc.text")
+                icon: document.fileURL.map(workspaceFileIcon) ?? .document)
     }
 
     // MARK: - EditorViewControllerDelegate
 
     func editorCursorMoved(_ vc: EditorViewController, line: Int, col: Int) {
         statusBar.updateCursor(line: line, col: col)
+        if !traversingHistory, let location = displayedLocation { navigationHistory.updateCurrent(location) }
         workspaceVC.breadcrumbs.updateCursor(offset: vc.selectedUTF16Range.location)
         languageSupport?.refreshSymbolInspection()
     }
@@ -1033,10 +1155,12 @@ final class WindowCoordinator: NSWindowController,
     // MARK: - FindBarDelegate
 
     func findBarNext(_ text: String, caseSensitive: Bool, regex: Bool) {
-        _ = editorVC.findNext(text, caseSensitive: caseSensitive, regex: regex)
+        let origin = displayedLocation
+        if editorVC.findNext(text, caseSensitive: caseSensitive, regex: regex) { recordJump(from: origin) }
     }
     func findBarPrev(_ text: String, caseSensitive: Bool, regex: Bool) {
-        _ = editorVC.findPrev(text, caseSensitive: caseSensitive, regex: regex)
+        let origin = displayedLocation
+        if editorVC.findPrev(text, caseSensitive: caseSensitive, regex: regex) { recordJump(from: origin) }
     }
     func findBarReplace(_ search: String, with replacement: String, caseSensitive: Bool) {
         _ = editorVC.replaceCurrent(search, with: replacement, caseSensitive: caseSensitive)

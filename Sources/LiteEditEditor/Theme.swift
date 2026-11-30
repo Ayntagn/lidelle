@@ -3,21 +3,22 @@ import LiteEditCore
 import LiteEditSyntax
 
 package enum Theme {
-    package static let background = dynamic(0xFFFFFF, 0x1E1F22)
+    package static let background = dynamic(0xFFFFFF, 0x1F2024)
     package static let foreground = dynamic(0x1D1D1F, 0xE6E8EC)
-    package static let gutterBg = dynamic(0xF7F7F8, 0x1B1C1F)
-    package static let gutterText = dynamic(0x686B73, 0x9AA1AF)
-    package static let gutterActiveText = foreground
+    package static let gutterBg = background
+    package static let gutterText = dynamic(0x686B73, 0x636976)
+    package static let gutterActiveText = dynamic(0x343D49, 0xC8CCD4)
+    package static let currentLineBg = dynamic(0xF6F8FC, 0x292B32)
     package static let selection = dynamic(0xEDF4FF, 0x344760)
     package static let cursor = foreground
     static let previewCodeBackground = dynamic(0xF0F2F5, 0x282B30)
 
-    package static let comment = dynamic(0x58685F, 0x9AA5B5)
-    package static let string = dynamic(0x9E263D, 0xF7A394)
-    package static let keyword = dynamic(0x90226F, 0xF4A0CA)
-    package static let function = dynamic(0x214DAB, 0x92D7C7)
-    package static let number = dynamic(0x4D3CA0, 0xC9B7FA)
-    package static let type = dynamic(0x006768, 0x83CDEB)
+    package static let comment = dynamic(0x536579, 0x73A742)
+    package static let string = dynamic(0xC41A16, 0xFC6A5D)
+    package static let keyword = dynamic(0x9B2393, 0xFC5FA3)
+    package static let function = dynamic(0x326D74, 0x67B7A4)
+    package static let number = dynamic(0x1C00CF, 0xD0BF69)
+    package static let type = dynamic(0x0B4F79, 0x5DD8FF)
     static let member = dynamic(0x42596B, 0xBDD7E8)
     static let syntaxAccent = dynamic(0x875011, 0xF0CA8E)
 
@@ -37,8 +38,8 @@ package enum Theme {
 
     package static let sidebarBg = NSColor.windowBackgroundColor
     package static let sidebarText = NSColor.labelColor
-    package static let tabBarBg = NSColor.windowBackgroundColor
-    package static let tabInactive = NSColor.windowBackgroundColor
+    package static let tabBarBg = dynamic(0xF1F2F5, 0x23252A)
+    package static let tabActiveBg = dynamic(0xFCFCFD, 0x2D3037)
     package static let tabText = NSColor.secondaryLabelColor
     package static let tabTextActive = NSColor.labelColor
     package static let border = NSColor.separatorColor

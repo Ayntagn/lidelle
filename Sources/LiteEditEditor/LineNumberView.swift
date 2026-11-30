@@ -45,9 +45,6 @@ final class LineNumberView: NSView {
         Theme.gutterBg.setFill()
         dirtyRect.fill()
 
-        Theme.border.setFill()
-        NSRect(x: bounds.width - 1, y: dirtyRect.origin.y, width: 1, height: dirtyRect.height).fill()
-
         guard let tv = textView,
               let lm = tv.layoutManager,
               let tc = tv.textContainer else {
@@ -71,6 +68,7 @@ final class LineNumberView: NSView {
         let glyphRange = lm.glyphRange(forBoundingRect: visibleRect, in: tc)
 
         let yOffset = scrollOffset
+        let hasExtraLine = lm.extraLineFragmentTextContainer === tc
         var gi = glyphRange.location
         while gi < NSMaxRange(glyphRange) {
             var effectiveRange = NSRange()
@@ -80,7 +78,8 @@ final class LineNumberView: NSView {
 
             if cr.location == lr.location {
                 let y = fragRect.origin.y + containerOrigin.y - yOffset
-                let active = NSLocationInRange(selectedRange.location, lr)
+                let atEnd = !hasExtraLine && selectedRange.location == string.length && NSMaxRange(lr) == string.length
+                let active = NSLocationInRange(selectedRange.location, lr) || atEnd
                 let number = lineNumberAtOffset(cr.location)
                 drawNumber(number, y: y, active: active)
                 drawDiagnostic(on: number, y: y, height: fragRect.height)
@@ -89,10 +88,14 @@ final class LineNumberView: NSView {
             gi = NSMaxRange(effectiveRange)
         }
 
-        if !diagnosticSeverities.isEmpty, lm.extraLineFragmentTextContainer === tc {
+        if hasExtraLine {
             let line = lineNumberAtOffset(string.length)
             let fragment = lm.extraLineFragmentRect
-            drawDiagnostic(on: line, y: fragment.minY + containerOrigin.y - yOffset, height: fragment.height)
+            let y = fragment.minY + containerOrigin.y - yOffset
+            if y + fragment.height >= dirtyRect.minY, y < dirtyRect.maxY {
+                drawNumber(line, y: y, active: selectedRange.location == string.length)
+                drawDiagnostic(on: line, y: y, height: fragment.height)
+            }
         }
     }
 

@@ -21,9 +21,29 @@ final class FileItem: NSObject {
         self.workspace = workspace
     }
 
+    fileprivate convenience init(node: ExplorerFilterNode, workspace: WorkspaceService) {
+        self.init(entry: node.entry, workspace: workspace)
+        children = node.children.map { FileItem(node: $0, workspace: workspace) }
+    }
+
     func loadChildrenIfNeeded() {
         guard isDirectory, children == nil else { return }
         children = workspace.children(of: url).map { FileItem(entry: $0, workspace: workspace) }
+    }
+}
+
+private struct ExplorerFilterNode: Sendable {
+    let entry: WorkspaceEntry
+    let children: [Self]
+
+    static func matching(_ query: String, in root: URL, directory: URL) throws -> [Self] {
+        try WorkspaceService.children(of: directory, in: root).compactMap { entry in
+            try Task.checkCancellation()
+            let children = entry.isDirectory && !entry.isSymbolicLink
+                ? try matching(query, in: root, directory: entry.url) : []
+            guard entry.relative.localizedCaseInsensitiveContains(query) || !children.isEmpty else { return nil }
+            return Self(entry: entry, children: children)
+        }
     }
 }
 
@@ -45,14 +65,30 @@ private final class SidebarOutlineView: NSOutlineView {
     }
 }
 
+private final class ExplorerRowView: NSTableRowView {
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard isSelected else { return }
+        NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.18 : 0.12).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 6, yRadius: 6).fill()
+    }
+}
+
 // MARK: - Sidebar
 
-final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
+final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     weak var sidebarDelegate: SidebarDelegate?
+    var onNewFile: (() -> Void)?
 
-    private var outlineView: SidebarOutlineView!
+    private(set) var outlineView: NSOutlineView!
     private var headerLabel: NSTextField!
     private var rootItems: [FileItem] = []
+    private var fullTree: [FileItem] = []
+    private var filtered = false
+    private var fullTreeExpansions: Set<URL> = []
+    private var filterQuery = ""
+    private var filterTask: Task<Void, Never>?
+    private let filter = NSSearchField()
     private let workspace: WorkspaceService
 
     init(workspace: WorkspaceService) {
@@ -70,6 +106,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         headerLabel = NSTextField(labelWithString: "Files")
         headerLabel.font = Theme.uiTitleFont
         headerLabel.textColor = .secondaryLabelColor
+        headerLabel.lineBreakMode = .byTruncatingMiddle
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
         wrapper.addSubview(headerLabel)
 
@@ -81,15 +118,17 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         sv.drawsBackground = false
         sv.scrollerStyle = .overlay
 
-        outlineView = SidebarOutlineView()
+        let outline = SidebarOutlineView()
+        outlineView = outline
         outlineView.headerView = nil
         outlineView.style = .sourceList
+        outlineView.selectionHighlightStyle = .none
         outlineView.backgroundColor = .clear
         outlineView.indentationPerLevel = 16
-        outlineView.rowHeight = 24
+        outlineView.rowHeight = 22
         outlineView.allowsMultipleSelection = false
 
-        outlineView.onCmdClick = { [weak self] row in
+        outline.onCmdClick = { [weak self] row in
             self?.handleNewTab(row: row)
         }
 
@@ -108,23 +147,123 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         sv.documentView = outlineView
         wrapper.addSubview(sv)
 
+        let add = ChromeIconButton("plus", label: "New File")
+        add.target = self
+        add.action = #selector(newFile)
+        filter.controlSize = .small
+        filter.font = Theme.uiFontSmall
+        filter.placeholderString = "Filter"
+        filter.setAccessibilityLabel("Filter files")
+        filter.delegate = self
+        filter.target = self
+        filter.action = #selector(filterChanged)
+        (filter.cell as? NSSearchFieldCell)?.searchButtonCell?.image =
+            NSImage(systemSymbolName: "line.3.horizontal.decrease.circle", accessibilityDescription: nil)
+        let footer = NSStackView(views: [add, filter])
+        footer.alignment = .centerY
+        footer.spacing = 4
+        let separator = NSBox()
+        separator.boxType = .separator
+        for child in [footer, separator] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            wrapper.addSubview(child)
+        }
+
         NSLayoutConstraint.activate([
             headerLabel.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 12),
             headerLabel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 14),
+            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: wrapper.trailingAnchor, constant: -14),
 
             sv.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 8),
             sv.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
             sv.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
-            sv.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+            sv.bottomAnchor.constraint(equalTo: separator.topAnchor),
+            separator.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 5),
+            footer.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -7),
+            footer.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 28),
+            add.widthAnchor.constraint(equalToConstant: 25),
         ])
 
         view = wrapper
     }
 
     func openFolder(_ url: URL) {
-        rootItems = workspace.children(of: url).map { FileItem(entry: $0, workspace: workspace) }
+        filterTask?.cancel()
+        filter.stringValue = ""
+        filterQuery = ""
+        filtered = false
+        fullTreeExpansions = []
+        fullTree = workspace.children(of: url).map { FileItem(entry: $0, workspace: workspace) }
         headerLabel.stringValue = url.lastPathComponent
+        headerLabel.toolTip = url.lastPathComponent
+        showTree(fullTree)
+    }
+
+    @objc private func newFile() { onNewFile?() }
+
+    func controlTextDidChange(_ notification: Notification) {
+        filterChanged()
+    }
+
+    @objc private func filterChanged() {
+        setFilter(filter.stringValue)
+    }
+
+    @discardableResult
+    func setFilter(_ query: String) -> Task<Void, Never>? {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query != filterQuery else { return filterTask }
+        filterQuery = query
+        filterTask?.cancel()
+        filterTask = nil
+        guard !query.isEmpty, let root = workspace.rootURL else {
+            if filtered {
+                filtered = false
+                showTree(fullTree)
+            }
+            return nil
+        }
+        let task = Task { [weak self] in
+            let scan = Task.detached(priority: .utility) { try ExplorerFilterNode.matching(query, in: root, directory: root) }
+            let nodes = await withTaskCancellationHandler {
+                try? await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
+            guard let self, let nodes, !Task.isCancelled else { return }
+            if !self.filtered {
+                self.fullTreeExpansions = Set((0..<self.outlineView.numberOfRows).compactMap { row in
+                    guard let item = self.outlineView.item(atRow: row) as? FileItem,
+                          self.outlineView.isItemExpanded(item) else { return nil }
+                    return item.url
+                })
+            }
+            self.filtered = true
+            self.showTree(nodes.map { FileItem(node: $0, workspace: self.workspace) })
+        }
+        filterTask = task
+        return task
+    }
+
+    private func showTree(_ items: [FileItem]) {
+        let selectedRow = outlineView.selectedRow
+        let selected = selectedRow >= 0 ? (outlineView.item(atRow: selectedRow) as? FileItem)?.url : nil
+        suppressSelectionCallback = true
+        rootItems = items
         outlineView.reloadData()
+        func expand(_ items: [FileItem]) {
+            for item in items where item.isDirectory && (filtered || fullTreeExpansions.contains(item.url)) {
+                outlineView.expandItem(item)
+                expand(item.children ?? [])
+            }
+        }
+        expand(items)
+        if let selected { revealFile(selected) }
+        suppressSelectionCallback = false
     }
 
     /// Expand parent directories and select the row matching `url`.
@@ -133,6 +272,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let components = relative.split(separator: "/").map(String.init)
         guard !components.isEmpty else { return }
 
+        let wasSuppressed = suppressSelectionCallback
+        suppressSelectionCallback = true
+        defer { suppressSelectionCallback = wasSuppressed }
         var currentItems = rootItems
 
         for (i, name) in components.enumerated() {
@@ -146,10 +288,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             } else {
                 let row = outlineView.row(forItem: match)
                 guard row >= 0 else { return }
-                suppressSelectionCallback = true
                 outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                 outlineView.scrollRowToVisible(row)
-                suppressSelectionCallback = false
             }
         }
     }
@@ -182,10 +322,15 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     func outlineView(_ ov: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        (item as? FileItem)?.isDirectory ?? false
+        guard let file = item as? FileItem, file.isDirectory else { return false }
+        return !filtered || file.children?.isEmpty == false
     }
 
     // MARK: - Delegate
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        ExplorerRowView()
+    }
 
     func outlineView(_ ov: NSOutlineView, viewFor col: NSTableColumn?, item: Any) -> NSView? {
         guard let fi = item as? FileItem else { return nil }
@@ -193,11 +338,8 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let cell = NSTableCellView()
         let iv = NSImageView()
         iv.translatesAutoresizingMaskIntoConstraints = false
-        let iconName = fi.isDirectory ? "folder.fill" : workspaceFileIcon(fi.url)
-        iv.image = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)
-        iv.contentTintColor = fi.isDirectory
-            ? .controlAccentColor
-            : Theme.sidebarText
+        let badge = fi.isDirectory ? WorkspaceIconBadge.folder : workspaceFileIcon(fi.url)
+        badge.apply(to: iv)
         iv.imageScaling = .scaleProportionallyDown
 
         let tf = NSTextField(labelWithString: fi.name)

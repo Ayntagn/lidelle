@@ -199,3 +199,54 @@ extension EditorViewControllerTests {
         }
     }
 }
+
+extension EditorViewControllerTests {
+    @MainActor
+    func testTextSettingsUpdateLayoutIndentationAndSyntaxInTheCurrentBuffer() async throws {
+        let (editor, documents, document) = makeEditor(text: "let value = 42\n")
+        editor.view.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        editor.view.layoutSubtreeIfNeeded()
+        let text = try XCTUnwrap(editor.textView as? EditorTextView)
+        let container = try XCTUnwrap(text.textContainer)
+        let storage = try XCTUnwrap(text.textStorage)
+        XCTAssertTrue(container.widthTracksTextView)
+        editor.setTextSettings(EditorTextSettings(wrapsLines: false, tabWidth: 8, indentWidth: 2))
+        XCTAssertFalse(container.widthTracksTextView)
+        XCTAssertTrue(editor.scrollView.hasHorizontalScroller)
+        let paragraph = try XCTUnwrap(storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(paragraph.defaultTabInterval, " ".size(withAttributes: [.font: Theme.editorFont]).width * 8)
+        documents.setLanguage(.swift, for: document.id)
+        XCTAssertTrue(text.textStorage === storage)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, Theme.keyword)
+        try documents.save(id: document.id, to: directory.appendingPathComponent("test.txt"))
+        XCTAssertEqual(documents.activeDocument?.language, .swift)
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        text.insertTab(nil)
+        XCTAssertEqual(text.string, "  let value = 42\n")
+        editor.setTextSettings(EditorTextSettings(usesTabs: true))
+        XCTAssertTrue(container.widthTracksTextView)
+        XCTAssertFalse(editor.scrollView.hasHorizontalScroller)
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        text.insertTab(nil)
+        XCTAssertTrue(text.string.hasPrefix("\t  "))
+    }
+
+    @MainActor
+    func testCurrentLineBandFollowsCaretIncludingTrailingEmptyLine() async throws {
+        let (editor, _, _) = makeEditor(text: "first\nsecond\n")
+        editor.view.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        editor.view.layoutSubtreeIfNeeded()
+        let text = try XCTUnwrap(editor.textView as? EditorTextView)
+        let container = try XCTUnwrap(text.textContainer)
+        text.layoutManager?.ensureLayout(for: container)
+        var previousY: CGFloat = 0
+        for offset in [0, 6, 13] {
+            text.setSelectedRange(NSRange(location: offset, length: 0))
+            let band = text.currentLineBand()
+            XCTAssertGreaterThan(band.minY, previousY)
+            XCTAssertGreaterThan(band.height, 0)
+            XCTAssertEqual(band.width, text.bounds.width)
+            previousY = band.minY
+        }
+    }
+}

@@ -1,11 +1,15 @@
 import AppKit
 import LiteEditEditor
 
-final class WindowToolbarController: NSObject, NSToolbarDelegate, NSToolbarItemValidation {
+final class WindowToolbarController: NSObject, NSToolbarDelegate {
     private let splitView: NSSplitView
     private weak var coordinator: WindowCoordinator?
-    private let projectTitle = NSButton(title: "LiteEdit", target: nil, action: nil)
-    private let branchPill = NSButton(title: "", target: nil, action: nil)
+    private let projectTitle = WorkspaceToolbarLabel(labelWithString: "LiteEdit")
+    private let branchTitle = WorkspaceToolbarLabel(labelWithString: "")
+    private let projectButton = NSButton(title: "", target: nil, action: nil)
+    private let branchButton = NSButton(title: "", target: nil, action: nil)
+    private let branchRow = NSView()
+    private let headerIcon = NSImageView()
     let toolbar = NSToolbar(identifier: "LiteEdit.Workspace")
     private let inspectorSeparator: NSToolbarItem.Identifier = {
         if #available(macOS 14.0, *) { return .inspectorTrackingSeparator }
@@ -18,62 +22,46 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate, NSToolbarItemV
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
-        toolbar.centeredItemIdentifiers = [.workspaceTitle, .quickOpen]
         if #available(macOS 15.0, *) { toolbar.allowsDisplayModeCustomization = false }
     }
 
     func updateTitle(_ title: String, branch: String?) {
-        projectTitle.title = title
-        projectTitle.toolTip = "\(title) · Quick Open (⌘P)"
-        branchPill.title = branch ?? ""
-        branchPill.toolTip = branch.map { "Git branch \($0) · Quick Open (⌘P)" }
-        branchPill.isHidden = branch == nil
+        projectTitle.stringValue = title
+        projectButton.toolTip = "\(title) · Quick Open (⌘P)"
+        projectButton.setAccessibilityLabel(projectButton.toolTip)
+        branchTitle.stringValue = branch ?? ""
+        branchButton.toolTip = branch.map { "\($0) · Show Source Control" }
+        branchButton.setAccessibilityLabel(branchButton.toolTip)
+        branchRow.isHidden = branch == nil
+        headerIcon.image = WorkspaceIconBadge(symbol: branch == nil ? "folder" : "arrow.triangle.branch")
+            .image(size: 14, colored: true)
     }
 
     func refresh() {
         guard let coordinator else { return }
-        if #available(macOS 15.0, *) {
-            toolbar.items.first { $0.itemIdentifier == .preview }?.isHidden = !coordinator.canToggleMarkdownPreview
-        } else {
-            updatePreviewAvailability(coordinator.canToggleMarkdownPreview)
-        }
         for item in toolbar.items {
             switch item.itemIdentifier {
             case .sidebar:
                 item.toolTip = coordinator.isSidebarVisible ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)"
             case .inspector:
                 item.toolTip = coordinator.isInspectorVisible ? "Hide Inspector (⌘⌥I)" : "Show Inspector (⌘⌥I)"
-            case .drawer:
-                item.toolTip = coordinator.isDrawerVisible ? "Hide Utility Drawer (⌘⇧Y)" : "Show Utility Drawer (⌘⇧Y)"
-            case .preview:
-                item.toolTip = coordinator.showsMarkdownPreview ? "Hide Markdown Preview (⌘⇧V)" : "Show Markdown Preview (⌘⇧V)"
-            case .blame:
-                item.toolTip = coordinator.showsGitBlame ? "Hide Git Blame (⌘⇧B)" : "Show Git Blame (⌘⇧B)"
             default:
                 break
             }
         }
-        toolbar.validateVisibleItems()
+    }
+
+    func refreshAppearance() {
+        projectTitle.updateColor()
+        branchTitle.updateColor()
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        let items = toolbarAllowedItemIdentifiers(toolbar)
-        if #available(macOS 15.0, *) { return items }
-        return coordinator?.canToggleMarkdownPreview == true ? items : items.filter { $0 != .preview }
+        toolbarAllowedItemIdentifiers(toolbar)
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebar, .sidebarTrackingSeparator, .flexibleSpace, .workspaceTitle, .quickOpen, .flexibleSpace,
-         .preview, .blame, .drawer, inspectorSeparator, .inspector]
-    }
-
-    private func updatePreviewAvailability(_ available: Bool) {
-        let identifiers = toolbar.items.map(\.itemIdentifier)
-        if available, !identifiers.contains(.preview), let index = identifiers.firstIndex(of: .blame) {
-            toolbar.insertItem(withItemIdentifier: .preview, at: index)
-        } else if !available, let index = identifiers.firstIndex(of: .preview) {
-            toolbar.removeItem(at: index)
-        }
+        [.sidebar, .sidebarTrackingSeparator, .workspaceTitle, .flexibleSpace, inspectorSeparator, .inspector]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -86,88 +74,102 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate, NSToolbarItemV
         case .workspaceTitle:
             return titleItem()
         case .sidebar:
-            return button(identifier, "Toggle Sidebar", "sidebar.leading", "⌘B")
+            return button(identifier, "Toggle Sidebar", "sidebar.leading", #selector(toggleSidebar))
         case .inspector:
-            return button(identifier, "Toggle Inspector", "sidebar.trailing", "⌘⌥I")
-        case .quickOpen:
-            return button(identifier, "Quick Open", "magnifyingglass", "⌘P")
-        case .preview:
-            let item = button(identifier, "Markdown Preview", "doc.richtext", "⌘⇧V")
-            if #available(macOS 15.0, *) { item.isHidden = coordinator?.canToggleMarkdownPreview != true }
-            return item
-        case .blame:
-            return button(identifier, "Git Blame", "person.text.rectangle", "⌘⇧B")
-        case .drawer:
-            return button(identifier, "Toggle Utility Drawer", "rectangle.bottomthird.inset.filled", "⌘⇧Y")
+            return button(identifier, "Toggle Inspector", "sidebar.trailing", #selector(toggleInspector))
         default:
             return nil
         }
     }
 
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        guard let coordinator else { return false }
-        switch item.itemIdentifier {
-        case .preview: return coordinator.canToggleMarkdownPreview
-        case .blame: return coordinator.canToggleGitBlame || coordinator.showsGitBlame
-        default: return true
-        }
-    }
-
     private func titleItem() -> NSToolbarItem {
-        projectTitle.font = Theme.uiTitleFont
-        projectTitle.isBordered = false
-        projectTitle.lineBreakMode = .byTruncatingMiddle
-        projectTitle.setAccessibilityLabel("Project or document title, Quick Open")
-        branchPill.font = .systemFont(ofSize: 11, weight: .medium)
-        branchPill.bezelStyle = .rounded
-        branchPill.controlSize = .small
-        branchPill.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Git branch")
-        branchPill.imagePosition = .imageLeading
-        branchPill.lineBreakMode = .byTruncatingMiddle
-        branchPill.isHidden = true
-        for control in [projectTitle, branchPill] {
-            control.target = self
-            control.action = #selector(openQuickOpen)
-        }
-        let title = NSStackView(views: [projectTitle, branchPill])
-        title.spacing = 6
-        title.alignment = .centerY
-        title.detachesHiddenViews = true
-        projectTitle.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
-        branchPill.widthAnchor.constraint(lessThanOrEqualToConstant: 145).isActive = true
+        projectTitle.font = .systemFont(ofSize: 13, weight: .bold)
+        projectTitle.semanticColor = .labelColor
+        branchTitle.font = Theme.uiFontSmall
+        branchTitle.semanticColor = .secondaryLabelColor
+        let projectRow = NSView()
+        configureTitleRow(projectRow, label: projectTitle, button: projectButton,
+                          action: #selector(openQuickOpen), height: 16)
+        configureTitleRow(branchRow, label: branchTitle, button: branchButton,
+                          action: #selector(showSourceControl), height: 14)
+        branchRow.isHidden = branchTitle.stringValue.isEmpty
+        let text = NSStackView(views: [projectRow, branchRow])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 0
+        text.detachesHiddenViews = true
 
+        headerIcon.setAccessibilityElement(false)
+        headerIcon.widthAnchor.constraint(equalToConstant: 17).isActive = true
+        headerIcon.heightAnchor.constraint(equalToConstant: 17).isActive = true
+        let header = NSStackView(views: [headerIcon, text])
+        header.alignment = .centerY
+        header.spacing = 5
         let item = NSToolbarItem(itemIdentifier: .workspaceTitle)
         item.label = "Project or Document"
         item.isBordered = false
-        item.view = title
+        item.view = header
         item.target = self
         item.action = #selector(openQuickOpen)
+        item.visibilityPriority = .high
         return item
     }
 
-    private func button(_ id: NSToolbarItem.Identifier, _ title: String, _ symbol: String, _ shortcut: String) -> NSToolbarItem {
+    private func configureTitleRow(_ row: NSView, label: NSTextField, button: NSButton,
+                                   action: Selector, height: CGFloat) {
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setAccessibilityElement(false)
+        button.isBordered = false
+        button.target = self
+        button.action = action
+        for view in [label, button] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.topAnchor.constraint(equalTo: row.topAnchor),
+                view.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                view.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            ])
+        }
+        row.widthAnchor.constraint(equalToConstant: 195).isActive = true
+        row.heightAnchor.constraint(equalToConstant: height).isActive = true
+    }
+
+    private func button(_ id: NSToolbarItem.Identifier, _ title: String, _ symbol: String, _ action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = title
-        item.toolTip = "\(title) (\(shortcut))"
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        item.isBordered = true
+        item.image = WorkspaceIconBadge(symbol: symbol).image(size: 16, colored: true)
+        item.isBordered = false
         item.target = self
-        item.action = #selector(press(_:))
-        if id == .sidebar || id == .inspector { item.visibilityPriority = .high }
+        item.action = action
+        item.visibilityPriority = .high
         return item
     }
 
     @objc private func openQuickOpen() { coordinator?.showQuickOpen() }
+    @objc private func showSourceControl() { coordinator?.showSourceControl() }
+    @objc private func toggleSidebar() { coordinator?.toggleSidebar() }
+    @objc private func toggleInspector() { coordinator?.toggleInspector() }
+}
 
-    @objc private func press(_ item: NSToolbarItem) {
-        switch item.itemIdentifier {
-        case .sidebar: coordinator?.toggleSidebar()
-        case .inspector: coordinator?.toggleInspector()
-        case .drawer: coordinator?.toggleUtilityDrawer()
-        case .preview: coordinator?.toggleMarkdownPreview()
-        case .blame: coordinator?.toggleGitBlame()
-        case .quickOpen: openQuickOpen()
-        default: break
+private final class WorkspaceToolbarLabel: NSTextField {
+    override var allowsVibrancy: Bool { false }
+    var semanticColor: NSColor = .labelColor
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    func updateColor() {
+        (window?.effectiveAppearance ?? effectiveAppearance).performAsCurrentDrawingAppearance {
+            textColor = semanticColor.usingColorSpace(.sRGB)
         }
     }
 }
@@ -175,9 +177,5 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate, NSToolbarItemV
 private extension NSToolbarItem.Identifier {
     static let sidebar = Self("LiteEdit.Toolbar.Sidebar")
     static let workspaceTitle = Self("LiteEdit.Toolbar.WorkspaceTitle")
-    static let quickOpen = Self("LiteEdit.Toolbar.QuickOpen")
-    static let preview = Self("LiteEdit.Toolbar.MarkdownPreview")
-    static let blame = Self("LiteEdit.Toolbar.Blame")
-    static let drawer = Self("LiteEdit.Toolbar.Drawer")
     static let inspector = Self("LiteEdit.Toolbar.Inspector")
 }

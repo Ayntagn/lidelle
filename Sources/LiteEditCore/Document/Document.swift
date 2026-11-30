@@ -15,12 +15,14 @@ package struct Document: Identifiable, Sendable {
     package private(set) var language: DocumentLanguage
     package private(set) var isModified = false
     private var conflictsWithDisk = false
+    private var languageOverride: DocumentLanguage?
 
     package init(fileURL: URL? = nil, content: String = "", language: DocumentLanguage? = nil) {
         self.fileURL = fileURL
         self.content = content
         self.savedContent = content
         self.language = language ?? fileURL.map(DocumentLanguage.detect) ?? .plainText
+        self.languageOverride = language
     }
 
     package var displayName: String { fileURL?.lastPathComponent ?? "Untitled" }
@@ -56,10 +58,18 @@ package struct Document: Identifiable, Sendable {
         }
         try content.write(to: url, atomically: true, encoding: .utf8)
         fileURL = url
-        language = DocumentLanguage.detect(for: url)
+        language = languageOverride ?? DocumentLanguage.detect(for: url)
         savedContent = content
         isModified = false
         conflictsWithDisk = false
+    }
+
+    mutating func setLanguage(_ override: DocumentLanguage?) -> Bool {
+        languageOverride = override
+        let updated = override ?? fileURL.map(DocumentLanguage.detect) ?? .plainText
+        guard language != updated else { return false }
+        language = updated
+        return true
     }
 
     mutating func reconcileDiskContents(_ replacement: String?) -> Bool {

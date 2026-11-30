@@ -52,6 +52,11 @@ package final class DocumentStore {
         events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
     }
 
+    package func setLanguage(_ language: DocumentLanguage?, for id: DocumentID) {
+        guard let index = indices[id], documents[index].setLanguage(language) else { return }
+        events.emit(.documentLanguageChanged(id))
+    }
+
     package func save(id: DocumentID) throws {
         guard let index = indices[id], let url = documents[index].fileURL else { return }
         try save(id: id, to: url)

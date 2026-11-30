@@ -11,6 +11,7 @@ final class EditorSurface {
     private struct Presentation {
         let storage: NSTextStorage
         var revision: Int
+        var paragraph: NSParagraphStyle
         var coordinates: TextCoordinateMap?
     }
 
@@ -20,6 +21,7 @@ final class EditorSurface {
 
     func storage(for document: Document, paragraph: NSParagraphStyle) -> NSTextStorage {
         if let cached = presentations[document.id], cached.revision == document.revision {
+            applyParagraphStyle(paragraph, to: document.id)
             return cached.storage
         }
 
@@ -28,9 +30,18 @@ final class EditorSurface {
             .foregroundColor: Theme.foreground,
             .paragraphStyle: paragraph,
         ])
-        presentations[document.id] = Presentation(storage: storage, revision: document.revision)
+        presentations[document.id] = Presentation(storage: storage, revision: document.revision, paragraph: paragraph)
         undoManagers[document.id]?.removeAllActions()
         return storage
+    }
+
+    func applyParagraphStyle(_ paragraph: NSParagraphStyle, to id: DocumentID) {
+        guard let presentation = presentations[id], presentation.paragraph != paragraph else { return }
+        presentations[id]?.paragraph = paragraph
+        let storage = presentation.storage
+        if storage.length > 0 {
+            storage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length))
+        }
     }
 
     func resetSyntax(for id: DocumentID) {

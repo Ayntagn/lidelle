@@ -1,10 +1,10 @@
 import Foundation
 
-package struct WorkspaceEntry {
+package struct WorkspaceEntry: Sendable {
     package let url: URL
     package let relative: String
     package let isDirectory: Bool
-    fileprivate let isSymbolicLink: Bool
+    package let isSymbolicLink: Bool
 }
 
 @MainActor
@@ -31,6 +31,10 @@ package final class WorkspaceService {
 
     package func relativePath(for url: URL) -> String? {
         guard let rootURL else { return nil }
+        return Self.relativePath(for: url, in: rootURL)
+    }
+
+    private nonisolated static func relativePath(for url: URL, in rootURL: URL) -> String? {
         let root = rootURL.path
         let prefix = root.hasSuffix("/") ? root : root + "/"
         let path = url.standardizedFileURL.path
@@ -39,13 +43,19 @@ package final class WorkspaceService {
     }
 
     package func children(of directory: URL, allowOutsideWorkspace: Bool = false) -> [WorkspaceEntry] {
+        Self.children(of: directory, in: rootURL, allowOutsideWorkspace: allowOutsideWorkspace)
+    }
+
+    package nonisolated static func children(of directory: URL, in root: URL?,
+                                             allowOutsideWorkspace: Bool = false) -> [WorkspaceEntry] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
         )) ?? []
         return urls.compactMap { url in
             guard !Self.excludedNames.contains(url.lastPathComponent) else { return nil }
-            let relative = relativePath(for: url) ?? (allowOutsideWorkspace ? url.lastPathComponent : nil)
+            let relative = root.flatMap { relativePath(for: url, in: $0) }
+                ?? (allowOutsideWorkspace ? url.lastPathComponent : nil)
             guard let relative else { return nil }
             let properties = try? url.resourceValues(forKeys: keys)
             return WorkspaceEntry(url: url, relative: relative,

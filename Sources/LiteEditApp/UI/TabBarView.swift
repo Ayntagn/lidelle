@@ -17,18 +17,26 @@ struct TabItem: Equatable {
     let id: TabID
     let title: String
     let isModified: Bool
-    let iconName: String
+    let icon: WorkspaceIconBadge
 
-    init(id: TabID, title: String, isModified: Bool, iconName: String = "doc.text") {
+    init(id: TabID, title: String, isModified: Bool, icon: WorkspaceIconBadge = .document) {
         self.id = id
         self.title = title
         self.isModified = isModified
-        self.iconName = iconName
+        self.icon = icon
     }
 }
 
 final class TabBarView: AppearanceBackgroundView {
     weak var delegate: TabBarViewDelegate?
+    var onBack: (() -> Void)?
+    var onForward: (() -> Void)?
+    var onToggleSplit: (() -> Void)?
+    let backButton = ChromeIconButton("chevron.left", label: "Go Back", size: 11)
+    let forwardButton = ChromeIconButton("chevron.right", label: "Go Forward", size: 11)
+    let splitButton = ChromeIconButton("rectangle.split.2x1", label: "Toggle Editor Split")
+    private let navigationSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
+    private let splitSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
 
     private(set) var tabs: [TabItem] = []
     private var indices: [TabID: Int] = [:]
@@ -43,20 +51,47 @@ final class TabBarView: AppearanceBackgroundView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        fillColor = .windowBackgroundColor
+        fillColor = Theme.tabBarBg
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.horizontalScrollElasticity = .none
         scroll.documentView = track
-        addSubview(bottomBorder)
         addSubview(scroll)
+        for child in [bottomBorder, navigationSeparator, splitSeparator, backButton, forwardButton, splitButton] {
+            addSubview(child)
+        }
+        backButton.target = self
+        backButton.action = #selector(goBack)
+        forwardButton.target = self
+        forwardButton.action = #selector(goForward)
+        splitButton.target = self
+        splitButton.action = #selector(toggleSplit)
+        updateHistory(back: false, forward: false)
+        updateSplit(label: nil, active: false)
         setAccessibilityRole(.tabGroup)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func updateHistory(back: Bool, forward: Bool) {
+        backButton.isEnabled = back
+        forwardButton.isEnabled = forward
+    }
+
+    func updateSplit(label: String?, active: Bool) {
+        splitButton.isEnabled = label != nil
+        splitButton.toolTip = label ?? "Editor split unavailable"
+        splitButton.setAccessibilityLabel(splitButton.toolTip)
+        splitButton.setAccessibilityValue(active ? 1 : 0)
+        splitButton.contentTintColor = active ? .controlAccentColor : .secondaryLabelColor
+    }
+
+    @objc private func goBack() { onBack?() }
+    @objc private func goForward() { onForward?() }
+    @objc private func toggleSplit() { onToggleSplit?() }
 
     func tabView(for id: TabID) -> TabStripItemView? {
         indices[id].map { items[$0] }
@@ -99,9 +134,17 @@ final class TabBarView: AppearanceBackgroundView {
 
     override func layout() {
         super.layout()
-        bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
-        scroll.frame = bounds
-        let width = min(maximumTabWidth, max(minimumTabWidth, floor(bounds.width / CGFloat(max(1, items.count)))))
+        let hairline = 1 / (window?.backingScaleFactor ?? 1)
+        let leading: CGFloat = 54
+        let trailing: CGFloat = 32
+        bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hairline)
+        backButton.frame = NSRect(x: 3, y: 1, width: 24, height: bounds.height - 2)
+        forwardButton.frame = NSRect(x: 27, y: 1, width: 24, height: bounds.height - 2)
+        navigationSeparator.frame = NSRect(x: leading - hairline, y: 0, width: hairline, height: bounds.height)
+        splitSeparator.frame = NSRect(x: bounds.width - trailing, y: 0, width: hairline, height: bounds.height)
+        splitButton.frame = NSRect(x: bounds.width - trailing + 3, y: 1, width: 26, height: bounds.height - 2)
+        scroll.frame = NSRect(x: leading, y: 0, width: max(0, bounds.width - leading - trailing), height: bounds.height)
+        let width = min(maximumTabWidth, max(minimumTabWidth, floor(scroll.frame.width / CGFloat(max(1, items.count)))))
         track.frame = NSRect(x: 0, y: 0, width: CGFloat(items.count) * width, height: bounds.height)
         for (index, item) in items.enumerated() {
             item.frame = NSRect(x: CGFloat(index) * width, y: 0, width: width, height: bounds.height)
@@ -117,12 +160,11 @@ final class TabBarView: AppearanceBackgroundView {
 
 final class TabStripItemView: AppearanceBackgroundView {
     let selectButton = NSButton(title: "", target: nil, action: nil)
-    let closeButton: NSButton = TabCloseButton()
+    let closeButton = ChromeIconButton("xmark", label: "Close Tab", size: 9)
     let modifiedIndicator = AppearanceBackgroundView(fillColor: .secondaryLabelColor)
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let edge = AppearanceBackgroundView(fillColor: .separatorColor)
-    private let bottom = AppearanceBackgroundView(fillColor: .separatorColor)
     private(set) var isSelected = false
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -149,7 +191,7 @@ final class TabStripItemView: AppearanceBackgroundView {
         closeButton.action = #selector(closeTab)
         modifiedIndicator.layer?.cornerRadius = 2.5
 
-        for child in [icon, label, modifiedIndicator, edge, bottom, selectButton, closeButton] { addSubview(child) }
+        for child in [icon, label, modifiedIndicator, edge, selectButton, closeButton] { addSubview(child) }
         update(item)
         updateAppearance()
     }
@@ -159,10 +201,8 @@ final class TabStripItemView: AppearanceBackgroundView {
 
     func update(_ item: TabItem) {
         label.stringValue = item.title
-        let iconName = item.id == .diff ? "arrow.left.arrow.right" : item.iconName
-        let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
-        icon.image = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration)
+        let badge = item.id == .diff ? WorkspaceIconBadge(symbol: "arrow.left.arrow.right") : item.icon
+        badge.apply(to: icon, size: 11)
         toolTip = item.title
         selectButton.setAccessibilityLabel(item.isModified ? "\(item.title), modified" : item.title)
         closeButton.setAccessibilityLabel("Close \(item.title)")
@@ -177,10 +217,9 @@ final class TabStripItemView: AppearanceBackgroundView {
     }
 
     private func updateAppearance() {
-        fillColor = isSelected ? Theme.background : .windowBackgroundColor
+        fillColor = isSelected ? Theme.tabActiveBg : Theme.tabBarBg
         label.textColor = isSelected ? .labelColor : .secondaryLabelColor
         label.font = .systemFont(ofSize: 12, weight: isSelected ? .medium : .regular)
-        bottom.isHidden = isSelected
         closeButton.isHidden = !(isSelected || isHovered)
     }
 
@@ -196,8 +235,8 @@ final class TabStripItemView: AppearanceBackgroundView {
         label.frame = NSRect(x: 28, y: center - 8, width: max(0, bounds.width - 62), height: 16)
         modifiedIndicator.frame = NSRect(x: bounds.maxX - 32, y: center - 2.5, width: 5, height: 5)
         closeButton.frame = NSRect(x: bounds.maxX - 24, y: center - 9, width: 18, height: 18)
-        edge.frame = NSRect(x: bounds.maxX - 1, y: 0, width: 1, height: bounds.height)
-        bottom.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
+        let hairline = 1 / (window?.backingScaleFactor ?? 1)
+        edge.frame = NSRect(x: bounds.maxX - hairline, y: 0, width: hairline, height: bounds.height)
         selectButton.frame = bounds
     }
 
@@ -222,49 +261,4 @@ final class TabStripItemView: AppearanceBackgroundView {
 
     @objc private func selectTab() { onSelect?() }
     @objc private func closeTab() { onClose?() }
-}
-
-private final class TabCloseButton: NSButton {
-    private var tracking: NSTrackingArea?
-    private var hovered = false
-
-    init() {
-        super.init(frame: .zero)
-        image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Tab")?
-            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-        imagePosition = .imageOnly
-        isBordered = false
-        contentTintColor = .secondaryLabelColor
-        toolTip = "Close Tab"
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        if hovered {
-            NSColor.labelColor.withAlphaComponent(0.10).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
-        }
-        super.draw(dirtyRect)
-    }
 }

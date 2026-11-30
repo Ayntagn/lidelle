@@ -6,7 +6,8 @@ import LiteEditEditor
 final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private final class Item: NSObject, @unchecked Sendable {
         enum Kind: Sendable {
-            case group
+            case folder
+            case file(URL)
             case match(URL, WorkspaceSearchLineMatch, NSRange, path: String?)
         }
 
@@ -38,7 +39,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         }
 
         var items: [Item] {
-            directories.map { Item($0.name, kind: .group, children: $0.items) } + files
+            directories.map { Item($0.name, kind: .folder, children: $0.items) } + files
         }
     }
 
@@ -64,7 +65,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
                 if tree {
                     let components = file.relativePath.split(separator: "/").map(String.init)
                     let parent = components.dropLast().reduce(root) { $0.child($1) }
-                    parent.files.append(Item(components.last ?? file.relativePath, kind: .group, children: matches))
+                    parent.files.append(Item(components.last ?? file.relativePath, kind: .file(file.fileURL), children: matches))
                 } else {
                     list.append(contentsOf: matches)
                 }
@@ -300,19 +301,23 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let item = item as? Item else { return nil }
-        let id = NSUserInterfaceItemIdentifier("resultLabel")
-        let label = (outlineView.makeView(withIdentifier: id, owner: nil) as? NSTextField)
-            ?? NSTextField(labelWithString: "")
-        label.identifier = id
+        let id = NSUserInterfaceItemIdentifier("searchResultCell")
+        let cell = (outlineView.makeView(withIdentifier: id, owner: nil) as? SearchResultCell) ?? SearchResultCell()
+        cell.identifier = id
+        let label = cell.label
         label.lineBreakMode = .byTruncatingTail
         label.font = Theme.uiFont
         label.maximumNumberOfLines = 1
         label.toolTip = item.title
+        let badge: WorkspaceIconBadge?
         switch item.kind {
-        case .group:
+        case .folder, .file:
             label.stringValue = item.title
             label.textColor = Theme.sidebarText
-        case let .match(_, line, range, path):
+            if case let .file(url) = item.kind { badge = workspaceFileIcon(url) }
+            else { badge = .folder }
+        case let .match(url, line, range, path):
+            badge = path == nil ? nil : workspaceFileIcon(url)
             let position = "\(line.lineNumber):\(range.location + 1)"
             let prefix = path.map { "\($0):\(position)\n" } ?? "\(position)  "
             let preview = line.preview as NSString
@@ -333,7 +338,8 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
             label.toolTip = prefix + line.preview
             label.attributedStringValue = text
         }
-        return label
+        cell.setBadge(badge)
+        return cell
     }
 
     @objc private func openSelected() {
@@ -347,6 +353,39 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         let row = outline.clickedRow
         guard row >= 0, let item = outline.item(atRow: row), outline.isExpandable(item) else { return }
         if outline.isItemExpanded(item) { outline.collapseItem(item) } else { outline.expandItem(item) }
+    }
+}
+
+private final class SearchResultCell: NSTableCellView {
+    let label = NSTextField(labelWithString: "")
+    private let icon = NSImageView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let row = NSStackView(views: [icon, label])
+        row.alignment = .centerY
+        row.spacing = 5
+        row.detachesHiddenViews = true
+        row.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        icon.setAccessibilityElement(false)
+        addSubview(row)
+        textField = label
+        imageView = icon
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setBadge(_ badge: WorkspaceIconBadge?) {
+        icon.isHidden = badge == nil
+        badge?.apply(to: icon)
     }
 }
 

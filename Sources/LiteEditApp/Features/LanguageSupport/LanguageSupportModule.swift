@@ -182,7 +182,7 @@ final class LanguageSupportModule: EditorModule {
             scheduleContextUpdate()
         case .workspaceOpened, .documentOpened, .documentClosed:
             scheduleContextUpdate()
-        case .activeDocumentChanged:
+        case .activeDocumentChanged, .documentLanguageChanged:
             if let document = context.documents.activeDocument, let url = document.fileURL,
                let owner = openedDocuments.first(where: { $0.value == LSPFileURI.encode(url) })?.key,
                owner != document.id, diagnostics.removeValue(forKey: LSPFileURI.encode(url)) != nil {
@@ -912,7 +912,7 @@ final class LanguageSupportModule: EditorModule {
             guard self.sessionToken == token else { throw CancellationError() }
             return symbols.map { symbol in
                 QuickOpenPanel.Result(title: symbol.name, detail: self.fileLabel(symbol.location.uri),
-                                      icon: Self.symbolIcon(symbol.kind),
+                                      icon: .init(symbol: Self.symbolIcon(symbol.kind)),
                                       open: { [weak self] in self?.navigate(symbol.location) })
             }
         })

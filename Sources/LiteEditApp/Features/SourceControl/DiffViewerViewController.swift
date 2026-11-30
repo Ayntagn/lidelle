@@ -255,7 +255,16 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     }
 
     @objc private func closeDiff() { onClose?() }
+    var isSideBySide: Bool { layoutControl.selectedSegment == 0 }
+    var onLayoutChange: (() -> Void)?
+
+    func toggleLayout() {
+        layoutControl.selectedSegment = isSideBySide ? 1 : 0
+        layoutChanged()
+    }
+
     @objc private func layoutChanged() {
+        onLayoutChange?()
         if hunksReady { render() }
     }
 

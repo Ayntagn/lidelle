@@ -6,7 +6,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     struct Result {
         let title: String
         let detail: String
-        let icon: String
+        let icon: WorkspaceIconBadge
         let open: () -> Void
     }
 
@@ -361,7 +361,7 @@ private final class QuickOpenResultCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(_ result: QuickOpenPanel.Result) {
-        icon.image = NSImage(systemSymbolName: result.icon, accessibilityDescription: nil)
+        result.icon.apply(to: icon, size: 14)
         name.stringValue = result.title
         path.stringValue = result.detail
         toolTip = result.detail
@@ -372,7 +372,6 @@ private final class QuickOpenResultCell: NSTableCellView {
             let emphasized = backgroundStyle == .emphasized
             name.textColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
             path.textColor = name.textColor?.withAlphaComponent(0.78)
-            icon.contentTintColor = emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor
         }
     }
 }

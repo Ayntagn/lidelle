@@ -305,12 +305,12 @@ extension EditorViewController {
         let lineRange = ns.lineRange(for: sel)
         let text = ns.substring(with: lineRange)
 
-        var indented = "\t"
+        var indented = indentUnit
         for index in text.indices {
             let character = text[index]
             indented.append(character)
             if character.isNewline, text.index(after: index) != text.endIndex {
-                indented.append("\t")
+                indented.append(indentUnit)
             }
         }
 
@@ -320,7 +320,7 @@ extension EditorViewController {
         return true
     }
 
-    /// Removes one level of indentation (one tab or up to 4 leading spaces) from
+    /// Removes one level of indentation (one tab or up to the configured indent width) from
     /// each selected line, or the current line when nothing is selected.
     fileprivate func unindentSelectedLines() {
         let sel = textView.selectedRange()
@@ -336,7 +336,7 @@ extension EditorViewController {
             if line.first == "\t" {
                 line.removeFirst()
             } else {
-                for _ in 0..<4 {
+                for _ in 0..<textSettings.indentWidth {
                     guard line.first == " " else { break }
                     line.removeFirst()
                 }

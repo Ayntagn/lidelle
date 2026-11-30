@@ -16,11 +16,11 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
             }
         }
 
-        var icon: String {
+        var icon: WorkspaceIconBadge {
             switch self {
-            case .directory: return "folder"
+            case .directory: return .folder
             case let .file(url): return workspaceFileIcon(url)
-            case let .context(_, icon): return icon
+            case let .context(_, icon): return .init(symbol: icon)
             }
         }
     }
@@ -66,7 +66,7 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
         symbolTrail.spacing = 3
         symbolTrail.alignment = .centerY
         symbolTrail.addArrangedSubview(chevron())
-        configure(symbolButton, title: "", icon: "function")
+        configure(symbolButton, title: "", icon: .init(symbol: "function"))
         symbolTrail.addArrangedSubview(symbolButton)
         symbolTrail.isHidden = true
 
@@ -156,7 +156,7 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
         activeSymbol = symbol
         symbolTrail.isHidden = symbol == nil
         if let symbol {
-            configure(symbolButton, title: symbol.name, icon: LanguageSupportModule.symbolIcon(symbol.kind))
+            configure(symbolButton, title: symbol.name, icon: .init(symbol: LanguageSupportModule.symbolIcon(symbol.kind)))
         }
     }
 
@@ -180,7 +180,9 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
                 label.textColor = .secondaryLabelColor
                 label.lineBreakMode = .byTruncatingMiddle
                 label.toolTip = segment.title
-                part.addArrangedSubview(NSImageView(image: image(segment.icon)))
+                let icon = NSImageView()
+                segment.icon.apply(to: icon, size: 10)
+                part.addArrangedSubview(icon)
                 part.addArrangedSubview(label)
             }
             trail.addArrangedSubview(part)
@@ -192,9 +194,9 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
         symbolButton.tag = path.count
     }
 
-    private func configure(_ button: NSButton, title: String, icon: String) {
+    private func configure(_ button: NSButton, title: String, icon: WorkspaceIconBadge) {
         button.title = title
-        button.image = image(icon)
+        button.image = icon.image(size: 10, colored: true)
         button.imagePosition = .imageLeading
         button.isBordered = false
         button.bezelStyle = .inline
@@ -245,7 +247,8 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
         menu.removeAllItems()
         for entry in workspace.children(of: directoryMenu.directory, allowOutsideWorkspace: true) {
             let item = NSMenuItem(title: entry.url.lastPathComponent, action: nil, keyEquivalent: "")
-            item.image = image(entry.isDirectory ? "folder" : workspaceFileIcon(entry.url))
+            let badge = entry.isDirectory ? WorkspaceIconBadge.folder : workspaceFileIcon(entry.url)
+            item.image = badge.image(size: 11, colored: true)
             if entry.isDirectory {
                 let submenu = DirectoryMenu(directory: entry.url)
                 let placeholder = NSMenuItem(title: "Loading…", action: nil, keyEquivalent: "")

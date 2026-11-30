@@ -58,6 +58,31 @@ Verification on macOS 27.0.1 with Xcode 27.2 ran 144 XCTest cases. **143 passed*
 | Tree-sitter query and AppKit attribute painting | 0.622 [0.610–0.642] |
 | Line-aligned regex fallback and AppKit attribute painting | 0.885 [0.851–0.939] |
 
+## UI Polish Pass 3
+
+LiteEdit's unified title bar now has a leading sidebar toggle, a left-aligned workspace header after the sidebar divider, and a trailing inspector toggle. The workspace name opens Quick Open, and the Git branch subtitle opens Source Control. The tab bar adds Back and Forward for visited tabs and caret locations. Its trailing split button controls Markdown preview or switches the active diff between side-by-side and unified layouts. File and folder SF Symbols share the same semantic tints across Explorer, tabs, breadcrumbs, Quick Open, and Project Search. [CodeEdit](https://github.com/CodeEditApp/CodeEdit)
+
+The Navigator and Inspector use borderless, accent-tinted section buttons. Explorer's footer runs New File and filters filenames and paths in the background. A filter expands matching ancestors and clearing it restores the unfiltered tree. The Inspector offers File & Text Settings, Outline & Hierarchy, and Quick Help. File settings report the file's encoding and detected line endings. Language overrides, Spaces or Tabs, separate tab and indent widths, and soft wrapping apply immediately to the open document.
+
+The dark editor and gutter share `#1F2024`, and the light editor and gutter share `#FFFFFF`. The active caret line uses a subtle appearance-aware band behind the text. The status bar sits above the utility drawer and shows the Git branch, diagnostics, caret position, and drawer toggle. The drawer has a Diagnostics and Activity Log rail, an in-memory log of up to 100 Git and LSP status events, and a footer for filtering, clearing the log, and collapsing the drawer.
+
+On macOS 27.0.1 with Xcode 27.2, XCTest discovered **150 cases**, with **149 passed**, **one skipped**, and **zero failures**. The skipped Git watcher test requires FSEvents streams, which the managed host does not allow. The real `gopls` integration cases passed. The six new cases cover Explorer filtering, tab history and caret restoration, Inspector actions, TextKit layout and syntax updates, and current-line geometry and palette contrast.
+
+Light and dark workspace captures verified the two-line title, Explorer selection, Inspector form, current-line band, and status bar above the open drawer. The release build, app packaging, strict deep signature verification, and all five syntax-query checks from a relocated bundle passed. SwiftPM reported an empty package dependency graph. Source and binary checks found zero UI imports in Core, Syntax, Git, and LSP and zero WebView usage or WebKit linkage in the app.
+
+All three release benchmark cases passed on the 100,000-line fixture in both runs. The repeat used the same test build with `--skip-build`.
+
+| Release operation | First run median ms | Repeat median ms |
+| --- | ---: | ---: |
+| File read and UTF-8 decode | 1.235 | 1.345 |
+| `NSTextStorage` initialization | 3.232 | 3.520 |
+| Buffered viewport regex highlight | 0.826 | 0.937 |
+| Tree-sitter initial UTF-16 buffer and parse | 127.735 | 122.890 |
+| Single-line edit, incremental reparse, and changed ranges | 36.388 | 35.013 |
+| Buffered viewport Tree-sitter query | 0.376 | 0.371 |
+| Tree-sitter query and AppKit attribute painting | 0.668 | 0.638 |
+| Line-aligned regex fallback and AppKit attribute painting | 0.914 | 0.921 |
+
 ## Feature checklist
 
 The acceptance scope comes from the [LiteEdit master plan](../../plan.md), including its Winc alignment section. Winc documents Git line operations, graph, blame, word-level side-by-side diff, Git-ignore-aware project search, one-click return from preview, and feature toggles. Winc's README publishes its own startup and frame measurements under a different methodology. [Winc README](https://github.com/DEEIX-AI/Winc#features)
@@ -82,7 +107,7 @@ The acceptance scope comes from the [LiteEdit master plan](../../plan.md), inclu
 | File | New File `⌘N` · Open… `⌘O` · Open Folder… `⌘⌥O` · Open Recent with Clear Recent · Save `⌘S` · Save As… `⌘⇧S` · Close Tab `⌘W` |
 | Edit | Undo `⌘Z` · Redo `⌘⇧Z` · Cut `⌘X` · Copy `⌘C` · Paste `⌘V` · Select All `⌘A` |
 | Find | Find… `⌘F` · Go to Line… `⌘G` · Quick Open… `⌘P` |
-| View | Toggle Sidebar `⌘B` · Toggle Markdown Preview `⌘⇧V` · Git Blame `⌘⇧B` · Explorer `⌘⇧E` · Project Search `⌘⇧F` · Source Control `⌘⇧G` |
+| View | Toggle Sidebar `⌘B` · Toggle Inspector `⌘⌥I` · Toggle Utility Drawer `⌘⇧Y` · Toggle Markdown Preview `⌘⇧V` · Git Blame `⌘⇧B` · Explorer `⌘⇧E` · Project Search `⌘⇧F` · Source Control `⌘⇧G` |
 | Git | Refresh Source Control · Show All Uncommitted Changes · Stage All · Unstage All · Commit… · Git Blame |
 | Language | Go to Definition `F12` · Find References `⇧F12` · Hover Documentation `⌥Space` · Document Outline `⌘⇧O` · Workspace Symbols… `⌘T` · Rename Symbol… `F2` · Format Document `⌥⇧F` · Code Actions… `⌘.` · Toggle Inlay Hints · Configure gopls Path… |
 | Language › Show Call Hierarchy | Incoming Calls · Outgoing Calls |

@@ -2,7 +2,7 @@ import AppKit
 import LiteEditCore
 
 enum SidebarPanel: Int, CaseIterable {
-    case explorer, search, sourceControl
+    case explorer, sourceControl, search
 
     var id: PanelID {
         switch self {
@@ -24,7 +24,7 @@ enum SidebarPanel: Int, CaseIterable {
         switch self {
         case .explorer: return "Files"
         case .search: return "Search"
-        case .sourceControl: return "Git"
+        case .sourceControl: return "Source Control"
         }
     }
 
@@ -57,23 +57,16 @@ enum SidebarPanel: Int, CaseIterable {
 final class SidebarPanelHost: NSView {
     var onSelect: ((SidebarPanel) -> Void)?
     private let content = NSView()
-    private let switcher = NSSegmentedControl(
-        images: SidebarPanel.allCases.map {
-            NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.title) ?? NSImage()
-        },
-        trackingMode: .selectOne, target: nil, action: nil)
+    private let switcher = IconSwitcher(items: SidebarPanel.allCases.map { panel in
+        .init(title: "\(panel.title) (⌘⇧\(panel.shortcut))", symbol: panel.symbol,
+              selectedSymbol: panel == .explorer ? "folder.fill" : nil)
+    }, label: "Navigator")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        switcher.segmentStyle = .rounded
-        switcher.controlSize = .small
-        switcher.selectedSegment = SidebarPanel.explorer.rawValue
-        switcher.target = self
-        switcher.action = #selector(selectPanel)
-        switcher.setAccessibilityLabel("Sidebar panel")
-        for panel in SidebarPanel.allCases {
-            switcher.setWidth(36, forSegment: panel.rawValue)
-            switcher.setToolTip("\(panel.title) (⌘⇧\(panel.shortcut))", forSegment: panel.rawValue)
+        switcher.onSelect = { [weak self] index in
+            guard let panel = SidebarPanel(rawValue: index) else { return }
+            self?.onSelect?(panel)
         }
 
         let divider = NSBox()
@@ -83,9 +76,9 @@ final class SidebarPanelHost: NSView {
             addSubview(child)
         }
         NSLayoutConstraint.activate([
-            switcher.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 7),
+            switcher.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 1),
             switcher.centerXAnchor.constraint(equalTo: centerXAnchor),
-            divider.topAnchor.constraint(equalTo: switcher.bottomAnchor, constant: 7),
+            divider.topAnchor.constraint(equalTo: switcher.bottomAnchor, constant: 1),
             divider.leadingAnchor.constraint(equalTo: leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
             content.topAnchor.constraint(equalTo: divider.bottomAnchor),
@@ -99,7 +92,7 @@ final class SidebarPanelHost: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ panel: SidebarPanel, view: NSView) {
-        switcher.selectedSegment = panel.rawValue
+        switcher.select(panel.rawValue)
         guard view.superview !== content else { return }
         content.subviews.forEach { $0.removeFromSuperview() }
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -113,13 +106,9 @@ final class SidebarPanelHost: NSView {
     }
 
     func setEnabled(_ enabled: Bool, for panel: SidebarPanel) {
-        switcher.setEnabled(enabled, forSegment: panel.rawValue)
+        switcher.setEnabled(enabled, at: panel.rawValue)
     }
 
-    @objc private func selectPanel() {
-        guard let panel = SidebarPanel(rawValue: switcher.selectedSegment) else { return }
-        onSelect?(panel)
-    }
 }
 
 extension CommandID {

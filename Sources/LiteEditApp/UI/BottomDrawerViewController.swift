@@ -2,7 +2,14 @@ import AppKit
 import LiteEditEditor
 import LiteEditLSP
 
-final class BottomDrawerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class BottomDrawerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private enum Section: Int { case diagnostics, activity }
+
+    private struct Activity {
+        let date = Date()
+        let message: String
+    }
+
     struct Diagnostic {
         let location: LSPLocation
         let file: String
@@ -24,26 +31,51 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
     var onNavigate: ((LSPLocation) -> Void)?
     var onClose: (() -> Void)?
     private var diagnostics: [Diagnostic] = []
+    private var visibleDiagnostics: [Diagnostic] = []
+    private var activity: [Activity] = []
+    private var visibleActivity: [Activity] = []
+    private var section = Section.diagnostics
     private var errors = 0
     private var warnings = 0
     private let table = DiagnosticsTableView()
     private let titleLabel = NSTextField(labelWithString: "")
-    private let empty = NSTextField(labelWithString: "No workspace diagnostics.")
+    private let empty = NSTextField(labelWithString: "")
+    private let filter = NSSearchField()
+    private let clear = ChromeIconButton("trash", label: "Clear Activity Log", size: 11)
+    private let rail = IconSwitcher(items: [
+        .init(title: "Diagnostics", symbol: "ladybug", selectedSymbol: "exclamationmark.triangle"),
+        .init(title: "Activity Log", symbol: "list.bullet.rectangle", selectedSymbol: "list.bullet.rectangle.fill"),
+    ], label: "Utility Drawer", vertical: true)
 
     override func loadView() {
         view = NSView()
         titleLabel.font = Theme.uiTitleFont
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Utility Drawer") ?? NSImage(),
-                             target: self, action: #selector(closeDrawer))
-        close.bezelStyle = .inline
-        close.toolTip = "Close Utility Drawer (⌘⇧Y)"
-        let header = NSStackView(views: [titleLabel, NSView(), close])
-        header.spacing = 8
+        rail.onSelect = { [weak self] index in
+            guard let section = Section(rawValue: index) else { return }
+            self?.show(section)
+        }
 
-        let separator = NSBox()
-        separator.boxType = .separator
+        let railDivider = NSBox()
+        railDivider.boxType = .separator
+        let footerDivider = NSBox()
+        footerDivider.boxType = .separator
+        let close = ChromeIconButton("chevron.down", label: "Collapse Utility Drawer (⌘⇧Y)", size: 11)
+        close.target = self
+        close.action = #selector(closeDrawer)
+        clear.target = self
+        clear.action = #selector(clearActivity)
+        filter.placeholderString = "Filter"
+        filter.setAccessibilityLabel("Filter utility results")
+        filter.controlSize = .small
+        filter.font = Theme.uiFontSmall
+        filter.delegate = self
+        filter.target = self
+        filter.action = #selector(filterChanged)
+        let footer = NSStackView(views: [clear, filter, NSView(), close])
+        footer.spacing = 5
+        footer.alignment = .centerY
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diagnostic"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -70,25 +102,37 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
 
         empty.font = Theme.uiFont
         empty.textColor = .secondaryLabelColor
-        for child in [separator, header, scroll, empty] {
+        for child in [rail, railDivider, titleLabel, scroll, empty, footerDivider, footer] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
         NSLayoutConstraint.activate([
-            separator.topAnchor.constraint(equalTo: view.topAnchor),
-            separator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            header.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 4),
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            header.heightAnchor.constraint(greaterThanOrEqualToConstant: 23),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            rail.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
+            rail.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
+            railDivider.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 31),
+            railDivider.widthAnchor.constraint(equalToConstant: 1),
+            railDivider.topAnchor.constraint(equalTo: view.topAnchor),
+            railDivider.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
+            titleLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
+            titleLabel.leadingAnchor.constraint(equalTo: railDivider.trailingAnchor, constant: 9),
+            titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            scroll.leadingAnchor.constraint(equalTo: railDivider.trailingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 8),
-            empty.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            empty.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
+            empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 4),
+            empty.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            empty.trailingAnchor.constraint(lessThanOrEqualTo: titleLabel.trailingAnchor),
+            footerDivider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 7),
+            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -7),
+            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 24),
+            filter.widthAnchor.constraint(equalToConstant: 130),
+            clear.widthAnchor.constraint(equalToConstant: 23),
+            close.widthAnchor.constraint(equalToConstant: 23),
         ])
         reload()
     }
@@ -97,21 +141,74 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
         self.diagnostics = diagnostics
         self.errors = errors
         self.warnings = warnings
-        if isViewLoaded { reload() }
+        if isViewLoaded, section == .diagnostics { reload() }
+    }
+
+    func showDiagnostics() { show(.diagnostics) }
+
+    func log(_ message: String) {
+        guard activity.first?.message != message else { return }
+        activity.insert(Activity(message: message), at: 0)
+        if activity.count > 100 { activity.removeLast() }
+        if isViewLoaded, section == .activity { reload() }
+    }
+
+    private func show(_ section: Section) {
+        guard section != self.section else { return }
+        self.section = section
+        filter.stringValue = ""
+        if isViewLoaded {
+            rail.select(section.rawValue)
+            reload()
+        }
     }
 
     private func reload() {
-        let errorLabel = errors == 1 ? "error" : "errors"
-        let warningLabel = warnings == 1 ? "warning" : "warnings"
-        titleLabel.stringValue = "Diagnostics (\(errors) \(errorLabel), \(warnings) \(warningLabel))"
+        let query = filter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        clear.isHidden = section != .activity
+        clear.isEnabled = !activity.isEmpty
+        switch section {
+        case .diagnostics:
+            let errorLabel = errors == 1 ? "error" : "errors"
+            let warningLabel = warnings == 1 ? "warning" : "warnings"
+            titleLabel.stringValue = "Diagnostics (\(errors) \(errorLabel), \(warnings) \(warningLabel))"
+            visibleDiagnostics = diagnostics.filter {
+                query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) || $0.position.localizedCaseInsensitiveContains(query)
+            }
+            empty.stringValue = query.isEmpty ? "No workspace diagnostics." : "No matching diagnostics."
+            empty.isHidden = !visibleDiagnostics.isEmpty
+        case .activity:
+            titleLabel.stringValue = "Activity Log"
+            visibleActivity = activity.filter { query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) }
+            empty.stringValue = query.isEmpty ? "No recent activity." : "No matching events."
+            empty.isHidden = !visibleActivity.isEmpty
+        }
+        table.setAccessibilityLabel(titleLabel.stringValue)
         table.reloadData()
-        empty.isHidden = !diagnostics.isEmpty
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { diagnostics.count }
+    func controlTextDidChange(_ notification: Notification) { reload() }
+    @objc private func filterChanged() { reload() }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        section == .diagnostics ? visibleDiagnostics.count : visibleActivity.count
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let diagnostic = diagnostics[row]
+        if section == .activity {
+            let event = visibleActivity[row]
+            let time = NSTextField(labelWithString: event.date.formatted(date: .omitted, time: .standard))
+            time.font = Theme.lineNumFont
+            time.textColor = .secondaryLabelColor
+            let message = NSTextField(labelWithString: event.message)
+            message.font = Theme.uiFont
+            message.lineBreakMode = .byTruncatingTail
+            message.toolTip = event.message
+            let row = NSStackView(views: [time, message, NSView()])
+            row.spacing = 8
+            return row
+        }
+        let diagnostic = visibleDiagnostics[row]
         let indicator = diagnostic.indicator
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: indicator.symbol, accessibilityDescription: indicator.label)
@@ -133,11 +230,15 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
     }
 
     @objc private func closeDrawer() { onClose?() }
+    @objc private func clearActivity() {
+        activity.removeAll()
+        reload()
+    }
     @objc private func openClickedDiagnostic() { openDiagnostic(at: table.clickedRow) }
 
     private func openDiagnostic(at index: Int) {
-        guard diagnostics.indices.contains(index) else { return }
-        onNavigate?(diagnostics[index].location)
+        guard section == .diagnostics, visibleDiagnostics.indices.contains(index) else { return }
+        onNavigate?(visibleDiagnostics[index].location)
     }
 }
 

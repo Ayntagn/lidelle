@@ -4,7 +4,7 @@ import LiteEditEditor
 
 final class InspectorViewController: NSViewController {
     enum Section: Int {
-        case information, navigation
+        case information, navigation, quickHelp
     }
 
     struct Symbol {
@@ -15,125 +15,84 @@ final class InspectorViewController: NSViewController {
         let offset: Int
     }
 
-    struct FileDetails: Sendable {
-        let name: String
-        let path: String
-        let language: String
-        let lines: Int
-        let lineEndings: String
-        let bytes: Int
-
-        init(document: Document, relativePath: String?) {
-            name = document.displayName
-            path = relativePath ?? document.fileURL?.path ?? "Unsaved"
-            language = document.language.displayName
-
-            var lineFeeds = 0
-            var pairs = 0
-            var returns = 0
-            var previousWasReturn = false
-            for byte in document.content.utf8 {
-                if byte == 0x0A {
-                    lineFeeds += 1
-                    if previousWasReturn { pairs += 1 }
-                } else if byte == 0x0D {
-                    returns += 1
-                }
-                previousWasReturn = byte == 0x0D
-            }
-            lines = 1 + lineFeeds + returns - pairs
-            let savedSize = document.isModified ? nil : document.fileURL.flatMap {
-                try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            }
-            bytes = savedSize ?? document.content.utf8.count
-            switch (lineFeeds > pairs, pairs > 0, returns > pairs) {
-            case (false, true, false): lineEndings = "CRLF"
-            case (false, false, true): lineEndings = "CR"
-            case (true, false, false), (false, false, false): lineEndings = "LF"
-            default: lineEndings = "Mixed"
-            }
-        }
-    }
-
     var onSectionChange: ((Section) -> Void)?
     var onShowReferences: ((Int) -> Void)?
+    var onLanguageChange: ((DocumentLanguage) -> Void)?
+    var onTextSettingsChange: ((EditorTextSettings) -> Void)?
     private(set) var section: Section = .information
     private var outline: OutlineViewController?
     private var symbol: Symbol?
-    private var file: FileDetails?
+    private var documentID: DocumentID?
+    private var fileURL: URL?
 
-    private let switcher = NSSegmentedControl(
-        images: [
-            NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Symbol and File") ?? NSImage(),
-            NSImage(systemSymbolName: "list.bullet.indent", accessibilityDescription: "Outline and Navigation") ?? NSImage(),
-        ], trackingMode: .selectOne, target: nil, action: nil)
+    let languagePopup = NSPopUpButton()
+    let indentPopup = NSPopUpButton()
+    let wrapSwitch = NSSwitch()
+    let tabWidthStepper = NSStepper()
+    let indentWidthStepper = NSStepper()
+    private let tabWidth = NSTextField()
+    private let indentWidth = NSTextField()
+    private let name = NSTextField(labelWithString: "")
+    private let path = NSTextField(wrappingLabelWithString: "")
+    private let endings = NSTextField(labelWithString: "")
+    private let reveal = NSButton(title: "Reveal…", target: nil, action: nil)
+    private let revealIcon = ChromeIconButton("arrow.up.right", label: "Reveal in Finder", size: 10)
+
+    private let switcher = IconSwitcher(items: [
+        .init(title: "File & Text Settings", symbol: "doc", selectedSymbol: "doc.fill"),
+        .init(title: "Outline & Hierarchy (⌘⇧O)", symbol: "list.bullet.indent"),
+        .init(title: "Quick Help", symbol: "questionmark.circle", selectedSymbol: "questionmark.circle.fill"),
+    ], label: "Inspector")
     private let info = NSScrollView()
     private let navigation = NSView()
+    private let help = NSScrollView()
     private let details = NSStackView()
-    private let noOutline = NSTextField(wrappingLabelWithString: "Go language support provides outline and navigation.")
+    private let helpDetails = NSStackView()
+    private let noOutline = NSTextField(wrappingLabelWithString: "Open a Go file to see its outline and hierarchy.")
 
     override func loadView() {
         view = NSView()
-        switcher.controlSize = .small
-        switcher.setWidth(36, forSegment: 0)
-        switcher.setWidth(36, forSegment: 1)
-        switcher.setToolTip("Symbol and File", forSegment: 0)
-        switcher.setToolTip("Outline and Navigation (⌘⇧O)", forSegment: 1)
-        switcher.setAccessibilityLabel("Inspector section")
-        switcher.target = self
-        switcher.action = #selector(selectSection)
+        switcher.onSelect = { [weak self] index in
+            guard let section = Section(rawValue: index) else { return }
+            self?.show(section)
+        }
 
         let separator = NSBox()
         separator.boxType = .separator
-        info.drawsBackground = false
-        info.hasVerticalScroller = true
-        info.autohidesScrollers = true
-        let scrollContent = InspectorScrollContent()
-        scrollContent.translatesAutoresizingMaskIntoConstraints = false
-        info.documentView = scrollContent
-        details.orientation = .vertical
-        details.alignment = .leading
-        details.spacing = 8
-        details.translatesAutoresizingMaskIntoConstraints = false
-        scrollContent.addSubview(details)
+        configureScroll(info, content: details)
+        configureScroll(help, content: helpDetails)
+        buildForm()
 
         noOutline.font = Theme.uiFont
         noOutline.textColor = .secondaryLabelColor
         noOutline.translatesAutoresizingMaskIntoConstraints = false
         navigation.addSubview(noOutline)
-        for child in [switcher, separator, info, navigation] {
+        for child in [switcher, separator, info, navigation, help] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             switcher.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
-            switcher.topAnchor.constraint(equalTo: guide.topAnchor, constant: 7),
-            separator.topAnchor.constraint(equalTo: switcher.bottomAnchor, constant: 7),
+            switcher.topAnchor.constraint(equalTo: guide.topAnchor, constant: 1),
+            separator.topAnchor.constraint(equalTo: switcher.bottomAnchor, constant: 1),
             separator.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            info.topAnchor.constraint(equalTo: separator.bottomAnchor),
-            info.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            info.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            info.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
-            navigation.topAnchor.constraint(equalTo: info.topAnchor),
-            navigation.leadingAnchor.constraint(equalTo: info.leadingAnchor),
-            navigation.trailingAnchor.constraint(equalTo: info.trailingAnchor),
-            navigation.bottomAnchor.constraint(equalTo: info.bottomAnchor),
             noOutline.topAnchor.constraint(equalTo: navigation.topAnchor, constant: 12),
             noOutline.leadingAnchor.constraint(equalTo: navigation.leadingAnchor, constant: 12),
             noOutline.trailingAnchor.constraint(equalTo: navigation.trailingAnchor, constant: -12),
-            scrollContent.topAnchor.constraint(equalTo: info.contentView.topAnchor),
-            scrollContent.leadingAnchor.constraint(equalTo: info.contentView.leadingAnchor),
-            scrollContent.widthAnchor.constraint(equalTo: info.contentView.widthAnchor),
-            details.topAnchor.constraint(equalTo: scrollContent.topAnchor, constant: 12),
-            details.bottomAnchor.constraint(equalTo: scrollContent.bottomAnchor, constant: -12),
-            details.leadingAnchor.constraint(equalTo: scrollContent.leadingAnchor, constant: 12),
-            details.trailingAnchor.constraint(equalTo: scrollContent.trailingAnchor, constant: -12),
         ])
+        for child in [info, navigation, help] {
+            NSLayoutConstraint.activate([
+                child.topAnchor.constraint(equalTo: separator.bottomAnchor),
+                child.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+                child.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            ])
+        }
         attachOutline()
         updateSection()
-        renderDetails()
+        renderHelp()
     }
 
     func show(_ section: Section) {
@@ -153,15 +112,64 @@ final class InspectorViewController: NSViewController {
         if isViewLoaded { attachOutline() }
     }
 
-    func setFile(_ file: FileDetails?) {
-        self.file = file
-        if isViewLoaded { renderDetails() }
+    func setDocument(_ document: Document?, settings: EditorTextSettings) {
+        guard isViewLoaded else { return }
+        if documentID != document?.id { endings.stringValue = "" }
+        documentID = document?.id
+        fileURL = document?.fileURL
+        name.stringValue = document?.displayName ?? "—"
+        name.toolTip = document?.displayName
+        path.stringValue = fileURL?.path ?? (document == nil ? "" : "Unsaved")
+        path.toolTip = fileURL?.path
+        reveal.isEnabled = fileURL != nil
+        revealIcon.isEnabled = reveal.isEnabled
+        if let language = document?.language, let index = DocumentLanguage.allCases.firstIndex(of: language) {
+            languagePopup.selectItem(at: index)
+        } else {
+            languagePopup.select(nil)
+        }
+        indentPopup.selectItem(at: settings.usesTabs ? 1 : 0)
+        wrapSwitch.state = settings.wrapsLines ? .on : .off
+        tabWidth.integerValue = settings.tabWidth
+        tabWidthStepper.integerValue = settings.tabWidth
+        indentWidth.integerValue = settings.indentWidth
+        indentWidthStepper.integerValue = settings.indentWidth
+        for control in [languagePopup, indentPopup, wrapSwitch, tabWidth, tabWidthStepper,
+                        indentWidth, indentWidthStepper] as [NSControl] {
+            control.isEnabled = document != nil
+        }
+    }
+
+    func setLineEndings(_ description: String, for id: DocumentID) {
+        guard documentID == id else { return }
+        endings.stringValue = description
+    }
+
+    nonisolated static func lineEndings(in content: String) -> String {
+        var hasLF = false
+        var hasCRLF = false
+        var hasCR = false
+        var previousWasCR = false
+        for byte in content.utf8 {
+            if byte == 0x0A {
+                if previousWasCR { hasCRLF = true } else { hasLF = true }
+            } else if previousWasCR {
+                hasCR = true
+            }
+            previousWasCR = byte == 0x0D
+        }
+        switch (hasLF, hasCRLF, hasCR || previousWasCR) {
+        case (_, false, false): return "macOS / Unix (LF)"
+        case (false, true, false): return "Windows (CRLF)"
+        case (false, false, true): return "Classic Mac (CR)"
+        default: return "Mixed"
+        }
     }
 
     func setSymbol(_ symbol: Symbol?) {
         if self.symbol == nil, symbol == nil { return }
         self.symbol = symbol
-        if isViewLoaded { renderDetails() }
+        if isViewLoaded { renderHelp() }
     }
 
     private func attachOutline() {
@@ -180,84 +188,197 @@ final class InspectorViewController: NSViewController {
     }
 
     private func updateSection() {
-        switcher.selectedSegment = section.rawValue
+        switcher.select(section.rawValue)
         info.isHidden = section != .information
         navigation.isHidden = section != .navigation
+        help.isHidden = section != .quickHelp
     }
 
-    private func renderDetails() {
-        details.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        addHeading("Symbol", icon: "function")
-        if let symbol {
-            addField("Name", symbol.name)
-            addField("Kind", symbol.kind)
-            if !symbol.signature.isEmpty { addField("Signature", symbol.signature, code: true) }
-            addField("References", symbol.referenceCount.map(String.init) ?? "Unavailable")
-            let references = NSButton(title: "Show References", target: self, action: #selector(showReferences))
-            references.controlSize = .small
-            references.bezelStyle = .rounded
-            let row = NSStackView(views: [references, NSView()])
-            addDetail(row)
-        } else {
-            let label = NSTextField(wrappingLabelWithString: "Place the cursor on a Go symbol to see its details.")
-            label.font = Theme.uiFont
-            label.textColor = .secondaryLabelColor
-            addDetail(label)
+    private func buildForm() {
+        add(heading("Identity and Type"), to: details)
+        name.font = Theme.uiFontSmall
+        name.alignment = .right
+        name.lineBreakMode = .byTruncatingMiddle
+        add(row("Name", name), to: details)
+
+        languagePopup.addItems(withTitles: DocumentLanguage.allCases.map { language in
+            switch language {
+            case .swift, .go, .rust, .c, .cpp, .java: return "\(language.displayName) Source"
+            default: return language.displayName
+            }
+        })
+        configure(languagePopup, label: "Type", action: #selector(changeLanguage))
+        languagePopup.widthAnchor.constraint(lessThanOrEqualToConstant: 136).isActive = true
+        add(row("Type", languagePopup), to: details)
+
+        reveal.bezelStyle = .rounded
+        reveal.controlSize = .small
+        for button in [reveal, revealIcon] {
+            button.target = self
+            button.action = #selector(revealFile)
         }
+        revealIcon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        let revealRow = NSStackView(views: [reveal, revealIcon])
+        revealRow.spacing = 3
+        add(row("Location", revealRow), to: details)
+        path.font = Theme.uiFontSmall
+        path.textColor = .secondaryLabelColor
+        path.lineBreakMode = .byCharWrapping
+        path.isSelectable = true
+        add(path, to: details)
 
-        let separator = NSBox()
-        separator.boxType = .separator
-        addDetail(separator)
-        addHeading("File", icon: "doc.text")
-        if let file {
-            addField("Name", file.name)
-            addField("Path", file.path)
-            addField("Language", file.language)
-            addField("Lines", file.lines.formatted())
-            addField("Encoding", "UTF-8")
-            addField("Line endings", file.lineEndings)
-            addField("Size", ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file))
-        } else {
-            let label = NSTextField(labelWithString: "No active document.")
-            label.font = Theme.uiFont
-            label.textColor = .secondaryLabelColor
-            addDetail(label)
-        }
+        let divider = NSBox()
+        divider.boxType = .separator
+        add(divider, to: details)
+        add(heading("Text Settings"), to: details)
+        add(row("Text Encoding", value("Unicode (UTF-8)")), to: details)
+        endings.font = Theme.uiFontSmall
+        add(row("Line Endings", endings), to: details)
+
+        indentPopup.addItems(withTitles: ["Spaces", "Tabs"])
+        configure(indentPopup, label: "Indent Using", action: #selector(changeTextSettings))
+        add(row("Indent Using", indentPopup), to: details)
+        let widths = NSStackView(views: [
+            widthControl("Tab", field: tabWidth, stepper: tabWidthStepper),
+            widthControl("Indent", field: indentWidth, stepper: indentWidthStepper),
+        ])
+        widths.spacing = 8
+        add(row("Widths", widths, alignment: .top), to: details)
+
+        configure(wrapSwitch, label: "Wrap lines", action: #selector(changeTextSettings))
+        add(row("Wrap lines", wrapSwitch), to: details)
+        setDocument(nil, settings: EditorTextSettings())
     }
 
-    private func addDetail(_ view: NSView) {
-        details.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
+    private func configure(_ control: NSControl, label: String, action: Selector) {
+        control.controlSize = .small
+        control.setAccessibilityLabel(label)
+        control.target = self
+        control.action = action
     }
 
-    private func addHeading(_ title: String, icon: String) {
-        let label = NSTextField(labelWithString: title)
-        label.font = Theme.uiTitleFont
-        let image = NSImageView(image: NSImage(systemSymbolName: icon, accessibilityDescription: nil) ?? NSImage())
-        image.contentTintColor = .secondaryLabelColor
-        image.setAccessibilityElement(false)
-        let heading = NSStackView(views: [image, label, NSView()])
-        heading.spacing = 6
-        addDetail(heading)
+    private func widthControl(_ title: String, field: NSTextField, stepper: NSStepper) -> NSView {
+        configure(field, label: "\(title) width", action: #selector(changeTextSettings))
+        field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        field.alignment = .right
+        field.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        field.cell?.sendsActionOnEndEditing = true
+        configure(stepper, label: "Adjust \(title.lowercased()) width", action: #selector(changeTextSettings))
+        stepper.minValue = 1
+        stepper.maxValue = 16
+        stepper.increment = 1
+        stepper.valueWraps = false
+        let pair = NSStackView(views: [field, stepper])
+        pair.spacing = 2
+        let caption = value(title)
+        caption.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [pair, caption])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 2
+        return stack
     }
 
-    private func addField(_ title: String, _ value: String, code: Bool = false) {
-        let label = NSTextField(labelWithString: title)
-        label.font = Theme.uiFontSmall
+    private func configureScroll(_ scroll: NSScrollView, content: NSStackView) {
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let container = InspectorScrollContent()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = container
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 7
+        content.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(content)
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            container.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            container.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            content.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            content.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+        ])
+    }
+
+    private func add(_ item: NSView, to stack: NSStackView) {
+        stack.addArrangedSubview(item)
+        item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+
+    private func row(_ title: String, _ control: NSView, alignment: NSLayoutConstraint.Attribute = .centerY) -> NSView {
+        let label = value(title)
         label.textColor = .secondaryLabelColor
-        let text = NSTextField(wrappingLabelWithString: value)
-        text.font = code ? Theme.lineNumFont : Theme.uiFont
-        text.isSelectable = true
-        let field = NSStackView(views: [label, text])
-        field.orientation = .vertical
-        field.alignment = .leading
-        field.spacing = 2
-        addDetail(field)
-        text.widthAnchor.constraint(equalTo: field.widthAnchor).isActive = true
+        control.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let row = NSStackView(views: [label, NSView(), control])
+        row.spacing = 4
+        row.alignment = alignment
+        return row
     }
 
-    @objc private func selectSection() {
-        if let selected = Section(rawValue: switcher.selectedSegment) { show(selected) }
+    private func value(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = Theme.uiFontSmall
+        return label
+    }
+
+    private func heading(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        return label
+    }
+
+    private func renderHelp() {
+        helpDetails.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let symbol else {
+            let message = NSTextField(wrappingLabelWithString: "Place the cursor on a Go symbol to see its details.")
+            message.font = Theme.uiFont
+            message.textColor = .secondaryLabelColor
+            add(message, to: helpDetails)
+            return
+        }
+        add(heading("Symbol"), to: helpDetails)
+        let symbolName = value(symbol.name)
+        symbolName.lineBreakMode = .byTruncatingMiddle
+        symbolName.toolTip = symbol.name
+        add(row("Name", symbolName), to: helpDetails)
+        add(row("Kind", value(symbol.kind)), to: helpDetails)
+        if !symbol.signature.isEmpty {
+            let signature = NSTextField(wrappingLabelWithString: symbol.signature)
+            signature.font = Theme.lineNumFont
+            signature.isSelectable = true
+            add(signature, to: helpDetails)
+        }
+        add(row("References", value(symbol.referenceCount.map(String.init) ?? "Unavailable")), to: helpDetails)
+        let references = NSButton(title: "Show References", target: self, action: #selector(showReferences))
+        references.controlSize = .small
+        references.bezelStyle = .rounded
+        add(NSStackView(views: [references, NSView()]), to: helpDetails)
+    }
+
+    @objc private func changeLanguage() {
+        let index = languagePopup.indexOfSelectedItem
+        guard DocumentLanguage.allCases.indices.contains(index) else { return }
+        onLanguageChange?(DocumentLanguage.allCases[index])
+    }
+
+    @objc private func changeTextSettings(_ sender: NSControl) {
+        if sender === tabWidthStepper { tabWidth.integerValue = sender.integerValue }
+        if sender === indentWidthStepper { indentWidth.integerValue = sender.integerValue }
+        let settings = EditorTextSettings(wrapsLines: wrapSwitch.state == .on,
+                                          usesTabs: indentPopup.indexOfSelectedItem == 1,
+                                          tabWidth: tabWidth.integerValue, indentWidth: indentWidth.integerValue)
+        tabWidth.integerValue = settings.tabWidth
+        tabWidthStepper.integerValue = settings.tabWidth
+        indentWidth.integerValue = settings.indentWidth
+        indentWidthStepper.integerValue = settings.indentWidth
+        onTextSettingsChange?(settings)
+    }
+
+    @objc private func revealFile() {
+        guard let fileURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
     }
 
     @objc private func showReferences() {
