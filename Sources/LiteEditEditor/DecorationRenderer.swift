@@ -38,6 +38,10 @@ struct DecorationRenderer {
         render(in: storage, range: range, highlights: highlights)
     }
 
+    func renderDiagnostics(_ diagnostics: [EditorDiagnostic], in storage: NSTextStorage, replacingExisting: Bool) {
+        DiagnosticDecorations.render(diagnostics, in: storage, replacingExisting: replacingExisting)
+    }
+
     private func render(in storage: NSTextStorage, range: NSRange, highlights: SyntaxHighlightBatch?) {
         storage.beginEditing()
         defer { storage.endEditing() }

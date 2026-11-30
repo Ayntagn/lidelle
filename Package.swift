@@ -36,10 +36,12 @@ let package = Package(
         ], resources: [.copy("Queries")]),
         .target(name: "LiteEditEditor", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
         .target(name: "LiteEditGit", dependencies: ["LiteEditCore"]),
-        .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit"]),
+        .target(name: "LiteEditLSP", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
+        .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
         .testTarget(name: "CoreTests", dependencies: ["LiteEditCore"]),
         .testTarget(name: "GitTests", dependencies: ["LiteEditCore", "LiteEditGit"]),
         .testTarget(name: "SyntaxTests", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
         .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor"]),
+        .testTarget(name: "LSPTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditLSP"]),
     ]
 )

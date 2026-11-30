@@ -3,10 +3,11 @@ import LiteEditCore
 import LiteEditEditor
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private var windowController: WindowCoordinator?
     private let commands = CommandRegistry()
     private var recentMenu: NSMenu!
+    private var waitingForTermination = false
 
     @discardableResult
     private func ensureWindowControllerReady() -> WindowCoordinator {
@@ -26,6 +27,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let windowController else { return .terminateNow }
+        if !waitingForTermination {
+            waitingForTermination = true
+            Task {
+                await windowController.prepareForTermination()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         windowController?.saveSession()
@@ -56,7 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(commandItem(.newFile, "New File", "n") { $0.newDocument() })
         fileMenu.addItem(commandItem(.openFile, "Open...", "o") { $0.openDocument() })
-        fileMenu.addItem(commandItem(.openFolder, "Open Folder...", "O") { $0.openFolder() })
+        let openFolder = commandItem(.openFolder, "Open Folder...", "o") { $0.openFolder() }
+        openFolder.keyEquivalentModifierMask = [.command, .option]
+        fileMenu.addItem(openFolder)
 
         recentMenu = NSMenu(title: "Open Recent")
         recentMenu.delegate = self
@@ -100,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b") { $0.toggleSidebar() })
         viewMenu.addItem(.separator())
-        for panel in SidebarPanel.allCases {
+        for panel in SidebarPanel.allCases where panel != .outline {
             viewMenu.addItem(menuItem(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)))
         }
         viewItem.submenu = viewMenu
@@ -113,6 +128,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         gitItem.submenu = gitMenu
         main.addItem(gitItem)
+
+        let languageItem = NSMenuItem()
+        let languageMenu = NSMenu(title: "Language")
+        for action in LanguageSupportModule.actions {
+            let item = menuItem(action.descriptor, action: #selector(runLanguageCommand(_:)))
+            item.keyEquivalentModifierMask = action.modifiers
+            languageMenu.addItem(item)
+        }
+        languageItem.submenu = languageMenu
+        main.addItem(languageItem)
 
         // Window menu
         let winItem = NSMenuItem()
@@ -152,6 +177,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func runGitCommand(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? CommandID else { return }
         ensureWindowControllerReady().runGitCommand(id)
+    }
+
+    @objc private func runLanguageCommand(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? CommandID else { return }
+        ensureWindowControllerReady().runLanguageCommand(id)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(runLanguageCommand(_:)),
+              let id = menuItem.representedObject as? CommandID else { return true }
+        if id == .toggleInlayHints {
+            menuItem.state = LanguageSupportModule.showsInlayHints ? .on : .off
+        }
+        if id == .hoverDocumentation, NSApp.currentEvent?.type == .keyDown,
+           windowController?.editorHasFocus != true { return false }
+        return !id.requiresGoSource || windowController?.canUseGoSourceEditor == true
     }
 
     // MARK: - NSMenuDelegate (Open Recent)

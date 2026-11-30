@@ -3,13 +3,14 @@ import LiteEditCore
 import LiteEditEditor
 
 enum SidebarPanel: Int, CaseIterable {
-    case explorer, search, sourceControl
+    case explorer, search, sourceControl, outline
 
     var id: PanelID {
         switch self {
         case .explorer: return PanelID("explorer")
         case .search: return PanelID("search")
         case .sourceControl: return PanelID("sourceControl")
+        case .outline: return PanelID("outline")
         }
     }
 
@@ -18,6 +19,7 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return .showExplorer
         case .search: return .showSearch
         case .sourceControl: return .showSourceControl
+        case .outline: return .showOutline
         }
     }
 
@@ -26,6 +28,7 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return "Explorer"
         case .search: return "Project Search"
         case .sourceControl: return "Source Control"
+        case .outline: return "Document Outline"
         }
     }
 
@@ -34,6 +37,7 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return "folder"
         case .search: return "magnifyingglass"
         case .sourceControl: return "arrow.triangle.branch"
+        case .outline: return "list.bullet.indent"
         }
     }
 
@@ -42,6 +46,7 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return "E"
         case .search: return "F"
         case .sourceControl: return "G"
+        case .outline: return "O"
         }
     }
 }

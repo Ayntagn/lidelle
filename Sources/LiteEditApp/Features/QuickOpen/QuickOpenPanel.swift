@@ -2,33 +2,41 @@ import AppKit
 import LiteEditCore
 import LiteEditEditor
 
-protocol QuickOpenDelegate: AnyObject {
-    func quickOpenDidSelectFile(_ url: URL)
-    func quickOpenDismissed()
-}
-
 final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
-    weak var quickOpenDelegate: QuickOpenDelegate?
+    struct Result {
+        let title: String
+        let detail: String
+        let icon: String
+        let open: () -> Void
+    }
+
+    enum Source {
+        case files(WorkspaceService, open: (URL) -> Void)
+        case symbols(query: (String) async throws -> [Result])
+
+        var placeholder: String {
+            switch self {
+            case .files: return "Search files by name…"
+            case .symbols: return "Search workspace symbols…"
+            }
+        }
+    }
+
+    var onDismiss: (() -> Void)?
 
     private let searchField = NSTextField()
     private let tableView = NSTableView()
     private let scrollView = NSScrollView()
     private let headerLabel = NSTextField(labelWithString: "")
 
-    private let workspace: WorkspaceService
-    private var filtered: [WorkspaceEntry] = []
+    private let source: Source
+    private var filtered: [Result] = []
+    private var searchTask: Task<Void, Never>?
 
-    init(relativeTo parent: NSWindow, workspace: WorkspaceService) {
-        self.workspace = workspace
-        let panelW: CGFloat = 520
-        let panelH: CGFloat = 340
-        let parentFrame = parent.frame
-        let x = parentFrame.midX - panelW / 2
-        let y = parentFrame.maxY - panelH - 60
-        let rect = NSRect(x: x, y: y, width: panelW, height: panelH)
-
+    init(relativeTo parent: NSWindow, source: Source) {
+        self.source = source
         super.init(
-            contentRect: rect,
+            contentRect: Self.frame(relativeTo: parent),
             styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -46,6 +54,13 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         becomesKeyOnlyIfNeeded = false
 
         buildUI()
+    }
+
+    private static func frame(relativeTo parent: NSWindow) -> NSRect {
+        let width: CGFloat = 520
+        let height: CGFloat = 340
+        return NSRect(x: parent.frame.midX - width / 2, y: parent.frame.maxY - height - 60,
+                      width: width, height: height)
     }
 
     override var canBecomeKey: Bool { true }
@@ -74,7 +89,8 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         cv.layer?.borderColor = Theme.border.cgColor
         cv.layer?.borderWidth = 1
 
-        searchField.placeholderString = "Search files by name..."
+        searchField.placeholderString = source.placeholder
+        searchField.setAccessibilityLabel(source.placeholder)
         searchField.font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
         searchField.focusRingType = .none
         searchField.isBordered = false
@@ -146,29 +162,56 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
     // MARK: - Public
 
-    func activate() {
+    func present(in parent: NSWindow) {
+        setFrame(Self.frame(relativeTo: parent), display: false)
         searchField.stringValue = ""
         applyFilter("")
+        parent.addChildWindow(self, ordered: .above)
+        makeKeyAndOrderFront(nil)
         makeFirstResponder(searchField)
     }
 
     private func applyFilter(_ query: String) {
-        filtered = workspace.rankedFiles(matching: query)
-        updateHeader()
+        searchTask?.cancel()
+        switch source {
+        case let .files(workspace, open):
+            let entries = workspace.rankedFiles(matching: query)
+            let results = entries.map { entry in
+                Result(title: entry.url.lastPathComponent, detail: entry.relative,
+                       icon: workspaceFileIcon(entry.url), open: { open(entry.url) })
+            }
+            let total = workspace.fileIndex.count
+            let label = query.isEmpty ? "\(total) file\(total == 1 ? "" : "s")" : "\(results.count) of \(total) files"
+            show(results, message: label)
+        case let .symbols(search):
+            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                show([], message: "Enter a symbol name to search.")
+                return
+            }
+            show([], message: "Searching workspace…")
+            searchTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    let results = try await search(query)
+                    try Task.checkCancellation()
+                    self?.show(results, message: results.isEmpty ? "No matching symbols." : "\(results.count) symbols")
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.show([], message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func show(_ results: [Result], message: String) {
+        filtered = results
+        headerLabel.stringValue = message
         tableView.reloadData()
         if !filtered.isEmpty {
             tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             tableView.scrollRowToVisible(0)
-        }
-    }
-
-    private func updateHeader() {
-        let total = workspace.fileIndex.count
-        let shown = filtered.count
-        if searchField.stringValue.isEmpty {
-            headerLabel.stringValue = "\(total) file\(total == 1 ? "" : "s")"
-        } else {
-            headerLabel.stringValue = "\(shown) of \(total) file\(total == 1 ? "" : "s")"
         }
     }
 
@@ -177,14 +220,17 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     private func confirmSelection() {
         let row = tableView.selectedRow
         guard row >= 0, row < filtered.count else { return }
-        let file = filtered[row]
+        let result = filtered[row]
         dismiss()
-        quickOpenDelegate?.quickOpenDidSelectFile(file.url)
+        result.open()
     }
 
-    private func dismiss() {
+    func dismiss() {
+        searchTask?.cancel()
+        searchTask = nil
+        parent?.removeChildWindow(self)
         orderOut(nil)
-        quickOpenDelegate?.quickOpenDismissed()
+        onDismiss?()
     }
 
     @objc private func rowDoubleClicked() {
@@ -207,6 +253,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
             return true
         }
         if sel == #selector(moveUp(_:)) {
+            guard !filtered.isEmpty else { return true }
             let row = max(tableView.selectedRow - 1, 0)
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             tableView.scrollRowToVisible(row)
@@ -240,18 +287,17 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
-        let iconName = workspaceFileIcon(entry.url)
-        icon.image = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)
+        icon.image = NSImage(systemSymbolName: entry.icon, accessibilityDescription: nil)
         icon.contentTintColor = Theme.sidebarText
         icon.imageScaling = .scaleProportionallyDown
 
-        let nameLabel = NSTextField(labelWithString: entry.url.lastPathComponent)
+        let nameLabel = NSTextField(labelWithString: entry.title)
         nameLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         nameLabel.textColor = Theme.foreground
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let pathLabel = NSTextField(labelWithString: entry.relative)
+        let pathLabel = NSTextField(labelWithString: entry.detail)
         pathLabel.font = Theme.uiFontSmall
         pathLabel.textColor = Theme.statusText
         pathLabel.lineBreakMode = .byTruncatingMiddle

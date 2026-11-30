@@ -89,7 +89,7 @@ The entire app — editor, syntax highlighter, file explorer, session persistenc
 |---|---|
 | Cmd+N | New file |
 | Cmd+O | Open file |
-| Cmd+Shift+O | Open folder |
+| Cmd+Option+O | Open folder |
 | Cmd+S | Save |
 | Cmd+Shift+S | Save as |
 | Cmd+W | Close tab |
@@ -100,6 +100,14 @@ The entire app — editor, syntax highlighter, file explorer, session persistenc
 | Option+Up/Down | Move line up/down |
 | Cmd+Shift+K | Delete current line |
 | Cmd+Shift+L | Select all occurrences (multi-cursor edit) |
+| Cmd+Shift+O | Go document outline |
+| Cmd+T | Go workspace symbols |
+| F12 or Cmd+click | Go to definition |
+| Shift+F12 | Find references |
+| Option+Space | Hover documentation |
+| F2 | Rename symbol |
+| Option+Shift+F | Format Go document |
+| Cmd+. | Go code actions |
 
 ---
 

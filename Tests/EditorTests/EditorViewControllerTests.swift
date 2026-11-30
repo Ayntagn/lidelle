@@ -96,6 +96,26 @@ final class EditorViewControllerTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testExternalEditsTrackSelectionAndUndoAsOneChange() async throws {
+        let (editor, documents, document) = makeEditor(text: "中🙂 old\r\nuntouched\r\nold")
+        let first = NSRange(location: 4, length: 3)
+        let second = NSRange(location: 20, length: 3)
+        let selection = NSRange(location: 9, length: 9)
+        XCTAssertTrue(editor.selectUTF16Range(selection))
+        let edits = [EditorTextEdit(range: second, newText: "新"), EditorTextEdit(range: first, newText: "newName")]
+
+        XCTAssertTrue(editor.applyTextEdits(edits, to: document.id, revision: 1, actionName: "Rename Symbol"))
+        XCTAssertEqual(documents.document(id: document.id)?.content, "中🙂 newName\r\nuntouched\r\n新")
+        XCTAssertEqual(documents.document(id: document.id)?.revision, 2)
+        XCTAssertEqual(editor.selectedUTF16Range, NSRange(location: 13, length: 9))
+        XCTAssertFalse(editor.applyTextEdits(edits, to: document.id, revision: 1, actionName: "Rename Symbol"))
+
+        let undo = try XCTUnwrap(editor.textView.undoManager)
+        undo.undo()
+        XCTAssertEqual(documents.document(id: document.id)?.content, "中🙂 old\r\nuntouched\r\nold")
+    }
+
+    @MainActor
     private func makeEditor(text: String) -> (EditorViewController, DocumentStore, Document) {
         let events = EventBus()
         let documents = DocumentStore(events: events)

@@ -26,9 +26,9 @@ final class SyntaxPipelineTests: TemporaryDirectoryTestCase {
 
     @MainActor
     func testSemanticOverlayPaintsOverSyntaxAndExpiresOnAnEdit() async throws {
-        let (editor, documents, id) = try makeEditor("package sample\nvar value = 42\n")
+        let (editor, documents, id) = try makeEditor("package sample\nvar value = `prefix\nreturn 42\nsuffix`\n")
         let storage = try XCTUnwrap(editor.textView.textStorage)
-        await waitForColor(Theme.keyword, token: "var", in: storage)
+        await waitForColor(Theme.string, token: "return 42", in: storage)
         let token = (storage.string as NSString).range(of: "42")
         let overlay = SemanticTokenSpan(range: token, role: .type)
         editor.setSemanticTokens([overlay], for: id, revision: 0, language: .go)
@@ -37,7 +37,80 @@ final class SyntaxPipelineTests: TemporaryDirectoryTestCase {
         editor.textView.insertText("chosen", replacementRange: (storage.string as NSString).range(of: "value"))
         XCTAssertEqual(documents.document(id: id)?.revision, 1)
         editor.setSemanticTokens([overlay], for: id, revision: 0, language: .go)
-        await waitForColor(Theme.number, token: "42", in: storage)
+        await waitForColor(Theme.string, token: "42", in: storage)
+    }
+
+    @MainActor
+    func testDiagnosticsUnderlineWithoutEditingTextAndExpireWithRevision() async throws {
+        let original = "package sample\r\nvar value = 中文🙂\r\n"
+        let (editor, documents, id) = try makeEditor(original)
+        let storage = try XCTUnwrap(editor.textView.textStorage)
+        let layout = try XCTUnwrap(editor.textView.layoutManager)
+        let word = (original as NSString).range(of: "中文🙂")
+        let selection = NSRange(location: word.location, length: 1)
+        XCTAssertTrue(editor.selectUTF16Range(selection))
+        let diagnostic = EditorDiagnostic(range: word, severity: .error, message: "Undefined name", source: "gopls")
+
+        editor.setDiagnostics([diagnostic], for: id, revision: 0)
+
+        XCTAssertNotNil(layout.temporaryAttribute(.underlineStyle, atCharacterIndex: word.location, effectiveRange: nil))
+        XCTAssertNotNil(layout.temporaryAttribute(.underlineColor, atCharacterIndex: word.location, effectiveRange: nil))
+        XCTAssertNil(layout.temporaryAttribute(.underlineStyle, atCharacterIndex: NSMaxRange(word), effectiveRange: nil))
+        XCTAssertEqual(storage.string, original)
+        XCTAssertEqual(documents.document(id: id)?.revision, 0)
+        XCTAssertEqual(editor.selectedUTF16Range, selection)
+
+        editor.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        editor.setDiagnostics([diagnostic], for: id, revision: 0)
+        XCTAssertNil(layout.temporaryAttribute(.underlineStyle, atCharacterIndex: word.location + 1, effectiveRange: nil))
+    }
+
+    @MainActor
+    func testVirtualInlayHintUsesVisibleGlyphsAndPreservesBufferAndSelection() async throws {
+        let original = "package sample\r\nvar value = \"中文🙂\"\r\n"
+        let (editor, documents, id) = try makeEditor(original)
+        editor.view.frame = NSRect(x: 0, y: 0, width: 640, height: 280)
+        editor.view.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(editor.textView as? EditorTextView)
+        let storage = try XCTUnwrap(textView.textStorage)
+        let token = (original as NSString).range(of: "value")
+        XCTAssertTrue(editor.selectUTF16Range(token))
+        let hint = EditorInlayHint(utf16Offset: NSMaxRange(token), label: "string", kind: .type,
+                                  paddingLeft: true, paddingRight: false)
+
+        editor.setInlayHints([hint], for: id, revision: 0)
+
+        let placements = textView.inlayHints.placements(in: textView.visibleRect, textView: textView)
+        XCTAssertEqual(placements.map(\.label), ["string"])
+        XCTAssertGreaterThan(try XCTUnwrap(placements.first).rect.minY, 12)
+        XCTAssertEqual(storage.string, original)
+        XCTAssertEqual(documents.document(id: id)?.content, original)
+        XCTAssertEqual(documents.document(id: id)?.revision, 0)
+        XCTAssertEqual(editor.selectedUTF16Range, token)
+        XCTAssertFalse(try XCTUnwrap(textView.undoManager).canUndo)
+    }
+
+    @MainActor
+    func testInlayAnchorRemainsVisibleWhenALongLineLeavesNoRoomForItsLabel() async throws {
+        let original = "package sample\nvar value = \(String(repeating: "0x1234 + ", count: 120))0\n"
+        let (editor, _, id) = try makeEditor(original)
+        editor.view.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+        editor.view.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(editor.textView as? EditorTextView)
+        let layout = try XCTUnwrap(textView.layoutManager)
+        let offset = NSMaxRange((original as NSString).range(of: "value"))
+        let target = NSRange(location: offset, length: 1)
+        layout.ensureLayout(forCharacterRange: target)
+        let glyphs = layout.glyphRange(forCharacterRange: target, actualCharacterRange: nil)
+        let fragment = layout.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        var viewport = textView.visibleRect
+        viewport.size.width = min(viewport.width, fragment.maxX + textView.textContainerOrigin.x)
+
+        editor.setInlayHints([EditorInlayHint(utf16Offset: offset, label: "int", kind: .type)], for: id, revision: 0)
+
+        let placement = try XCTUnwrap(textView.inlayHints.placements(in: viewport, textView: textView).first)
+        XCTAssertFalse(placement.rect.intersects(viewport))
+        XCTAssertTrue(viewport.intersects(try XCTUnwrap(placement.marker)))
     }
 
     @MainActor

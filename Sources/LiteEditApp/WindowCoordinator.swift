@@ -1,14 +1,14 @@
 import AppKit
 import LiteEditCore
 import LiteEditEditor
+import LiteEditLSP
 
 final class WindowCoordinator: NSWindowController,
     NSSplitViewDelegate,
     EditorViewControllerDelegate,
     TabBarViewDelegate,
     SidebarDelegate,
-    FindBarDelegate,
-    QuickOpenDelegate
+    FindBarDelegate
 {
     private var splitView: NSSplitView!
     private var sidebarVC: SidebarViewController!
@@ -22,6 +22,10 @@ final class WindowCoordinator: NSWindowController,
     private var quickOpen: QuickOpenPanel?
     private var keyMonitor: Any?
     private var searchNavigationTask: Task<Void, Never>?
+    private var languageActivationTask: Task<Void, Never>?
+    private weak var languageSupport: LanguageSupportModule?
+    private var terminating = false
+    private var prefersGoWorkspace = false
 
     private let documents: DocumentStore
     private let workspace: WorkspaceService
@@ -103,6 +107,7 @@ final class WindowCoordinator: NSWindowController,
         statusBar = StatusBarView()
         statusBar.autoresizingMask = [.width, .maxYMargin]
         statusBar.frame = NSRect(x: 0, y: 0, width: cv.bounds.width, height: statusH)
+        statusBar.onShowDiagnostics = { [weak self] in self?.runLanguageCommand(.showDiagnostics) }
         cv.addSubview(statusBar)
 
         findBar = FindBarView()
@@ -123,11 +128,15 @@ final class WindowCoordinator: NSWindowController,
         sidebarVC = SidebarViewController(workspace: workspace)
         sidebarVC.sidebarDelegate = self
         sidebarHost = SidebarPanelHost(frame: NSRect(x: 0, y: 0, width: sidebarWidth, height: splitView.bounds.height))
-        sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
+        sidebarHost.onSelect = { [weak self] panel in
+            if panel == .outline { self?.runLanguageCommand(panel.command) }
+            else { self?.commands.execute(panel.command) }
+        }
         sidebarHost.show(.explorer, view: sidebarVC.view)
 
         editorVC = EditorViewController(documents: documents, events: events)
         editorVC.delegate = self
+        editorVC.onDefinitionClick = { [weak self] offset in self?.runLanguageCommand(.goToDefinition, offset: offset) }
         editorHost = NSView(frame: NSRect(x: 0, y: 0, width: splitView.bounds.width - sidebarWidth - 1,
                                          height: splitView.bounds.height))
         let editorView = editorVC.view
@@ -179,7 +188,26 @@ final class WindowCoordinator: NSWindowController,
                 presentDiff: { [weak self] title, viewer in self?.presentDiff(title, viewer: viewer) },
                 dismissDiff: { [weak self] viewer in self?.dismissDiff(viewer) })
         }
-        for panel in SidebarPanel.allCases {
+        let editor = editorVC!
+        modules.register(id: LanguageSupportModule.panel.id.rawValue) { [weak self, weak window] in
+            let module = LanguageSupportModule(
+                editor: editor, window: window,
+                isEditorVisible: { [weak self] in self?.showingDiff == false },
+                prefersWorkspaceRoot: { [weak self] in self?.prefersGoWorkspace == true },
+                navigate: { [weak self] in self?.openLanguageLocation($0) },
+                revealPanel: { [weak self] in self?.showLanguagePanel() },
+                isPanelVisible: { [weak self] in
+                    guard let self else { return false }
+                    return self.currentPanel == .outline && !self.sidebarHost.isHidden
+                },
+                updateStatus: { [weak self] in self?.statusBar.updateLanguageServer($0, errors: $1, warnings: $2) },
+                dismissFilePicker: { [weak self] in
+                    if let picker = self?.quickOpen, picker.isVisible { picker.dismiss() }
+                })
+            self?.languageSupport = module
+            return module
+        }
+        for panel in SidebarPanel.allCases where panel != .outline {
             commands.register(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)) { [weak self] in
                 self?.showSidebarPanel(panel)
             }
@@ -188,6 +216,98 @@ final class WindowCoordinator: NSWindowController,
 
     func runGitCommand(_ command: CommandID) {
         showSidebarPanel(.sourceControl, command: command)
+    }
+
+    func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
+        guard !terminating else { return }
+        let id = LanguageSupportModule.panel.id.rawValue
+        let source = documents.activeDocument
+        Task { [weak self] in
+            guard let self, !self.terminating else { return }
+            do {
+                try await self.modules.activate(id: id)
+                guard !self.terminating else { return }
+                if command.requiresGoSource, self.prefersGoWorkspace, self.canUseGoSourceEditor {
+                    self.prefersGoWorkspace = false
+                    self.languageSupport?.scheduleContextUpdate()
+                }
+                if let offset {
+                    guard self.documents.activeDocumentID == source?.id,
+                          self.documents.activeDocument?.revision == source?.revision else { return }
+                    self.languageSupport?.run(command, offset: offset)
+                } else {
+                    self.commands.execute(command)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if let window = self.window { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
+            }
+        }
+    }
+
+    var canUseGoSourceEditor: Bool {
+        !showingDiff && documents.activeDocument?.language == .go &&
+            documents.activeDocument?.fileURL != nil && window?.attachedSheet == nil
+    }
+
+    var editorHasFocus: Bool {
+        guard let firstResponder = window?.firstResponder as? NSView else { return false }
+        return firstResponder.isDescendant(of: editorVC.view)
+    }
+
+    private func activateLanguageForContext() {
+        let id = LanguageSupportModule.panel.id.rawValue
+        guard !terminating, !modules.isActive(id: id) else { return }
+        languageActivationTask?.cancel()
+        let file = documents.activeDocument?.fileURL
+        let root = workspace.rootURL
+        let preferWorkspace = prefersGoWorkspace
+        let isGoDocument = documents.activeDocument.map(LanguageServerManager.supports) == true
+        guard root != nil || isGoDocument else { return }
+        languageActivationTask = Task { [weak self] in
+            let goRoot = await Task.detached(priority: .userInitiated) {
+                LanguageSupportModule.workspaceRoot(file: file, folder: root, preferWorkspace: preferWorkspace)
+            }.value
+            guard goRoot != nil, !Task.isCancelled, let self, !self.terminating else { return }
+            try? await self.modules.activate(id: id)
+        }
+    }
+
+    private func showLanguagePanel() {
+        requestedPanel = .outline
+        revealSidebar()
+        showRegisteredPanel(.outline)
+    }
+
+    private func openLanguageLocation(_ location: LSPLocation) {
+        guard let url = LSPFileURI.decode(location.uri) else { return }
+        do {
+            let document: Document
+            let uri = LSPFileURI.encode(url)
+            if let open = documents.documents.first(where: { $0.fileURL.map(LSPFileURI.encode) == uri }) {
+                documents.selectDocument(id: open.id)
+                document = open
+            } else {
+                document = try documents.openFile(url: url, inNewTab: true)
+            }
+            setDiffVisible(false)
+            RecentItems.addFile(url)
+            if let range = location.range.utf16Range(in: document.content) {
+                editorVC.selectUTF16Range(range)
+            }
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window) }
+        }
+    }
+
+    func prepareForTermination() async {
+        terminating = true
+        languageActivationTask?.cancel()
+        let language = languageSupport
+        modules.deactivate(id: LanguageSupportModule.panel.id.rawValue)
+        await languageActivationTask?.value
+        await language?.waitForShutdown()
     }
 
     private func showSidebarPanel(_ panel: SidebarPanel, command: CommandID? = nil) {
@@ -442,6 +562,7 @@ final class WindowCoordinator: NSWindowController,
     func toggleSidebar() {
         if sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) {
             revealSidebar()
+            if currentPanel == .outline { languageSupport?.refreshOutline() }
         } else {
             sidebarWidth = sidebarHost.frame.width
             sidebarManuallyCollapsed = true
@@ -483,44 +604,26 @@ final class WindowCoordinator: NSWindowController,
         guard workspace.rootURL != nil else {
             let a = NSAlert()
             a.messageText = "No Folder Open"
-            a.informativeText = "Open a folder first (Cmd+Shift+O) to use Quick Open."
+            a.informativeText = "Open a folder first (Cmd+Option+O) to use Quick Open."
             a.addButton(withTitle: "OK")
             a.beginSheetModal(for: w, completionHandler: nil)
             return
         }
 
         if let qo = quickOpen, qo.isVisible {
-            qo.orderOut(nil)
-            w.removeChildWindow(qo)
-            editorVC.focus()
+            qo.dismiss()
             return
         }
 
+        languageSupport?.dismissPicker()
         if quickOpen == nil {
-            quickOpen = QuickOpenPanel(relativeTo: w, workspace: workspace)
-            quickOpen?.quickOpenDelegate = self
-        } else {
-            let panelW: CGFloat = 520
-            let panelH: CGFloat = 340
-            let x = w.frame.midX - panelW / 2
-            let y = w.frame.maxY - panelH - 60
-            quickOpen?.setFrame(NSRect(x: x, y: y, width: panelW, height: panelH), display: false)
+            quickOpen = QuickOpenPanel(relativeTo: w, source: .files(workspace, open: { [weak self] in self?.openFile($0) }))
+            quickOpen?.onDismiss = { [weak self] in
+                if self?.showingDiff == false { self?.editorVC.focus() }
+            }
         }
         workspace.refreshFileIndex()
-        quickOpen?.activate()
-        w.addChildWindow(quickOpen!, ordered: .above)
-        quickOpen?.makeKeyAndOrderFront(nil)
-    }
-
-    // MARK: - QuickOpenDelegate
-
-    func quickOpenDidSelectFile(_ url: URL) {
-        openFile(url)
-    }
-
-    func quickOpenDismissed() {
-        if let qo = quickOpen { window?.removeChildWindow(qo) }
-        editorVC.focus()
+        quickOpen?.present(in: w)
     }
 
     // MARK: - Store events
@@ -529,15 +632,19 @@ final class WindowCoordinator: NSWindowController,
         switch event {
         case let .workspaceOpened(url):
             searchNavigationTask?.cancel()
+            prefersGoWorkspace = true
             showSidebarAndOpen(url)
+            activateLanguageForContext()
         case .documentOpened, .documentClosed:
             rebuildTabs()
         case .activeDocumentChanged:
+            prefersGoWorkspace = false
             let document = documents.activeDocument
             tabBar.selectTab(id: selectedTab)
             statusBar.updateLanguage(document?.language ?? .plainText)
             window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
             if let url = document?.fileURL { sidebarVC.revealFile(url) }
+            activateLanguageForContext()
         case let .documentContentChanged(id, _):
             if let document = documents.document(id: id) { tabBar.updateTab(tabItem(document)) }
         case let .documentSaved(id, _, _):
@@ -546,6 +653,7 @@ final class WindowCoordinator: NSWindowController,
             if id == documents.activeDocumentID {
                 statusBar.updateLanguage(document.language)
                 window?.title = "LiteEdit — \(document.displayName)"
+                activateLanguageForContext()
             }
         default:
             break

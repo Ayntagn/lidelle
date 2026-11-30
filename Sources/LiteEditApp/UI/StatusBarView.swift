@@ -7,6 +7,8 @@ final class StatusBarView: NSView {
     private let langLabel    = NSTextField(labelWithString: "Plain Text")
     private let encLabel     = NSTextField(labelWithString: "UTF-8")
     private let indentLabel  = NSTextField(labelWithString: "Spaces: 4")
+    private let languageServerButton = NSButton(title: "", target: nil, action: nil)
+    var onShowDiagnostics: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -28,6 +30,10 @@ final class StatusBarView: NSView {
         langLabel.frame.origin = NSPoint(x: bounds.width - 14 - langLabel.frame.width, y: midY)
         encLabel.sizeToFit()
         encLabel.frame.origin = NSPoint(x: langLabel.frame.minX - 20 - encLabel.frame.width, y: midY)
+        languageServerButton.sizeToFit()
+        languageServerButton.frame.origin = NSPoint(
+            x: encLabel.frame.minX - 12 - languageServerButton.frame.width,
+            y: (h - languageServerButton.frame.height) / 2)
     }
 
     private func setup() {
@@ -40,6 +46,12 @@ final class StatusBarView: NSView {
             l.drawsBackground = false
             addSubview(l)
         }
+        languageServerButton.isBordered = false
+        languageServerButton.font = Theme.uiFontSmall
+        languageServerButton.target = self
+        languageServerButton.action = #selector(showDiagnostics)
+        languageServerButton.isHidden = true
+        addSubview(languageServerButton)
     }
 
     func updateCursor(line: Int, col: Int) {
@@ -50,5 +62,21 @@ final class StatusBarView: NSView {
     func updateLanguage(_ lang: DocumentLanguage) {
         langLabel.stringValue = lang.displayName
         needsLayout = true
+    }
+
+    func updateLanguageServer(_ status: String?, errors: Int, warnings: Int) {
+        languageServerButton.isHidden = status == nil
+        guard let status else { return }
+        let title = "\(status)  ·  \(errors)E \(warnings)W"
+        languageServerButton.attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: Theme.uiFontSmall, .foregroundColor: Theme.statusText])
+        let description = "\(status), \(errors) errors, \(warnings) warnings. Show diagnostics."
+        languageServerButton.toolTip = description
+        languageServerButton.setAccessibilityLabel(description)
+        needsLayout = true
+    }
+
+    @objc private func showDiagnostics() {
+        onShowDiagnostics?()
     }
 }

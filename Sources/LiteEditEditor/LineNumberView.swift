@@ -4,6 +4,10 @@ import AppKit
 final class LineNumberView: NSView {
     private weak var textView: NSTextView?
     private let lineNumberAtOffset: (Int) -> Int
+    var diagnosticSeverities: [Int: EditorDiagnostic.Severity] = [:] {
+        didSet { needsDisplay = true }
+    }
+    var onDiagnosticClick: ((Int) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -36,7 +40,9 @@ final class LineNumberView: NSView {
         let containerOrigin = tv.textContainerOrigin
 
         if string.length == 0 {
-            drawNumber(1, y: containerOrigin.y - scrollOffset, active: true)
+            let y = containerOrigin.y - scrollOffset
+            drawNumber(1, y: y, active: true)
+            drawDiagnostic(on: 1, y: y, height: Theme.editorFont.pointSize + 2)
             return
         }
 
@@ -56,10 +62,37 @@ final class LineNumberView: NSView {
             if cr.location == lr.location {
                 let y = fragRect.origin.y + containerOrigin.y - yOffset
                 let active = NSLocationInRange(selectedRange.location, lr)
-                drawNumber(lineNumberAtOffset(cr.location), y: y, active: active)
+                let number = lineNumberAtOffset(cr.location)
+                drawNumber(number, y: y, active: active)
+                drawDiagnostic(on: number, y: y, height: fragRect.height)
             }
             gi = NSMaxRange(effectiveRange)
         }
+
+        if !diagnosticSeverities.isEmpty, lm.extraLineFragmentTextContainer === tc {
+            let line = lineNumberAtOffset(string.length)
+            let fragment = lm.extraLineFragmentRect
+            drawDiagnostic(on: line, y: fragment.minY + containerOrigin.y - yOffset, height: fragment.height)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard point.x < 12, !diagnosticSeverities.isEmpty, let view = textView,
+              let layout = view.layoutManager, let container = view.textContainer else {
+            super.mouseDown(with: event)
+            return
+        }
+        let location = NSRect(x: 0, y: point.y + scrollOffset - view.textContainerOrigin.y, width: 36, height: 1)
+        let glyphs = layout.glyphRange(forBoundingRect: location, in: container)
+        let offset: Int
+        if glyphs.length > 0 {
+            offset = layout.characterIndexForGlyph(at: glyphs.location)
+        } else {
+            offset = view.textStorage?.length ?? 0
+        }
+        let line = lineNumberAtOffset(offset)
+        if diagnosticSeverities[line] != nil { onDiagnosticClick?(line) }
     }
 
     private var scrollOffset: CGFloat {
@@ -76,5 +109,11 @@ final class LineNumberView: NSView {
         let pt = NSPoint(x: bounds.width - sz.width - 10,
                          y: y + (Theme.editorFont.ascender - sz.height) / 2 + 2)
         str.draw(at: pt, withAttributes: attrs)
+    }
+
+    private func drawDiagnostic(on line: Int, y: CGFloat, height: CGFloat) {
+        guard let severity = diagnosticSeverities[line] else { return }
+        severity.color.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 4, y: y + (height - 5) / 2, width: 5, height: 5)).fill()
     }
 }

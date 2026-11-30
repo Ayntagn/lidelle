@@ -59,12 +59,16 @@ package final class DocumentStore {
 
     package func save(id: DocumentID, to url: URL) throws {
         guard let index = indices[id] else { return }
-        if diskChanges.values.contains(where: { Self.contains(url, in: $0) }) {
-            throw WorkspaceDiskChangeInProgress()
-        }
+        try validateDiskWrite(to: url)
         let previousLanguage = documents[index].language
         try documents[index].save(to: url)
         events.emit(.documentSaved(id: id, url: url, languageChanged: previousLanguage != documents[index].language))
+    }
+
+    package func validateDiskWrite(to url: URL) throws {
+        if diskChanges.values.contains(where: { Self.contains(url, in: $0) }) {
+            throw WorkspaceDiskChangeInProgress()
+        }
     }
 
     package func performDiskChange(in directory: URL, operation: () async throws -> Void) async rethrows {

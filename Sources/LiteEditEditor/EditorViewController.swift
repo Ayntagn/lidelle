@@ -12,6 +12,7 @@ private final class FlippedView: NSView {
 
 package final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextStorageDelegate {
     package weak var delegate: EditorViewControllerDelegate?
+    package var onDefinitionClick: ((Int) -> Void)?
 
     private(set) var scrollView: NSScrollView!
     private(set) var textView: NSTextView!
@@ -37,6 +38,16 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     private var storageEdit: SyntaxEdit?
     private var hasStorageEdit = false
 
+    private struct RevisionDecorations<Value> {
+        let revision: Int
+        let values: [Value]
+    }
+    private var diagnostics: [DocumentID: RevisionDecorations<EditorDiagnostic>] = [:]
+    private var inlayHints: [DocumentID: RevisionDecorations<EditorInlayHint>] = [:]
+    private var displaysDiagnostics = false
+    private var displaysInlayHints = false
+    private var hoverPopover: NSPopover?
+
     package init(documents: DocumentStore, events: EventBus) {
         self.documents = documents
         self.events = events
@@ -61,7 +72,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     package override func loadView() {
         let wrapper = FlippedView()
 
-        scrollView = NSTextView.scrollableTextView()
+        scrollView = EditorTextView.scrollableTextView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
@@ -94,6 +105,13 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.smartInsertDeleteEnabled = false
         textView.textContainerInset = NSSize(width: 8, height: 8)
         textView.delegate = self
+        (textView as? EditorTextView)?.definitionClick = { [weak self] offset in
+            guard let self, self.boundDocument?.language == .go, let action = self.onDefinitionClick else {
+                return false
+            }
+            action(offset)
+            return true
+        }
 
         let tabW = " ".size(withAttributes: [.font: Theme.editorFont]).width * 4
         let para = NSMutableParagraphStyle()
@@ -109,6 +127,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         lineNumbers = LineNumberView(textView: textView) { [weak self] offset in
             self?.coordinates().uiPosition(atUTF16Offset: offset).line ?? 1
         }
+        lineNumbers?.onDiagnosticClick = { [weak self] line in self?.showDiagnostics(on: line) }
 
         wrapper.addSubview(lineNumbers!)
         wrapper.addSubview(scrollView)
@@ -163,16 +182,22 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         case let .documentClosed(id):
             syntax.invalidate(id)
             surface.remove(id)
+            diagnostics[id] = nil
+            inlayHints[id] = nil
 
         case let .documentContentChanged(id, revision):
             guard let document = documents.document(id: id), document.revision == revision else { return }
+            if diagnostics[id]?.revision != revision { diagnostics[id] = nil }
+            if inlayHints[id]?.revision != revision { inlayHints[id] = nil }
             guard id == boundDocumentID else {
                 syntax.invalidate(id)
                 return
             }
+            hoverPopover?.close()
             if pendingEditRevision == revision {
                 boundRevision = revision
                 surface.trackEdit(id: id, revision: revision)
+                refreshLanguageDecorations(for: document)
             } else if isViewLoaded {
                 presentActiveDocument()
             }
@@ -180,7 +205,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         case let .documentSaved(id, _, languageChanged) where languageChanged:
             syntax.invalidate(id)
             surface.resetSyntax(for: id)
+            diagnostics[id] = nil
+            inlayHints[id] = nil
             guard id == boundDocumentID, let document = documents.document(id: id) else { return }
+            refreshLanguageDecorations(for: document)
             updateSyntax(for: document)
             rehighlightAll()
 
@@ -194,6 +222,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         guard document?.id != boundDocumentID || document?.revision != boundRevision else { return }
 
         captureViewport()
+        hoverPopover?.close()
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         highlightWorkItem?.cancel()
@@ -211,6 +240,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.layoutManager?.replaceTextStorage(storage)
         storage.delegate = self
         textView.isEditable = document != nil
+        refreshLanguageDecorations(for: document)
         if let document { updateSyntax(for: document) }
         suppressTextChange = false
         lineNumbers?.needsDisplay = true
@@ -383,6 +413,165 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     package func setDecorationProvider(_ provider: (any EditorDecorationProvider)?, for layer: EditorDecorationLayer) {
         renderer.setProvider(provider, for: layer)
         if isViewLoaded { rehighlightAll() }
+    }
+
+    // MARK: - Language intelligence
+
+    package var selectedUTF16Range: NSRange {
+        textView?.selectedRange() ?? NSRange(location: 0, length: 0)
+    }
+
+    @discardableResult
+    package func selectUTF16Range(_ range: NSRange) -> Bool {
+        guard let textView, let length = textView.textStorage?.length, range.fitsUTF16(in: length) else {
+            return false
+        }
+        restoreWorkItem?.cancel()
+        restoreWorkItem = nil
+        exitMultiEdit()
+        textView.setSelectedRange(range)
+        textView.scrollRangeToVisible(range)
+        focus()
+        return true
+    }
+
+    package func setDiagnostics(_ diagnostics: [EditorDiagnostic], for id: DocumentID, revision: Int) {
+        guard let document = documents.document(id: id), document.revision == revision else { return }
+        let length = document.content.utf16.count
+        let values = diagnostics.filter { $0.range.fitsUTF16(in: length) }
+        self.diagnostics[id] = values.isEmpty ? nil : RevisionDecorations(revision: revision, values: values)
+        if isPresenting(document) { displayDiagnostics(values) }
+    }
+
+    package func setInlayHints(_ hints: [EditorInlayHint], for id: DocumentID, revision: Int) {
+        guard let document = documents.document(id: id), document.revision == revision else { return }
+        let length = document.content.utf16.count
+        let values = hints.filter { (0...length).contains($0.utf16Offset) && !$0.label.isEmpty }
+        inlayHints[id] = values.isEmpty ? nil : RevisionDecorations(revision: revision, values: values)
+        if isPresenting(document) { displayInlayHints(values) }
+    }
+
+    private func refreshLanguageDecorations(for document: Document?) {
+        let id = document?.id
+        displayDiagnostics(id.flatMap { diagnostics[$0]?.values } ?? [])
+        displayInlayHints(id.flatMap { inlayHints[$0]?.values } ?? [])
+    }
+
+    private func displayDiagnostics(_ values: [EditorDiagnostic]) {
+        guard displaysDiagnostics || !values.isEmpty, let storage = textView.textStorage else { return }
+        renderer.renderDiagnostics(values, in: storage, replacingExisting: displaysDiagnostics)
+        displaysDiagnostics = !values.isEmpty
+        var severities: [Int: EditorDiagnostic.Severity] = [:]
+        for diagnostic in values {
+            let line = coordinates().uiPosition(atUTF16Offset: diagnostic.range.location).line
+            if diagnostic.severity.rawValue < (severities[line]?.rawValue ?? Int.max) {
+                severities[line] = diagnostic.severity
+            }
+        }
+        lineNumbers?.diagnosticSeverities = severities
+    }
+
+    private func displayInlayHints(_ values: [EditorInlayHint]) {
+        guard displaysInlayHints || !values.isEmpty else { return }
+        (textView as? EditorTextView)?.setInlayHints(values)
+        displaysInlayHints = !values.isEmpty
+    }
+
+    package func showHover(_ text: String, atUTF16Offset offset: Int) {
+        guard !text.isEmpty, let view = textView as? EditorTextView, view.window != nil,
+              let anchor = view.anchorRect(atUTF16Offset: offset), anchor.intersects(view.visibleRect) else { return }
+
+        let width: CGFloat = 440
+        let font = NSFont.systemFont(ofSize: 12)
+        let measured = (text as NSString).boundingRect(
+            with: NSSize(width: width - 24, height: 6_000), options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let height = min(280, max(42, ceil(measured.height) + 22))
+        let scroll = NSTextView.scrollableTextView()
+        scroll.hasVerticalScroller = measured.height + 22 > height
+        scroll.autohidesScrollers = true
+        if let body = scroll.documentView as? NSTextView {
+            body.isEditable = false
+            body.isSelectable = true
+            body.font = font
+            body.textColor = .labelColor
+            body.drawsBackground = false
+            body.textContainerInset = NSSize(width: 10, height: 9)
+            body.string = text
+        }
+        let content = NSViewController()
+        content.view = scroll
+        let popover = NSPopover()
+        popover.contentSize = NSSize(width: width, height: height)
+        popover.contentViewController = content
+        popover.behavior = .transient
+        hoverPopover?.close()
+        hoverPopover = popover
+        popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
+    }
+
+    @discardableResult
+    package func showDiagnosticDetails(atUTF16Offset offset: Int) -> Bool {
+        guard let id = boundDocumentID, let values = diagnostics[id]?.values else { return false }
+        let matches = values.filter { diagnostic in
+            diagnostic.range.location == offset || NSLocationInRange(offset, diagnostic.range)
+        }
+        guard !matches.isEmpty else { return false }
+        showHover(diagnosticDetails(matches), atUTF16Offset: offset)
+        return true
+    }
+
+    private func showDiagnostics(on line: Int) {
+        guard let id = boundDocumentID, let values = diagnostics[id]?.values else { return }
+        let map = coordinates()
+        let matches = values.filter { map.uiPosition(atUTF16Offset: $0.range.location).line == line }
+        guard let first = matches.first else { return }
+        showHover(diagnosticDetails(matches), atUTF16Offset: first.range.location)
+    }
+
+    private func diagnosticDetails(_ diagnostics: [EditorDiagnostic]) -> String {
+        diagnostics.sorted { $0.severity.rawValue < $1.severity.rawValue }.map { diagnostic in
+            if let source = diagnostic.source, !source.isEmpty { return "\(diagnostic.message) (\(source))" }
+            return diagnostic.message
+        }.joined(separator: "\n\n")
+    }
+
+    @discardableResult
+    package func applyTextEdits(_ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String) -> Bool {
+        guard let document = boundDocument, document.id == id, document.revision == revision,
+              let storage = textView.textStorage, let edits = EditorTextEdit.ordered(edits, in: storage.string as NSString)
+        else { return false }
+        guard !edits.isEmpty else { return true }
+
+        let selection = selectedUTF16Range
+        let newStart = EditorTextEdit.translate(selection.location, pastInsertions: true, through: edits)
+        let newEnd = EditorTextEdit.translate(NSMaxRange(selection), pastInsertions: selection.length == 0, through: edits)
+        exitMultiEdit()
+        let undo = textView.undoManager
+        textView.breakUndoCoalescing()
+        undo?.beginUndoGrouping()
+        defer {
+            undo?.endUndoGrouping()
+            textView.breakUndoCoalescing()
+        }
+        suppressAutoIndent = true
+        defer { suppressAutoIndent = false }
+        guard textView.shouldChangeText(inRanges: edits.map { NSValue(range: $0.range) },
+                                        replacementStrings: edits.map(\.newText)) else { return false }
+        storage.beginEditing()
+        for edit in edits.reversed() {
+            storage.replaceCharacters(in: edit.range, with: edit.newText)
+        }
+        storage.endEditing()
+        textView.didChangeText()
+        undo?.setActionName(actionName)
+
+        let updated = storage.string as NSString
+        let start = TextCoordinateMap.clampToCharacterBoundary(newStart, in: updated)
+        let end = TextCoordinateMap.clampToCharacterBoundary(newEnd, in: updated)
+        textView.setSelectedRange(NSRange(location: start, length: max(0, end - start)))
+        return true
     }
 
     // MARK: - NSTextViewDelegate
@@ -597,13 +786,6 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         }
         let content = NSRange(location: lineRange.location, length: contentEnd - lineRange.location)
         guard text.substring(with: content).utf16.elementsEqual(preview.utf16) else { return false }
-        let selection = NSRange(location: lineRange.location + range.location, length: range.length)
-        restoreWorkItem?.cancel()
-        restoreWorkItem = nil
-        exitMultiEdit()
-        textView.setSelectedRange(selection)
-        textView.scrollRangeToVisible(selection)
-        focus()
-        return true
+        return selectUTF16Range(NSRange(location: lineRange.location + range.location, length: range.length))
     }
 }

@@ -20,6 +20,7 @@ package struct TextCoordinateMap {
     private var text: NSString
     private var lines: [Line]
     private var nonLFEndings: Int
+    private let usesLSPLineEndings: Bool
 
     package init(_ text: String) {
         self.init(text as NSString)
@@ -30,11 +31,37 @@ package struct TextCoordinateMap {
         self.text = text
         self.lines = scanned.lines
         self.nonLFEndings = scanned.nonLFEndings
+        self.usesLSPLineEndings = false
+    }
+
+    // LSP line breaks are LF, CRLF, and CR. Unicode paragraph separators
+    // still occupy columns in the protocol even when TextKit wraps them.
+    package init(lspText content: String) {
+        text = content as NSString
+        usesLSPLineEndings = true
+        nonLFEndings = 0
+        lines = []
+        var start = 0
+        var previousWasCR = false
+        for (offset, unit) in content.utf16.enumerated() {
+            if unit == 0x0A || unit == 0x0D {
+                if unit != 0x0A || !previousWasCR {
+                    lines.append(Line(start: start, contentEnd: offset))
+                }
+                start = offset + 1
+            }
+            previousWasCR = unit == 0x0D
+        }
+        lines.append(Line(start: start, contentEnd: text.length))
     }
 
     // NSTextStorage reports a range in the new text and a signed change in length.
     // Include the surrounding lines because an edit can join or split a CRLF pair.
     package mutating func update(_ content: String, editedRange: NSRange, changeInLength delta: Int) {
+        if usesLSPLineEndings {
+            self = Self(lspText: content)
+            return
+        }
         let updated = content as NSString
         guard updated.length - text.length == delta, editedRange.location >= 0,
               editedRange.location <= updated.length, editedRange.length >= 0,
@@ -120,6 +147,27 @@ package struct TextCoordinateMap {
         let start = lines[line].start
         let column = max(0, min(position.utf16Column, lines[line].contentEnd - start))
         return clampToCharacterBoundary(start + column)
+    }
+
+    package func exactPosition(atUTF16Offset offset: Int) -> TextPosition? {
+        guard isScalarBoundary(offset) else { return nil }
+        let line = lineIndex(at: offset)
+        guard offset <= lines[line].contentEnd else { return nil }
+        return TextPosition(line: line, utf16Column: offset - lines[line].start)
+    }
+
+    package func exactUTF16Offset(for position: TextPosition) -> Int? {
+        guard lines.indices.contains(position.line) else { return nil }
+        let line = lines[position.line]
+        let column = position.utf16Column
+        guard (0...(line.contentEnd - line.start)).contains(column) else { return nil }
+        let offset = line.start + column
+        return isScalarBoundary(offset) ? offset : nil
+    }
+
+    private func isScalarBoundary(_ offset: Int) -> Bool {
+        guard (0...text.length).contains(offset) else { return false }
+        return offset == text.length || !(0xDC00...0xDFFF).contains(text.character(at: offset))
     }
 
     package func uiPosition(atUTF16Offset offset: Int) -> (line: Int, column: Int) {
