@@ -8,6 +8,7 @@ let package = Package(
         .executableTarget(
             name: "LiteEdit",
             path: "Sources/LiteEdit"
-        )
+        ),
+        .testTarget(name: "LiteEditTests", dependencies: ["LiteEdit"])
     ]
 )

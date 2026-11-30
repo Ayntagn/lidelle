@@ -370,16 +370,18 @@ final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     func goToLine(_ line: Int) {
-        let ns = textView.string as NSString
+        guard let range = Self.lineRange(in: textView.string as NSString, line: line) else { return }
+        textView.setSelectedRange(NSRange(location: range.location, length: 0))
+        textView.scrollRangeToVisible(range)
+    }
+
+    nonisolated static func lineRange(in text: NSString, line: Int) -> NSRange? {
         var cur = 1, idx = 0
-        while cur < line && idx < ns.length {
-            if ns.character(at: idx) == 0x0A { cur += 1 }
+        while cur < line && idx < text.length {
+            if text.character(at: idx) == 0x0A { cur += 1 }
             idx += 1
         }
-        if cur == line {
-            let lr = ns.lineRange(for: NSRange(location: idx, length: 0))
-            textView.setSelectedRange(NSRange(location: lr.location, length: 0))
-            textView.scrollRangeToVisible(lr)
-        }
+        guard cur == line else { return nil }
+        return text.lineRange(for: NSRange(location: idx, length: 0))
     }
 }

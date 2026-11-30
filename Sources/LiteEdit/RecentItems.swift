@@ -9,40 +9,48 @@ enum RecentItems {
     // MARK: - Read
 
     static var files: [URL] {
-        paths(for: filesKey).map { URL(fileURLWithPath: $0) }
+        files(in: .standard)
     }
 
     static var folders: [URL] {
-        paths(for: foldersKey).map { URL(fileURLWithPath: $0) }
+        folders(in: .standard)
+    }
+
+    static func files(in defaults: UserDefaults) -> [URL] {
+        paths(for: filesKey, in: defaults).map { URL(fileURLWithPath: $0) }
+    }
+
+    static func folders(in defaults: UserDefaults) -> [URL] {
+        paths(for: foldersKey, in: defaults).map { URL(fileURLWithPath: $0) }
     }
 
     // MARK: - Write
 
-    static func addFile(_ url: URL) {
-        add(url.path, to: filesKey, max: maxFiles)
+    static func addFile(_ url: URL, in defaults: UserDefaults = .standard) {
+        add(url.path, to: filesKey, max: maxFiles, in: defaults)
     }
 
-    static func addFolder(_ url: URL) {
-        add(url.path, to: foldersKey, max: maxFolders)
+    static func addFolder(_ url: URL, in defaults: UserDefaults = .standard) {
+        add(url.path, to: foldersKey, max: maxFolders, in: defaults)
     }
 
-    static func clearAll() {
-        UserDefaults.standard.removeObject(forKey: filesKey)
-        UserDefaults.standard.removeObject(forKey: foldersKey)
+    static func clearAll(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: filesKey)
+        defaults.removeObject(forKey: foldersKey)
     }
 
     // MARK: - Internal
 
-    private static func paths(for key: String) -> [String] {
-        (UserDefaults.standard.stringArray(forKey: key) ?? [])
+    private static func paths(for key: String, in defaults: UserDefaults) -> [String] {
+        (defaults.stringArray(forKey: key) ?? [])
             .filter { FileManager.default.fileExists(atPath: $0) }
     }
 
-    private static func add(_ path: String, to key: String, max: Int) {
-        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+    private static func add(_ path: String, to key: String, max: Int, in defaults: UserDefaults) {
+        var list = defaults.stringArray(forKey: key) ?? []
         list.removeAll { $0 == path }
         list.insert(path, at: 0)
         if list.count > max { list = Array(list.prefix(max)) }
-        UserDefaults.standard.set(list, forKey: key)
+        defaults.set(list, forKey: key)
     }
 }
