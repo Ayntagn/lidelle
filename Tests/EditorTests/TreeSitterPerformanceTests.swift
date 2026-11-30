@@ -38,6 +38,8 @@ final class TreeSitterPerformanceTests: XCTestCase {
         var queries: [Double] = []
         var highlights: [Double] = []
         var fallback: [Double] = []
+        var aidsPaint: [Double] = []
+        var viewportAids: [Double] = []
         var modePaint = Array(repeating: [Double](), count: modes.count)
         for sample in 0...9 {
             try autoreleasepool {
@@ -54,6 +56,26 @@ final class TreeSitterPerformanceTests: XCTestCase {
                     let batch = SyntaxHighlightBatch(range: viewport, stage: .treeSitter,
                                                      syntax: snapshot.tokens(in: viewport), semantic: [])
                     renderer.render(in: storage, highlights: batch)
+                }
+                let aided = NSTextStorage(string: text, attributes: attributes)
+                let layout = NSLayoutManager()
+                layout.backgroundLayoutEnabled = false
+                let visible = NSRange(location: middle, length: 40 * lineLength)
+                let container = NSTextContainer(containerSize: NSSize(width: 720, height: CGFloat.greatestFiniteMagnitude))
+                layout.addTextContainer(container)
+                aided.addLayoutManager(layout)
+                // Measure a scrolled editor. The initial layout needed to reach the
+                // middle of a large document is outside the existing query/paint gate.
+                layout.ensureLayout(forCharacterRange: visible)
+                let (_, aidsTime) = timed {
+                    _ = snapshot.stickyHeaders(at: visible.location)
+                    let colors = Theme.bracketColors
+                    for token in snapshot.bracketTokens(in: visible) {
+                        layout.addTemporaryAttribute(.foregroundColor, value: colors[token.depth % colors.count],
+                                                     forCharacterRange: token.range)
+                    }
+                    _ = snapshot.bracketPair(at: middle)
+                    _ = EditorOverviewBarView.bins(count: 960, lineCount: 100_000, git: [], diagnostics: [:])
                 }
                 let fallbackStorage = NSTextStorage(string: text, attributes: attributes)
                 let (_, fallbackTime) = timed {
@@ -79,6 +101,8 @@ final class TreeSitterPerformanceTests: XCTestCase {
                     queries.append(queryTime)
                     highlights.append(paintTime)
                     fallback.append(fallbackTime)
+                    viewportAids.append(aidsTime)
+                    aidsPaint.append(paintTime + aidsTime)
                 } else {
                     XCTAssertTrue(tokens.contains {
                         $0.role == .keyword && $0.range == NSRange(location: middle, length: 3)
@@ -97,6 +121,8 @@ final class TreeSitterPerformanceTests: XCTestCase {
         report("Single-line incremental edit + reparse + damage", incremental)
         report("Buffered viewport Tree-sitter query", queries)
         report("Buffered viewport Tree-sitter query + AppKit paint", highlights)
+        report("N3 visible scope, bracket and overview preparation", viewportAids)
+        report("Buffered viewport query + AppKit paint and N3 decoration work", aidsPaint)
         report("Buffered viewport regex fallback + AppKit paint", fallback)
         for (mode, timings) in zip(modes, modePaint) {
             report("\(mode.rawValue) cached palette viewport query + AppKit paint", timings)

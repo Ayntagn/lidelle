@@ -1,5 +1,6 @@
 import AppKit
 import LiteEditCore
+import LiteEditGit
 import LiteEditSyntax
 
 package protocol EditorViewControllerDelegate: AnyObject {
@@ -45,23 +46,40 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     private(set) var scrollView: NSScrollView!
     private(set) var textView: NSTextView!
-    private var lineNumbers: LineNumberView?
+    var lineNumbers: LineNumberView?
     private let documents: DocumentStore
     private let paneID: PaneID?
     private let presentations: EditorPresentationRegistry
     package let themeManager: ThemeManager?
-    private var themePalette: ThemePalette?
+    var themePalette: ThemePalette?
     private var editorBackgroundIsOpaque: Bool?
     private(set) var documentPresentation: DocumentPresentation?
     private let emptyStorage = NSTextStorage()
     private var viewports: [DocumentID: EditorViewportState] = [:]
     private var documentTextSettings: [DocumentID: EditorTextSettings] = [:]
     package private(set) var textSettings = EditorTextSettings()
+    package var presentedDocumentID: DocumentID? { boundDocument?.id }
     package var selectedLanguage: DocumentLanguage? { boundDocument?.language }
     private let events: EventBus
     private var subscription: EventBus.Token?
     private var restoreWorkItem: DispatchWorkItem?
     var multiEditCursors: [NSRange] = []
+    let settings: ModuleSettingsStore?
+    var enabledViewportAids = Set(ViewportAid.allCases)
+    package var onScopeJump: ((Int) -> Void)?
+    package var onGitChangeClick: (() -> Void)?
+    var stickyOverlay: StickyScrollOverlayView?
+    var stickyHeight: NSLayoutConstraint?
+    var overviewBar: EditorOverviewBarView?
+    var scrollTrailing: NSLayoutConstraint?
+    var bracketViewport: NSRange?
+    var bracketTokens: [BracketTokenSpan] = []
+    var bracketCaret: Int?
+    var bracketPair: BracketPairMatch?
+    var stickyOffset: Int?
+    var overviewFind: OverviewFind?
+    var gitMarkerRevision: Int?
+
 
     private static let fullHighlightThreshold = 100_000
     private var highlightWorkItem: DispatchWorkItem?
@@ -75,13 +93,15 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package init(
         documents: DocumentStore, events: EventBus, paneID: PaneID? = nil,
-        presentations: EditorPresentationRegistry? = nil, themeManager: ThemeManager? = nil
+        presentations: EditorPresentationRegistry? = nil, themeManager: ThemeManager? = nil,
+        settings: ModuleSettingsStore? = nil
     ) {
         self.documents = documents
         self.events = events
         self.paneID = paneID
         self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events)
         self.themeManager = themeManager
+        self.settings = settings
         super.init(nibName: nil, bundle: nil)
         self.presentations.register(self)
         subscription = events.subscribe { [weak self] event in self?.handle(event) }
@@ -182,8 +202,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         configureTextView()
 
         lineNumbers = LineNumberView(textView: textView) { [weak self] offset in
-            self?.coordinates().uiPosition(atUTF16Offset: offset).line ?? 1
+            self?.coordinates().uiLine(atUTF16Offset: offset) ?? 1
         }
+        lineNumbers?.onGitChangeClick = { [weak self] in self?.onGitChangeClick?() }
+        scrollTrailing = scrollView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
         lineNumbers?.onDiagnosticClick = { [weak self] line in self?.showDiagnostics(on: line) }
 
         wrapper.addSubview(lineNumbers!)
@@ -195,7 +217,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
             scrollView.topAnchor.constraint(equalTo: wrapper.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: lineNumbers!.trailingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            scrollTrailing!,
             scrollView.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
         ])
 
@@ -236,6 +258,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         let input = textView as? EditorTextView
         input?.themePalette = palette
         lineNumbers?.applyTheme(palette, drawsBackground: drawsBackground)
+        stickyOverlay?.palette = palette
+        overviewBar?.palette = palette
         textView.setNeedsDisplay(textView.visibleRect)
 
         guard paletteChanged else { return }
@@ -255,6 +279,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     @objc private func boundsChanged(_ n: Notification) {
         lineNumbers?.needsDisplay = true
+        updateOverviewScroll()
         scheduleScrollHighlight()
     }
 
@@ -320,6 +345,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         switch event {
         case .activeDocumentChanged where paneID == nil, .paneLayoutChanged where paneID != nil:
             if isViewLoaded { presentActiveDocument() }
+        case .moduleSettingsChanged(.viewportAid):
+            if isViewLoaded { configureViewportAids() }
         case let .documentClosed(id):
             viewports[id] = nil
             documentTextSettings[id] = nil
@@ -348,6 +375,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         refreshLanguageDecorations()
         suppressTextChange = false
         lineNumbers?.needsDisplay = true
+        configureViewportAids()
         scheduleViewportRestore()
         deferredHighlightVisible()
     }
@@ -366,10 +394,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         exitMultiEdit()
         displayDiagnostics([])
         displayInlayHints([])
+        resetViewportAids()
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         attachLayout(to: emptyStorage)
         textView.isEditable = false
         documentPresentation = nil
+        configureViewportAids()
         suppressTextChange = false
     }
 
@@ -447,6 +477,15 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         restoreWorkItem = nil
         dismissHover()
         refreshLanguageDecorations()
+        if let document = boundDocument, gitMarkerRevision != document.revision || document.isModified {
+            clearGitLineChanges()
+        }
+        syntaxViewportChanged()
+        if let find = overviewFind {
+            _ = countOverviewFind(find.query, caseSensitive: find.caseSensitive, regex: find.regex)
+        } else {
+            rebuildOverview()
+        }
         lineNumbers?.needsDisplay = true
         emitCursor()
     }
@@ -456,31 +495,39 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         let item = DispatchWorkItem { [weak self] in
             guard let self, let range = self.currentHighlightTarget() else { return }
             self.documentPresentation?.highlight(range)
+            self.updateOverviewScroll()
         }
         highlightWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: item)
     }
 
     private func highlightVisible() {
-        guard let presentation = documentPresentation,
-              let range = bufferedViewport(length: presentation.storage.length) else { return }
-        presentation.highlight(range)
+        guard let presentation = documentPresentation else { return }
+        let visible = visibleCharacters()
+        updateSyntaxViewport(visible)
+        if let range = bufferedViewport(length: presentation.storage.length, visible: visible) {
+            presentation.highlight(range)
+        }
     }
 
-    private func bufferedViewport(length: Int) -> NSRange? {
+    func visibleCharacters() -> NSRange? {
         guard let layout = textView.layoutManager, let container = textView.textContainer else { return nil }
         let origin = textView.textContainerOrigin
         let rect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
         let glyphRange = layout.glyphRange(forBoundingRect: rect, in: container)
         let visible = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard visible.length > 0 else { return nil }
+        return visible.length > 0 ? visible : nil
+    }
+
+    private func bufferedViewport(length: Int, visible: NSRange? = nil) -> NSRange? {
+        guard let visible = visible ?? visibleCharacters() else { return nil }
         let buffer = 3_000
         let start = max(0, visible.location - buffer)
         let end = min(length, NSMaxRange(visible) + buffer)
         return NSRange(location: start, length: end - start)
     }
 
-    private var boundDocument: Document? { documentPresentation?.document }
+    var boundDocument: Document? { documentPresentation?.document }
 
     func currentHighlightTarget() -> NSRange? {
         guard let storage = documentPresentation?.storage, storage.length > 0 else { return nil }
@@ -537,6 +584,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         lineNumbers?.blameLabels = labels
         lineNumbers?.showsBlame = visible
         lineNumbers?.onBlameClick = onSelect
+        if let width = lineNumbers?.requestedWidth { stickyOverlay?.gutterWidth = width }
     }
 
     package func setInlayHints(_ hints: [EditorInlayHint], for id: DocumentID, revision: Int) {
@@ -564,6 +612,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             }
         }
         lineNumbers?.diagnosticSeverities = severities
+        rebuildOverview()
     }
 
     private func displayInlayHints(_ values: [EditorInlayHint]) {
@@ -689,10 +738,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package func textViewDidChangeSelection(_ n: Notification) {
         lineNumbers?.needsDisplay = true
         (textView as? EditorTextView)?.invalidateCurrentLine()
+        if !suppressTextChange { updateBracketCaret(); updateOverviewCursor() }
         emitCursor()
     }
 
-    private func coordinates() -> TextCoordinateMap {
+    func coordinates() -> TextCoordinateMap {
         documentPresentation?.coordinates() ?? TextCoordinateMap("")
     }
 

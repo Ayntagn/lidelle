@@ -1,4 +1,5 @@
 import AppKit
+import LiteEditGit
 
 /// Line number gutter drawn alongside the visible TextKit line fragments.
 final class LineNumberView: NSView {
@@ -7,6 +8,9 @@ final class LineNumberView: NSView {
     var diagnosticSeverities: [Int: EditorDiagnostic.Severity] = [:] {
         didSet { needsDisplay = true }
     }
+    var gitChanges: [GitLineChangeMarker] = [] { didSet { needsDisplay = true } }
+    var onGitChangeClick: (() -> Void)?
+    var requestedWidth: CGFloat { gutterWidth.constant }
     var onDiagnosticClick: ((Int) -> Void)?
     var blameLabels: [Int: String] = [:] {
         didSet { needsDisplay = true }
@@ -77,6 +81,7 @@ final class LineNumberView: NSView {
         if string.length == 0 {
             let y = containerOrigin.y - scrollOffset
             drawNumber(1, y: y, active: true)
+            drawGitChange(on: 1, y: y, height: Theme.editorFont.pointSize + 2, firstFragment: true)
             drawDiagnostic(on: 1, y: y, height: Theme.editorFont.pointSize + 2)
             return
         }
@@ -95,11 +100,15 @@ final class LineNumberView: NSView {
             let cr = lm.characterRange(forGlyphRange: effectiveRange, actualGlyphRange: nil)
             let lr = string.lineRange(for: NSRange(location: cr.location, length: 0))
 
-            if cr.location == lr.location {
-                let y = fragRect.origin.y + containerOrigin.y - yOffset
+            let y = fragRect.origin.y + containerOrigin.y - yOffset
+            let first = cr.location == lr.location
+            let number = first || !gitChanges.isEmpty ? lineNumberAtOffset(cr.location) : 0
+            if !gitChanges.isEmpty {
+                drawGitChange(on: number, y: y, height: fragRect.height, firstFragment: first || gi == glyphRange.location)
+            }
+            if first {
                 let atEnd = !hasExtraLine && selectedRange.location == string.length && NSMaxRange(lr) == string.length
                 let active = NSLocationInRange(selectedRange.location, lr) || atEnd
-                let number = lineNumberAtOffset(cr.location)
                 drawNumber(number, y: y, active: active)
                 drawDiagnostic(on: number, y: y, height: fragRect.height)
                 drawBlame(on: number, y: y, height: fragRect.height)
@@ -114,6 +123,7 @@ final class LineNumberView: NSView {
             if y + fragment.height >= dirtyRect.minY, y < dirtyRect.maxY {
                 drawNumber(line, y: y, active: selectedRange.location == string.length)
                 drawDiagnostic(on: line, y: y, height: fragment.height)
+                drawGitChange(on: line, y: y, height: fragment.height, firstFragment: true)
             }
         }
     }
@@ -122,12 +132,13 @@ final class LineNumberView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         let inBlameColumn = !blameLabels.isEmpty && point.x >= 14 && point.x < bounds.width - 48
         let inDiagnosticColumn = point.x < 12 && !diagnosticSeverities.isEmpty
-        guard (inBlameColumn || inDiagnosticColumn), let view = textView,
+        let inGitColumn = point.x >= bounds.width - 7 && !gitChanges.isEmpty
+        guard (inBlameColumn || inDiagnosticColumn || inGitColumn), let view = textView,
               let layout = view.layoutManager, let container = view.textContainer else {
             super.mouseDown(with: event)
             return
         }
-        let location = NSRect(x: 0, y: point.y + scrollOffset - view.textContainerOrigin.y, width: 36, height: 1)
+        let location = NSRect(x: view.enclosingScrollView?.contentView.bounds.minX ?? 0, y: point.y + scrollOffset - view.textContainerOrigin.y, width: 36, height: 1)
         let glyphs = layout.glyphRange(forBoundingRect: location, in: container)
         let offset: Int
         if glyphs.length > 0 {
@@ -136,10 +147,51 @@ final class LineNumberView: NSView {
             offset = view.textStorage?.length ?? 0
         }
         let line = lineNumberAtOffset(offset)
-        if inBlameColumn, glyphs.length > 0, blameLabels[line] != nil {
+        if inGitColumn, hasGitChange(on: line) {
+            if glyphs.length > 0 || view.string.isEmpty || layout.extraLineFragmentRect.offsetBy(
+                dx: 0, dy: view.textContainerOrigin.y - scrollOffset).contains(NSPoint(x: 0, y: point.y)) {
+                onGitChangeClick?()
+            }
+        } else if inBlameColumn, glyphs.length > 0, blameLabels[line] != nil {
             onBlameClick?(line)
         } else if inDiagnosticColumn, diagnosticSeverities[line] != nil {
             onDiagnosticClick?(line)
+        }
+    }
+
+    private func firstGitMarker(on line: Int) -> Int {
+        var lower = 0
+        var upper = gitChanges.count
+        while lower < upper {
+            let index = (lower + upper) / 2
+            if gitChanges[index].endLine < line { lower = index + 1 } else { upper = index }
+        }
+        return lower
+    }
+
+    func hasGitChange(on line: Int) -> Bool {
+        let first = firstGitMarker(on: line)
+        return first < gitChanges.count && gitChanges[first].line <= line
+    }
+
+    private func drawGitChange(on line: Int, y: CGFloat, height: CGFloat, firstFragment: Bool) {
+        for marker in gitChanges[firstGitMarker(on: line)...].prefix(while: { $0.line <= line }) {
+            let x = bounds.width - 3
+            switch marker.kind {
+            case .added, .modified:
+                (marker.kind == .added ? Theme.gitAdded : Theme.gitModified).setFill()
+                NSRect(x: x, y: y.rounded(), width: 3, height: (y + height).rounded() - y.rounded()).fill()
+            case .deleted where firstFragment:
+                Theme.gitDeleted.setFill()
+                let tick = NSBezierPath()
+                tick.move(to: NSPoint(x: x - 3, y: y + 1))
+                tick.line(to: NSPoint(x: x + 3, y: y + 1))
+                tick.line(to: NSPoint(x: x + 3, y: y + 5))
+                tick.close()
+                tick.fill()
+            case .deleted:
+                break
+            }
         }
     }
 

@@ -13,7 +13,7 @@ final class LanguageSupportModule: EditorModule {
 
         init(_ id: CommandID, _ title: String, _ key: String? = nil, modifiers: NSEvent.ModifierFlags = .command) {
             descriptor = CommandDescriptor(id: id, title: title, shortcut: key, category: "Language",
-                                           keywords: ["LSP", "Go"], shortcutDisplay: shortcutDisplay(key, modifiers: modifiers))
+                                           keywords: id == .formatDocument ? ["formatter", "gofmt", "prettier", "rustfmt", "black"] : ["LSP", "Go"], shortcutDisplay: shortcutDisplay(key, modifiers: modifiers))
             self.modifiers = modifiers
         }
     }
@@ -739,6 +739,21 @@ final class LanguageSupportModule: EditorModule {
         return session
     }
 
+    func goFormattingProvider(for document: Document) -> DocumentFormatter.GoProvider? {
+        guard settings.isEnabled(.languageSupport), document.language == .go, document.fileURL != nil,
+              ready, let session, let token = sessionToken, openedDocuments[document.id] != nil else { return nil }
+        return { [weak self] in
+            await self?.syncTask?.value
+            try Task.checkCancellation()
+            guard let self, self.sessionToken == token, self.ready else { return nil }
+            guard let edits = try await session.formatIfAvailable(document: document) else { return nil }
+            let validated = try await Task.detached(priority: .userInitiated) {
+                try LSPTextEditApplier.resolve(textEdits: edits, in: document.content)
+            }.value
+            return validated.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
+        }
+    }
+
     func run(_ command: CommandID, offset: Int? = nil) {
         switch command {
         case .showOutline:
@@ -834,17 +849,6 @@ final class LanguageSupportModule: EditorModule {
                 self.isCurrent(document, token: token)
             }
             await notifyDiskChanges(changed, session: session)
-        case .formatDocument:
-            let edits = try await session.format(document: document)
-            let validated = try await Task.detached(priority: .userInitiated) {
-                try LSPTextEditApplier.resolve(textEdits: edits, in: document.content)
-            }.value
-            guard isCurrent(document, token: token), !validated.isEmpty else { return }
-            let replacements = validated.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
-            guard editor.applyTextEdits(replacements, to: document.id, revision: document.revision,
-                                        actionName: "Format Document") else {
-                throw Failure(message: "The editor could not apply the formatting edits.")
-            }
         case .codeActions:
             guard let range = LSPRange(utf16Range: selection, in: document.content), let context else { return }
             let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
@@ -1133,7 +1137,7 @@ extension CommandID {
 
     var requiresGoSource: Bool {
         switch self {
-        case .goToDefinition, .findReferences, .hoverDocumentation, .renameSymbol, .formatDocument, .codeActions:
+        case .goToDefinition, .findReferences, .hoverDocumentation, .renameSymbol, .codeActions:
             return true
         case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
             return true

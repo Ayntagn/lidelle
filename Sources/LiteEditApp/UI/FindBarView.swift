@@ -168,6 +168,7 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
     func refreshCount() {
         let t = searchField.stringValue
         guard !t.isEmpty else {
+            _ = delegate?.findBarMatchCount(t, caseSensitive: caseBtn.state == .on, regex: regexBtn.state == .on)
             matchLabel.stringValue = ""
             matchLabel.toolTip = nil
             return

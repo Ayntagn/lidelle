@@ -277,6 +277,12 @@ package actor LanguageServerManager {
         return result ?? []
     }
 
+    package func formatIfAvailable(document: Document) async throws -> [LSPTextEdit]? {
+        do { return try await format(document: document) }
+        catch LSPConnectionError.disconnected { return nil }
+        catch LSPConnectionError.response(-32601, _) { return nil }
+    }
+
     package func codeActions(document: Document, range: LSPRange, diagnostics: [LSPDiagnostic]) async throws -> [LSPCodeAction] {
         let result: [LSPCodeAction]? = try await connection().request("textDocument/codeAction", document: document, params: [
             "range": try .from(range),

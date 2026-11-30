@@ -9,6 +9,26 @@ package struct EditorTextEdit: Sendable {
         self.newText = newText
     }
 
+    package static func difference(from old: NSString, to new: NSString) -> EditorTextEdit? {
+        let common = min(old.length, new.length)
+        var start = 0
+        while start < common, old.character(at: start) == new.character(at: start) { start += 1 }
+        if start == old.length && start == new.length { return nil }
+        if !old.isScalarBoundary(start) || !new.isScalarBoundary(start) { start -= 1 }
+        var oldEnd = old.length
+        var newEnd = new.length
+        while oldEnd > start, newEnd > start, old.character(at: oldEnd - 1) == new.character(at: newEnd - 1) {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+        if !old.isScalarBoundary(oldEnd) || !new.isScalarBoundary(newEnd) {
+            oldEnd += 1
+            newEnd += 1
+        }
+        return EditorTextEdit(range: NSRange(location: start, length: oldEnd - start),
+                              newText: new.substring(with: NSRange(location: start, length: newEnd - start)))
+    }
+
     static func ordered(_ edits: [Self], in text: NSString) -> [Self]? {
         let sorted = edits.enumerated().sorted {
             ($0.element.range.location, $0.offset) < ($1.element.range.location, $1.offset)

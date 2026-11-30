@@ -55,6 +55,16 @@ package enum Theme {
     package static let uiFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     package static let uiFontSmall = NSFont.systemFont(ofSize: 11, weight: .regular)
 
+    static let gitAdded = dynamic(0x26764B, 0x68AF82)
+    static let gitModified = dynamic(0x2874A7, 0x6CAFE2)
+    static let gitDeleted = dynamic(0xB53C4D, 0xE68088)
+    static let overviewFind = dynamic(0x8E6400, 0xF1CB65)
+    static let bracketColors = [
+        dynamic(0x7A5800, 0xE7C66D), dynamic(0x28658A, 0x85BCF0),
+        dynamic(0x8A387D, 0xDFA0D8), dynamic(0x2B704B, 0x83CAA2),
+        dynamic(0xA44E25, 0xF0A683),
+    ]
+
     private static let defaultLight = ThemeCatalog.builtIns.first { $0.id == "xcode-light" }!
     private static let defaultDark = ThemeCatalog.builtIns.first { $0.id == "xcode-dark" }!
 

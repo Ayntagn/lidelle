@@ -17,6 +17,7 @@ final class SourceControlModule: EditorModule {
 
     private enum DiffSelection: Equatable, Sendable {
         case all
+        case worktree(URL)
         case file(path: String, staged: Bool)
         case commit(hash: String, fileURL: URL?)
 
@@ -25,9 +26,15 @@ final class SourceControlModule: EditorModule {
             return false
         }
 
+        var isIndependent: Bool {
+            if case .worktree = self { return true }
+            return isCommit
+        }
+
         var title: String {
             switch self {
             case .all: return "All Uncommitted Changes"
+            case let .worktree(url): return url.lastPathComponent
             case let .file(path, _): return path
             case let .commit(hash, _): return "Commit \(hash.prefix(8))"
             }
@@ -36,6 +43,7 @@ final class SourceControlModule: EditorModule {
         var scope: String {
             switch self {
             case .all: return "Staged / Unstaged"
+            case .worktree: return "Unstaged"
             case let .file(_, staged): return staged ? "Staged" : "Unstaged"
             case .commit: return "Commit"
             }
@@ -51,6 +59,12 @@ final class SourceControlModule: EditorModule {
             }
 
             switch self {
+            case let .worktree(url):
+                let repo = try await SourceControlModule.repository(containing: url)
+                guard let path = repo.relativePath(for: url) else { return [] }
+                return try await repo.worktreeDiff(for: path).map {
+                    DiffSection(file: $0, staged: false, canApplyHunks: false)
+                }
             case let .file(path, staged):
                 guard let repository, let entry = status?.entries.first(where: { $0.path == path }) else { return [] }
                 return sections(try await repository.diff(for: entry, staged: staged), staged: staged)
@@ -109,6 +123,7 @@ final class SourceControlModule: EditorModule {
     private var controller: SourceControlViewController?
     private var diffViewer: DiffViewerViewController?
     private var selection: DiffSelection?
+    private let refreshGutter: () -> Void
     private let updateBranch: (URL, String?) -> Void
     private var repositoryDirectory: URL?
     private var repository: GitRepository?
@@ -126,10 +141,12 @@ final class SourceControlModule: EditorModule {
 
     init(presentDiff: @escaping (String, DiffViewerViewController) -> Void,
          dismissDiff: @escaping (DiffViewerViewController) -> Void,
-         toggleBlame: @escaping () -> Void = {}, updateBranch: @escaping (URL, String?) -> Void = { _, _ in }) {
+         toggleBlame: @escaping () -> Void = {}, refreshGutter: @escaping () -> Void = {},
+         updateBranch: @escaping (URL, String?) -> Void = { _, _ in }) {
         self.presentDiff = presentDiff
         self.dismissDiff = dismissDiff
         self.toggleBlame = toggleBlame
+        self.refreshGutter = refreshGutter
         self.updateBranch = updateBranch
     }
 
@@ -209,14 +226,18 @@ final class SourceControlModule: EditorModule {
 
     func blame(fileURL: URL, contents: String? = nil) async throws -> [GitBlameLine] {
         let repository = try await Self.repository(containing: fileURL)
-        let directory = fileURL.deletingLastPathComponent().resolvingSymlinksInPath()
-        let components = directory.appendingPathComponent(fileURL.lastPathComponent).standardizedFileURL.pathComponents
-        let root = repository.root.resolvingSymlinksInPath().pathComponents
-        guard components.starts(with: root), components.count > root.count else {
+        guard let path = repository.relativePath(for: fileURL) else {
             throw GitError.malformedOutput("The file is outside this Git repository.")
         }
-        let path = components.dropFirst(root.count).joined(separator: "/")
         return try await repository.blame(path: path, contents: contents)
+    }
+
+    func showWorktreeDiff(for url: URL) {
+        if let path = repository?.relativePath(for: url), status?.entries.contains(where: { $0.path == path }) == true {
+            showDiff(.file(path: path, staged: false))
+        } else {
+            showDiff(.worktree(url))
+        }
     }
 
     func showCommitDiff(hash: String, fileURL: URL? = nil) {
@@ -330,6 +351,7 @@ final class SourceControlModule: EditorModule {
 
     private func manualRefresh() {
         guard !mutationInProgress else { return }
+        refreshGutter()
         failure = nil
         if repository != nil {
             requestRefresh()
@@ -378,7 +400,7 @@ final class SourceControlModule: EditorModule {
         failure = nil
         refreshTask?.cancel()
         refreshTask = nil
-        let managingDiff = selection?.isCommit == false
+        let managingDiff = selection?.isIndependent == false
         if managingDiff { diffTask?.cancel() }
         controller?.setBusy(true)
         if managingDiff {
@@ -404,12 +426,13 @@ final class SourceControlModule: EditorModule {
                 guard let self, self.workspaceGeneration == generation else { return }
                 self.failure = error
                 self.controller?.showError(error)
-                if self.selection?.isCommit == false { self.diffViewer?.showError(error) }
+                if self.selection?.isIndependent == false { self.diffViewer?.showError(error) }
             }
             guard let self, self.workspaceGeneration == generation else { return }
             self.mutationInProgress = false
             self.controller?.setBusy(false)
             self.diffViewer?.setBusy(false)
+            self.refreshGutter()
             self.requestRefresh()
         }
     }
@@ -450,7 +473,7 @@ final class SourceControlModule: EditorModule {
     }
 
     private func showDiff(_ selection: DiffSelection) {
-        guard repository != nil || selection.isCommit else { return }
+        guard repository != nil || selection.isIndependent else { return }
         let viewer = diffViewer ?? DiffViewerViewController()
         viewer.onClose = { [weak self] in self?.closeDiff() }
         viewer.onHunkAction = { [weak self] section, hunk in
@@ -466,17 +489,17 @@ final class SourceControlModule: EditorModule {
             }
         }
         if self.selection != selection {
-            viewer.setSelection(title: selection.title, scope: selection.scope, readOnly: selection.isCommit)
+            viewer.setSelection(title: selection.title, scope: selection.scope, readOnly: selection.isIndependent)
         }
         self.selection = selection
         diffViewer = viewer
-        viewer.setBusy(mutationInProgress && !selection.isCommit)
+        viewer.setBusy(mutationInProgress && !selection.isIndependent)
         presentDiff(selection.title, viewer)
         refreshDiff()
     }
 
     private func refreshDiff() {
-        guard let selection, let viewer = diffViewer, selection.isCommit || (status != nil && !mutationInProgress) else {
+        guard let selection, let viewer = diffViewer, selection.isIndependent || (status != nil && !mutationInProgress) else {
             return
         }
         let repository = self.repository
@@ -488,7 +511,7 @@ final class SourceControlModule: EditorModule {
                 let sections = try await selection.load(from: repository, status: status)
                 try Task.checkCancellation()
                 viewer?.show(sections: sections)
-                if !selection.isCommit, let failure = self?.failure { viewer?.showError(failure) }
+                if !selection.isIndependent, let failure = self?.failure { viewer?.showError(failure) }
             } catch {
                 guard !Task.isCancelled else { return }
                 viewer?.showError(error)

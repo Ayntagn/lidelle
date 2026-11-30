@@ -100,6 +100,26 @@ final class CommandPaletteTests: XCTestCase {
     }
 
     @MainActor
+    func testViewportAidCommandsToggleAndPersistDefaultSettings() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let commands = CommandRegistry()
+        let coordinator = WindowCoordinator(commands: commands, defaults: defaults)
+        defer { coordinator.window?.close() }
+        for aid in ViewportAid.allCases {
+            let id = CommandID("editor.toggle.\(aid.rawValue)")
+            XCTAssertTrue(coordinator.settings.isViewportAidEnabled(aid))
+            XCTAssertTrue(commands.searchCommands(query: aid.title).map(\.id).contains(id))
+            XCTAssertTrue(commands.execute(id))
+            XCTAssertFalse(ModuleSettingsStore(defaults: defaults).isViewportAidEnabled(aid))
+            XCTAssertTrue(commands.execute(id))
+            XCTAssertTrue(ModuleSettingsStore(defaults: defaults).isViewportAidEnabled(aid))
+        }
+    }
+
+    @MainActor
     func testEscapeReturnsFocusToTheFocusedSplitEditor() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

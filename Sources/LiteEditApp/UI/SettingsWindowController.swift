@@ -9,6 +9,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private let themeManager: ThemeManager
     private let themeCatalog: ThemeCatalog
     private weak var workspaceWindow: NSWindow?
+    private var viewportButtons: [ViewportAid: NSButton] = [:]
+    private let formatterTool = NSPopUpButton()
+    private let formatterPath = NSTextField()
+    private var formatterIndex = 0
     private var moduleButtons: [ModuleID: NSButton] = [:]
     private let inlayHints = NSButton(checkboxWithTitle: "Show Inlay Hints", target: nil, action: nil)
     private let goplsPath = NSTextField()
@@ -30,7 +34,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         self.themeManager = themeManager
         self.themeCatalog = themeCatalog
         self.workspaceWindow = workspaceWindow
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 585),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 750),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "LiteEdit Settings"
         window.isReleasedWhenClosed = false
@@ -72,6 +76,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         for (module, button) in moduleButtons {
             button.state = settings.isEnabled(module) ? .on : .off
         }
+        for (aid, button) in viewportButtons {
+            button.state = settings.isViewportAidEnabled(aid) ? .on : .off
+        }
+        if formatterPath.currentEditor() == nil { populateFormatterPath() }
         inlayHints.state = settings.inlayHintsEnabled ? .on : .off
         if goplsPath.currentEditor() == nil {
             goplsPath.stringValue = settings.goplsPath ?? ""
@@ -169,7 +177,31 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         for row in appearanceRows { row.widthAnchor.constraint(equalTo: general.widthAnchor).isActive = true }
         let optional = section("Optional Modules", views: optionalModules)
         let go = section("Go Language Server", views: [inlayHints, pathRow])
-        let stack = NSStackView(views: [general, separator(), optional, separator(), go])
+        let aids = ViewportAid.allCases.map { aid in
+            let button = NSButton(checkboxWithTitle: aid.title, target: self, action: #selector(toggleViewportAid(_:)))
+            viewportButtons[aid] = button
+            return button
+        }
+        let aidRows = stride(from: 0, to: aids.count, by: 2).map { index in
+            NSStackView(views: Array(aids[index..<min(aids.count, index + 2)]))
+        }
+        let editor = section("Editor", views: aidRows)
+        formatterTool.addItems(withTitles: ExternalFormatterService.Tool.allCases.map(\.rawValue))
+        formatterTool.target = self
+        formatterTool.action = #selector(changeFormatterTool)
+        formatterTool.setAccessibilityLabel("Formatter Tool")
+        formatterPath.placeholderString = "Automatic discovery"
+        formatterPath.setAccessibilityLabel("Formatter executable path")
+        formatterPath.toolTip = "An explicit executable can use the project’s formatter configuration."
+        formatterPath.delegate = self
+        formatterPath.target = self
+        formatterPath.action = #selector(saveFormatterPath)
+        formatterPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let formatRow = NSStackView(views: [formatterTool, formatterPath])
+        formatRow.spacing = 8
+        let formatters = section("External Formatters", views: [formatRow])
+        formatRow.widthAnchor.constraint(equalTo: formatters.widthAnchor).isActive = true
+        let stack = NSStackView(views: [general, separator(), editor, separator(), optional, separator(), go, separator(), formatters])
         stack.orientation = .vertical
         stack.alignment = .leading
         for child in stack.arrangedSubviews {
@@ -306,6 +338,30 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         }
     }
 
+    @objc private func toggleViewportAid(_ sender: NSButton) {
+        guard let aid = viewportButtons.first(where: { $0.value === sender })?.key else { return }
+        settings.setViewportAid(aid, enabled: sender.state == .on)
+    }
+
+    private func populateFormatterPath() {
+        let tool = ExternalFormatterService.Tool.allCases[formatterIndex]
+        formatterPath.stringValue = settings.formatterOverrides[tool] ?? ""
+    }
+
+    @objc private func changeFormatterTool() {
+        saveFormatterPath()
+        let index = formatterTool.indexOfSelectedItem
+        guard ExternalFormatterService.Tool.allCases.indices.contains(index) else { return }
+        formatterIndex = index
+        populateFormatterPath()
+    }
+
+    @objc private func saveFormatterPath() {
+        let tool = ExternalFormatterService.Tool.allCases[formatterIndex]
+        let path = formatterPath.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.formatterOverrides[tool] = path.isEmpty ? nil : path
+    }
+
     @objc private func toggleModule(_ sender: NSButton) {
         guard let module = moduleButtons.first(where: { $0.value === sender })?.key else { return }
         settings.setEnabled(sender.state == .on, for: module)
@@ -320,7 +376,8 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        savePath()
+        if obj.object as? NSTextField === goplsPath { savePath() }
+        if obj.object as? NSTextField === formatterPath { saveFormatterPath() }
     }
 
     @objc private func chooseExecutable() {

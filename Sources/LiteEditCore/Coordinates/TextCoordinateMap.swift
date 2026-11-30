@@ -118,6 +118,8 @@ package struct TextCoordinateMap {
         return (lines, cursor, nonLFEndings)
     }
 
+    package var lineCount: Int { lines.count }
+
     package func position(atUTF16Offset offset: Int) -> TextPosition {
         let offset = clampToCharacterBoundary(offset)
         let line = lineIndex(at: offset)
@@ -168,6 +170,10 @@ package struct TextCoordinateMap {
     private func isScalarBoundary(_ offset: Int) -> Bool {
         guard (0...text.length).contains(offset) else { return false }
         return offset == text.length || !(0xDC00...0xDFFF).contains(text.character(at: offset))
+    }
+
+    package func uiLine(atUTF16Offset offset: Int) -> Int {
+        lineIndex(at: offset) + 1
     }
 
     package func uiPosition(atUTF16Offset offset: Int) -> (line: Int, column: Int) {

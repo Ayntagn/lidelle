@@ -4,11 +4,12 @@ import Foundation
 /// A separate native tree handle, so the worker can edit its tree while the
 /// editor is querying this revision. Access to this handle is serialized.
 final class TreeSitterHighlightSnapshot: @unchecked Sendable {
-    private let tree: OpaquePointer
+    let tree: OpaquePointer
     private let grammar: TreeSitterGrammar
-    private let text: NSString
-    private let length: Int
-    private let lock = NSLock()
+    private var queryCursor: OpaquePointer?
+    let text: NSString
+    let length: Int
+    let lock = NSLock()
 
     init(tree: OpaquePointer, grammar: TreeSitterGrammar, content: String, length: Int) {
         self.tree = tree
@@ -17,7 +18,10 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
         self.length = length
     }
 
-    deinit { ts_tree_delete(tree) }
+    deinit {
+        if let queryCursor { ts_query_cursor_delete(queryCursor) }
+        ts_tree_delete(tree)
+    }
 
     /// Returns whole captures that intersect the viewport, in paint order.
     func tokens(in range: NSRange) -> [SyntaxTokenSpan] {
@@ -26,13 +30,21 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     }
 
     private func query(in range: NSRange) -> [SyntaxTokenSpan] {
+        if queryCursor == nil { queryCursor = ts_query_cursor_new() }
+        guard let queryCursor else { return [] }
         var candidates: [Candidate] = []
-        treeSitterMatches(in: range, tree: tree, query: grammar.query) { pattern, captures in
-            guard grammar.predicates[Int(pattern)].allSatisfy({ $0.matches(captures, in: text) }) else { return }
+        candidates.reserveCapacity(min(2048, range.length / 8))
+        let rangeEnd = NSMaxRange(range)
+        var hasInterpolation = false
+        treeSitterMatches(in: range, tree: tree, query: grammar.query, using: queryCursor) { pattern, captures in
+            let predicates = grammar.predicates[Int(pattern)]
+            guard predicates.isEmpty || predicates.allSatisfy({ $0.matches(captures, in: text) }) else { return }
             for capture in captures {
                 guard let style = grammar.captures[Int(capture.index)] else { continue }
                 let captured = utf16Range(of: capture.node)
-                guard NSIntersectionRange(captured, range).length > 0 else { continue }
+                guard captured.location < rangeEnd, NSMaxRange(captured) > range.location,
+                      captured.length > 0 else { continue }
+                if style.role == .plain { hasInterpolation = true }
                 candidates.append(Candidate(span: SyntaxTokenSpan(range: captured, role: style.role),
                                             priority: style.priority, pattern: pattern))
             }
@@ -40,7 +52,7 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
 
         // The enclosing template is painted first, then its expression, then
         // the tokens inside that expression. Ordinary variables have lowest priority.
-        if candidates.contains(where: { $0.span.role == .plain }) {
+        if hasInterpolation {
             candidates.sort {
                 let lhs = $0.span
                 let rhs = $1.span
@@ -84,11 +96,11 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
 /// query pattern overlaps it. The incremental invalidation pass uses those
 /// captures to find dependent tokens on nearby lines.
 func treeSitterMatches(
-    in range: NSRange, tree: OpaquePointer, query: OpaquePointer,
+    in range: NSRange, tree: OpaquePointer, query: OpaquePointer, using existingCursor: OpaquePointer? = nil,
     _ visit: (UInt16, UnsafeBufferPointer<TSQueryCapture>) -> Void
 ) {
-    guard let cursor = ts_query_cursor_new() else { return }
-    defer { ts_query_cursor_delete(cursor) }
+    guard let cursor = existingCursor ?? ts_query_cursor_new() else { return }
+    defer { if existingCursor == nil { ts_query_cursor_delete(cursor) } }
     ts_query_cursor_set_byte_range(cursor, UInt32(range.location * 2), UInt32(NSMaxRange(range) * 2))
     ts_query_cursor_exec(cursor, query, ts_tree_root_node(tree))
     var match = TSQueryMatch()

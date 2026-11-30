@@ -93,6 +93,9 @@ final class EditorTextView: NSTextView {
     private(set) var inlayHints = InlayHintOverlay()
     private var lastDrawnCurrentLine = NSRect.zero
     var themePalette: ThemePalette?
+    var activeBrackets: [NSRange] = [] {
+        didSet { setNeedsDisplay(visibleRect) }
+    }
 
     override func insertTab(_ sender: Any?) {
         if indentWithSpaces?() != true { super.insertTab(sender) }
@@ -153,6 +156,19 @@ final class EditorTextView: NSTextView {
         if !drawsBackground { drawCurrentLine(in: dirtyRect) }
         super.draw(dirtyRect)
         inlayHints.draw(in: dirtyRect, textView: self, palette: themePalette)
+        if let layout = layoutManager, let container = textContainer, !activeBrackets.isEmpty {
+            let origin = textContainerOrigin
+            let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y),
+                                          in: container)
+            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.7).setStroke()
+            for range in activeBrackets where NSIntersectionRange(characters, range).length > 0 {
+                guard let rect = anchorRect(atUTF16Offset: range.location) else { continue }
+                let outline = NSBezierPath(roundedRect: rect.insetBy(dx: -0.5, dy: 1), xRadius: 2, yRadius: 2)
+                outline.lineWidth = 1
+                outline.stroke()
+            }
+        }
     }
 
     override func mouseDown(with event: NSEvent) {

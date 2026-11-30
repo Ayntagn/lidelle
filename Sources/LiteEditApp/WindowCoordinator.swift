@@ -16,7 +16,7 @@ final class WindowCoordinator: NSWindowController,
     private var centerItem: NSSplitViewItem!
     private var workspaceVC: WorkspaceViewController!
     private let inspectorVC = InspectorViewController()
-    private let drawerVC = BottomDrawerViewController()
+    let drawerVC = BottomDrawerViewController()
     private var toolbarController: WindowToolbarController!
     private var splitObservations: [NSKeyValueObservation] = []
     private var hasOpenedInspector = false
@@ -32,6 +32,7 @@ final class WindowCoordinator: NSWindowController,
     private(set) var commandPalette: QuickOpenPanel?
     private var keyMonitor: Any?
     private var searchNavigationTask: Task<Void, Never>?
+    private(set) var formatTask: Task<Void, Never>?
     private var languageActivationTask: Task<Void, Never>?
     private weak var languageSupport: LanguageSupportModule?
     private weak var sourceControl: SourceControlModule?
@@ -39,6 +40,7 @@ final class WindowCoordinator: NSWindowController,
     private var settingsWindow: SettingsWindowController?
     private var themeObservation: NSObjectProtocol?
     private var startupThemeErrors: [ThemeFileError] = []
+    private let gitViewport = GitViewportChanges()
     private var blameTask: Task<Void, Never>?
     private(set) var showsGitBlame = false
     private var terminating = false
@@ -128,6 +130,12 @@ final class WindowCoordinator: NSWindowController,
         applySurfaceAppearance()
         loadCustomThemes()
         installSidebarModules()
+        gitViewport.onSnapshot = { [weak self] key, markers in
+            guard let self, self.documents.document(id: key.id)?.fileURL == key.url else { return }
+            for pane in self.workspaceVC.splitContainer.panes.values where !pane.showingDiff {
+                pane.editor.setGitLineChanges(markers, for: key.id, revision: key.revision)
+            }
+        }
         installPaneCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
         newDocument()
@@ -312,13 +320,21 @@ final class WindowCoordinator: NSWindowController,
     private func makePane(_ id: PaneID, events: EventBus, presentations: EditorPresentationRegistry)
         -> EditorPaneViewController {
         let editor = EditorViewController(documents: documents, events: events, paneID: id,
-                                          presentations: presentations, themeManager: themeManager)
+                                          presentations: presentations, themeManager: themeManager, settings: settings)
         let pane = EditorPaneViewController(id: id, editor: editor, workspace: workspace)
         editor.delegate = self
         editor.onFocus = { [weak self] in
             guard let self, !self.reconcilingPanes else { return }
             self.focusPane(id, moveResponder: false)
         }
+        editor.onScopeJump = { [weak self, weak editor] offset in
+            guard let self, let editor else { return }
+            self.focusPane(id, moveResponder: false)
+            let origin = self.displayedLocation
+            editor.jumpToScope(at: offset)
+            self.recordJump(from: origin)
+        }
+        editor.onGitChangeClick = { [weak self] in self?.openGutterDiff(in: id) }
         configureDefinitionClick(for: pane)
         pane.breadcrumbs.onOpenFile = { [weak self] url in
             self?.focusPane(id, moveResponder: false)
@@ -504,6 +520,7 @@ final class WindowCoordinator: NSWindowController,
                 presentDiff: { [weak self] title, viewer in self?.presentDiff(title, viewer: viewer) },
                 dismissDiff: { [weak self] viewer in self?.dismissDiff(viewer) },
                 toggleBlame: { [weak self] in self?.toggleGitBlame() },
+                refreshGutter: { [weak self] in self?.updateGitViewport(force: true) },
                 updateBranch: { [weak self] directory, name in
                     guard let self, self.branchDirectory == directory else { return }
                     self.branchTask?.cancel()
@@ -576,14 +593,51 @@ final class WindowCoordinator: NSWindowController,
             descriptor.isEnabled = { [weak self] in self?.settings.isEnabled(.sourceControl) == true }
             commands.register(descriptor) { [weak self] in self?.runGitCommand(id) }
         }
+        for aid in ViewportAid.allCases {
+            let id = CommandID("editor.toggle.\(aid.rawValue)")
+            commands.register(.init(id: id, title: "Toggle \(aid.title)", category: "Editor")) { [weak self] in
+                guard let settings = self?.settings else { return }
+                settings.setViewportAid(aid, enabled: !settings.isViewportAidEnabled(aid))
+            }
+        }
         for action in LanguageSupportModule.allActions {
             var descriptor = action.descriptor
             let id = descriptor.id
             descriptor.isEnabled = { [weak self] in
-                guard let self, !self.terminating, self.settings.isEnabled(.languageSupport) else { return false }
+                guard let self, !self.terminating else { return false }
+                if id == .formatDocument { return self.canFormatDocument }
+                guard self.settings.isEnabled(.languageSupport) else { return false }
                 return !id.requiresGoSource || self.canUseGoSourceEditor
             }
             commands.register(descriptor) { [weak self] in self?.runLanguageCommand(id) }
+        }
+    }
+
+    private func updateGitViewport(force: Bool = false) {
+        let eligible = settings.gitGutterBarsEnabled && settings.isEnabled(.sourceControl) && !terminating
+        if !eligible {
+            for pane in workspaceVC.splitContainer.panes.values { pane.editor.clearGitLineChanges() }
+            gitViewport.update([])
+            return
+        }
+        let visible = workspaceVC.splitContainer.panes.values.compactMap { pane -> Document? in
+            guard !pane.showingDiff, let id = editorLayout.activeDocumentID(in: pane.id) else { return nil }
+            return documents.document(id: id)
+        }
+        gitViewport.update(visible, force: force)
+    }
+
+    private func openGutterDiff(in paneID: PaneID) {
+        guard let id = editorLayout.activeDocumentID(in: paneID),
+              let url = documents.document(id: id)?.fileURL else { return }
+        Task { [weak self] in
+            guard let self, !self.terminating else { return }
+            do { try await self.modules.activate(id: ModuleID.sourceControl.rawValue) }
+            catch { return }
+            guard !self.terminating, self.editorLayout.activeDocumentID(in: paneID) == id,
+                  self.documents.document(id: id)?.fileURL == url else { return }
+            self.focusPane(paneID, moveResponder: false)
+            self.sourceControl?.showWorktreeDiff(for: url)
         }
     }
 
@@ -591,7 +645,49 @@ final class WindowCoordinator: NSWindowController,
         showSidebarPanel(.sourceControl, command: command)
     }
 
+    private var canFormatDocument: Bool {
+        guard !showingDiff, window?.attachedSheet == nil, let document = documents.activeDocument else { return false }
+        return !ExternalFormatterService.tools(for: document.language).isEmpty
+    }
+
+    @discardableResult
+    func formatCurrentDocument() -> Task<Void, Never>? {
+        guard !terminating, canFormatDocument else { return nil }
+        let editor = activeEditor
+        editor.finishMarkedText()
+        guard let document = documents.activeDocument else { return nil }
+        let provider = languageSupport?.goFormattingProvider(for: document)
+        let overrides = settings.formatterOverrides
+        let root = workspace.rootURL
+        formatTask?.cancel()
+        let task = Task { [weak self, weak editor] in
+            do {
+                let edits = try await DocumentFormatter().edits(for: document, workspace: root,
+                                                              overrides: overrides, goProvider: provider)
+                try Task.checkCancellation()
+                guard let self, !self.terminating, let editor, editor.presentedDocumentID == document.id,
+                      self.documents.activeDocumentID == document.id,
+                      let current = self.documents.document(id: document.id),
+                      current.revision == document.revision, current.language == document.language,
+                      current.fileURL == document.fileURL, !edits.isEmpty else { return }
+                guard editor.applyTextEdits(edits, to: document.id, revision: document.revision,
+                                            actionName: "Format Document") else {
+                    self.drawerVC.log("Format · \(document.displayName) · The editor could not apply the edits.")
+                    return
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.drawerVC.log("Format · \(document.displayName) · \(error.localizedDescription)")
+            }
+        }
+        formatTask = task
+        return task
+    }
+
     func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
+        if command == .formatDocument { formatCurrentDocument(); return }
         guard !terminating, settings.isEnabled(.languageSupport) else { return }
         let id = ModuleID.languageSupport.rawValue
         if modules.isActive(id: id) {
@@ -763,6 +859,8 @@ final class WindowCoordinator: NSWindowController,
 
     func prepareForTermination() async {
         terminating = true
+        formatTask?.cancel()
+        updateGitViewport()
         languageActivationTask?.cancel()
         let language = languageSupport
         modules.deactivate(id: ModuleID.languageSupport.rawValue)
@@ -848,6 +946,14 @@ final class WindowCoordinator: NSWindowController,
 
     private func handleSettingsChange(_ change: ModuleSettingsStore.Change) {
         if change == .appearanceMode { applyAppearance() }
+        if change == .viewportAid(.gitGutterBars) { updateGitViewport() }
+        if case .enabled(.sourceControl, _) = change { updateGitViewport() }
+        if change == .viewportAid(.overviewBar), !findBar.isHidden {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.findBar.isHidden else { return }
+                self.findBar.refreshCount()
+            }
+        }
         settingsWindow?.refresh()
         commandPalette?.refreshCommands()
         guard case let .enabled(module, enabled) = change else { return }
@@ -1141,6 +1247,7 @@ final class WindowCoordinator: NSWindowController,
         if showsGitBlame { refreshGitBlame() }
         updateToolbarTitle()
         refreshInspector()
+        updateGitViewport()
     }
 
     private var selectedTab: TabID? {
@@ -1468,6 +1575,7 @@ final class WindowCoordinator: NSWindowController,
     private func handle(_ event: EditorEvent) {
         switch event {
         case let .workspaceOpened(url):
+            updateGitViewport(force: true)
             searchNavigationTask?.cancel()
             prefersGoWorkspace = true
             showSidebarAndOpen(url)
@@ -1484,6 +1592,7 @@ final class WindowCoordinator: NSWindowController,
             reconcilingPanes = true
             workspaceVC.reconcile(tree)
             reconcilingPanes = false
+            updateGitViewport()
             updatePaneMinimumSize()
             retiredDiff?.onClose?()
             rebuildTabs()
@@ -1500,6 +1609,7 @@ final class WindowCoordinator: NSWindowController,
         case .activeDocumentChanged:
             refreshFocusedContext()
         case let .documentContentChanged(id, _):
+            updateGitViewport()
             if let document = documents.document(id: id) { updateTabs(for: document) }
             for pane in workspaceVC.splitContainer.panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
                 pane.breadcrumbs.clearSymbols()
@@ -1509,6 +1619,10 @@ final class WindowCoordinator: NSWindowController,
                 if showsGitBlame { refreshGitBlame(after: .milliseconds(250)) }
             }
         case let .documentSaved(id, _, _):
+            for pane in workspaceVC.splitContainer.panes.values where pane.editor.presentedDocumentID == id {
+                pane.editor.clearGitLineChanges()
+            }
+            updateGitViewport(force: true)
             guard let document = documents.document(id: id) else { return }
             updateTabs(for: document)
             refreshBreadcrumbs()
@@ -1537,6 +1651,7 @@ final class WindowCoordinator: NSWindowController,
             attachOutline()
             languageSupport?.refreshSymbolInspection()
         case .repositoryCheckout, .repositoryCommitted:
+            updateGitViewport(force: true)
             drawerVC.log(event == .repositoryCheckout ? "Git · Checked out revision" : "Git · Commit created")
             refreshBranch()
             if showsGitBlame { refreshGitBlame() }
@@ -1683,11 +1798,15 @@ final class WindowCoordinator: NSWindowController,
         _ = editorVC.replaceAll(search, with: replacement, caseSensitive: caseSensitive)
     }
     func findBarDismissed() {
+        for pane in workspaceVC.splitContainer.panes.values { pane.editor.clearOverviewFind() }
         workspaceVC.setFindBarVisible(false)
         editorVC.focus()
     }
     func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int {
-        showingDiff ? 0 : editorVC.matchCount(text, caseSensitive: caseSensitive, regex: regex)
+        for pane in workspaceVC.splitContainer.panes.values where pane.id != editorLayout.focusedPaneID {
+            pane.editor.clearOverviewFind()
+        }
+        return showingDiff ? 0 : editorVC.countOverviewFind(text, caseSensitive: caseSensitive, regex: regex)
     }
 
     // MARK: - Session persistence

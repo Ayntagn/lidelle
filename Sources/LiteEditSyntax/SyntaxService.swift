@@ -86,6 +86,23 @@ package final class SyntaxService {
         manager.remove(id)
     }
 
+    private func snapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
+        guard let state = states[document.id], state.matches(document) else { return nil }
+        return state.snapshot
+    }
+
+    package func stickyHeaders(for document: Document, at offset: Int) -> [StickyScopeHeader] {
+        snapshot(for: document)?.stickyHeaders(at: offset) ?? []
+    }
+
+    package func bracketTokens(for document: Document, in range: NSRange) -> [BracketTokenSpan] {
+        snapshot(for: document)?.bracketTokens(in: range) ?? []
+    }
+
+    package func bracketPair(for document: Document, at offset: Int) -> BracketPairMatch? {
+        snapshot(for: document)?.bracketPair(at: offset)
+    }
+
     package func highlights(for document: Document, in requestedRange: NSRange) -> SyntaxHighlightBatch {
         let text = document.content as NSString
         guard requestedRange.fits(in: text.length), text.length > 0 else {

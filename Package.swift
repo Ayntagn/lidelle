@@ -34,15 +34,15 @@ let package = Package(
             "LiteEditCore", "CTreeSitter", "CTreeSitterGo", "CTreeSitterSwift", "CTreeSitterRust",
             "CTreeSitterTypeScript", "CTreeSitterPython",
         ], resources: [.copy("Queries")]),
-        .target(name: "LiteEditEditor", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
+        .target(name: "LiteEditEditor", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditGit"]),
         .target(name: "LiteEditGit", dependencies: ["LiteEditCore"]),
         .target(name: "LiteEditLSP", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
         .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
-        .testTarget(name: "AppTests", dependencies: ["LiteEditApp", "LiteEditCore", "LiteEditEditor", "LiteEditLSP"]),
+        .testTarget(name: "AppTests", dependencies: ["LiteEditApp", "LiteEditCore", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
         .testTarget(name: "CoreTests", dependencies: ["LiteEditCore"]),
         .testTarget(name: "GitTests", dependencies: ["LiteEditCore", "LiteEditGit"]),
         .testTarget(name: "SyntaxTests", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
-        .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor"]),
+        .testTarget(name: "EditorTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit"]),
         .testTarget(name: "LSPTests", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditLSP"]),
     ]
 )

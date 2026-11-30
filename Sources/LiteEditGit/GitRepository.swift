@@ -104,6 +104,23 @@ public struct GitRepository: Sendable {
         }
     }
 
+    package func relativePath(for file: URL) -> String? {
+        let directory = file.deletingLastPathComponent().resolvingSymlinksInPath()
+        let path = directory.appendingPathComponent(file.lastPathComponent).standardizedFileURL.pathComponents
+        let prefix = root.resolvingSymlinksInPath().pathComponents
+        guard path.starts(with: prefix), path.count > prefix.count else { return nil }
+        return path.dropFirst(prefix.count).joined(separator: "/")
+    }
+
+    package func worktreeDiff(for path: String, context: Int = 3) async throws -> [GitFileDiff] {
+        let status = try await runner.run(
+            ["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--renames", "--", path],
+            cwd: root)
+        guard let entry = try GitStatus.parse(status.stdout).entries.first(where: { $0.path == path }),
+              entry.isUnstaged else { return [] }
+        return try await diff(for: entry, staged: false, context: context)
+    }
+
     public func diff(staged: Bool, context: Int = 3) async throws -> [GitFileDiff] {
         try await trackedDiff(staged: staged, context: context, paths: [])
     }

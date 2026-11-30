@@ -33,6 +33,7 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
     private var diagnostics: [Diagnostic] = []
     private var visibleDiagnostics: [Diagnostic] = []
     private var activity: [Activity] = []
+    var activityMessages: [String] { activity.map(\.message) }
     private var visibleActivity: [Activity] = []
     private var section = Section.diagnostics
     private var errors = 0

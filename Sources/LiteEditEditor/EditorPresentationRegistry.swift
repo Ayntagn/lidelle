@@ -154,6 +154,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     }
 
     private var pending: PendingEdit?
+    var hasPendingText: Bool { pending?.editCount ?? 0 > 0 }
     private weak var typingEditor: EditorViewController?
     private weak var typingUndo: UndoEntry?
     private var typingTime = TimeInterval.zero
@@ -205,7 +206,9 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     func prepareEdit(origin: EditorViewController?, proposed edits: [EditorTextEdit]? = nil) -> Bool {
         guard !closed else { return false }
         if let pending, pending.editCount > 0 { return pending.origin === origin }
-        let viewports = attachedEditors.compactMap { editor -> CapturedViewport? in
+        let editors = attachedEditors
+        for editor in editors { editor.prepareViewportAidsForEdit() }
+        let viewports = editors.compactMap { editor -> CapturedViewport? in
             guard editor !== origin, let state = editor.viewportForMutation() else { return nil }
             return CapturedViewport(editor: editor, state: state)
         }
@@ -254,6 +257,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         let edits = editsForTransaction(pending, previous: previous, current: current)
         guard !edits.isEmpty else {
             pending.origin?.finishDocumentEdit()
+            for editor in attachedEditors where editor !== pending.origin { editor.syntaxViewportChanged() }
             painted.removeAll()
             highlightVisible()
             return
@@ -296,7 +300,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
             guard !previous.substring(with: edit.oldRange).utf16.elementsEqual(replacement.utf16) else { return [] }
             return [EditorTextEdit(range: edit.oldRange, newText: replacement)]
         }
-        return Self.difference(from: previous, to: current).map { [$0] } ?? []
+        return EditorTextEdit.difference(from: previous, to: current).map { [$0] } ?? []
     }
 
     func synchronize(with updated: Document, force: Bool = false) {
@@ -310,8 +314,8 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         defer { applying = false }
 
         let current = updated.content as NSString
-        let committed = Self.difference(from: document.content as NSString, to: current).map { [$0] } ?? []
-        let live = Self.difference(from: storage.string as NSString, to: current)
+        let committed = EditorTextEdit.difference(from: document.content as NSString, to: current).map { [$0] } ?? []
+        let live = EditorTextEdit.difference(from: storage.string as NSString, to: current)
         pending = nil
         prepareEdit(origin: nil)
         if let live { storage.replaceCharacters(in: live.range, with: live.newText) }
@@ -331,7 +335,10 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
                                  range: NSRange(location: 0, length: storage.length))
         }
         updateSyntax()
-        for editor in attachedEditors { editor.refreshLanguageDecorations() }
+        for editor in attachedEditors {
+            editor.refreshLanguageDecorations()
+            editor.syntaxViewportChanged()
+        }
         highlightVisible()
     }
 
@@ -433,26 +440,6 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         }
     }
 
-    private static func difference(from old: NSString, to new: NSString) -> EditorTextEdit? {
-        let common = min(old.length, new.length)
-        var start = 0
-        while start < common, old.character(at: start) == new.character(at: start) { start += 1 }
-        if start == old.length && start == new.length { return nil }
-        if !old.isScalarBoundary(start) || !new.isScalarBoundary(start) { start -= 1 }
-        var oldEnd = old.length
-        var newEnd = new.length
-        while oldEnd > start, newEnd > start, old.character(at: oldEnd - 1) == new.character(at: newEnd - 1) {
-            oldEnd -= 1
-            newEnd -= 1
-        }
-        if !old.isScalarBoundary(oldEnd) || !new.isScalarBoundary(newEnd) {
-            oldEnd += 1
-            newEnd += 1
-        }
-        return EditorTextEdit(range: NSRange(location: start, length: oldEnd - start),
-                              newText: new.substring(with: NSRange(location: start, length: newEnd - start)))
-    }
-
     @discardableResult
     private func updateSyntax(edit: SyntaxEdit? = nil) -> NSRange? {
         painted.removeAll()
@@ -506,6 +493,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
               self.document.revision == document.revision, self.document.language == document.language else {
             return
         }
+        for editor in attachedEditors { editor.syntaxViewportChanged() }
         painted.subtract(coverage(of: damage))
         let ranges = visibleRanges(damage: damage).rangeView.map(NSRange.init)
         guard !ranges.isEmpty else {

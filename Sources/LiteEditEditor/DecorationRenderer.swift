@@ -47,7 +47,16 @@ struct DecorationRenderer {
                 switch layer {
                 case .syntax:
                     storage.addAttribute(.foregroundColor, value: palette?.foreground ?? Theme.foreground, range: range)
+                    var paintsForeground = false
                     for span in highlights.syntax {
+                        // The reset already painted leading plain/variable captures.
+                        // Later foreground captures can cover syntax inside interpolations.
+                        if !paintsForeground {
+                            switch span.role {
+                            case .plain, .variable, .punctuation: continue
+                            default: paintsForeground = true
+                            }
+                        }
                         paint(span.role, span.range, within: range, in: storage)
                     }
                 case .semantic:

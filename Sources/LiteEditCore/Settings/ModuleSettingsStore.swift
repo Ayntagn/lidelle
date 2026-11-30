@@ -15,6 +15,19 @@ package enum GlassSurfaceMode: String, CaseIterable, Sendable {
     case opaqueEditor, chromeGlass, translucentGlass
 }
 
+package enum ViewportAid: String, CaseIterable, Sendable {
+    case stickyScroll, gitGutterBars, bracketColorization, overviewBar
+
+    package var title: String {
+        switch self {
+        case .stickyScroll: return "Sticky Scroll"
+        case .gitGutterBars: return "Git Gutter Bars"
+        case .bracketColorization: return "Bracket Colorization"
+        case .overviewBar: return "Overview Bar"
+        }
+    }
+}
+
 @MainActor
 package final class ModuleSettingsStore {
     package enum Change: Equatable, Sendable {
@@ -25,6 +38,7 @@ package final class ModuleSettingsStore {
         case glassSurfaceMode
         case editorBackdropOpacity
         case themeSelection
+        case viewportAid(ViewportAid)
     }
 
     private let defaults: UserDefaults
@@ -118,6 +132,49 @@ package final class ModuleSettingsStore {
             guard path != goplsPath else { return }
             defaults.set(path, forKey: Self.goplsPathKey)
             events.emit(.moduleSettingsChanged(.goplsPath))
+        }
+    }
+
+    package var stickyScrollEnabled: Bool {
+        get { isViewportAidEnabled(.stickyScroll) }
+        set { setViewportAid(.stickyScroll, enabled: newValue) }
+    }
+
+    package var gitGutterBarsEnabled: Bool {
+        get { isViewportAidEnabled(.gitGutterBars) }
+        set { setViewportAid(.gitGutterBars, enabled: newValue) }
+    }
+
+    package var bracketColorizationEnabled: Bool {
+        get { isViewportAidEnabled(.bracketColorization) }
+        set { setViewportAid(.bracketColorization, enabled: newValue) }
+    }
+
+    package var overviewBarEnabled: Bool {
+        get { isViewportAidEnabled(.overviewBar) }
+        set { setViewportAid(.overviewBar, enabled: newValue) }
+    }
+
+    package func isViewportAidEnabled(_ aid: ViewportAid) -> Bool {
+        defaults.object(forKey: "LiteEdit.Editor.\(aid.rawValue).Enabled") as? Bool ?? true
+    }
+
+    package func setViewportAid(_ aid: ViewportAid, enabled: Bool) {
+        guard enabled != isViewportAidEnabled(aid) else { return }
+        defaults.set(enabled, forKey: "LiteEdit.Editor.\(aid.rawValue).Enabled")
+        events.emit(.moduleSettingsChanged(.viewportAid(aid)))
+    }
+
+    package var formatterOverrides: [ExternalFormatterService.Tool: String] {
+        get {
+            let paths = defaults.dictionary(forKey: "LiteEdit.FormatterPaths") as? [String: String] ?? [:]
+            return Dictionary(uniqueKeysWithValues: ExternalFormatterService.Tool.allCases.compactMap { tool in
+                paths[tool.rawValue].map { (tool, $0) }
+            })
+        }
+        set {
+            defaults.set(Dictionary(uniqueKeysWithValues: newValue.map { ($0.key.rawValue, $0.value) }),
+                         forKey: "LiteEdit.FormatterPaths")
         }
     }
 

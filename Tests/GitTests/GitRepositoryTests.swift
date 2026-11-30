@@ -25,6 +25,27 @@ final class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testWorktreeMarkersUseTheIndexForStagedRenamesAndLiteralPaths() async throws {
+        try await withRepository { fixture in
+            let path = "new [draft].txt"
+            try fixture.write("one\r\ntwo\r\n", to: "old.txt")
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Initial")
+            try await fixture.git(["mv", "--", "old.txt", path])
+            try fixture.write("one\r\nchanged\r\n", to: path)
+            let changes = try await fixture.repository.worktreeDiff(for: path, context: 0)
+            XCTAssertEqual(changes.map(\.newPath), [path])
+            XCTAssertEqual(changes.flatMap(\.lineChanges), [.init(line: 2, endLine: 2, kind: .modified)])
+            try await fixture.repository.stageFile(path)
+            let clean = try await fixture.repository.worktreeDiff(for: path)
+            XCTAssertTrue(clean.isEmpty)
+            let untracked = "untracked [file].txt"
+            try fixture.write("a\nb\n", to: untracked)
+            let added = try await fixture.repository.worktreeDiff(for: untracked)
+            XCTAssertEqual(added.flatMap(\.lineChanges), [.init(line: 1, endLine: 2, kind: .added)])
+        }
+    }
+
     func testParsesOrdinaryRenamedUntrackedAndIgnoredPaths() async throws {
         try await withRepository { fixture in
             try fixture.write("*.ignored\n", to: ".gitignore")
