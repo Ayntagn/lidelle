@@ -64,6 +64,20 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private var subscription: EventBus.Token?
     private var restoreWorkItem: DispatchWorkItem?
     var multiEditCursors: [NSRange] = []
+    var primaryMultiSelection: NSRange?
+    var nativeEditingSelections: [NSRange] = []
+    var isInstallingEditingSelections = false
+    var occurrenceSelections: [NSRange] = []
+    var occurrenceUsesWordBoundaries = false
+    var columnCaretX: CGFloat?
+    var selectionHistory: [NSRange] = []
+    var expandedSelection: NSRange?
+    var occurrenceHighlights: [NSRange] = []
+    var occurrenceWork: DispatchWorkItem?
+    private var savedFolds: [DocumentID: PaneFoldState] = [:]
+    private(set) var paneFolds = PaneFoldState()
+    private(set) var effectiveLineEnding: String?
+
     let settings: ModuleSettingsStore?
     var enabledViewportAids = Set(ViewportAid.allCases)
     package var onScopeJump: ((Int) -> Void)?
@@ -177,6 +191,16 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             self.dismissHover()
             self.documentPresentation?.breakUndoCoalescing(for: self)
         }
+        input?.onMultiInsert = { [weak self] text in
+            guard let self, self.acceptsEditorCommands, !self.multiEditCursors.isEmpty else { return false }
+            self.multiEditInsert(text)
+            return true
+        }
+        input?.onBeginComposition = { [weak self] in self?.exitMultiEdit() }
+        input?.onSelectColumn = { [weak self] anchor, point in self?.selectColumn(from: anchor, to: point) }
+        input?.foldState = paneFolds
+        input?.onUnfold = { [weak self] line in self?.toggleFold(at: line, unfoldingOnly: true) }
+        textView.layoutManager?.delegate = paneFolds
         input?.documentUndoManager = { [weak self] in self?.documentPresentation?.undo }
         input?.onBreakUndoCoalescing = { [weak self] in
             guard let self else { return }
@@ -197,9 +221,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             action(offset)
             return true
         }
-        (textView as? EditorTextView)?.indentWithSpaces = { [weak self] in
-            guard let self, !self.textSettings.usesTabs, self.textView.isEditable else { return false }
-            self.textView.insertText(self.indentUnit, replacementRange: self.textView.selectedRange())
+        (textView as? EditorTextView)?.onInsertIndent = { [weak self] in
+            guard let self, self.textView.isEditable else { return false }
+            let indent = self.indentUnit
+            guard indent != "\t" else { return false }
+            self.textView.insertText(indent, replacementRange: self.textView.selectedRange())
             return true
         }
         configureTextView()
@@ -207,6 +233,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         lineNumbers = LineNumberView(textView: textView) { [weak self] offset in
             self?.coordinates().uiLine(atUTF16Offset: offset) ?? 1
         }
+        lineNumbers?.foldState = paneFolds
+        lineNumbers?.onFoldClick = { [weak self] line in self?.toggleFold(at: line) }
         lineNumbers?.onGitChangeClick = { [weak self] in self?.onGitChangeClick?() }
         scrollTrailing = scrollView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
         lineNumbers?.onDiagnosticClick = { [weak self] line in self?.showDiagnostics(on: line) }
@@ -284,9 +312,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         lineNumbers?.needsDisplay = true
         updateOverviewScroll()
         scheduleScrollHighlight()
+        scheduleOccurrenceHighlight()
     }
 
-    private func scheduleScrollHighlight() {
+    func scheduleScrollHighlight() {
         scrollHighlightItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.highlightVisible()
@@ -296,17 +325,39 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     package func setTextSettings(_ settings: EditorTextSettings) {
-        guard let presentation = documentPresentation, settings != textSettings else { return }
-        textSettings = settings
+        guard let presentation = documentPresentation else { return }
         documentTextSettings[presentation.document.id] = settings
-        presentation.setTabWidth(from: settings)
-        configureTextView()
+        refreshEditorConfig()
         lineNumbers?.needsDisplay = true
         (textView as? EditorTextView)?.invalidateCurrentLine()
     }
 
+    package func refreshEditorConfig() {
+        guard let document = boundDocument else { return }
+        let updated = effectiveSettings(for: document)
+        guard updated != textSettings else { return }
+        textSettings = updated
+        documentPresentation?.setTabWidth(from: updated)
+        configureTextView()
+        configureWhitespace()
+        refreshFolds()
+    }
+
+    private func effectiveSettings(for document: Document) -> EditorTextSettings {
+        let baseline = documentTextSettings[document.id] ?? EditorTextSettings()
+        let config = document.editorConfig
+        effectiveLineEnding = config?.endOfLine?.text
+        let tabWidth = config?.tabWidth ?? baseline.tabWidth
+        let indentWidth = config?.indentSize ?? (config?.indentSizeUsesTabWidth == true ? tabWidth : baseline.indentWidth)
+        return EditorTextSettings(wrapsLines: baseline.wrapsLines,
+                                  usesTabs: config?.indentStyle.map { $0 == .tab } ?? baseline.usesTabs,
+                                  tabWidth: tabWidth, indentWidth: indentWidth)
+    }
+
     var indentUnit: String {
-        textSettings.usesTabs ? "\t" : String(repeating: " ", count: textSettings.indentWidth)
+        let width = textSettings.indentWidth
+        let tabs = textSettings.usesTabs ? width / textSettings.tabWidth : 0
+        return String(repeating: "\t", count: tabs) + String(repeating: " ", count: width - tabs * textSettings.tabWidth)
     }
 
     func synchronizeParagraph() {
@@ -348,7 +399,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         switch event {
         case .activeDocumentChanged where paneID == nil, .paneLayoutChanged where paneID != nil:
             if isViewLoaded { presentActiveDocument() }
-        case .moduleSettingsChanged(.viewportAid):
+        case .moduleSettingsChanged(.viewportAid), .moduleSettingsChanged(.invisibleCharacters):
             if isViewLoaded { configureViewportAids() }
         case let .documentEditabilityChanged(id), let .documentContentChanged(id, _):
             if isViewLoaded, documentPresentation?.document.id == id,
@@ -356,6 +407,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
                 textView.isEditable = !document.isStreaming && !document.isAssetPlaceholder
             }
         case let .documentClosed(id):
+            savedFolds[id] = nil
             viewports[id] = nil
             documentTextSettings[id] = nil
         default:
@@ -373,10 +425,14 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         guard let document else { return }
 
         suppressTextChange = true
-        textSettings = documentTextSettings[document.id] ?? EditorTextSettings()
+        textSettings = effectiveSettings(for: document)
+        let folds = savedFolds[document.id] ?? PaneFoldState()
+        savedFolds[document.id] = folds
+        selectFoldState(folds)
         let presentation = presentations.presentation(for: document, textSettings: textSettings, palette: themePalette)
         documentPresentation = presentation
         attachLayout(to: presentation.storage)
+        presentation.setTabWidth(from: textSettings)
         textView.isEditable = !document.isStreaming && !document.isAssetPlaceholder
         configureTextView()
         presentation.applyPalette(themePalette)
@@ -397,6 +453,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         restoreWorkItem = nil
         highlightWorkItem?.cancel()
         scrollHighlightItem?.cancel()
+        occurrenceWork?.cancel()
+        clearOccurrenceHighlight()
+        selectionHistory.removeAll()
+        expandedSelection = nil
         presentation.breakUndoCoalescing(for: self)
         suppressTextChange = true
         exitMultiEdit()
@@ -405,10 +465,18 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         resetViewportAids()
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         attachLayout(to: emptyStorage)
+        selectFoldState(PaneFoldState())
         textView.isEditable = false
         documentPresentation = nil
         configureViewportAids()
         suppressTextChange = false
+    }
+
+    private func selectFoldState(_ state: PaneFoldState) {
+        paneFolds = state
+        textView.layoutManager?.delegate = state
+        lineNumbers?.foldState = state
+        (textView as? EditorTextView)?.foldState = state
     }
 
     private func attachLayout(to storage: NSTextStorage) {
@@ -452,6 +520,14 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     func rebaseCachedViewport(for id: DocumentID, through edits: [EditorTextEdit], in text: NSString) {
         viewports[id]?.rebase(through: edits, in: text)
+        if boundDocument?.id == id {
+            paneFolds.rebase(through: edits, in: textView)
+            selectionHistory.removeAll()
+            expandedSelection = nil
+            occurrenceSelections.removeAll()
+        } else if !edits.isEmpty {
+            savedFolds[id] = nil
+        }
     }
 
     func restoreViewportAfterMutation(_ state: EditorViewportState) {
@@ -460,6 +536,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         restoreWorkItem = nil
         suppressTextChange = true
         exitMultiEdit()
+        for range in state.selections { revealFold(for: range) }
         state.restore(textView: textView, scrollView: scrollView)
         suppressTextChange = false
     }
@@ -473,7 +550,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             guard let self else { return }
             self.restoreWorkItem = nil
             guard self.boundDocument?.id == id, self.boundDocument?.revision == revision else { return }
-            (self.viewports[id] ?? EditorViewportState()).restore(textView: self.textView, scrollView: self.scrollView)
+            let state = self.viewports[id] ?? EditorViewportState()
+            for range in state.selections { self.revealFold(for: range) }
+            state.restore(textView: self.textView, scrollView: self.scrollView)
             self.emitCursor()
         }
         restoreWorkItem = item
@@ -489,6 +568,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             clearGitLineChanges()
         }
         syntaxViewportChanged()
+        scheduleOccurrenceHighlight()
         if let find = overviewFind {
             _ = countOverviewFind(find.query, caseSensitive: find.caseSensitive, regex: find.regex)
         } else {
@@ -501,8 +581,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     /// Wait for the text container's geometry before choosing its viewport.
     private func deferredHighlightVisible() {
         let item = DispatchWorkItem { [weak self] in
-            guard let self, let range = self.currentHighlightTarget() else { return }
-            self.documentPresentation?.highlight(range)
+            guard let self else { return }
+            for range in self.currentHighlightTargets() { self.documentPresentation?.highlight(range) }
             self.updateOverviewScroll()
         }
         highlightWorkItem = item
@@ -513,7 +593,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         guard let presentation = documentPresentation else { return }
         let visible = visibleCharacters()
         updateSyntaxViewport(visible)
-        if let range = bufferedViewport(length: presentation.storage.length, visible: visible) {
+        for range in currentHighlightTargets(visible: visible) {
             presentation.highlight(range)
         }
     }
@@ -527,8 +607,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         return visible.length > 0 ? visible : nil
     }
 
-    private func bufferedViewport(length: Int, visible: NSRange? = nil) -> NSRange? {
-        guard let visible = visible ?? visibleCharacters() else { return nil }
+    private func bufferedViewport(length: Int, visible: NSRange) -> NSRange {
         let buffer = 3_000
         let start = max(0, visible.location - buffer)
         let end = min(length, NSMaxRange(visible) + buffer)
@@ -537,10 +616,14 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     var boundDocument: Document? { documentPresentation?.document }
 
-    func currentHighlightTarget() -> NSRange? {
-        guard let storage = documentPresentation?.storage, storage.length > 0 else { return nil }
-        if storage.length <= Self.fullHighlightThreshold { return NSRange(location: 0, length: storage.length) }
-        return bufferedViewport(length: storage.length).map { (storage.string as NSString).lineRange(for: $0) }
+    func currentHighlightTargets(visible: NSRange? = nil) -> [NSRange] {
+        guard let storage = documentPresentation?.storage, storage.length > 0 else { return [] }
+        if storage.length <= Self.fullHighlightThreshold { return [NSRange(location: 0, length: storage.length)] }
+        guard let visible = visible ?? visibleCharacters() else { return [] }
+        let buffered = bufferedViewport(length: storage.length, visible: visible)
+        let text = storage.string as NSString
+        if !paneFolds.hasHiddenText { return [text.lineRange(for: buffered)] }
+        return paneFolds.visibleParts(of: buffered).map { text.lineRange(for: $0) }
     }
 
     package func setSemanticTokens(
@@ -572,6 +655,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         exitMultiEdit()
+        revealFold(for: range)
         textView.setSelectedRange(range)
         textView.scrollRangeToVisible(range)
         focus()
@@ -726,10 +810,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             if ch == " " || ch == "\t" { indent.append(ch) }
             else { break }
         }
-        guard !indent.isEmpty else { return false }
+        let lineEnding = effectiveLineEnding ?? "\n"
+        guard !indent.isEmpty || lineEnding != "\n" else { return false }
 
         suppressAutoIndent = true
-        textView.insertText("\n" + indent, replacementRange: range)
+        textView.insertText(lineEnding + indent, replacementRange: range)
         suppressAutoIndent = false
         return true
     }
@@ -746,7 +831,25 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package func textViewDidChangeSelection(_ n: Notification) {
         lineNumbers?.needsDisplay = true
         (textView as? EditorTextView)?.invalidateCurrentLine()
-        if !suppressTextChange { updateBracketCaret(); updateOverviewCursor() }
+        if !suppressTextChange {
+            if !isInstallingEditingSelections, !multiEditCursors.isEmpty,
+               textView.selectedRanges.map(\.rangeValue) != nativeEditingSelections {
+                discardEditingSelections()
+            }
+            if let expandedSelection, expandedSelection != selectedUTF16Range {
+                selectionHistory.removeAll()
+                self.expandedSelection = nil
+            }
+            if let first = occurrenceSelections.first,
+               multiEditCursors.isEmpty && first != selectedUTF16Range {
+                occurrenceSelections.removeAll()
+            }
+            if paneFolds.touchesHidden(selectedUTF16Range) { revealFold(for: selectedUTF16Range) }
+            updateBracketCaret()
+            updateOverviewCursor()
+            scheduleOccurrenceHighlight()
+            (textView as? EditorTextView)?.invalidateWhitespaceSelection()
+        }
         emitCursor()
     }
 
@@ -776,6 +879,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         if r.location != NSNotFound {
             restoreWorkItem?.cancel()
             restoreWorkItem = nil
+            exitMultiEdit()
+            revealFold(for: r)
             textView.setSelectedRange(r)
             textView.scrollRangeToVisible(r)
             textView.showFindIndicator(for: r)
@@ -816,6 +921,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         }
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
+        exitMultiEdit()
+        revealFold(for: range)
         textView.setSelectedRange(range)
         textView.scrollRangeToVisible(range)
         textView.showFindIndicator(for: range)

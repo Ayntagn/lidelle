@@ -10,6 +10,8 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     let text: NSString
     let length: Int
     let lock = NSLock()
+    var cachedFolds: [FoldRegion]?
+    var foldImportSymbols: Set<TSSymbol> { grammar.foldImportSymbols }
 
     init(tree: OpaquePointer, grammar: TreeSitterGrammar, content: String, length: Int) {
         self.tree = tree

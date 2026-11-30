@@ -174,6 +174,44 @@ The Language setting takes effect on the next launch. The app restores the pane 
 
 Sandbox restrictions blocked binding the named Unix socket, so the full LaunchServices and `GIT_EDITOR` workflow could not be verified here. The framed transport, concurrent requests, tab wait lifecycle and stdin streaming passed over connected local sockets. The sandbox also denied IOSurface allocation. The PDF fixtures verified rotation, cropping, locked and corrupt files, document release, and the graphics-unavailable state. Mounted PDF rendering, the SVG compatibility matrix on older macOS versions, and cold-first-frame and idle-memory measurements remain unverified. [Disposable Git integration fixture](../Tests/CLIIntegration/git-editor.sh)
 
+## Phase N5 · Editing, Explorer, External Sync, and Language Detection
+
+N5 builds on the N4 code and the approved Wave 2 Option B roadmap at `bff6ed5`. Folding uses revision-keyed Tree-sitter regions for Go, Swift, Rust, TypeScript, and Python, with indentation and Markdown heading support elsewhere. Split panes have independent folds and selection histories while sharing TextKit storage and document undo. Fold navigation reveals hidden destinations, including Quick Open queries in `file:line[:column]` form.
+
+The editor applies per-file `.editorconfig` indentation, tab stops, and line endings and honors save policies for trailing whitespace and the final newline. The Inspector shows the effective settings and language detection source. Code folding and indent guides start enabled. Invisible characters start off and can show all marks, trailing whitespace, or marks within the selection.
+
+Explorer operations update the workspace index and open document references. The App target owns the FSEvents stream and Core batches paths, updates the file index, and reconciles open buffers. Clean buffers reload in place. Dirty buffers offer Reload from Disk, Compare with Disk, and Keep Local. Deleted buffers retain their text and can be saved back to disk.
+
+The C, JSONC, and Shell lexer uses 64-line checkpoints with UTF-16 offsets and resumes until its state and offset converge with a cached checkpoint. The five Tier-1 languages use Tree-sitter. Stdin detection updates syntax as soon as the stream locks onto a language. Content-based guesses enable syntax highlighting while formatter and language-server eligibility requires a stronger source. The lexer uses original Swift code and tables.
+
+| Editing action | Binding |
+| --- | --- |
+| Toggle Fold / Unfold | `⌘⌥[` / `⌘⌥]` |
+| Fold All / Unfold All | Edit menu and Command Palette |
+| Add Next Occurrence / Skip Current & Add Next Occurrence | `⌘D` / `⌘K` then `⌘D` |
+| Duplicate Line / Selection | `⌘⇧D` |
+| Column selection / Add Cursor Above or Below | `⌥`-drag / `⌃⇧↑` or `⌃⇧↓` |
+| Expand / Shrink Selection | `⌃⇧→` / `⌃⇧←` |
+| Explorer New File, New Folder, Rename, Duplicate, Move to Trash | `⌘N`, `⌘⇧N`, Return or `F2`, `⌘D`, `⌘⌫` while Explorer has focus |
+
+On arm64 macOS 27.0.1 with Xcode 27.2, XCTest discovered **293 cases**. **289 passed, four skipped, and zero failed**. The host denied native FSEvents startup, writable pasteboard access, and system Trash access. The workspace sync test used its fallback on this host. Two watcher regression tests exercised delivery of a canonical rename path and unflagged directory events through the production event queue. The fourth skip was the real scroll and fold benchmark, which ran in the release suite. All three selected release benchmark tests passed.
+
+| 100,000-line release benchmark | Median ms | p95 ms |
+| --- | ---: | ---: |
+| Go buffered viewport query + AppKit paint | 0.603 | 0.627 |
+| Go buffered viewport query + AppKit paint with N3 decorations | 0.635 | 0.656 |
+| C buffered viewport query + AppKit paint | 0.159 | 0.181 |
+| Shell buffered viewport query + AppKit paint | 0.214 | 0.233 |
+| Go real scroll step | 0.033 | — |
+| Go default indent guide paint with invisible characters off | 0.016 | — |
+| Go single fold or unfold including layout | 0.322 | — |
+
+Buffered viewport timings use one warm-up and nine measured samples. The scroll, guide paint, and fold timings use 20 measured operations over an already laid-out viewport. C and Shell full scans took 23.452 ms and 16.439 ms. Their mid-file edits took 4.052 ms and 3.333 ms.
+
+The signed arm64 app contains **15,213,944 bytes**, measured by summing regular file sizes. The build passed the 15,600,000-byte ceiling and the 0.70 ms Go viewport gate. Default indent-guide paint came in below its 0.02 ms target. Strict deep signature verification passed on the original app and its relocated copy. The relocated app compiled all five bundled Tree-sitter queries, both locales loaded the same **518 keys**, and the relocated helper printed `lite 1.0.0`.
+
+Source and package checks found zero AppKit, Cocoa, SwiftUI, or WebKit imports in Core, Syntax, Git, and LSP, and zero WebViews, embedded PTY entry points, or remote SwiftPM dependencies. The app has no direct WebKit linkage. The CLI target depends only on LiteEditCore.
+
 ## 100,000-line Go release benchmarks
 
 The fixture contains 100,000 lines, 2,500,000 bytes, and 1,900,000 UTF-16 units, with CJK text and emoji. Benchmarks use a warm-up and nine measured samples per operation. File reads generally use the OS cache. TextKit glyph layout, launch to first frame, and idle memory are outside these headless timings. The regex viewport requests 6,760 UTF-16 units. The Tree-sitter viewport spans 6,764 units after line alignment. [Baseline methodology](architecture-audit.md#measured-baseline)

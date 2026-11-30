@@ -143,7 +143,7 @@ final class StatusBarView: AppearanceBackgroundView {
 
     func updateLanguage(_ lang: DocumentLanguage) {
         lineColLabel.isHidden = false
-        langLabel.stringValue = L10n.text(lang.displayName)
+        langLabel.stringValue = L10n.languageName(lang)
     }
 
     func updateLanguageServer(_ status: String?, errors: Int, warnings: Int) {

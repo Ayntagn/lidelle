@@ -106,7 +106,7 @@ final class DocumentTests: TemporaryDirectoryTestCase {
             ("style.scss", .css), ("header.h", .c), ("header.HXX", .cpp),
             ("Main.java", .java), ("tasks.rb", .ruby), ("setup.zsh", .shell),
             ("Info.plist", .xml), ("settings.yml", .yaml), ("query.sql", .sql),
-            ("config.toml", .toml), ("Makefile", .plainText), ("code.unknown", .plainText),
+            ("config.toml", .toml), ("Makefile", .makefile), ("code.unknown", .plainText),
         ]
         for (name, expected) in cases {
             XCTAssertEqual(DocumentLanguage.detect(for: directory.appendingPathComponent(name)), expected, name)

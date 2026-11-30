@@ -89,7 +89,7 @@ final class MarkdownPreviewModule: EditorModule {
                 if layout.pane(id: id) != nil { refresh(preview, in: id, debounce: false) }
                 else { hidePreview(in: id) }
             }
-        case let .documentSaved(id, _, _), let .documentLanguageChanged(id):
+        case let .documentSaved(id, _, _), let .documentLanguageChanged(id), let .documentFileURLChanged(id):
             for (pane, preview) in previews where layout.activeDocumentID(in: pane) == id {
                 refresh(preview, in: pane, debounce: false)
             }

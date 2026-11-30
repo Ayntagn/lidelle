@@ -192,7 +192,7 @@ final class SourceControlModule: EditorModule {
         subscription = context.events.subscribe { [weak self] event in
             switch event {
             case .workspaceOpened, .activeDocumentChanged: self?.updateRepositoryContext()
-            case .documentSaved:
+            case .documentSaved, .documentFileURLChanged:
                 self?.updateRepositoryContext()
                 self?.requestRefresh()
             default: break

@@ -32,6 +32,9 @@ final class EditorPaneViewController: NSViewController {
     var onDrop: ((PaneTabDrag, DropEdge?, Bool, Bool) -> Bool)?
     private let sourceSplit = NSSplitViewController()
     private let content = PaneDropView()
+    private(set) var diskBanner: DiskChangeBanner?
+    private var diskBannerHeight: NSLayoutConstraint?
+    private var contentTop: NSLayoutConstraint!
     private var previewItem: NSSplitViewItem?
     private weak var findSurface: NSView?
     private var findSurfaceHeight: CGFloat = 0
@@ -65,18 +68,47 @@ final class EditorPaneViewController: NSViewController {
                 child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             ])
         }
+        contentTop = content.topAnchor.constraint(equalTo: breadcrumbs.bottomAnchor)
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: view.topAnchor),
             tabBar.heightAnchor.constraint(equalToConstant: 29),
             breadcrumbs.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             breadcrumbs.heightAnchor.constraint(equalToConstant: 25),
-            content.topAnchor.constraint(equalTo: breadcrumbs.bottomAnchor),
+            contentTop,
             content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         pin(sourceSplit.view)
     }
 
     var hasMarkdownPreview: Bool { previewItem != nil }
+
+    func showDiskState(_ state: DocumentDiskState, onAction: ((DiskChangeBanner.Action) -> Void)? = nil) {
+        if state == .current, diskBanner == nil { return }
+        _ = view
+        let banner: DiskChangeBanner
+        if let diskBanner {
+            banner = diskBanner
+        } else {
+            banner = DiskChangeBanner()
+            diskBanner = banner
+            banner.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(banner)
+            contentTop.isActive = false
+            let height = banner.heightAnchor.constraint(equalToConstant: 0)
+            diskBannerHeight = height
+            NSLayoutConstraint.activate([
+                banner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                banner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                banner.topAnchor.constraint(equalTo: breadcrumbs.bottomAnchor),
+                height,
+                content.topAnchor.constraint(equalTo: banner.bottomAnchor),
+            ])
+        }
+        let visible = state != .current && !showingDiff
+        banner.isHidden = !visible
+        diskBannerHeight?.constant = visible ? 31 : 0
+        banner.show(state, onAction: onAction)
+    }
 
     func mountFindSurface(_ surface: NSView, height: CGFloat) {
         if surface.superview !== view {

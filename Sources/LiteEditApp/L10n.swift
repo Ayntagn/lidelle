@@ -49,6 +49,17 @@ enum L10n {
         String(format: text(english), locale: Locale(identifier: active.identifier), arguments: arguments)
     }
 
+    private static func languageKey(_ language: DocumentLanguage) -> String {
+        language == .go ? "Go Language Name" : language.displayName
+    }
+
+    static func languageName(_ language: DocumentLanguage) -> String { text(languageKey(language)) }
+
+    static func languageCommandAliases(_ language: DocumentLanguage) -> [String] {
+        ["Set Language to \(language.displayName)",
+         String(format: chinese.text("Set Language to %@"), chinese.text(languageKey(language)))]
+    }
+
     static func count(_ value: Int, singular: String, plural: String) -> String {
         format(value == 1 ? singular : plural, value)
     }

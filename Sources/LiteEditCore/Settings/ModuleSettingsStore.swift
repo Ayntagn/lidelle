@@ -20,7 +20,7 @@ package enum GlassSurfaceMode: String, CaseIterable, Sendable {
 }
 
 package enum ViewportAid: String, CaseIterable, Sendable {
-    case stickyScroll, gitGutterBars, bracketColorization, overviewBar
+    case stickyScroll, gitGutterBars, bracketColorization, overviewBar, codeFolding, indentGuides
 
     package var title: String {
         switch self {
@@ -28,6 +28,30 @@ package enum ViewportAid: String, CaseIterable, Sendable {
         case .gitGutterBars: return "Git Gutter Bars"
         case .bracketColorization: return "Bracket Colorization"
         case .overviewBar: return "Overview Bar"
+        case .codeFolding: return "Code Folding"
+        case .indentGuides: return "Indent Guides"
+        }
+    }
+}
+
+package enum InvisibleCharactersMode: String, CaseIterable, Sendable {
+    case off, selection, trailing, all
+
+    package var title: String {
+        switch self {
+        case .off: return "Off"
+        case .selection: return "Selection"
+        case .trailing: return "Trailing Whitespace"
+        case .all: return "All"
+        }
+    }
+
+    package var commandTitle: String {
+        switch self {
+        case .off: return "Hide Invisible Characters"
+        case .selection: return "Show Invisible Characters in Selection"
+        case .trailing: return "Show Trailing Whitespace"
+        case .all: return "Show All Invisible Characters"
         }
     }
 }
@@ -44,6 +68,7 @@ package final class ModuleSettingsStore {
         case editorBackdropOpacity
         case themeSelection
         case viewportAid(ViewportAid)
+        case invisibleCharacters
     }
 
     private let defaults: UserDefaults
@@ -167,6 +192,15 @@ package final class ModuleSettingsStore {
     package var overviewBarEnabled: Bool {
         get { isViewportAidEnabled(.overviewBar) }
         set { setViewportAid(.overviewBar, enabled: newValue) }
+    }
+
+    package var invisibleCharactersMode: InvisibleCharactersMode {
+        get { defaults.string(forKey: "LiteEdit.Editor.InvisibleCharacters").flatMap(InvisibleCharactersMode.init(rawValue:)) ?? .off }
+        set {
+            guard newValue != invisibleCharactersMode else { return }
+            defaults.set(newValue.rawValue, forKey: "LiteEdit.Editor.InvisibleCharacters")
+            events.emit(.moduleSettingsChanged(.invisibleCharacters))
+        }
     }
 
     package func isViewportAidEnabled(_ aid: ViewportAid) -> Bool {

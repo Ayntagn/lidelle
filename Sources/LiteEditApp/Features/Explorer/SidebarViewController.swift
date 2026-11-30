@@ -10,6 +10,7 @@ protocol SidebarDelegate: AnyObject {
 final class FileItem: NSObject {
     let url: URL
     let isDirectory: Bool
+    private let isSymbolicLink: Bool
     private(set) var children: [FileItem]?
     private let workspace: WorkspaceService
 
@@ -18,6 +19,7 @@ final class FileItem: NSObject {
     init(entry: WorkspaceEntry, workspace: WorkspaceService) {
         url = entry.url
         isDirectory = entry.isDirectory
+        isSymbolicLink = entry.isSymbolicLink
         self.workspace = workspace
     }
 
@@ -27,8 +29,28 @@ final class FileItem: NSObject {
     }
 
     func loadChildrenIfNeeded() {
-        guard isDirectory, children == nil else { return }
+        guard canExpand, children == nil else { return }
         children = workspace.children(of: url).map { FileItem(entry: $0, workspace: workspace) }
+    }
+
+    var canExpand: Bool { isDirectory && !isSymbolicLink }
+
+    func refreshLoadedChildren(in directories: Set<String>, all: Bool) {
+        guard let children, canExpand else { return }
+        if all || directories.contains(url.path) {
+            self.children = Self.merge(workspace.children(of: url), into: children, workspace: workspace)
+        }
+        for child in self.children ?? [] { child.refreshLoadedChildren(in: directories, all: all) }
+    }
+
+    static func merge(_ entries: [WorkspaceEntry], into previous: [FileItem], workspace: WorkspaceService) -> [FileItem] {
+        let byURL = Dictionary(uniqueKeysWithValues: previous.map { ($0.url, $0) })
+        return entries.map { entry in
+            if let item = byURL[entry.url], item.isDirectory == entry.isDirectory, item.isSymbolicLink == entry.isSymbolicLink {
+                return item
+            }
+            return FileItem(entry: entry, workspace: workspace)
+        }
     }
 }
 
@@ -78,7 +100,8 @@ private final class ExplorerRowView: NSTableRowView {
 
 final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     weak var sidebarDelegate: SidebarDelegate?
-    var onNewFile: (() -> Void)?
+    var onOperation: ((ExplorerCommand, FileItem?) -> Void)?
+    var onNewUntitled: (() -> Void)?
 
     private(set) var outlineView: NSOutlineView!
     private var headerLabel: NSTextField!
@@ -203,7 +226,36 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         showTree(fullTree)
     }
 
-    @objc private func newFile() { onNewFile?() }
+    var selectedItem: FileItem? { item(at: outlineView.selectedRow) }
+
+    private func item(at row: Int) -> FileItem? {
+        guard row >= 0 else { return nil }
+        return outlineView.item(atRow: row) as? FileItem
+    }
+
+    @objc private func newFile() {
+        if workspace.rootURL != nil { onOperation?(.newFile, selectedItem) }
+        else { onNewUntitled?() }
+    }
+
+    func refresh(_ changes: WorkspacePathChanges) {
+        guard changes.requiresRescan || !changes.entries.isEmpty else { return }
+        if !filtered { fullTreeExpansions = expandedItems() }
+        let directories = Set(changes.directories.map(\.path))
+        if changes.requiresRescan || directories.contains(changes.root.path) {
+            fullTree = FileItem.merge(workspace.children(of: changes.root), into: fullTree, workspace: workspace)
+        }
+        for item in fullTree { item.refreshLoadedChildren(in: directories, all: changes.requiresRescan) }
+        if filterQuery.isEmpty { showTree(fullTree) }
+        else { setFilter(filterQuery, force: true) }
+    }
+
+    private func expandedItems() -> Set<URL> {
+        Set((0..<outlineView.numberOfRows).compactMap { row in
+            guard let item = outlineView.item(atRow: row) as? FileItem, outlineView.isItemExpanded(item) else { return nil }
+            return item.url
+        })
+    }
 
     func controlTextDidChange(_ notification: Notification) {
         filterChanged()
@@ -214,9 +266,9 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     @discardableResult
-    func setFilter(_ query: String) -> Task<Void, Never>? {
+    func setFilter(_ query: String, force: Bool = false) -> Task<Void, Never>? {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard query != filterQuery else { return filterTask }
+        guard force || query != filterQuery else { return filterTask }
         filterQuery = query
         filterTask?.cancel()
         filterTask = nil
@@ -236,11 +288,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
             }
             guard let self, let nodes, !Task.isCancelled else { return }
             if !self.filtered {
-                self.fullTreeExpansions = Set((0..<self.outlineView.numberOfRows).compactMap { row in
-                    guard let item = self.outlineView.item(atRow: row) as? FileItem,
-                          self.outlineView.isItemExpanded(item) else { return nil }
-                    return item.url
-                })
+                self.fullTreeExpansions = self.expandedItems()
             }
             self.filtered = true
             self.showTree(nodes.map { FileItem(node: $0, workspace: self.workspace) })
@@ -322,7 +370,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     func outlineView(_ ov: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        guard let file = item as? FileItem, file.isDirectory else { return false }
+        guard let file = item as? FileItem, file.canExpand else { return false }
         return !filtered || file.children?.isEmpty == false
     }
 
@@ -379,10 +427,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 extension SidebarViewController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let row = outlineView.clickedRow
-        guard row >= 0, let fi = outlineView.item(atRow: row) as? FileItem else { return }
+        guard workspace.rootURL != nil else { return }
+        let item = item(at: outlineView.clickedRow)
 
-        if !fi.isDirectory {
+        if let item, !item.isDirectory {
             let openItem = NSMenuItem(title: L10n.text("Open"), action: #selector(contextOpen(_:)), keyEquivalent: "")
             openItem.target = self
             menu.addItem(openItem)
@@ -394,9 +442,13 @@ extension SidebarViewController: NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        let revealItem = NSMenuItem(title: L10n.text("Reveal in Finder"), action: #selector(contextRevealInFinder(_:)), keyEquivalent: "")
-        revealItem.target = self
-        menu.addItem(revealItem)
+        for command in ExplorerCommand.allCases where item != nil || !command.needsItem {
+            if command == .rename || command == .reveal { menu.addItem(.separator()) }
+            let action = NSMenuItem(title: L10n.text(command.title), action: #selector(contextOperation(_:)), keyEquivalent: "")
+            action.target = self
+            action.representedObject = (command, item)
+            menu.addItem(action)
+        }
     }
 
     @objc private func contextOpen(_ sender: Any?) {
@@ -405,9 +457,8 @@ extension SidebarViewController: NSMenuDelegate {
         sidebarDelegate?.sidebarDidSelectFile(fi.url, inNewTab: false)
     }
 
-    @objc private func contextRevealInFinder(_ sender: Any?) {
-        let row = outlineView.clickedRow
-        guard row >= 0, let fi = outlineView.item(atRow: row) as? FileItem else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([fi.url])
+    @objc private func contextOperation(_ sender: NSMenuItem) {
+        guard let (command, item) = sender.representedObject as? (ExplorerCommand, FileItem?) else { return }
+        onOperation?(command, item)
     }
 }

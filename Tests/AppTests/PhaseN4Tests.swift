@@ -54,6 +54,28 @@ final class PhaseN4Tests: XCTestCase {
         XCTAssertEqual(coordinator.activeEditor.displayedText, "中😀尾")
     }
 
+    func testStdinDetectionRepaintsTextReceivedBeforeTheLanguageSignal() async throws {
+        let (coordinator, directory, defaults) = try fixture()
+        defer { cleanup(coordinator, directory, defaults) }
+        let opened = try coordinator.openCLIRequest(.init(stdin: true))
+        let input = try XCTUnwrap(opened.input)
+        let editor = coordinator.activeEditor
+        let first = "int count = 7; // 中🙂\r\n"
+        coordinator.updateCLIInput(input, text: first)
+        XCTAssertEqual(editor.selectedLanguage, .plainText)
+        let storage = try XCTUnwrap(editor.textView.textStorage)
+        let numberOffset = (first as NSString).range(of: "7").location
+        let plain = storage.attribute(.foregroundColor, at: numberOffset, effectiveRange: nil) as? NSColor
+
+        coordinator.updateCLIInput(input, text: first + "/* vim:ft=c: */\r\n")
+        XCTAssertEqual(editor.selectedLanguage, .c)
+        try await eventually {
+            storage.attribute(.foregroundColor, at: numberOffset, effectiveRange: nil) as? NSColor != plain
+        }
+        coordinator.finishCLIInput(input, truncated: false)
+        XCTAssertTrue(editor.isDocumentEditable)
+    }
+
     func testLocalizedPaletteMatchesEitherLanguageAndCatalogsHaveParity() throws {
         let chinese = L10n.Catalog(mode: .simplifiedChinese)
         XCTAssertEqual(chinese.text("Open Source"), "打开源代码")

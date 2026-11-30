@@ -18,7 +18,7 @@ struct LSPDocumentSync {
     var includeTextOnSave = false
 
     static func languageID(for document: Document) -> String? {
-        guard document.isContentLoaded, let file = document.fileURL else { return nil }
+        guard document.isContentLoaded, document.allowsLanguageAutomation, let file = document.fileURL else { return nil }
         switch file.lastPathComponent {
         case "go.mod": return "go.mod"
         case "go.work": return "go.work"

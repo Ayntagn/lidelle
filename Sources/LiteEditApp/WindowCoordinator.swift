@@ -29,6 +29,9 @@ final class WindowCoordinator: NSWindowController,
     private var statusBar: StatusBarView!
 
     private var quickOpen: QuickOpenPanel?
+    private var workspaceWatcher: WorkspaceWatcher?
+    private var workspaceReadTask: Task<Void, Never>?
+    var isWatchingWorkspace: Bool { workspaceWatcher != nil }
     private(set) var commandPalette: QuickOpenPanel?
     private var keyMonitor: Any?
     private var searchNavigationTask: Task<Void, Never>?
@@ -94,6 +97,7 @@ final class WindowCoordinator: NSWindowController,
     private var requestedPanel = SidebarPanel.explorer
     private var currentPanel = SidebarPanel.explorer
     private var diffViewer: DiffViewerViewController?
+    private var diskComparisonTask: Task<Void, Never>?
     private var diffTitle = ""
     private var diffPane: EditorPaneViewController? { diffViewer?.parent as? EditorPaneViewController }
     private var showingDiff: Bool { focusedPane.showingDiff }
@@ -144,6 +148,13 @@ final class WindowCoordinator: NSWindowController,
         w.delegate = self
         applyAppearance()
         buildUI(events: events)
+        documents.hasUncommittedInput = { [weak self] id in
+            guard let self, let responder = self.window?.firstResponder as? NSTextView,
+                  responder.hasMarkedText() else { return false }
+            return self.workspaceVC.splitContainer.panes.values.contains {
+                $0.editor.presentedDocumentID == id && responder.isDescendant(of: $0.editor.view)
+            }
+        }
         themeObservation = NotificationCenter.default.addObserver(
             forName: ThemeManager.didChangeNotification, object: themeManager, queue: .main
         ) { [weak self] _ in
@@ -159,6 +170,7 @@ final class WindowCoordinator: NSWindowController,
             }
         }
         installPaneCommands()
+        installExplorerCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
         newDocument()
         installKeyMonitor()
@@ -193,6 +205,7 @@ final class WindowCoordinator: NSWindowController,
             guard event.window === self.window || event.window?.parent === self.window,
                   (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.window === self.window, self.handleExplorerShortcut(event) { return nil }
             if event.window === self.window, self.showsMediaPreview, self.window?.attachedSheet == nil,
                (flags == .command || flags == [.command, .shift]),
                let key = event.charactersIgnoringModifiers {
@@ -217,7 +230,8 @@ final class WindowCoordinator: NSWindowController,
     private func buildUI(events: EventBus) {
         sidebarVC = SidebarViewController(workspace: workspace)
         sidebarVC.sidebarDelegate = self
-        sidebarVC.onNewFile = { [weak self] in self?.newDocument() }
+        sidebarVC.onNewUntitled = { [weak self] in self?.newDocument() }
+        sidebarVC.onOperation = { [weak self] command, item in self?.runExplorerCommand(command, item: item) }
         sidebarHost = SidebarPanelHost()
         sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
         sidebarHost.show(.explorer, view: sidebarVC.view)
@@ -663,6 +677,27 @@ final class WindowCoordinator: NSWindowController,
                 settings.setViewportAid(aid, enabled: !settings.isViewportAidEnabled(aid))
             }
         }
+        for mode in InvisibleCharactersMode.allCases {
+            commands.register(.init(id: CommandID("editor.whitespace.\(mode.rawValue)"), title: mode.commandTitle,
+                                    category: "Editor", keywords: ["invisibles", "spaces", "tabs"])) { [weak self] in
+                self?.settings.invisibleCharactersMode = mode
+            }
+        }
+        commands.register(.init(id: CommandID("editor.language.automatic"), title: "Detect Language Automatically",
+                                category: "Editor", isEnabled: { [weak self] in self?.documents.activeDocument != nil })) { [weak self] in
+            guard let self, let id = self.documents.activeDocumentID else { return }
+            self.documents.setLanguage(nil, for: id)
+        }
+        for language in DocumentLanguage.allCases {
+            let id = CommandID("editor.language.\(language.rawValue)")
+            let title = L10n.format("Set Language to %@", L10n.languageName(language))
+            commands.register(.init(id: id, title: title, category: "Editor",
+                                    keywords: ["Set Language", language.displayName], aliases: L10n.languageCommandAliases(language),
+                                    isEnabled: { [weak self] in self?.documents.activeDocument != nil })) { [weak self] in
+                guard let self, let id = self.documents.activeDocumentID else { return }
+                self.documents.setLanguage(language, for: id)
+            }
+        }
         for action in LanguageSupportModule.allActions {
             var descriptor = action.descriptor
             let id = descriptor.id
@@ -709,7 +744,8 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private var canFormatDocument: Bool {
-        guard canSaveCurrentDocument, window?.attachedSheet == nil, let document = documents.activeDocument else { return false }
+        guard canSaveCurrentDocument, window?.attachedSheet == nil, let document = documents.activeDocument,
+              document.allowsLanguageAutomation else { return false }
         return !ExternalFormatterService.tools(for: document.language).isEmpty
     }
 
@@ -789,8 +825,8 @@ final class WindowCoordinator: NSWindowController,
     }
 
     var canUseGoSourceEditor: Bool {
-        !showingDiff && !showsMediaPreview && documents.activeDocument?.language == .go &&
-            documents.activeDocument?.fileURL != nil && window?.attachedSheet == nil
+        !showingDiff && !showsMediaPreview && window?.attachedSheet == nil &&
+            documents.activeDocument.map(LanguageServerManager.supports) == true
     }
 
     var editorHasFocus: Bool {
@@ -804,6 +840,7 @@ final class WindowCoordinator: NSWindowController,
         languageActivationTask?.cancel()
         let goDocument = documents.activeDocument.flatMap { LanguageServerManager.supports($0) ? $0 : nil }
             ?? documents.documents.first(where: LanguageServerManager.supports)
+        if documents.activeDocument?.allowsLanguageAutomation == false && goDocument == nil { return }
         let file = goDocument?.fileURL
         let root = workspace.rootURL
         let preferWorkspace = prefersGoWorkspace
@@ -922,6 +959,9 @@ final class WindowCoordinator: NSWindowController,
 
     func prepareForTermination() async {
         terminating = true
+        workspaceWatcher = nil
+        workspaceReadTask?.cancel()
+        diskComparisonTask?.cancel()
         shellAttachments?.closeAll()
         formatTask?.cancel()
         updateGitViewport()
@@ -1136,6 +1176,9 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func windowWillClose(_ notification: Notification) {
+        workspaceWatcher = nil
+        workspaceReadTask?.cancel()
+        diskComparisonTask?.cancel()
         if hasRestoredSession { saveSession() }
         approvedWindowClose = true
         shellAttachments?.closeAll()
@@ -1195,6 +1238,7 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func refreshBreadcrumbs(in pane: EditorPaneViewController) {
+        refreshDiskBanner(in: pane)
         if pane.showingDiff {
             pane.breadcrumbs.showDiff(diffTitle)
         } else {
@@ -1390,6 +1434,7 @@ final class WindowCoordinator: NSWindowController,
 
     private func presentDiff(_ title: String, viewer: DiffViewerViewController) {
         if diffViewer !== viewer || diffPane !== focusedPane {
+            diskComparisonTask?.cancel()
             if let previous = diffViewer, let owner = diffPane {
                 owner.setDiffVisible(false)
                 owner.history.remove(.diff)
@@ -1409,6 +1454,7 @@ final class WindowCoordinator: NSWindowController,
 
     private func dismissDiff(_ viewer: DiffViewerViewController) {
         guard diffViewer === viewer else { return }
+        diskComparisonTask?.cancel()
         if let owner = diffPane {
             if owner === focusedPane { setDiffVisible(false) }
             else { owner.setDiffVisible(false) }
@@ -1693,6 +1739,8 @@ final class WindowCoordinator: NSWindowController,
         do {
             try documents.save(id: id)
             return true
+        } catch is DocumentDiskConflict {
+            return false
         } catch {
             LocalizedIssue.alert(error).runModal()
             return false
@@ -1795,6 +1843,182 @@ final class WindowCoordinator: NSWindowController,
         RecentItems.addFolder(url)
     }
 
+    private func installExplorerCommands() {
+        for command in ExplorerCommand.allCases {
+            let descriptor = CommandDescriptor(id: command.id, title: command.paletteTitle, category: "Explorer",
+                shortcutDisplay: command.shortcut, isEnabled: { [weak self] in
+                    guard let self, self.workspace.rootURL != nil, self.window?.attachedSheet == nil else { return false }
+                    return !command.needsItem || self.sidebarVC.selectedItem != nil
+                })
+            commands.register(descriptor) { [weak self] in
+                guard let self else { return }
+                self.runExplorerCommand(command, item: self.sidebarVC.selectedItem)
+            }
+        }
+    }
+
+    func handleExplorerShortcut(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === sidebarVC.outlineView,
+              let command = ExplorerCommand.keyBinding(for: event) else { return false }
+        return commands.execute(command.id)
+    }
+
+    private func runExplorerCommand(_ command: ExplorerCommand, item: FileItem?) {
+        guard let root = workspace.rootURL, let window, window.attachedSheet == nil,
+              !command.needsItem || item != nil else { return }
+        let directory = item.map { $0.canExpand ? $0.url : $0.url.deletingLastPathComponent() } ?? root
+        switch command {
+        case .reveal:
+            if let item { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+        case .copyPath:
+            if let item {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(item.url.path, forType: .string)
+            }
+        case .trash:
+            if let item { applyExplorerOperation(.trash(item.url), reportingIn: window) }
+        case .newFile, .newFolder, .rename, .duplicate:
+            let name = NSTextField(string: item.flatMap { item in
+                if command == .rename { return item.name }
+                guard command == .duplicate else { return nil }
+                let ext = item.isDirectory ? "" : item.url.pathExtension
+                let stem = ext.isEmpty ? item.name : item.url.deletingPathExtension().lastPathComponent
+                let prefix = L10n.format("%@ copy", stem)
+                return ext.isEmpty ? prefix : prefix + "." + ext
+            } ?? "")
+            name.setAccessibilityLabel(L10n.text("Name"))
+            name.placeholderString = L10n.text("Name")
+            name.frame.size.width = 260
+            let alert = NSAlert()
+            alert.messageText = L10n.text(command.title)
+            alert.accessoryView = name
+            alert.addButton(withTitle: L10n.text("OK"))
+            alert.addButton(withTitle: L10n.text("Cancel"))
+            alert.window.initialFirstResponder = name
+            alert.beginSheetModal(for: window) { [weak self, weak window] response in
+                guard response == .alertFirstButtonReturn, let self, let window else { return }
+                let value = name.stringValue
+                let operation: WorkspaceFileOperation
+                switch command {
+                case .newFile: operation = .newFile(name: value, in: directory)
+                case .newFolder: operation = .newFolder(name: value, in: directory)
+                case .rename, .duplicate:
+                    guard let item else { return }
+                    operation = command == .rename ? .rename(item.url, name: value) : .duplicate(item.url, name: value)
+                default: return
+                }
+                self.applyExplorerOperation(operation, reportingIn: window)
+            }
+        }
+    }
+
+    private func applyExplorerOperation(_ operation: WorkspaceFileOperation, reportingIn window: NSWindow) {
+        do { _ = try applyExplorerOperation(operation) }
+        catch { LocalizedIssue.alert(error).beginSheetModal(for: window) }
+    }
+
+    @discardableResult
+    func applyExplorerOperation(_ operation: WorkspaceFileOperation) throws -> URL {
+        guard let root = workspace.rootURL else { throw WorkspaceFileError.outsideWorkspace }
+        switch operation {
+        case let .rename(source, name):
+            try documents.validateMove(from: source, to: source.deletingLastPathComponent().appendingPathComponent(name))
+        case let .newFile(name, directory), let .newFolder(name, directory):
+            try documents.validateDiskWrite(to: directory.appendingPathComponent(name))
+        case let .duplicate(source, name):
+            try documents.validateDiskWrite(to: source.deletingLastPathComponent().appendingPathComponent(name))
+        case let .trash(source):
+            try documents.validateDiskWrite(to: source)
+        }
+        let result = try workspace.perform(operation)
+        var paths: Set<URL> = [result]
+        switch operation {
+        case let .rename(source, _):
+            documents.relocateFiles(from: source, to: result)
+            paths.insert(source)
+        case let .trash(source):
+            documents.markFilesTrashed(at: source)
+            paths = [source]
+        default: break
+        }
+        applyWorkspaceChanges(.init(root: root, entries: paths, documents: paths))
+        if case .newFile = operation { _ = try openFileInPane(result, inNewTab: true) }
+        if paths.contains(result) { sidebarVC.revealFile(result) }
+        return result
+    }
+
+    private func beginWatchingWorkspace(_ root: URL) {
+        workspaceWatcher = nil
+        workspaceReadTask?.cancel()
+        workspaceWatcher = WorkspaceWatcher(root: root) { [weak self] changes in self?.applyWorkspaceChanges(changes) }
+        if workspaceWatcher == nil { drawerVC.log(L10n.text("Could not watch the workspace for file changes.")) }
+    }
+
+    func applyWorkspaceChanges(_ changes: WorkspacePathChanges) {
+        guard workspace.rootURL?.path == changes.root.path, !approvedWindowClose, !terminating else { return }
+        workspace.refreshFileIndex(for: changes)
+        sidebarVC.refresh(changes)
+        if changes.requiresRescan || !changes.entries.isEmpty { quickOpen?.refreshFiles() }
+        let configurationFiles = changes.documents.filter { $0.lastPathComponent == ".editorconfig" }
+        if changes.requiresRescan || !configurationFiles.isEmpty {
+            for url in configurationFiles { EditorConfigResolver.shared.invalidate(changedAt: url) }
+            for pane in workspaceVC.splitContainer.panes.values { pane.editor.refreshEditorConfig() }
+            refreshInspectorFile()
+        }
+        let previous = workspaceReadTask
+        workspaceReadTask = Task { [weak self, documents] in
+            await previous?.value
+            guard let self, !Task.isCancelled, !self.approvedWindowClose, !self.terminating,
+                  self.workspace.rootURL?.path == changes.root.path else { return }
+            await documents.refreshFilesFromDisk(matching: changes)
+        }
+    }
+
+    private func refreshDiskBanner(in pane: EditorPaneViewController) {
+        guard let id = editorLayout.activeDocumentID(in: pane.id), let document = documents.document(id: id) else {
+            pane.showDiskState(.current)
+            return
+        }
+        pane.showDiskState(document.diskState) { [weak self, weak pane] action in
+            guard let self, let pane, self.editorLayout.activeDocumentID(in: pane.id) == id else { return }
+            self.handleDiskAction(action, id: id, in: pane)
+        }
+    }
+
+    private func handleDiskAction(_ action: DiskChangeBanner.Action, id: DocumentID, in pane: EditorPaneViewController) {
+        for attached in workspaceVC.splitContainer.panes.values where attached.editor.presentedDocumentID == id {
+            attached.editor.finishMarkedText()
+        }
+        guard let document = documents.document(id: id), document.diskState == .changed else { return }
+        switch action {
+        case .keep: documents.resolveDiskChange(id: id, keepingLocal: true)
+        case .reload:
+            Task { [documents] in
+                await documents.refreshFileFromDisk(id: id)
+                guard documents.document(id: id)?.revision == document.revision else { return }
+                documents.resolveDiskChange(id: id, keepingLocal: false)
+            }
+        case .compare:
+            guard let disk = document.diskComparisonContent else { return }
+            focusPane(pane.id, moveResponder: false)
+            let viewer = DiffViewerViewController()
+            let title = L10n.format("%@ · Disk Changes", document.displayName)
+            viewer.onClose = { [weak self, weak viewer] in
+                if let viewer { self?.dismissDiff(viewer) }
+            }
+            viewer.setSelection(title: title, scope: L10n.text("Disk → Local"), readOnly: true)
+            presentDiff(title, viewer: viewer)
+            diskComparisonTask = Task { [weak viewer] in
+                do {
+                    let result = try await DiskComparison.diff(disk: disk, local: document.content)
+                    viewer?.show(sections: result.map { DiffSection(file: $0, staged: false, canApplyHunks: false) })
+                } catch {
+                    if !Task.isCancelled { viewer?.showError(error) }
+                }
+            }
+        }
+    }
+
     private func showSidebarAndOpen(_ url: URL) {
         revealSidebar()
         sidebarVC.openFolder(url)
@@ -1852,12 +2076,28 @@ final class WindowCoordinator: NSWindowController,
         languageSupport?.dismissPicker()
         commandPalette?.dismiss()
         if quickOpen == nil {
-            quickOpen = QuickOpenPanel(relativeTo: w, source: .files(workspace, open: { [weak self] in self?.openFile($0) }))
+            quickOpen = QuickOpenPanel(relativeTo: w, source: .files(workspace, open: { [weak self] url, position in
+                guard let self else { return }
+                guard let position else { self.openFile(url); return }
+                do {
+                    let origin = self.displayedLocation
+                    let document = try self.openFileInPane(url, inNewTab: true)
+                    if !self.showsMediaPreview {
+                        let map = TextCoordinateMap(document.content)
+                        let offset = map.utf16Offset(for: position)
+                        self.editorVC.restoreNavigationOffset(offset)
+                        self.recordJump(from: origin)
+                    }
+                } catch {
+                    LocalizedIssue.alert(error).runModal()
+                }
+            }))
             quickOpen?.onDismiss = { [weak self] in
                 self?.focusEditorResponder()
             }
         }
-        workspace.refreshFileIndex()
+        if workspaceWatcher == nil { workspace.refreshFileIndex() }
+        else { workspace.prepareFileIndex() }
         quickOpen?.surfaceMode = settings.glassSurfaceMode
         quickOpen?.present(in: w)
     }
@@ -1881,6 +2121,7 @@ final class WindowCoordinator: NSWindowController,
     private func handle(_ event: EditorEvent) {
         switch event {
         case let .workspaceOpened(url):
+            beginWatchingWorkspace(url)
             updateGitViewport(force: true)
             searchNavigationTask?.cancel()
             prefersGoWorkspace = true
@@ -1955,6 +2196,31 @@ final class WindowCoordinator: NSWindowController,
             if id == documents.activeDocumentID {
                 refreshBranch(force: false)
                 statusBar.updateLanguage(document.language)
+                window?.title = "LiteEdit — \(document.displayName)"
+                updateToolbarTitle()
+                refreshInspectorFile()
+                activateLanguageForContext()
+                if showsGitBlame { refreshGitBlame() }
+            }
+        case let .documentDiskStateChanged(id):
+            guard let document = documents.document(id: id) else { return }
+            updateTabs(for: document)
+            for pane in workspaceVC.splitContainer.panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
+                refreshDiskBanner(in: pane)
+            }
+        case let .documentFileURLChanged(id):
+            guard let document = documents.document(id: id), let url = document.fileURL else { return }
+            if let previous = mediaAssets[id] {
+                let kind = MediaKind.classify(url) ?? previous.kind
+                mediaAssets[id] = MediaAsset(url: url, kind: kind,
+                    sourceRevision: kind == .svg && document.isModified ? document.revision : nil)
+                updateMediaPreviews()
+            }
+            updateTabs(for: document)
+            updateGitViewport(force: true)
+            refreshBreadcrumbs()
+            scheduleSessionSave()
+            if id == documents.activeDocumentID {
                 window?.title = "LiteEdit — \(document.displayName)"
                 updateToolbarTitle()
                 refreshInspectorFile()
@@ -2076,6 +2342,7 @@ final class WindowCoordinator: NSWindowController,
     private func documentTitle(_ document: Document) -> String {
         if document.isStreaming { return L10n.text("Standard Input (Receiving…)") }
         if document.fileURL == nil, document.inputWasTruncated { return L10n.text("Standard Input (Truncated)") }
+        if document.diskState == .missing { return L10n.format("%@ (Deleted)", document.displayName) }
         return document.fileURL?.lastPathComponent ?? L10n.text("Untitled")
     }
 

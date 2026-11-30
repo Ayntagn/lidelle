@@ -116,13 +116,13 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
                 ("[.#][a-zA-Z_-][\\w-]*", .function),
                 ("@(media|import|keyframes|font-face|supports)\\b", .keyword),
             ]
-        case .json:
+        case .json, .jsonc:
             defs = [
                 ("\"(?:[^\"\\\\]|\\\\.)*\"\\s*:", .function),
                 ("\"(?:[^\"\\\\]|\\\\.)*\"", .string),
                 ("\\b(true|false|null)\\b", .keyword),
                 ("\\b\\d+(\\.\\d+)?\\b", .number),
-            ]
+            ] + (lang == .jsonc ? [("//.*$", .comment), ("/\\*[\\s\\S]*?\\*/", .comment)] : [])
         case .rust:
             defs = [
                 ("//.*$", .comment),
@@ -242,6 +242,36 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
                 ("^\\s*[a-zA-Z_][\\w.-]*\\s*=", .function),
                 ("\\b(true|false)\\b", .number),
                 ("\\b\\d+(\\.\\d+)?\\b", .number),
+            ]
+        case .ini:
+            defs = [
+                ("^\\s*[#;].*$", .comment),
+                ("^\\s*\\[[^\\n]+\\]", .keyword),
+                ("^\\s*[A-Za-z_][\\w.-]*(?=\\s*[=:])", .property),
+            ]
+        case .makefile, .just:
+            defs = [
+                ("#.*$", .comment),
+                ("^\\s*[A-Za-z0-9_.-]+(?=\\s*:)", .function),
+                ("\\$\\([^\\n)]*\\)|\\$\\{[^\\n}]*\\}", .variable),
+            ]
+        case .dockerfile:
+            defs = [
+                ("^\\s*#.*$", .comment),
+                ("(?i)^\\s*(FROM|RUN|CMD|LABEL|MAINTAINER|EXPOSE|ENV|ADD|COPY|ENTRYPOINT|VOLUME|USER|WORKDIR|ARG|ONBUILD|STOPSIGNAL|HEALTHCHECK|SHELL)\\b", .keyword),
+            ]
+        case .cmake:
+            defs = [
+                ("#.*$", .comment),
+                ("\"(?:[^\"\\\\]|\\\\.)*\"", .string),
+                ("\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*\\()", .function),
+                ("\\$\\{[^\\n}]*\\}", .variable),
+            ]
+        case .diff:
+            defs = [
+                ("^(?:diff --git|@@|index |--- |\\+\\+\\+ ).*$", .keyword),
+                ("^\\+(?!\\+\\+ ).*$", .string),
+                ("^-(?!-- ).*$", .comment),
             ]
         case .plainText:
             defs = []

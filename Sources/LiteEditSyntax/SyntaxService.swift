@@ -3,7 +3,7 @@ import LiteEditCore
 
 package struct SyntaxHighlightBatch: Sendable {
     package enum Stage: Sendable {
-        case regex, treeSitter
+        case regex, treeSitter, resumableLexer
     }
 
     package let range: NSRange
@@ -21,12 +21,15 @@ package func validateBundledSyntaxQueries() throws {
 
 @MainActor
 package final class SyntaxService {
+    nonisolated static let backgroundFoldThreshold = 65_536
+
     private struct State {
         let revision: Int
         let language: DocumentLanguage
+        let onFoldRegions: @MainActor @Sendable () -> Void
         let id = UUID()
         var previousHighlightRevision: Int?
-        var snapshot: TreeSitterHighlightSnapshot?
+        var snapshot: SyntaxSnapshot?
         var fallbackDamage: NSRange?
 
         func matches(_ document: Document) -> Bool {
@@ -34,9 +37,22 @@ package final class SyntaxService {
         }
     }
 
-    private let manager = TreeSitterManager(registry: .shared)
+    private struct FallbackFoldCache {
+        let revision: Int
+        let language: DocumentLanguage
+        let tabWidth: Int
+        var regions: [FoldRegion]?
+
+        func matches(_ document: Document, tabWidth: Int) -> Bool {
+            revision == document.revision && language == document.language && self.tabWidth == tabWidth
+        }
+    }
+
+    private let manager = SyntaxWorker(registry: .shared)
     private let semantics = SemanticHighlightStore()
     private var states: [DocumentID: State] = [:]
+    private var fallbackFolds: [DocumentID: FallbackFoldCache] = [:]
+    private var foldRequests: [DocumentID: Task<Void, Never>] = [:]
 
     package init() {}
 
@@ -44,12 +60,16 @@ package final class SyntaxService {
     @discardableResult
     package func update(
         _ document: Document, edit: SyntaxEdit? = nil,
+        onFoldRegions: @escaping @MainActor @Sendable () -> Void = {},
         onTreeSitter: @escaping @MainActor @Sendable ([NSRange]) -> Void
     ) -> NSRange? {
         let previous = states[document.id]
         guard previous?.matches(document) != true else { return nil }
         var state = State(revision: document.revision, language: document.language,
+                          onFoldRegions: onFoldRegions,
                           previousHighlightRevision: previous?.previousHighlightRevision)
+        foldRequests.removeValue(forKey: document.id)?.cancel()
+        fallbackFolds[document.id] = nil
         let semanticDamage = semantics.remove(document.id)
         let syntaxDamage = previous?.fallbackDamage
         if let edit, let previous, previous.revision + 1 == document.revision {
@@ -57,8 +77,8 @@ package final class SyntaxService {
         }
         states[document.id] = state
 
-        guard LanguageRegistry.supports(document.language) else {
-            if let previous, LanguageRegistry.supports(previous.language) { manager.remove(document.id) }
+        guard SyntaxWorker.supports(document.language) else {
+            if let previous, SyntaxWorker.supports(previous.language) { manager.remove(document.id) }
             return semanticDamage
         }
 
@@ -72,6 +92,9 @@ package final class SyntaxService {
                 current.snapshot = parsed.snapshot
                 current.fallbackDamage = nil
                 self.states[document.id] = current
+                if let tree = parsed.snapshot.tree, tree.readyFoldRegions == nil {
+                    self.prepareTreeFolds(tree, documentID: document.id, request: request)
+                }
                 onTreeSitter(damage)
             case let .failure(error):
                 NSLog("LiteEdit syntax: %@", error.localizedDescription)
@@ -82,13 +105,81 @@ package final class SyntaxService {
 
     package func invalidate(_ id: DocumentID) {
         states[id] = nil
+        foldRequests.removeValue(forKey: id)?.cancel()
+        fallbackFolds[id] = nil
         _ = semantics.remove(id)
         manager.remove(id)
     }
 
     private func snapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
         guard let state = states[document.id], state.matches(document) else { return nil }
-        return state.snapshot
+        return state.snapshot?.tree
+    }
+
+    package func foldRegions(for document: Document, tabWidth: Int = 4) -> [FoldRegion] {
+        availableFoldRegions(for: document, tabWidth: tabWidth) ?? []
+    }
+
+    package func availableFoldRegions(for document: Document, tabWidth: Int = 4) -> [FoldRegion]? {
+        if LanguageRegistry.supports(document.language) {
+            return snapshot(for: document)?.readyFoldRegions
+        }
+        if let cached = fallbackFolds[document.id], cached.matches(document, tabWidth: tabWidth) {
+            return cached.regions
+        }
+        let id = document.id
+        foldRequests.removeValue(forKey: id)?.cancel()
+        var cached = FallbackFoldCache(revision: document.revision, language: document.language, tabWidth: tabWidth)
+        if document.content.utf8.count < Self.backgroundFoldThreshold {
+            cached.regions = Self.computeFolds(for: document, tabWidth: tabWidth)
+            fallbackFolds[id] = cached
+            return cached.regions
+        }
+
+        fallbackFolds[id] = cached
+        foldRequests[id] = Task.detached(priority: .utility) { [weak self] in
+            // Wait briefly for a burst of edits before scanning the document.
+            try? await Task.sleep(for: .milliseconds(45))
+            guard !Task.isCancelled else { return }
+            let regions = Self.computeFolds(for: document, tabWidth: tabWidth)
+            guard !Task.isCancelled else { return }
+            await self?.publishFallbackFolds(regions, for: document, tabWidth: tabWidth)
+        }
+        return nil
+    }
+
+    private func prepareTreeFolds(_ tree: TreeSitterHighlightSnapshot, documentID: DocumentID, request: UUID) {
+        foldRequests[documentID] = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(45))
+            guard !Task.isCancelled else { return }
+            _ = tree.foldRegions()
+            await self?.publishTreeFolds(for: documentID, request: request)
+        }
+    }
+
+    private func publishTreeFolds(for id: DocumentID, request: UUID) {
+        guard !Task.isCancelled, let state = states[id], state.id == request else { return }
+        foldRequests[id] = nil
+        state.onFoldRegions()
+    }
+
+    private nonisolated static func computeFolds(for document: Document, tabWidth: Int) -> [FoldRegion] {
+        let text = document.content as NSString
+        return document.language == .markdown
+            ? FallbackFolds.markdown(text) : FallbackFolds.indentation(text, tabWidth: tabWidth)
+    }
+
+    private func publishFallbackFolds(_ regions: [FoldRegion], for document: Document, tabWidth: Int) {
+        guard !Task.isCancelled, var cached = fallbackFolds[document.id],
+              cached.matches(document, tabWidth: tabWidth) else { return }
+        cached.regions = regions
+        fallbackFolds[document.id] = cached
+        foldRequests[document.id] = nil
+        states[document.id]?.onFoldRegions()
+    }
+
+    package func selectionAncestors(for document: Document, containing range: NSRange) -> [NSRange] {
+        snapshot(for: document)?.selectionAncestors(containing: range) ?? []
     }
 
     package func stickyHeaders(for document: Document, at offset: Int) -> [StickyScopeHeader] {
@@ -111,14 +202,14 @@ package final class SyntaxService {
         let range = text.lineRange(for: requestedRange)
         let state = states[document.id].flatMap { $0.matches(document) ? $0 : nil }
         if let snapshot = state?.snapshot {
-            return batch(for: document, range: range, stage: .treeSitter, tokens: snapshot.tokens(in: range))
+            return batch(for: document, range: range, stage: snapshot.stage, tokens: snapshot.tokens(in: range))
         }
 
         var tokens: [SyntaxTokenSpan] = []
         RegexSyntaxEngine.cached(for: document.language).enumerateLineTokens(in: document.content, range: range) {
             tokens.append($0)
         }
-        if var state, LanguageRegistry.supports(document.language) {
+        if var state, SyntaxWorker.supports(document.language) {
             state.fallbackDamage = union(state.fallbackDamage, range)
             states[document.id] = state
         }
@@ -139,7 +230,7 @@ package final class SyntaxService {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.states[document.id]?.id == request else { return }
                 completion(spans.map { range, tokens in
-                    self.batch(for: document, range: range, stage: .treeSitter, tokens: tokens)
+                    self.batch(for: document, range: range, stage: snapshot.stage, tokens: tokens)
                 })
             }
         }

@@ -205,6 +205,13 @@ final class LanguageSupportModule: EditorModule {
         case let .documentLanguageChanged(id):
             if id == context.documents.activeDocumentID { invalidateFocusedLanguage() }
             scheduleContextUpdate()
+        case let .documentFileURLChanged(id):
+            if id == context.documents.activeDocumentID { invalidateFocusedLanguage() }
+            enqueueSync { module, server in
+                do { try await module.closeDocument(id, on: server) }
+                catch { module.reportBackground(error) }
+            }
+            scheduleContextUpdate()
         case let .documentContentChanged(id, revision):
             guard let document = context.documents.document(id: id), document.revision == revision,
                   let url = document.fileURL, LanguageServerManager.supports(document) else { return }
@@ -285,11 +292,13 @@ final class LanguageSupportModule: EditorModule {
                 let previousRoot = self.root
                 let goFiles = context.documents.documents.filter(LanguageServerManager.supports).compactMap(\.fileURL)
                 let root = await Task.detached(priority: .userInitiated) { () -> URL? in
+                    guard active?.allowsLanguageAutomation != false || !goFiles.isEmpty else { return nil }
                     if !preferWorkspace, active.map(LanguageServerManager.supports) != true,
                        let previousRoot, goFiles.contains(where: { Self.contains($0, in: previousRoot) }) {
                         return previousRoot
                     }
-                    return Self.workspaceRoot(file: active?.fileURL, folder: workspace, preferWorkspace: preferWorkspace)
+                    let activeFile = active.flatMap { LanguageServerManager.supports($0) ? $0.fileURL : nil }
+                    return Self.workspaceRoot(file: activeFile, folder: workspace, preferWorkspace: preferWorkspace)
                         ?? goFiles.lazy.compactMap { LanguageServerManager.workspaceRoot(for: $0) }.first
                 }.value
                 guard !Task.isCancelled, !self.pendingContextUpdate else { continue }
@@ -740,17 +749,23 @@ final class LanguageSupportModule: EditorModule {
     }
 
     func goFormattingProvider(for document: Document) -> DocumentFormatter.GoProvider? {
-        guard settings.isEnabled(.languageSupport), document.language == .go, document.fileURL != nil,
+        guard settings.isEnabled(.languageSupport), document.language == .go, LanguageServerManager.supports(document),
               ready, let session, let token = sessionToken, openedDocuments[document.id] != nil else { return nil }
         return { [weak self] in
             await self?.syncTask?.value
             try Task.checkCancellation()
             guard let self, self.sessionToken == token, self.ready else { return nil }
             guard let edits = try await session.formatIfAvailable(document: document) else { return nil }
-            let validated = try await Task.detached(priority: .userInitiated) {
-                try LSPTextEditApplier.resolve(textEdits: edits, in: document.content)
+            return try await Task.detached(priority: .userInitiated) {
+                let validated = try LSPTextEditApplier.resolve(textEdits: edits, in: document.content)
+                let nativeEdits = validated.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
+                guard let config = document.editorConfig, config.hasSavePolicy else { return nativeEdits }
+                let formatted = NSMutableString(string: document.content)
+                for edit in nativeEdits.reversed() { formatted.replaceCharacters(in: edit.range, with: edit.newText) }
+                let adjusted = config.applyingSavePolicy(to: formatted as String)
+                if adjusted.utf8.elementsEqual((formatted as String).utf8) { return nativeEdits }
+                return EditorTextEdit.difference(from: document.content as NSString, to: adjusted as NSString).map { [$0] } ?? []
             }.value
-            return validated.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
         }
     }
 

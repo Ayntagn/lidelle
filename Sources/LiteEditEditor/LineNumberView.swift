@@ -9,6 +9,14 @@ final class LineNumberView: NSView {
         didSet { needsDisplay = true }
     }
     var gitChanges: [GitLineChangeMarker] = [] { didSet { needsDisplay = true } }
+    weak var foldState: PaneFoldState?
+    var onFoldClick: ((Int) -> Void)?
+    var showsFolds = false {
+        didSet {
+            guard oldValue != showsFolds else { return }
+            updateWidth()
+        }
+    }
     var onGitChangeClick: (() -> Void)?
     var requestedWidth: CGFloat { gutterWidth.constant }
     var onDiagnosticClick: ((Int) -> Void)?
@@ -18,13 +26,18 @@ final class LineNumberView: NSView {
     var showsBlame = false {
         didSet {
             guard oldValue != showsBlame else { return }
-            gutterWidth.constant = showsBlame ? 192 : 48
+            updateWidth()
             toolTip = showsBlame ? "Click a blame annotation to inspect its commit" : nil
             needsDisplay = true
         }
     }
     var onBlameClick: ((Int) -> Void)?
     private var gutterWidth: NSLayoutConstraint!
+    private func updateWidth() {
+        gutterWidth.constant = (showsBlame ? 192 : 48) + (showsFolds ? 12 : 0)
+        needsDisplay = true
+    }
+
     private var background = Theme.gutterBg
     private var foreground = Theme.gutterText
     private var activeForeground = Theme.gutterActiveText
@@ -98,6 +111,9 @@ final class LineNumberView: NSView {
             var effectiveRange = NSRange()
             let fragRect = lm.lineFragmentRect(forGlyphAt: gi, effectiveRange: &effectiveRange)
             let cr = lm.characterRange(forGlyphRange: effectiveRange, actualGlyphRange: nil)
+            gi = NSMaxRange(effectiveRange)
+            guard fragRect.height > 0,
+                  foldState?.touchesHidden(NSRange(location: cr.location, length: 0)) != true else { continue }
             let lr = string.lineRange(for: NSRange(location: cr.location, length: 0))
 
             let y = fragRect.origin.y + containerOrigin.y - yOffset
@@ -112,8 +128,8 @@ final class LineNumberView: NSView {
                 drawNumber(number, y: y, active: active)
                 drawDiagnostic(on: number, y: y, height: fragRect.height)
                 drawBlame(on: number, y: y, height: fragRect.height)
+                drawFold(on: number, y: y, height: fragRect.height)
             }
-            gi = NSMaxRange(effectiveRange)
         }
 
         if hasExtraLine {
@@ -130,10 +146,11 @@ final class LineNumberView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let inBlameColumn = !blameLabels.isEmpty && point.x >= 14 && point.x < bounds.width - 48
+        let inFoldColumn = showsFolds && (12..<24).contains(point.x)
+        let inBlameColumn = !blameLabels.isEmpty && point.x >= (showsFolds ? 24 : 14) && point.x < bounds.width - 48
         let inDiagnosticColumn = point.x < 12 && !diagnosticSeverities.isEmpty
         let inGitColumn = point.x >= bounds.width - 7 && !gitChanges.isEmpty
-        guard (inBlameColumn || inDiagnosticColumn || inGitColumn), let view = textView,
+        guard (inFoldColumn || inBlameColumn || inDiagnosticColumn || inGitColumn), let view = textView,
               let layout = view.layoutManager, let container = view.textContainer else {
             super.mouseDown(with: event)
             return
@@ -147,7 +164,16 @@ final class LineNumberView: NSView {
             offset = view.textStorage?.length ?? 0
         }
         let line = lineNumberAtOffset(offset)
-        if inGitColumn, hasGitChange(on: line) {
+        if inFoldColumn, foldState?.regions[line] != nil, glyphs.length > 0 {
+            let fragment = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let header = (view.string as NSString).lineRange(for: NSRange(location: offset, length: 0))
+            let firstGlyph = layout.glyphIndexForCharacter(at: header.location)
+            let firstFragment = layout.lineFragmentRect(forGlyphAt: firstGlyph, effectiveRange: nil)
+            let localY = point.y + scrollOffset - view.textContainerOrigin.y
+            if fragment.minY == firstFragment.minY && (fragment.minY..<fragment.maxY).contains(localY) {
+                onFoldClick?(line)
+            }
+        } else if inGitColumn, hasGitChange(on: line) {
             if glyphs.length > 0 || view.string.isEmpty || layout.extraLineFragmentRect.offsetBy(
                 dx: 0, dy: view.textContainerOrigin.y - scrollOffset).contains(NSPoint(x: 0, y: point.y)) {
                 onGitChangeClick?()
@@ -217,13 +243,34 @@ final class LineNumberView: NSView {
         NSBezierPath(ovalIn: NSRect(x: 4, y: y + (height - 5) / 2, width: 5, height: 5)).fill()
     }
 
+    private func drawFold(on line: Int, y: CGFloat, height: CGFloat) {
+        guard showsFolds, let foldState, foldState.regions[line] != nil else { return }
+        let center = (y + height / 2).rounded()
+        let path = NSBezierPath()
+        if foldState.isCollapsed(line: line) {
+            activeForeground.setStroke()
+            path.move(to: NSPoint(x: 16, y: center - 3))
+            path.line(to: NSPoint(x: 19, y: center))
+            path.line(to: NSPoint(x: 16, y: center + 3))
+        } else {
+            foreground.setStroke()
+            path.move(to: NSPoint(x: 14, y: center - 1))
+            path.line(to: NSPoint(x: 17, y: center + 2))
+            path.line(to: NSPoint(x: 20, y: center - 1))
+        }
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        path.stroke()
+    }
+
     private func drawBlame(on line: Int, y: CGFloat, height: CGFloat) {
         guard bounds.width > 68, let label = blameLabels[line] else { return }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let font = Theme.lineNumFont
         (label as NSString).draw(
-            in: NSRect(x: 15, y: y + (height - font.pointSize) / 2 - 1,
+            in: NSRect(x: showsFolds ? 25 : 15, y: y + (height - font.pointSize) / 2 - 1,
                        width: bounds.width - 68, height: height),
             withAttributes: [.font: font, .foregroundColor: foreground, .paragraphStyle: style])
     }

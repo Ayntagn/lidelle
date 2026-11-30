@@ -11,7 +11,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     }
 
     enum Source {
-        case files(WorkspaceService, open: (URL) -> Void)
+        case files(WorkspaceService, open: (URL, TextPosition?) -> Void)
         case symbols(query: (String) async throws -> [Result])
         case commands(CommandRegistry)
 
@@ -207,6 +207,26 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         applyFilter(searchField.stringValue)
     }
 
+    func refreshFiles() {
+        guard isVisible, case .files = source else { return }
+        applyFilter(searchField.stringValue)
+    }
+
+    static func fileQuery(_ query: String) -> (name: String, position: TextPosition?) {
+        func split(_ value: Substring) -> (Substring, Int)? {
+            guard let separator = value.lastIndex(of: ":"), separator != value.startIndex else { return nil }
+            let suffix = value[value.index(after: separator)...]
+            guard !suffix.isEmpty, suffix.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let number = Int(suffix), number > 0 else { return nil }
+            return (value[..<separator], number)
+        }
+        guard let (name, last) = split(query[...]) else { return (query, nil) }
+        if let (base, line) = split(name) {
+            return (String(base), TextPosition(line: line - 1, utf16Column: last - 1))
+        }
+        return (String(name), TextPosition(line: last - 1, utf16Column: 0))
+    }
+
     private func applyFilter(_ query: String) {
         searchTask?.cancel()
         switch source {
@@ -215,10 +235,15 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
                 show([], message: L10n.text("Open a folder (⌘⌥O) to search its files."))
                 return
             }
-            let entries = workspace.rankedFiles(matching: query)
+            let parsed = Self.fileQuery(query)
+            let literal = parsed.position == nil ? [] : workspace.fileIndex.filter {
+                $0.relative == query || $0.url.lastPathComponent == query
+            }
+            let entries = literal.isEmpty ? workspace.rankedFiles(matching: parsed.name) : Array(literal.prefix(100))
+            let position = literal.isEmpty ? parsed.position : nil
             let results = entries.map { entry in
                 Result(title: entry.url.lastPathComponent, detail: entry.relative,
-                       icon: workspaceFileIcon(entry.url), open: { open(entry.url) })
+                       icon: workspaceFileIcon(entry.url), open: { open(entry.url, position) })
             }
             let total = workspace.fileIndex.count
             let label = query.isEmpty ? L10n.count(total, singular: "%ld file", plural: "%ld files")

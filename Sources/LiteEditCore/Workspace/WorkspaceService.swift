@@ -18,6 +18,7 @@ package final class WorkspaceService {
     private let events: EventBus
     package private(set) var rootURL: URL?
     package private(set) var fileIndex: [WorkspaceEntry] = []
+    private var fileIndexReady = false
 
     package init(events: EventBus) {
         self.events = events
@@ -26,6 +27,7 @@ package final class WorkspaceService {
     package func openFolder(_ url: URL) {
         rootURL = url.standardizedFileURL
         fileIndex.removeAll()
+        fileIndexReady = false
         events.emit(.workspaceOpened(url.standardizedFileURL))
     }
 
@@ -68,18 +70,62 @@ package final class WorkspaceService {
     }
 
     package func refreshFileIndex() {
-        fileIndex.removeAll(keepingCapacity: true)
         guard let rootURL else { return }
-        var directories = [rootURL]
+        fileIndex = files(in: rootURL)
+        sortFileIndex()
+        fileIndexReady = true
+    }
+
+    package func prepareFileIndex() {
+        if !fileIndexReady { refreshFileIndex() }
+    }
+
+    package func refreshFileIndex(for changes: WorkspacePathChanges) {
+        guard fileIndexReady, let rootURL, rootURL.path == changes.root.path else { return }
+        if changes.requiresRescan || changes.entries.contains(where: { $0.path == rootURL.path }) {
+            refreshFileIndex()
+            return
+        }
+        guard !changes.entries.isEmpty else { return }
+        let relatives = Set(changes.entries.compactMap { relativePath(for: $0) })
+
+        func includesAncestor(of path: String, includingSelf: Bool) -> Bool {
+            if includingSelf && relatives.contains(path) { return true }
+            var cursor = path[...]
+            while let slash = cursor.lastIndex(of: "/") {
+                cursor = cursor[..<slash]
+                if relatives.contains(String(cursor)) { return true }
+            }
+            return false
+        }
+
+        fileIndex.removeAll { includesAncestor(of: $0.relative, includingSelf: true) }
+        for directory in changes.directories {
+            for entry in children(of: directory) where relatives.contains(entry.relative)
+                && !includesAncestor(of: entry.relative, includingSelf: false) {
+                if !entry.isDirectory { fileIndex.append(entry) }
+                else if !entry.isSymbolicLink { fileIndex.append(contentsOf: files(in: entry.url)) }
+            }
+        }
+        sortFileIndex()
+    }
+
+    private func files(in root: URL) -> [WorkspaceEntry] {
+        var files: [WorkspaceEntry] = []
+        var directories = [root]
         while let directory = directories.popLast() {
             for entry in children(of: directory) {
                 if !entry.isDirectory {
-                    fileIndex.append(entry)
+                    files.append(entry)
                 } else if !entry.isSymbolicLink {
                     directories.append(entry.url)
                 }
             }
         }
+        return files
+    }
+
+    private func sortFileIndex() {
         fileIndex.sort { $0.relative.localizedCaseInsensitiveCompare($1.relative) == .orderedAscending }
     }
 

@@ -96,7 +96,7 @@ package final class EditorPresentationRegistry {
                 if languageChanged { invalidateDecorations(for: id) }
                 presentations[id]?.updateMetadata(document)
             }
-        case let .documentLanguageChanged(id):
+        case let .documentLanguageChanged(id), let .documentFileURLChanged(id):
             if let document = documents.document(id: id) {
                 invalidateDecorations(for: id)
                 presentations[id]?.updateMetadata(document)
@@ -208,7 +208,13 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         guard !closed else { return false }
         if let pending, pending.editCount > 0 { return pending.origin === origin }
         let editors = attachedEditors
-        for editor in editors { editor.prepareViewportAidsForEdit() }
+        let editRanges = edits?.map(\.range)
+        for editor in editors {
+            editor.prepareViewportAidsForEdit()
+            if let editRanges, editor.paneFolds.hasHiddenText {
+                editor.paneFolds.unfold(intersecting: editRanges, in: editor.textView, includingBoundary: true)
+            }
+        }
         let viewports = editors.compactMap { editor -> CapturedViewport? in
             guard editor !== origin, let state = editor.viewportForMutation() else { return nil }
             return CapturedViewport(editor: editor, state: state)
@@ -320,9 +326,11 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         pending = nil
         prepareEdit(origin: nil)
         if let live { storage.replaceCharacters(in: live.range, with: live.newText) }
+        let changedLanguage = document.language != updated.language
         document = updated
-        if let pending {
+        if var pending {
             self.pending = nil
+            if changedLanguage { pending.syntaxEdit = nil }
             completeChange(pending, edits: live.map { [$0] } ?? [], rebasingCachedWith: committed)
         }
     }
@@ -330,6 +338,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     func updateMetadata(_ updated: Document) {
         let changedLanguage = document.language != updated.language
         document = updated
+        for editor in attachedEditors { editor.refreshEditorConfig() }
         guard changedLanguage else { return }
         if storage.length > 0 {
             storage.addAttribute(.foregroundColor, value: renderer.palette?.foreground ?? Theme.foreground,
@@ -368,6 +377,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         for editor in attachedEditors { editor.finishDocumentEdit() }
 
         let semanticDamage = updateSyntax(edit: pending.syntaxEdit)
+        for editor in attachedEditors { editor.refreshFolds() }
         if let edit = pending.syntaxEdit, document.language != .markdown {
             highlightVisible(damage: [edit.newRange] + (semanticDamage.map { [$0] } ?? []))
         } else {
@@ -444,7 +454,9 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     @discardableResult
     private func updateSyntax(edit: SyntaxEdit? = nil) -> NSRange? {
         painted.removeAll()
-        return syntax.update(document, edit: edit) { [weak self, document] damage in
+        return syntax.update(document, edit: edit, onFoldRegions: { [weak self] in
+            self?.attachedEditors.forEach { $0.syntaxViewportChanged() }
+        }) { [weak self, document] damage in
             self?.treeSitterReady(for: document, damage: damage)
         }
     }
@@ -467,7 +479,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     private func visibleRanges(damage: [NSRange]? = nil) -> IndexSet {
         var visible = IndexSet()
         for editor in attachedEditors {
-            if let range = editor.currentHighlightTarget() {
+            for range in editor.currentHighlightTargets() {
                 visible.insert(integersIn: range.location..<NSMaxRange(range))
             }
         }

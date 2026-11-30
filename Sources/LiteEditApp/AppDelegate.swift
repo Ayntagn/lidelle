@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        EditorShortcuts.install(commands: commands) { [weak self] in
+        EditorShortcuts.install(commands: commands, localize: { L10n.text($0) }) { [weak self] in
             self?.windowController?.commandEditor
         }
         buildMenu()
@@ -127,6 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         editMenu.addItem(withTitle: L10n.text("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L10n.text("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: L10n.text("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        for action in EditorShortcuts.editingMenuActions {
+            editMenu.addItem(menuItem(action.descriptor, modifiers: action.modifiers))
+        }
         editItem.submenu = editMenu
         main.addItem(editItem)
 
@@ -285,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if NSApp.currentEvent?.type == .keyDown {
             if let command = PaneCommand(rawValue: id.rawValue),
                !controller.canExecutePaneCommand(command, fromKeyboardShortcut: true) { return false }
+            if EditorShortcuts.hasEditorKeyboardBinding(id), !controller.editorHasFocus { return false }
             if id == .hoverDocumentation, !controller.editorHasFocus { return false }
         }
         switch id {

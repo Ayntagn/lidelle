@@ -100,6 +100,7 @@ final class TreeSitterGrammar: @unchecked Sendable {
     let query: OpaquePointer
     let captures: [TreeSitterCapture?]
     let predicates: [[TreeSitterPredicate]]
+    let foldImportSymbols: Set<TSSymbol>
 
     init(language: OpaquePointer, name: DocumentLanguage, source: String) throws {
         var offset: UInt32 = 0
@@ -121,6 +122,11 @@ final class TreeSitterGrammar: @unchecked Sendable {
         }
         self.language = language
         self.query = query
+        foldImportSymbols = Set(TreeSitterHighlightSnapshot.importTypes.compactMap { name in
+            let count = UInt32(name.utf8.count)
+            let symbol = name.withCString { ts_language_symbol_for_name(language, $0, count, true) }
+            return symbol == 0 ? nil : symbol
+        })
     }
 
     deinit { ts_query_delete(query) }

@@ -17,7 +17,7 @@ final class InspectorViewController: NSViewController {
 
     var onSectionChange: ((Section) -> Void)?
     var onShowReferences: ((Int) -> Void)?
-    var onLanguageChange: ((DocumentLanguage) -> Void)?
+    var onLanguageChange: ((DocumentLanguage?) -> Void)?
     var onTextSettingsChange: ((EditorTextSettings) -> Void)?
     private(set) var section: Section = .information
     private var outline: OutlineViewController?
@@ -35,6 +35,9 @@ final class InspectorViewController: NSViewController {
     private let name = NSTextField(labelWithString: "")
     private let path = NSTextField(wrappingLabelWithString: "")
     private let endings = NSTextField(labelWithString: "")
+    private let languageSource = NSTextField(labelWithString: "")
+    private let configHeading = NSTextField(labelWithString: L10n.text(".editorconfig"))
+    private let configDetails = NSTextField(wrappingLabelWithString: "")
     private let reveal = NSButton(title: L10n.text("Reveal…"), target: nil, action: nil)
     private let revealIcon = ChromeIconButton("arrow.up.right", label: L10n.text("Reveal in Finder"), size: 10)
 
@@ -128,6 +131,8 @@ final class InspectorViewController: NSViewController {
         } else {
             languagePopup.select(nil)
         }
+        languageSource.stringValue = document.map { sourceDescription($0.languageSource) } ?? ""
+        languageSource.isHidden = document == nil
         indentPopup.selectItem(at: settings.usesTabs ? 1 : 0)
         wrapSwitch.state = settings.wrapsLines ? .on : .off
         tabWidth.integerValue = settings.tabWidth
@@ -138,6 +143,55 @@ final class InspectorViewController: NSViewController {
                         indentWidth, indentWidthStepper] as [NSControl] {
             control.isEnabled = document != nil
         }
+        showEditorConfig(document?.editorConfig, effectiveSettings: settings)
+    }
+
+    private func sourceDescription(_ source: LanguageDetectionSource) -> String {
+        switch source {
+        case .manual: return L10n.text("Manual language selection")
+        case .filename: return L10n.text("Detected from filename")
+        case .extension: return L10n.text("Detected from file extension")
+        case .modeline: return L10n.text("Detected from modeline")
+        case .shebang: return L10n.text("Detected from shebang")
+        case .content: return L10n.text("Detected from content")
+        case .fallback: return L10n.text("Default language")
+        }
+    }
+
+    private func showEditorConfig(_ config: EditorConfigSettings?, effectiveSettings: EditorTextSettings) {
+        guard let config, !config.sourceFiles.isEmpty else {
+            configHeading.isHidden = true
+            configDetails.isHidden = true
+            return
+        }
+        var lines: [String] = []
+        if config.indentStyle != nil {
+            lines.append(L10n.format("Indent Using: %@", L10n.text(effectiveSettings.usesTabs ? "Tabs" : "Spaces")))
+            indentPopup.isEnabled = false
+        }
+        if config.indentSize != nil || config.indentSizeUsesTabWidth {
+            lines.append(L10n.format("Indent Width: %ld", effectiveSettings.indentWidth))
+            indentWidth.isEnabled = false
+            indentWidthStepper.isEnabled = false
+        }
+        if config.tabWidth != nil {
+            lines.append(L10n.format("Tab Width: %ld", effectiveSettings.tabWidth))
+            tabWidth.isEnabled = false
+            tabWidthStepper.isEnabled = false
+        }
+        if let endOfLine = config.endOfLine {
+            lines.append(L10n.format("Line Endings: %@", endOfLine.rawValue.uppercased()))
+        }
+        if let trim = config.trimTrailingWhitespace {
+            lines.append(L10n.format("Trim Trailing Whitespace: %@", L10n.text(trim ? "On" : "Off")))
+        }
+        if let newline = config.insertFinalNewline {
+            lines.append(L10n.format("Insert Final Newline: %@", L10n.text(newline ? "On" : "Off")))
+        }
+        configHeading.isHidden = lines.isEmpty
+        configDetails.isHidden = lines.isEmpty
+        configDetails.stringValue = lines.joined(separator: "\n")
+        configDetails.toolTip = config.sourceFiles.map(\.path).joined(separator: "\n")
     }
 
     func setLineEndings(_ description: String, for id: DocumentID) {
@@ -201,15 +255,19 @@ final class InspectorViewController: NSViewController {
         name.lineBreakMode = .byTruncatingMiddle
         add(row(L10n.text("Name"), name), to: details)
 
-        languagePopup.addItems(withTitles: DocumentLanguage.allCases.map { language in
+        let languages = DocumentLanguage.allCases.map { language in
             switch language {
             case .swift, .go, .rust, .c, .cpp, .java: return L10n.format("%@ Source", language.displayName)
             default: return L10n.text(language.displayName)
             }
-        })
+        }
+        languagePopup.addItems(withTitles: languages + [L10n.text("Automatic Language")])
         configure(languagePopup, label: L10n.text("Type"), action: #selector(changeLanguage))
         languagePopup.widthAnchor.constraint(lessThanOrEqualToConstant: 136).isActive = true
         add(row(L10n.text("Type"), languagePopup), to: details)
+        languageSource.font = Theme.uiFontSmall
+        languageSource.textColor = .secondaryLabelColor
+        add(languageSource, to: details)
 
         reveal.bezelStyle = .rounded
         reveal.controlSize = .small
@@ -247,6 +305,11 @@ final class InspectorViewController: NSViewController {
 
         configure(wrapSwitch, label: L10n.text("Wrap lines"), action: #selector(changeTextSettings))
         add(row(L10n.text("Wrap lines"), wrapSwitch), to: details)
+        configHeading.font = .systemFont(ofSize: 12, weight: .semibold)
+        configDetails.font = Theme.uiFontSmall
+        configDetails.textColor = .secondaryLabelColor
+        add(configHeading, to: details)
+        add(configDetails, to: details)
         setDocument(nil, settings: EditorTextSettings())
     }
 
@@ -359,8 +422,8 @@ final class InspectorViewController: NSViewController {
 
     @objc private func changeLanguage() {
         let index = languagePopup.indexOfSelectedItem
-        guard DocumentLanguage.allCases.indices.contains(index) else { return }
-        onLanguageChange?(DocumentLanguage.allCases[index])
+        if index == DocumentLanguage.allCases.count { onLanguageChange?(nil) }
+        else if DocumentLanguage.allCases.indices.contains(index) { onLanguageChange?(DocumentLanguage.allCases[index]) }
     }
 
     @objc private func changeTextSettings(_ sender: NSControl) {

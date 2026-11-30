@@ -4,7 +4,7 @@ import LiteEditCore
 import LiteEditSyntax
 
 final class RegexSyntaxEngineTests: XCTestCase {
-    func testRulesForAllTwentyLanguagesEmitExpectedRoles() {
+    func testRulesForAllLanguagesEmitExpectedRoles() {
         let fixtures: [(DocumentLanguage, String, String, SyntaxTokenRole)] = [
             (.swift, "let count = 42", "let", .keyword),
             (.python, "return False", "False", .number),
@@ -25,6 +25,13 @@ final class RegexSyntaxEngineTests: XCTestCase {
             (.yaml, "enabled: true", "enabled:", .function),
             (.sql, "select value from item", "select", .keyword),
             (.toml, "[section]", "[section]", .keyword),
+            (.jsonc, "{} // comment", "// comment", .comment),
+            (.makefile, "all: install", "all", .function),
+            (.dockerfile, "FROM scratch", "FROM", .keyword),
+            (.cmake, "message(hello)", "message", .function),
+            (.just, "build: compile", "build", .function),
+            (.ini, "indent_size = 4", "indent_size", .property),
+            (.diff, "@@ -1 +1 @@", "@@ -1 +1 @@", .keyword),
             (.plainText, "return", "return", .plain),
         ]
         XCTAssertEqual(Set(fixtures.map(\.0)), Set(DocumentLanguage.allCases))

@@ -1,8 +1,20 @@
 import Foundation
+import LiteEditCore
 @testable import LiteEditLSP
 import XCTest
 
 final class WorkspaceDiscoveryTests: XCTestCase {
+    func testContentInferredGoDoesNotOpenLSPDocumentUntilManuallyConfirmed() throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("source")
+        let content = "package sample\n\nfunc run() {}\n"
+        let inferred = Document(fileURL: url, content: content)
+        XCTAssertEqual(inferred.language, .go)
+        XCTAssertEqual(inferred.languageSource, .content)
+        XCTAssertFalse(LanguageServerManager.supports(inferred))
+        XCTAssertTrue(LanguageServerManager.supports(Document(fileURL: url, content: content, language: .go)))
+    }
     func testWorkspaceDiscoveryStopsAtFilesystemRootWithoutAMarker() throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

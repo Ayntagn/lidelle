@@ -6,6 +6,29 @@ package struct DocumentID: Hashable, Codable, Sendable {
     package init() { value = UUID() }
 }
 
+package enum DocumentDiskState: Equatable, Sendable {
+    case current, changed, missing, unreadable
+}
+
+enum DocumentDiskSnapshot: Sendable {
+    case text(String), asset, missing, unreadable
+
+    init(url: URL, asAsset: Bool) {
+        do {
+            let values = try url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .isReadableKey])
+            guard values.isRegularFile == true, values.isReadable == true else {
+                self = .unreadable
+                return
+            }
+            self = asAsset ? .asset : .text(try String(contentsOf: url, encoding: .utf8))
+        } catch {
+            let cocoa = error as NSError
+            self = cocoa.domain == NSCocoaErrorDomain &&
+                [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(cocoa.code) ? .missing : .unreadable
+        }
+    }
+}
+
 package struct Document: Identifiable, Sendable {
     package let id = DocumentID()
     package private(set) var fileURL: URL?
@@ -13,20 +36,25 @@ package struct Document: Identifiable, Sendable {
     package private(set) var savedContent: String
     package private(set) var revision = 0
     package private(set) var language: DocumentLanguage
+    package private(set) var languageSource: LanguageDetectionSource
     package private(set) var isModified = false
     package private(set) var isStreaming = false
     package private(set) var inputWasTruncated = false
     package private(set) var isAssetPlaceholder = false
     // Restored inactive tabs may have only metadata until they are needed.
     package private(set) var isContentLoaded = true
-    private var conflictsWithDisk = false
-    private var languageOverride: DocumentLanguage?
+    package private(set) var diskState: DocumentDiskState = .current
+    package private(set) var diskComparisonContent: String?
+    package private(set) var languageOverride: DocumentLanguage?
+    private var streamingDetection: LanguageDetection?
 
     package init(fileURL: URL? = nil, content: String = "", language: DocumentLanguage? = nil) {
         self.fileURL = fileURL
         self.content = content
         self.savedContent = content
-        self.language = language ?? fileURL.map(DocumentLanguage.detect) ?? .plainText
+        let detection = LanguageDetector.detect(fileURL: fileURL, content: content, manual: language)
+        self.language = detection.language
+        self.languageSource = detection.source
         self.languageOverride = language
     }
 
@@ -47,11 +75,24 @@ package struct Document: Identifiable, Sendable {
         content = source
         savedContent = source
         revision += 1
+        redetectLanguage()
     }
 
-    mutating func finishStreaming(truncated: Bool) {
+    @discardableResult
+    mutating func finishStreaming(truncated: Bool) -> Bool {
+        let languageChanged = detectStreamingLanguage(complete: true)
         isStreaming = false
         inputWasTruncated = truncated
+        return languageChanged
+    }
+
+    mutating func detectStreamingLanguage(complete: Bool = false) -> Bool {
+        guard streamingDetection == nil else { return false }
+        let detection = LanguageDetector.detectStream(content, complete: complete)
+        let sampleFull = content.utf8.prefix(LanguageDetector.sampleByteLimit).count == LanguageDetector.sampleByteLimit
+        guard detection.source != .fallback || sampleFull || complete else { return false }
+        streamingDetection = detection
+        return redetectLanguage()
     }
 
     init(deferredFileURL: URL) {
@@ -65,10 +106,13 @@ package struct Document: Identifiable, Sendable {
         content = text
         savedContent = text
         isContentLoaded = true
+        redetectLanguage()
     }
 
     package var displayName: String { fileURL?.lastPathComponent ?? "Untitled" }
     package var title: String { isModified ? "\(displayName) •" : displayName }
+    package var allowsLanguageAutomation: Bool { languageSource != .content }
+    package var editorConfig: EditorConfigSettings? { fileURL.map(EditorConfigResolver.shared.settings(for:)) }
 
     @discardableResult
     package mutating func updateContent(_ content: String) -> Bool {
@@ -100,43 +144,88 @@ package struct Document: Identifiable, Sendable {
     package mutating func save(to url: URL) throws {
         guard !isStreaming, !isAssetPlaceholder else { throw CocoaError(.fileWriteNoPermission) }
         try loadContent()
-        if conflictsWithDisk, fileURL?.standardizedFileURL == url.standardizedFileURL {
+        if diskState == .changed || diskState == .unreadable, fileURL?.standardizedFileURL.path == url.standardizedFileURL.path {
             throw DocumentDiskConflict(fileName: displayName)
         }
-        try content.write(to: url, atomically: true, encoding: .utf8)
+        let output = EditorConfigResolver.shared.settings(for: url).applyingSavePolicy(to: content)
+        try output.write(to: url, atomically: true, encoding: .utf8)
         fileURL = url
-        language = languageOverride ?? DocumentLanguage.detect(for: url)
+        streamingDetection = nil
+        updateContent(output)
+        redetectLanguage()
         savedContent = content
         isModified = false
-        conflictsWithDisk = false
+        setDiskState(.current)
     }
 
     mutating func setLanguage(_ override: DocumentLanguage?) -> Bool {
         languageOverride = override
-        let updated = override ?? fileURL.map(DocumentLanguage.detect) ?? .plainText
-        guard language != updated else { return false }
-        language = updated
+        return redetectLanguage()
+    }
+
+    @discardableResult
+    mutating func redetectLanguage() -> Bool {
+        let updated: LanguageDetection
+        if languageOverride == nil, fileURL == nil, let streamingDetection {
+            updated = streamingDetection
+        } else {
+            updated = LanguageDetector.detect(fileURL: fileURL, content: content, manual: languageOverride)
+        }
+        guard language != updated.language || languageSource != updated.source else { return false }
+        language = updated.language
+        languageSource = updated.source
         return true
     }
 
-    mutating func reconcileDiskContents(_ replacement: String?) -> Bool {
-        guard let replacement else {
-            conflictsWithDisk = true
-            return false
+    mutating func reconcileDiskContents(_ snapshot: DocumentDiskSnapshot, hasUncommittedInput: Bool = false) {
+        switch snapshot {
+        case .missing: setDiskState(.missing)
+        case .unreadable: setDiskState(.unreadable)
+        case .asset: setDiskState(.current)
+        case let .text(replacement):
+            let protectsBuffer = isModified || hasUncommittedInput
+            let matchesBuffer = protectsBuffer && !hasUncommittedInput && Self.sameBytes(replacement, content)
+            if protectsBuffer, !matchesBuffer, !Self.sameBytes(replacement, savedContent) {
+                setDiskState(.changed, comparison: replacement)
+            } else if !protectsBuffer || matchesBuffer {
+                reloadFromDisk(replacement)
+            } else {
+                setDiskState(.current)
+            }
         }
-        if isModified {
-            conflictsWithDisk = !Self.sameBytes(replacement, savedContent)
-            return false
+    }
+
+    mutating func resolveDiskChange(keepingLocal: Bool) {
+        guard let diskComparisonContent else { return }
+        if keepingLocal {
+            savedContent = diskComparisonContent
+            isModified = !Self.sameBytes(content, savedContent)
+            setDiskState(.current)
+        } else {
+            reloadFromDisk(diskComparisonContent)
         }
-        conflictsWithDisk = false
+    }
+
+    mutating func relocate(to url: URL) {
+        fileURL = url
+        redetectLanguage()
+    }
+
+    private mutating func reloadFromDisk(_ replacement: String) {
         savedContent = replacement
-        return updateContent(replacement)
+        if updateContent(replacement) { redetectLanguage() }
+        isModified = false
+        setDiskState(.current)
+    }
+
+    private mutating func setDiskState(_ state: DocumentDiskState, comparison: String? = nil) {
+        diskState = state
+        diskComparisonContent = comparison
     }
 }
 
-private struct DocumentDiskConflict: LocalizedError {
-    let fileName: String
+package struct DocumentDiskConflict: LocalizedError {
+    package let fileName: String
 
-    var errorDescription: String? { "\(fileName) changed on disk." }
-    var recoverySuggestion: String? { "Use Save As to keep this buffer in a different file." }
+    package var errorDescription: String? { "\(fileName) changed on disk." }
 }

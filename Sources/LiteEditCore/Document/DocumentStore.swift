@@ -5,6 +5,9 @@ package final class DocumentStore {
     private let events: EventBus
     private var indices: [DocumentID: Int] = [:]
     private var diskChanges: [UUID: URL] = [:]
+    private var diskReads: [DocumentID: UUID] = [:]
+    /// Text input methods can temporarily hold edits outside the document model.
+    package var hasUncommittedInput: ((DocumentID) -> Bool)?
     package private(set) var documents: [Document] = []
     package private(set) var paneTree = EditorPaneTree()
 
@@ -40,14 +43,22 @@ package final class DocumentStore {
 
     package func openAssetSource(id: DocumentID) throws {
         guard let index = indices[id], documents[index].isAssetPlaceholder else { return }
+        let previousLanguage = documents[index].language
+        let previousSource = documents[index].languageSource
         try documents[index].openAssetSource()
-        events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
+        var changes: [EditorEvent] = [.documentContentChanged(id: id, revision: documents[index].revision)]
+        if previousLanguage != documents[index].language || previousSource != documents[index].languageSource {
+            changes.append(.documentLanguageChanged(id))
+        }
+        events.emit(changes)
     }
 
     package func finishStreaming(id: DocumentID, truncated: Bool) {
         guard let index = indices[id], documents[index].isStreaming else { return }
-        documents[index].finishStreaming(truncated: truncated)
-        events.emit(.documentEditabilityChanged(id))
+        let languageChanged = documents[index].finishStreaming(truncated: truncated)
+        var changes: [EditorEvent] = [.documentEditabilityChanged(id)]
+        if languageChanged { changes.append(.documentLanguageChanged(id)) }
+        events.emit(changes)
     }
 
     /// Load a restored background tab for a consumer that needs its text
@@ -90,8 +101,10 @@ package final class DocumentStore {
     }
 
     package func updateStreamingContent(id: DocumentID, content: String) {
-        guard let index = indices[id], documents[index].isStreaming else { return }
-        replaceContent(at: index, with: content)
+        guard let index = indices[id], documents[index].isStreaming, documents[index].updateContent(content) else { return }
+        var changes: [EditorEvent] = [.documentContentChanged(id: id, revision: documents[index].revision)]
+        if documents[index].detectStreamingLanguage() { changes.append(.documentLanguageChanged(id)) }
+        events.emit(changes)
     }
 
     private func replaceContent(at index: Int, with content: String) {
@@ -111,19 +124,37 @@ package final class DocumentStore {
     }
 
     package func save(id: DocumentID, to url: URL) throws {
-        guard let index = indices[id] else { return }
         try validateDiskWrite(to: url)
+        reconcileBeforeSave(id: id, to: url)
+        guard let index = indices[id] else { return }
         if let existing = openDocument(at: url), existing.id != id {
             throw FileAlreadyOpen(fileName: existing.displayName)
         }
         var updated = documents[index]
         let previousLanguage = updated.language
+        let previousSource = updated.languageSource
+        let previousRevision = updated.revision
+        let previousDiskState = updated.diskState
         let deferred = !updated.isContentLoaded
         try updated.save(to: url)
         documents[index] = updated
+        diskReads[id] = nil
         var changes: [EditorEvent] = deferred ? [.documentOpened(id)] : []
-        changes.append(.documentSaved(id: id, url: url, languageChanged: previousLanguage != updated.language))
+        if previousRevision != updated.revision {
+            changes.append(.documentContentChanged(id: id, revision: updated.revision))
+        }
+        if previousDiskState != updated.diskState { changes.append(.documentDiskStateChanged(id)) }
+        changes.append(.documentSaved(id: id, url: url, languageChanged: previousLanguage != updated.language || previousSource != updated.languageSource))
         events.emit(changes)
+    }
+
+    private func reconcileBeforeSave(id: DocumentID, to destination: URL) {
+        guard let index = indices[id], let source = documents[index].fileURL,
+              source.standardizedFileURL.path == destination.standardizedFileURL.path,
+              documents[index].isContentLoaded, !documents[index].isAssetPlaceholder else { return }
+        // A write can arrive before the FSEvents debounce has elapsed.
+        diskReads[id] = nil
+        reconcileDisk(at: index, with: DocumentDiskSnapshot(url: source, asAsset: false))
     }
 
     package func validateDiskWrite(to url: URL) throws {
@@ -156,18 +187,108 @@ package final class DocumentStore {
         }
     }
 
-    package func refreshFileFromDisk(id: DocumentID) async {
-        guard let original = document(id: id), original.isContentLoaded, !original.isAssetPlaceholder, let url = original.fileURL else { return }
-        let contents = await Self.readFile(url)
-        guard !Task.isCancelled, let index = indices[id], documents[index].fileURL == url,
-              documents[index].savedContent.utf8.elementsEqual(original.savedContent.utf8) else { return }
-        if documents[index].reconcileDiskContents(contents) {
-            events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
+    package func refreshFilesFromDisk(matching changes: WorkspacePathChanges) async {
+        let ids = documents.compactMap { document -> DocumentID? in
+            guard let url = document.fileURL,
+                  !diskChanges.values.contains(where: { Self.contains(url, in: $0) }),
+                  WorkspacePathChanges.accepts(url, in: changes.root),
+                  changes.requiresRescan || changes.documents.contains(where: { Self.contains(url, in: $0) })
+            else { return nil }
+            return document.id
+        }
+        for id in ids {
+            guard !Task.isCancelled else { return }
+            await refreshFileFromDisk(id: id)
         }
     }
 
-    private nonisolated static func readFile(_ url: URL) async -> String? {
-        try? String(contentsOf: url, encoding: .utf8)
+    package func refreshFileFromDisk(id: DocumentID) async {
+        guard let original = document(id: id), original.isContentLoaded, let url = original.fileURL else { return }
+        let request = UUID()
+        diskReads[id] = request
+        let snapshot = await Self.readFile(url, asAsset: original.isAssetPlaceholder)
+        guard diskReads[id] == request else { return }
+        diskReads[id] = nil
+        guard !Task.isCancelled, let index = indices[id], documents[index].fileURL == url,
+              documents[index].isAssetPlaceholder == original.isAssetPlaceholder else { return }
+        reconcileDisk(at: index, with: snapshot)
+    }
+
+    private func reconcileDisk(at index: Int, with snapshot: DocumentDiskSnapshot) {
+        let before = documents[index]
+        let protectingInput = hasUncommittedInput?(before.id) == true
+        documents[index].reconcileDiskContents(snapshot, hasUncommittedInput: protectingInput)
+        events.emit(diskEvents(before: before, after: documents[index]))
+    }
+
+    package func resolveDiskChange(id: DocumentID, keepingLocal: Bool) {
+        guard let index = indices[id] else { return }
+        diskReads[id] = nil
+        let before = documents[index]
+        documents[index].resolveDiskChange(keepingLocal: keepingLocal)
+        events.emit(diskEvents(before: before, after: documents[index]))
+    }
+
+    package func validateMove(from source: URL, to destination: URL) throws {
+        try validateDiskWrite(to: source)
+        try validateDiskWrite(to: destination)
+        for document in documents {
+            guard let newURL = Self.relocatedURL(document.fileURL, from: source, to: destination),
+                  let existing = openDocument(at: newURL), existing.id != document.id else { continue }
+            throw FileAlreadyOpen(fileName: existing.displayName)
+        }
+    }
+
+    package func relocateFiles(from source: URL, to destination: URL) {
+        guard source.path != destination.path else { return }
+        var changes: [EditorEvent] = []
+        for index in documents.indices {
+            let before = documents[index]
+            guard let url = Self.relocatedURL(before.fileURL, from: source, to: destination) else { continue }
+            diskReads[before.id] = nil
+            documents[index].relocate(to: url)
+            changes.append(.documentFileURLChanged(before.id))
+            changes.append(contentsOf: diskEvents(before: before, after: documents[index]))
+        }
+        events.emit(changes)
+    }
+
+    package func markFilesTrashed(at path: URL) {
+        var changes: [EditorEvent] = []
+        for index in documents.indices {
+            let before = documents[index]
+            guard let url = before.fileURL,
+                  url.standardizedFileURL.pathComponents.starts(with: path.standardizedFileURL.pathComponents) else { continue }
+            diskReads[before.id] = nil
+            documents[index].reconcileDiskContents(.missing)
+            changes.append(contentsOf: diskEvents(before: before, after: documents[index]))
+        }
+        events.emit(changes)
+    }
+
+    private func diskEvents(before: Document, after: Document) -> [EditorEvent] {
+        var changes: [EditorEvent] = []
+        if before.revision != after.revision {
+            changes.append(.documentContentChanged(id: after.id, revision: after.revision))
+        }
+        if before.language != after.language || before.languageSource != after.languageSource {
+            changes.append(.documentLanguageChanged(after.id))
+        }
+        if before.diskState != after.diskState || before.isModified != after.isModified {
+            changes.append(.documentDiskStateChanged(after.id))
+        }
+        return changes
+    }
+
+    private nonisolated static func readFile(_ url: URL, asAsset: Bool) async -> DocumentDiskSnapshot {
+        await Task.detached(priority: .utility) { DocumentDiskSnapshot(url: url, asAsset: asAsset) }.value
+    }
+
+    private static func relocatedURL(_ url: URL?, from source: URL, to destination: URL) -> URL? {
+        guard let components = url?.standardizedFileURL.pathComponents else { return nil }
+        let base = source.standardizedFileURL.pathComponents
+        guard components.starts(with: base) else { return nil }
+        return components.dropFirst(base.count).reduce(destination) { $0.appendingPathComponent($1) }
     }
 
     private static func contains(_ url: URL, in directory: URL) -> Bool {
@@ -248,6 +369,7 @@ package final class DocumentStore {
         guard updated != previous || !added.isEmpty || !materialized.isEmpty else { return }
         let references = updated.referencedDocumentIDs
         let removed = documents.map(\.id).filter { !references.contains($0) }
+        for id in removed { diskReads[id] = nil }
         for document in materialized {
             if let index = indices[document.id] { documents[index] = document }
         }

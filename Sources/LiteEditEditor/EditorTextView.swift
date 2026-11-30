@@ -3,7 +3,20 @@ import AppKit
 @MainActor
 final class EditorTextView: NSTextView {
     var definitionClick: ((Int) -> Bool)?
-    var indentWithSpaces: (() -> Bool)?
+    var onInsertIndent: (() -> Bool)?
+    var onMultiInsert: ((String) -> Bool)?
+    var onBeginComposition: (() -> Void)?
+    var onSelectColumn: ((NSPoint, NSPoint) -> Void)?
+    weak var foldState: PaneFoldState?
+    var onUnfold: ((Int) -> Void)?
+    var secondaryCarets: [NSRange] = [] {
+        didSet { if secondaryCarets != oldValue { setNeedsDisplay(visibleRect) } }
+    }
+    private var columnAnchor: NSPoint?
+    private var foldPills: [Int: NSRect] = [:]
+    var whitespace = EditorViewportWhitespace() {
+        didSet { if whitespace != oldValue { setNeedsDisplay(visibleRect) } }
+    }
     var onFocus: (() -> Void)?
     var onResignFocus: (() -> Void)?
     var documentUndoManager: (() -> UndoManager?)?
@@ -30,6 +43,9 @@ final class EditorTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let commitsComposition = isComposing
+        if !commitsComposition, replacementRange.location == NSNotFound,
+           let text = (string as? String) ?? (string as? NSAttributedString)?.string,
+           onMultiInsert?(text) == true { return }
         if commitsComposition { compositionDepth += 1 }
         if let text = string as? String, let first = text.first {
             isTypingInsertion = !commitsComposition && text.count == 1 && !first.isNewline && first != "\t"
@@ -43,6 +59,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if !isComposing { onBeginComposition?() }
         compositionDepth += 1
         onBreakUndoCoalescing?()
         onCompositionChange?()
@@ -69,6 +86,8 @@ final class EditorTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         onBreakUndoCoalescing?()
+        if !isComposing, let text = NSPasteboard.general.string(forType: .string),
+           onMultiInsert?(text) == true { return }
         super.paste(sender)
         onBreakUndoCoalescing?()
     }
@@ -98,7 +117,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func insertTab(_ sender: Any?) {
-        if indentWithSpaces?() != true { super.insertTab(sender) }
+        if onInsertIndent?() != true { super.insertTab(sender) }
     }
 
     override func drawBackground(in rect: NSRect) {
@@ -155,6 +174,8 @@ final class EditorTextView: NSTextView {
         // AppKit can skip drawBackground(in:) when drawing into a transparent clip view.
         if !drawsBackground { drawCurrentLine(in: dirtyRect) }
         super.draw(dirtyRect)
+        drawWhitespaceAndFolds(in: dirtyRect)
+        drawSecondaryCarets(in: dirtyRect)
         inlayHints.draw(in: dirtyRect, textView: self, palette: themePalette)
         if let layout = layoutManager, let container = textContainer, !activeBrackets.isEmpty {
             let origin = textContainerOrigin
@@ -174,8 +195,21 @@ final class EditorTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         onBreakUndoCoalescing?()
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let point = convert(event.locationInWindow, from: nil)
+        if let line = foldPills.first(where: { $0.value.contains(point) })?.key,
+           foldState?.isCollapsed(line: line) == true {
+            onUnfold?(line)
+            return
+        }
+        if modifiers == .option, isEditable, !isComposing {
+            window?.makeFirstResponder(self)
+            let origin = textContainerOrigin
+            let anchor = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+            columnAnchor = anchor
+            onSelectColumn?(anchor, anchor)
+            return
+        }
         if modifiers == .command, let definitionClick, let layout = layoutManager, let container = textContainer {
-            let point = convert(event.locationInWindow, from: nil)
             let origin = textContainerOrigin
             let textPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
             let glyphs = layout.glyphRange(forBoundingRect: NSRect(origin: textPoint, size: NSSize(width: 1, height: 1)),
@@ -189,6 +223,158 @@ final class EditorTextView: NSTextView {
             }
         }
         super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let anchor = columnAnchor else { super.mouseDragged(with: event); return }
+        autoscroll(with: event)
+        let origin = textContainerOrigin
+        let point = convert(event.locationInWindow, from: nil)
+        onSelectColumn?(anchor, NSPoint(x: point.x - origin.x, y: point.y - origin.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard columnAnchor != nil else { super.mouseUp(with: event); return }
+        columnAnchor = nil
+    }
+
+    func invalidateWhitespaceSelection() {
+        if whitespace.mode == .selection || whitespace.showsGuides { setNeedsDisplay(visibleRect) }
+    }
+
+    private func drawSecondaryCarets(in dirtyRect: NSRect) {
+        guard !secondaryCarets.isEmpty, let layout = layoutManager, let container = textContainer else { return }
+        let origin = textContainerOrigin
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y),
+                                                       in: container)
+        let visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        (themePalette?.cursor ?? Theme.cursor).setFill()
+        for caret in secondaryCarets where caret.location >= visible.location && caret.location <= NSMaxRange(visible) {
+            guard let rect = anchorRect(atUTF16Offset: caret.location), rect.intersects(dirtyRect) else { continue }
+            NSRect(x: rect.minX.rounded(), y: rect.minY, width: 1, height: rect.height).fill()
+        }
+    }
+
+    private static let spaceAdvance = " ".size(withAttributes: [.font: Theme.editorFont]).width
+
+    func drawWhitespaceAndFolds(in dirtyRect: NSRect) {
+        let folds = foldState?.hasHiddenText == true
+        guard folds || whitespace.showsGuides || whitespace.mode != .off,
+              let layout = layoutManager, let container = textContainer,
+              let text = textStorage?.string as NSString?, text.length > 0 else {
+            foldPills.removeAll(keepingCapacity: true)
+            return
+        }
+        let origin = textContainerOrigin
+        let rect = dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
+        guard glyphs.length > 0 else { return }
+        if !foldPills.isEmpty {
+            foldPills = foldPills.filter { visibleRect.intersects($0.value) && !$0.value.intersects(dirtyRect) }
+        }
+        let foreground = themePalette?.gutterText ?? Theme.gutterText
+        let guides = NSBezierPath()
+        let activeGuides = NSBezierPath()
+        let marks = whitespace.mode == .off ? nil : NSBezierPath()
+        let activeLine = text.lineRange(for: selectedRange())
+        let activeIndent = whitespace.showsGuides ? whitespace.indentation(in: text, line: activeLine) : 0
+        var selections = IndexSet()
+        if whitespace.mode == .selection {
+            for selection in selectedRanges.map(\.rangeValue) {
+                selections.insert(integersIn: selection.location..<NSMaxRange(selection))
+            }
+        }
+        var renderedMarks = 0
+        let backingScale = window?.backingScaleFactor ?? 2
+        let guidesOnly = !folds && marks == nil
+        let width = whitespace.indentWidth
+        let left = origin.x + container.lineFragmentPadding
+        func appendGuides(at start: Int, in fragment: NSRect) {
+            let indent = whitespace.indentation(in: text, line: NSRange(location: start, length: text.length - start))
+            guard indent >= width else { return }
+            let active = min(activeIndent, indent) / width * width
+            for column in stride(from: width, through: min(indent, 256), by: width) {
+                let rawX = left + (CGFloat(column) - 0.5) * Self.spaceAdvance
+                guard dirtyRect.minX <= rawX, rawX <= dirtyRect.maxX else { continue }
+                let x = (rawX * backingScale).rounded() / backingScale + 0.5 / backingScale
+                let path = column == active ? activeGuides : guides
+                path.move(to: NSPoint(x: x, y: fragment.minY + origin.y))
+                path.line(to: NSPoint(x: x, y: fragment.maxY + origin.y))
+            }
+        }
+        layout.enumerateLineFragments(forGlyphRange: glyphs) { fragment, used, _, glyphRange, _ in
+            guard glyphRange.length > 0, fragment.height > 0 else { return }
+            if guidesOnly {
+                let start = layout.characterIndexForGlyph(at: glyphRange.location)
+                // Wrapped continuation fragments do not start at a physical line break.
+                if start == 0 {
+                    appendGuides(at: start, in: fragment)
+                } else {
+                    switch text.character(at: start - 1) {
+                    case 10, 13, 0x2028, 0x2029: appendGuides(at: start, in: fragment)
+                    default: break
+                    }
+                }
+                return
+            }
+            var range = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            guard range.length > 0,
+                  self.foldState?.touchesHidden(NSRange(location: range.location, length: 0)) != true else { return }
+            let line = text.lineRange(for: NSRange(location: range.location, length: 0))
+            range = NSIntersectionRange(range, line)
+            guard range.length > 0 else { return }
+            if self.whitespace.showsGuides, range.location == line.location {
+                appendGuides(at: line.location, in: fragment)
+            }
+            if let marks, renderedMarks < 512 {
+                self.whitespace.marks(in: text, fragment: range, line: line, selections: selections) { offset, unit in
+                    guard renderedMarks < 512 else { return }
+                    let index = layout.glyphIndexForCharacter(at: offset)
+                    guard NSLocationInRange(index, glyphRange) else { return }
+                    let point = layout.location(forGlyphAt: index)
+                    let x = fragment.minX + point.x + origin.x
+                    let y = fragment.midY + origin.y
+                    guard dirtyRect.minX - Self.spaceAdvance <= x, x <= dirtyRect.maxX else { return }
+                    switch unit {
+                    case 32:
+                        marks.appendOval(in: NSRect(x: x + Self.spaceAdvance / 2 - 0.7,
+                                                     y: y - 0.7, width: 1.4, height: 1.4))
+                    case 9:
+                        marks.move(to: NSPoint(x: x + 1, y: y))
+                        marks.line(to: NSPoint(x: x + 6, y: y))
+                        marks.line(to: NSPoint(x: x + 4, y: y - 2))
+                        marks.move(to: NSPoint(x: x + 6, y: y))
+                        marks.line(to: NSPoint(x: x + 4, y: y + 2))
+                    default:
+                        marks.move(to: NSPoint(x: x + 5, y: y - 3))
+                        marks.line(to: NSPoint(x: x + 5, y: y + 1))
+                        marks.line(to: NSPoint(x: x + 1, y: y + 1))
+                        marks.line(to: NSPoint(x: x + 3, y: y + 3))
+                    }
+                    renderedMarks += 1
+                }
+            }
+            if folds, NSMaxRange(range) == NSMaxRange(line),
+               let header = self.foldState?.collapsedHeader(atBodyStart: NSMaxRange(line)) {
+                let x = origin.x + min(used.maxX + 4, fragment.maxX - 20)
+                let pill = NSRect(x: x, y: origin.y + fragment.midY - 6, width: 16, height: 12)
+                self.foldPills[header] = pill
+                foreground.withAlphaComponent(0.15).setFill()
+                NSBezierPath(roundedRect: pill, xRadius: 4, yRadius: 4).fill()
+                ("…" as NSString).draw(at: NSPoint(x: x + 4, y: pill.minY - 2), withAttributes: [
+                    .font: Theme.lineNumFont, .foregroundColor: foreground,
+                ])
+            }
+        }
+        func stroke(_ path: NSBezierPath, alpha: CGFloat) {
+            guard !path.isEmpty else { return }
+            foreground.withAlphaComponent(alpha).setStroke()
+            path.lineWidth = 1 / backingScale
+            path.stroke()
+        }
+        stroke(guides, alpha: 0.21)
+        stroke(activeGuides, alpha: 0.43)
+        if let marks { stroke(marks, alpha: 0.55) }
     }
 
     func anchorRect(atUTF16Offset offset: Int) -> NSRect? {

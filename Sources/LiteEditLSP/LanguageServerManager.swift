@@ -271,8 +271,10 @@ package actor LanguageServerManager {
     }
 
     package func format(document: Document) async throws -> [LSPTextEdit] {
+        let config = document.editorConfig
+        let tabSize = config?.indentSize ?? config?.tabWidth ?? 4
         let result: [LSPTextEdit]? = try await connection().request("textDocument/formatting", document: document, params: [
-            "options": .object(["tabSize": .integer(4), "insertSpaces": .bool(false)]),
+            "options": .object(["tabSize": .integer(tabSize), "insertSpaces": .bool(config?.indentStyle == .space)]),
         ])
         return result ?? []
     }

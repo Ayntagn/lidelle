@@ -43,11 +43,17 @@ extension EditorViewController {
             overviewFind?.markedBins = []
         }
         if !aidEnabled(.gitGutterBars) { clearGitLineChanges() }
+        if !aidEnabled(.codeFolding) {
+            paneFolds.unfoldAll(in: textView)
+            lineNumbers?.showsFolds = false
+        }
+        configureWhitespace()
         rebuildOverview()
         syntaxViewportChanged()
     }
 
     func prepareViewportAidsForEdit() {
+        clearOccurrenceHighlight()
         if !bracketTokens.isEmpty { clearBracketViewport() }
         if bracketPair != nil { clearBracketPair() }
     }
@@ -63,6 +69,7 @@ extension EditorViewController {
 
     func syntaxViewportChanged() {
         guard isViewLoaded else { return }
+        refreshFolds()
         stickyOffset = nil
         bracketViewport = nil
         bracketCaret = nil
@@ -86,9 +93,10 @@ extension EditorViewController {
         if brackets {
             if range != bracketViewport {
                 bracketViewport = range
-                let tokens = range.flatMap(bracketRange).map {
+                let parts = range.map { paneFolds.hasHiddenText ? paneFolds.visibleParts(of: $0) : [$0] } ?? []
+                let tokens = parts.compactMap(bracketRange).flatMap {
                     presentation.syntax.bracketTokens(for: presentation.document, in: $0)
-                } ?? []
+                }
                 paintBracketTokens(tokens)
             }
             updateBracketCaret()

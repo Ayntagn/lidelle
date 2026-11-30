@@ -9,6 +9,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private let themeManager: ThemeManager
     private let themeCatalog: ThemeCatalog
     private weak var workspaceWindow: NSWindow?
+    private let invisibleCharacters = NSPopUpButton()
     private var viewportButtons: [ViewportAid: NSButton] = [:]
     private let formatterTool = NSPopUpButton()
     private let formatterPath = NSTextField()
@@ -81,6 +82,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         for (aid, button) in viewportButtons {
             button.state = settings.isViewportAidEnabled(aid) ? .on : .off
         }
+        invisibleCharacters.selectItem(at: InvisibleCharactersMode.allCases.firstIndex(of: settings.invisibleCharactersMode) ?? 0)
         if formatterPath.currentEditor() == nil { populateFormatterPath() }
         inlayHints.state = settings.inlayHintsEnabled ? .on : .off
         if goplsPath.currentEditor() == nil {
@@ -197,7 +199,14 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         let aidRows = stride(from: 0, to: aids.count, by: 2).map { index in
             NSStackView(views: Array(aids[index..<min(aids.count, index + 2)]))
         }
-        let editor = section(L10n.text("Editor"), views: aidRows)
+        invisibleCharacters.addItems(withTitles: InvisibleCharactersMode.allCases.map { L10n.text($0.title) })
+        invisibleCharacters.target = self
+        invisibleCharacters.action = #selector(changeInvisibleCharacters)
+        invisibleCharacters.setAccessibilityLabel(L10n.text("Invisible Characters"))
+        let whitespaceRow = NSStackView(views: [NSTextField(labelWithString: L10n.text("Invisible Characters")),
+                                               invisibleCharacters])
+        whitespaceRow.spacing = 8
+        let editor = section(L10n.text("Editor"), views: aidRows + [whitespaceRow])
         formatterTool.addItems(withTitles: ExternalFormatterService.Tool.allCases.map(\.rawValue))
         formatterTool.target = self
         formatterTool.action = #selector(changeFormatterTool)
@@ -353,6 +362,13 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             self.refresh()
             self.showThemeStatus(L10n.text("Themes reloaded."), errors: errors.map(\.localizedDescription))
         }
+    }
+
+    @objc private func changeInvisibleCharacters() {
+        let index = invisibleCharacters.indexOfSelectedItem
+        let modes = InvisibleCharactersMode.allCases
+        guard modes.indices.contains(index) else { return }
+        settings.invisibleCharactersMode = modes[index]
     }
 
     @objc private func toggleViewportAid(_ sender: NSButton) {

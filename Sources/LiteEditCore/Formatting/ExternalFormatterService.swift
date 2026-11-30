@@ -51,7 +51,7 @@ package struct ExternalFormatterService: Sendable {
         switch language {
         case .go: return [.gofmt]
         case .rust: return [.rustfmt]
-        case .typescript, .javascript, .json, .css, .html, .markdown: return [.prettier]
+        case .typescript, .javascript, .json, .jsonc, .css, .html, .markdown: return [.prettier]
         case .python: return [.black, .ruff]
         default: return []
         }
@@ -60,9 +60,11 @@ package struct ExternalFormatterService: Sendable {
     package func format(
         _ document: Document, workspace: URL?, overrides: [Tool: String] = [:]
     ) async throws -> String {
+        guard document.allowsLanguageAutomation else { throw Failure.unavailable(document.language.displayName) }
         let tools = Self.tools(for: document.language)
         let directory = document.fileURL?.deletingLastPathComponent() ?? workspace
         let file = document.fileURL?.path ?? Self.virtualPath(for: document.language, in: directory)
+        let editorConfig = document.editorConfig
         let projectRoots = [workspace, directory].compactMap { $0?.resolvingSymlinksInPath().path }
         let directories = Self.searchDirectories(excluding: projectRoots)
         for tool in tools {
@@ -76,7 +78,13 @@ package struct ExternalFormatterService: Sendable {
             case .prettier:
                 // Automatic discovery must not load executable project configuration.
                 let config = overrides[tool] == nil ? ["--no-config", "--no-editorconfig"] : []
-                arguments = config + ["--stdin-filepath", file]
+                var indentation: [String] = []
+                if let style = editorConfig?.indentStyle { indentation.append(style == .tab ? "--use-tabs" : "--no-use-tabs") }
+                if let width = editorConfig?.indentSize ?? editorConfig?.tabWidth {
+                    indentation += ["--tab-width", String(width)]
+                }
+                if let ending = editorConfig?.endOfLine { indentation += ["--end-of-line", ending.rawValue] }
+                arguments = config + indentation + ["--stdin-filepath", file]
             case .black: arguments = ["--quiet", "--stdin-filename", file, "-"]
             case .ruff: arguments = ["format", "--stdin-filename", file, "-"]
             }
@@ -84,12 +92,13 @@ package struct ExternalFormatterService: Sendable {
             var environment = ProcessInfo.processInfo.environment
             environment["PATH"] = directories.joined(separator: ":")
             invocation.environment = environment
-            let result = try await run(invocation, input: document.content)
-            if !result.utf8.elementsEqual(document.content.utf8), Self.usesCRLF(document.content) {
-                return result.replacingOccurrences(of: "\r\n", with: "\n")
+            var result = try await run(invocation, input: document.content)
+            if editorConfig?.endOfLine == nil,
+               !result.utf8.elementsEqual(document.content.utf8), Self.usesCRLF(document.content) {
+                result = result.replacingOccurrences(of: "\r\n", with: "\n")
                     .replacingOccurrences(of: "\n", with: "\r\n")
             }
-            return result
+            return editorConfig?.applyingSavePolicy(to: result) ?? result
         }
         let names = tools.isEmpty ? document.language.displayName : tools.map(\.rawValue).joined(separator: " or ")
         throw Failure.unavailable(names)

@@ -119,12 +119,61 @@ final class DocumentStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.document(id: clean.id)?.isModified, false)
         XCTAssertEqual(store.document(id: dirty.id)?.content, "unsaved edits")
         XCTAssertEqual(store.document(id: dirty.id)?.isModified, true)
-        XCTAssertEqual(observed, [.documentContentChanged(id: clean.id, revision: 1)])
+        XCTAssertEqual(observed, [.documentContentChanged(id: clean.id, revision: 1), .documentDiskStateChanged(dirty.id)])
         XCTAssertThrowsError(try store.save(id: dirty.id))
         XCTAssertEqual(try Data(contentsOf: dirtyURL), Data("branch B".utf8))
         let copy = directory.appendingPathComponent("recovered.txt")
         try store.save(id: dirty.id, to: copy)
         XCTAssertEqual(try Data(contentsOf: copy), Data("unsaved edits".utf8))
+    }
+}
+
+extension DocumentStoreTests {
+    @MainActor
+    func testExternalConflictActionsAndDeletionPreserveBuffer() async throws {
+        let events = EventBus()
+        let store = DocumentStore(events: events)
+        let url = directory.appendingPathComponent("watched.txt")
+        try Data("base".utf8).write(to: url)
+        let id = try store.openFile(url: url, inNewTab: true).id
+        store.updateContent(id: id, content: "local")
+        try Data("on disk".utf8).write(to: url)
+        await store.refreshFileFromDisk(id: id)
+        XCTAssertEqual(store.document(id: id)?.diskState, .changed)
+        XCTAssertEqual(store.document(id: id)?.content, "local")
+        XCTAssertEqual(store.document(id: id)?.diskComparisonContent, "on disk")
+        store.resolveDiskChange(id: id, keepingLocal: true)
+        XCTAssertEqual(store.document(id: id)?.diskState, .current)
+        XCTAssertTrue(store.document(id: id)?.isModified == true)
+
+        try Data("new disk".utf8).write(to: url)
+        XCTAssertThrowsError(try store.save(id: id))
+        XCTAssertEqual(store.document(id: id)?.diskState, .changed)
+        store.resolveDiskChange(id: id, keepingLocal: false)
+        XCTAssertEqual(store.document(id: id)?.content, "new disk")
+        XCTAssertEqual(store.document(id: id)?.isModified, false)
+
+        try FileManager.default.removeItem(at: url)
+        await store.refreshFileFromDisk(id: id)
+        XCTAssertEqual(store.document(id: id)?.diskState, .missing)
+        XCTAssertEqual(store.document(id: id)?.content, "new disk")
+        try store.save(id: id)
+        XCTAssertEqual(store.document(id: id)?.diskState, .current)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "new disk")
+    }
+
+    @MainActor
+    func testUncommittedInputProtectsOtherwiseCleanBufferDuringReload() async throws {
+        let store = DocumentStore(events: EventBus())
+        let url = directory.appendingPathComponent("composing.txt")
+        try Data("original".utf8).write(to: url)
+        let id = try store.openFile(url: url, inNewTab: true).id
+        store.hasUncommittedInput = { $0 == id }
+        try Data("updated".utf8).write(to: url)
+        await store.refreshFileFromDisk(id: id)
+        XCTAssertEqual(store.document(id: id)?.diskState, .changed)
+        XCTAssertEqual(store.document(id: id)?.content, "original")
+        XCTAssertEqual(store.document(id: id)?.revision, 0)
     }
 }
 

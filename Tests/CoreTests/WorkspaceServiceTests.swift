@@ -27,4 +27,42 @@ final class WorkspaceServiceTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(workspace.rankedFiles(matching: "sprg").map(\.relative),
                        ["Sources/parser.go", "Sources/partial.go"])
     }
+
+    @MainActor
+    func testIncrementalIndexTracksRenamedSubtreeAndSkipsExcludedEvents() throws {
+        let workspace = WorkspaceService(events: EventBus())
+        let before = directory.appendingPathComponent("before", isDirectory: true)
+        let after = directory.appendingPathComponent("after", isDirectory: true)
+        let excluded = directory.appendingPathComponent("node_modules", isDirectory: true)
+        try FileManager.default.createDirectory(at: before, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: excluded, withIntermediateDirectories: false)
+        try Data().write(to: before.appendingPathComponent("main.c"))
+        workspace.openFolder(directory)
+        workspace.refreshFileIndex()
+        XCTAssertEqual(workspace.fileIndex.map(\.relative), ["before/main.c"])
+        try FileManager.default.moveItem(at: before, to: after)
+        let batch = WorkspacePathChanges(root: directory, entries: [before, after, excluded], documents: [before, after])
+        XCTAssertEqual(batch.entries.count, 2)
+        workspace.refreshFileIndex(for: batch)
+        XCTAssertEqual(workspace.rankedFiles(matching: "main").map(\.relative), ["after/main.c"])
+    }
+
+    @MainActor
+    func testFileOperationsRefuseOverwriteAndKeepCopyIndependent() throws {
+        let workspace = WorkspaceService(events: EventBus())
+        workspace.openFolder(directory)
+        let folder = try workspace.perform(.newFolder(name: "Sources", in: directory))
+        let file = try workspace.perform(.newFile(name: "original.txt", in: folder))
+        try Data("sample".utf8).write(to: file)
+        XCTAssertThrowsError(try workspace.perform(.newFile(name: "original.txt", in: folder)))
+        XCTAssertThrowsError(try workspace.perform(.newFolder(name: "Sources", in: directory)))
+        XCTAssertThrowsError(try workspace.perform(.newFile(name: "../escaping", in: folder)))
+        XCTAssertThrowsError(try workspace.perform(.newFile(name: " ", in: folder)))
+        let copy = try workspace.perform(.duplicate(file, name: "duplicate.txt"))
+        XCTAssertThrowsError(try workspace.perform(.rename(file, name: copy.lastPathComponent)))
+        let renamed = try workspace.perform(.rename(file, name: "renamed.txt"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: copy), Data("sample".utf8))
+        XCTAssertEqual(try Data(contentsOf: renamed), Data("sample".utf8))
+    }
 }

@@ -6,6 +6,14 @@ import LiteEditLSP
 enum LocalizedIssue {
     static func message(_ error: Error) -> String {
         switch error {
+        case let error as WorkspaceFileError:
+            switch error {
+            case .invalidName: return L10n.text("Enter a valid file or folder name.")
+            case .outsideWorkspace: return L10n.text("Choose a location in the open workspace.")
+            case let .alreadyExists(name): return L10n.format("An item named %@ already exists.", name)
+            }
+        case let error as DocumentDiskConflict:
+            return L10n.format("%@ changed on disk.", error.fileName)
         case let error as ExternalFormatterService.Failure:
             switch error {
             case let .unavailable(tools): return L10n.format("Formatter unavailable. Install or configure %@.", tools)
