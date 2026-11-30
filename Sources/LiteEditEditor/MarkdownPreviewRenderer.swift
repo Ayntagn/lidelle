@@ -170,13 +170,9 @@ package enum MarkdownPreviewRenderer {
                 .backgroundColor: codeBackground, .paragraphStyle: style,
             ]
             append(code, attributes: attributes)
-            if let name = language?.split(whereSeparator: \.isWhitespace).first {
-                let aliases = ["golang": "go", "py3": "py", "python": "py", "rust": "rs",
-                               "javascript": "js", "typescript": "ts", "bash": "sh", "shell": "sh"]
-                let hint = name.lowercased()
-                let url = URL(fileURLWithPath: "preview." + (aliases[hint] ?? hint))
-                let syntax = RegexSyntaxEngine.cached(for: DocumentLanguage.detect(for: url))
-                syntax.enumerateTokens(in: code, range: NSRange(location: 0, length: range.length)) { span in
+            if let name = language?.split(whereSeparator: \.isWhitespace).first,
+               let codeLanguage = LanguageDetector.language(forAlias: String(name)) {
+                for span in codeBlockSyntaxTokens(code, language: codeLanguage) {
                     preview.addAttribute(.foregroundColor, value: palette?.color(for: span.role) ?? Theme.color(for: span.role),
                                          range: NSRange(location: range.location + span.range.location,
                                                         length: span.range.length))

@@ -2,6 +2,9 @@ import Foundation
 import LiteEditCore
 
 package enum LSPServerEvent: Sendable {
+    case starting
+    case ready
+    case unavailable(String)
     case diagnostics(LSPPublishDiagnosticsParams)
     case logMessage(String)
     case progress(JSONValue)
@@ -16,6 +19,7 @@ package enum LSPConnectionError: LocalizedError {
     case executableNotFound
     case unsupportedDocument
     case staleDocument
+    case unsupportedCapability
     case positionEncoding(String)
     case response(code: Int, message: String)
 
@@ -26,10 +30,11 @@ package enum LSPConnectionError: LocalizedError {
             let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return detail.isEmpty ? "The language server disconnected." : detail
         case .timedOut(let method): return "The language server timed out waiting for \(method)."
-        case .invalidPosition: return "This position is outside a valid UTF-16 line range."
-        case .executableNotFound: return "gopls is unavailable. Set its executable path in Settings."
-        case .unsupportedDocument: return "Choose a saved Go file or Go workspace."
-        case .staleDocument: return "The Go document changed while the request was running."
+        case .invalidPosition: return "The language server position is outside a valid line range."
+        case .executableNotFound: return "The language server executable is unavailable. Set its path in Settings."
+        case .unsupportedDocument: return "Choose a saved document with a configured language server."
+        case .staleDocument: return "The document changed while the request was running."
+        case .unsupportedCapability: return "This language server does not support the requested operation."
         case .positionEncoding(let value): return "The language server selected unsupported position encoding \(value)."
         case .response(_, let message): return message
         }
@@ -66,6 +71,7 @@ actor LSPConnection {
     private let onEvent: @Sendable (LSPServerEvent) -> Void
     private let applyEdit: (@Sendable (LSPWorkspaceEdit) async -> LSPApplyEditResult)?
     private let configuration: JSONValue
+    private let configurationSection: String?
     private let workspaceFolders: JSONValue
     private var readTask: Task<Void, Never>?
     private var pending: [Int: Pending] = [:]
@@ -80,11 +86,13 @@ actor LSPConnection {
     init(transport: any JSONRPCTransportProtocol,
          onEvent: @escaping @Sendable (LSPServerEvent) -> Void = { _ in },
          applyEdit: (@Sendable (LSPWorkspaceEdit) async -> LSPApplyEditResult)? = nil,
-         configuration: JSONValue = .object([:]), workspaceFolders: JSONValue = .array([])) {
+         configuration: JSONValue = .object([:]), workspaceFolders: JSONValue = .array([]),
+         configurationSection: String? = "gopls") {
         self.transport = transport
         self.onEvent = onEvent
         self.applyEdit = applyEdit
         self.configuration = configuration
+        self.configurationSection = configurationSection
         self.workspaceFolders = workspaceFolders
     }
 
@@ -104,10 +112,17 @@ actor LSPConnection {
     }
 
     func request<T: Decodable & Sendable>(
-        _ method: String, params: JSONValue? = nil
+        _ method: String, params: JSONValue? = nil, uri: String? = nil
     ) async throws -> T {
         guard !stopping else { throw LSPConnectionError.disconnected(nil) }
-        let payload = try await requestPayload(method, params: params, timeout: .seconds(45))
+        let translate = documents.encoding == .utf8 && method != "workspace/executeCommand"
+        let params = try translate ? params.map { try convert($0, uri: uri, direction: .toWire) } : params
+        let payload = try await requestPayload(method, params: params, timeout: .seconds(method == "initialize" ? 15 : 45))
+        if translate, method != "textDocument/semanticTokens/full" {
+            try Task.checkCancellation()
+            let response = try JSONDecoder().decode(Response<JSONValue>.self, from: payload)
+            return try convert(response.result, uri: uri, direction: .fromWire).decode(T.self)
+        }
         return try await Self.decodeResponse(payload, as: T.self)
     }
 
@@ -126,6 +141,17 @@ actor LSPConnection {
     func configureSync(incremental: Bool, includeTextOnSave: Bool) {
         documents.incremental = incremental
         documents.includeTextOnSave = includeTextOnSave
+    }
+
+    func configure(_ capabilities: LSPServerCapabilities) {
+        documents.options = capabilities.sync
+        documents.encoding = capabilities.positionEncoding
+    }
+
+    private func convert(_ value: JSONValue, uri: String?, direction: LSPUTF8Coordinates.Direction) throws -> JSONValue {
+        let snapshot = documents
+        var converter = LSPCoordinatePayload(direction: direction, openText: snapshot.text)
+        return try converter.convert(value, uri: uri)
     }
 
     func open(_ document: Document) throws {
@@ -171,7 +197,7 @@ actor LSPConnection {
         let uri = try documents.synchronize(document, notify: notify)
         var fields = params
         fields["textDocument"] = .object(["uri": .string(uri)])
-        let result: T = try await request(method, params: .object(fields))
+        let result: T = try await request(method, params: .object(fields), uri: uri)
         guard documents.matches(document, uri: uri) else { throw LSPConnectionError.staleDocument }
         return result
     }
@@ -242,7 +268,13 @@ actor LSPConnection {
               message.jsonrpc == "2.0" else { return }
         if let method = message.method {
             if method == "textDocument/publishDiagnostics", message.id == nil {
-                if let diagnostic = try? decoder.decode(MethodParams<LSPPublishDiagnosticsParams>.self, from: payload) {
+                if documents.encoding == .utf8,
+                   let raw = try? decoder.decode(MethodParams<JSONValue>.self, from: payload).params,
+                   let translated = try? convert(raw, uri: nil, direction: .fromWire),
+                   let diagnostics = try? translated.decode(LSPPublishDiagnosticsParams.self) {
+                    onEvent(.diagnostics(diagnostics))
+                } else if documents.encoding == .utf16,
+                          let diagnostic = try? decoder.decode(MethodParams<LSPPublishDiagnosticsParams>.self, from: payload) {
                     onEvent(.diagnostics(diagnostic.params))
                 }
                 return
@@ -285,7 +317,16 @@ actor LSPConnection {
         case "workspace/workspaceFolders":
             reply(id, result: workspaceFolders)
         case "workspace/applyEdit":
-            guard let edit = try? params?["edit"]?.decode(LSPWorkspaceEdit.self), let applyEdit, !stopping else {
+            guard let rawEdit = params?["edit"], let applyEdit, !stopping else {
+                reply(id, result: .object(["applied": .bool(false)]))
+                return
+            }
+            let edit: LSPWorkspaceEdit
+            do {
+                let normalized = documents.encoding == .utf8
+                    ? try convert(rawEdit, uri: nil, direction: .fromWire) : rawEdit
+                edit = try normalized.decode(LSPWorkspaceEdit.self)
+            } catch {
                 reply(id, result: .object(["applied": .bool(false)]))
                 return
             }
@@ -300,9 +341,10 @@ actor LSPConnection {
     }
 
     private func settings(for section: String?) -> JSONValue {
-        guard let section, !section.isEmpty else { return .object(["gopls": configuration]) }
+        guard let configurationSection else { return .null }
+        guard let section, !section.isEmpty else { return .object([configurationSection: configuration]) }
         let parts = section.split(separator: ".")
-        guard parts.first == "gopls" else { return .null }
+        guard let first = parts.first, first == configurationSection else { return .null }
         return parts.dropFirst().reduce(configuration) { $0[String($1)] ?? .null }
     }
 

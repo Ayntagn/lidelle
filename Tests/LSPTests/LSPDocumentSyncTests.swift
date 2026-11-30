@@ -4,6 +4,23 @@ import LiteEditCore
 import XCTest
 
 final class LSPDocumentSyncTests: XCTestCase {
+    func testDisabledSyncSuppressesOpenChangeSaveAndCloseNotifications() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ignored.ts")
+        var document = Document(fileURL: url, content: "let start = 1")
+        var sync = LSPDocumentSync()
+        sync.options = .init(.integer(0))
+        let notify: LSPDocumentSync.Notify = { method, _ in
+            XCTFail("Unexpected notification: \(method)")
+        }
+
+        _ = try sync.synchronize(document, notify: notify)
+        XCTAssertTrue(document.updateContent("let changed = 2"))
+        XCTAssertTrue(sync.stage(document))
+        try sync.flush(document.id, notify: notify)
+        try sync.save(document, notify: notify)
+        try sync.close(document.id, notify: notify)
+    }
+
     func testSaveFlushesOnlyLatestStagedRevisionBeforeDidSave() throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)

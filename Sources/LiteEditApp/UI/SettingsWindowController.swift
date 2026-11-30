@@ -1,10 +1,14 @@
 import AppKit
 import LiteEditCore
 import LiteEditEditor
+import LiteEditLSP
 import UniformTypeIdentifiers
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
+    private final class SettingsContentView: NSView {
+        override var isFlipped: Bool { true }
+    }
     private let settings: ModuleSettingsStore
     private let themeManager: ThemeManager
     private let themeCatalog: ThemeCatalog
@@ -16,7 +20,15 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private var formatterIndex = 0
     private var moduleButtons: [ModuleID: NSButton] = [:]
     private let inlayHints = NSButton(checkboxWithTitle: L10n.text("Show Inlay Hints"), target: nil, action: nil)
-    private let goplsPath = NSTextField()
+    private let serverLanguage = NSPopUpButton()
+    private let serverPreset = NSPopUpButton()
+    private let serverPath = NSTextField()
+    private let serverArguments = NSTextField()
+    private let serverEnabled = NSButton(checkboxWithTitle: L10n.text("Enable Language Server"), target: nil, action: nil)
+    private let serverError = NSTextField(wrappingLabelWithString: "")
+    private let serverLanguages = DocumentLanguage.allCases.sorted {
+        L10n.languageName($0).localizedStandardCompare(L10n.languageName($1)) == .orderedAscending
+    }
     private let appearance = NSSegmentedControl(labels: AppAppearanceMode.allCases.map { L10n.text($0.rawValue.capitalized) },
                                                 trackingMode: .selectOne, target: nil, action: nil)
     private let language = NSPopUpButton()
@@ -42,6 +54,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         buildContent(in: window)
+        populateServerSettings()
         refresh()
         window.center()
     }
@@ -51,6 +64,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
 
     override func showWindow(_ sender: Any?) {
         refresh()
+        populateServerSettings()
         super.showWindow(sender)
         window?.makeKeyAndOrderFront(sender)
     }
@@ -85,9 +99,6 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         invisibleCharacters.selectItem(at: InvisibleCharactersMode.allCases.firstIndex(of: settings.invisibleCharactersMode) ?? 0)
         if formatterPath.currentEditor() == nil { populateFormatterPath() }
         inlayHints.state = settings.inlayHintsEnabled ? .on : .off
-        if goplsPath.currentEditor() == nil {
-            goplsPath.stringValue = settings.goplsPath ?? ""
-        }
     }
 
     private func percent(_ opacity: Double, rounding: FloatingPointRoundingRule = .toNearestOrAwayFromZero) -> Int {
@@ -166,7 +177,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
 
         let modules: [(ModuleID, String)] = [
             (.sourceControl, L10n.text("Source Control")), (.search, L10n.text("Project Search")),
-            (.languageSupport, L10n.text("Go Language Support")), (.markdownPreview, L10n.text("Markdown Preview")),
+            (.languageSupport, L10n.text("Language Support")), (.markdownPreview, L10n.text("Markdown Preview")),
         ]
         let optionalModules = modules.map { module, title in
             let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(toggleModule(_:)))
@@ -177,20 +188,35 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         inlayHints.target = self
         inlayHints.action = #selector(toggleHints)
 
-        let pathLabel = NSTextField(labelWithString: L10n.text("gopls Path"))
-        goplsPath.placeholderString = L10n.text("Automatic discovery")
-        goplsPath.setAccessibilityLabel(L10n.text("gopls executable path"))
-        goplsPath.delegate = self
-        goplsPath.target = self
-        goplsPath.action = #selector(savePath)
-        goplsPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverLanguage.addItems(withTitles: serverLanguages.map(L10n.languageName))
+        serverLanguage.selectItem(at: serverLanguages.firstIndex(of: .go) ?? 0)
+        serverLanguage.target = self
+        serverLanguage.action = #selector(changeServerLanguage)
+        serverLanguage.setAccessibilityLabel(L10n.text("Language Server Language"))
+        serverPreset.setAccessibilityLabel(L10n.text("Language Server Preset"))
+        serverPath.placeholderString = L10n.text("Automatic discovery")
+        serverPath.setAccessibilityLabel(L10n.text("Language Server Executable Path"))
+        serverPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverArguments.placeholderString = L10n.text("Preset arguments (JSON array to override)")
+        serverArguments.setAccessibilityLabel(L10n.text("Language Server Arguments"))
+        serverArguments.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        serverError.font = Theme.uiFontSmall
+        serverError.textColor = .systemOrange
+        serverError.isHidden = true
         let choose = NSButton(title: L10n.text("Choose…"), target: self, action: #selector(chooseExecutable))
-        let pathRow = NSStackView(views: [pathLabel, goplsPath, choose])
-        pathRow.spacing = 8
+        let apply = NSButton(title: L10n.text("Apply"), target: self, action: #selector(saveServerSettings))
+        let serverRows = [
+            row(L10n.text("Language"), controls: [serverLanguage, serverEnabled]),
+            row(L10n.text("Preset"), controls: [serverPreset]),
+            row(L10n.text("Executable Path"), controls: [serverPath, choose]),
+            row(L10n.text("Arguments"), controls: [serverArguments]),
+            NSStackView(views: [serverError, NSView(), apply]),
+        ]
         let general = section(L10n.text("Appearance & Themes"), views: appearanceRows)
         for row in appearanceRows { row.widthAnchor.constraint(equalTo: general.widthAnchor).isActive = true }
         let optional = section(L10n.text("Optional Modules"), views: optionalModules)
-        let go = section(L10n.text("Go Language Server"), views: [inlayHints, pathRow])
+        let servers = section(L10n.text("Language Servers"), views: [inlayHints] + serverRows)
+        for row in serverRows { row.widthAnchor.constraint(equalTo: servers.widthAnchor).isActive = true }
         let aids = ViewportAid.allCases.map { aid in
             let button = NSButton(checkboxWithTitle: L10n.text(aid.title), target: self, action: #selector(toggleViewportAid(_:)))
             viewportButtons[aid] = button
@@ -222,23 +248,36 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         formatRow.spacing = 8
         let formatters = section(L10n.text("External Formatters"), views: [formatRow])
         formatRow.widthAnchor.constraint(equalTo: formatters.widthAnchor).isActive = true
-        let stack = NSStackView(views: [general, separator(), editor, separator(), optional, separator(), go, separator(), formatters])
+        let stack = NSStackView(views: [general, separator(), editor, separator(), optional, separator(), servers, separator(), formatters])
         stack.orientation = .vertical
         stack.alignment = .leading
         for child in stack.arrangedSubviews {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         stack.spacing = 13
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        let document = SettingsContentView()
+        scroll.documentView = document
+        document.addSubview(stack)
+        for view in [scroll, document, stack] { view.translatesAutoresizingMaskIntoConstraints = false }
+        content.addSubview(scroll)
         window.initialFirstResponder = moduleButtons[.sourceControl]
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -20),
-            pathRow.widthAnchor.constraint(equalTo: go.widthAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -20),
         ])
     }
 
@@ -404,12 +443,53 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         settings.inlayHintsEnabled = inlayHints.state == .on
     }
 
-    @objc private func savePath() {
-        settings.goplsPath = goplsPath.stringValue
+    private var selectedServerLanguage: DocumentLanguage? {
+        let index = serverLanguage.indexOfSelectedItem
+        return serverLanguages.indices.contains(index) ? serverLanguages[index] : nil
+    }
+
+    @objc private func changeServerLanguage() { populateServerSettings() }
+
+    private func populateServerSettings() {
+        guard let language = selectedServerLanguage else { return }
+        let configuration = settings.languageServerConfigurations[language]
+        let presets = LanguageServerPreset.presets(for: language)
+        serverPreset.removeAllItems()
+        serverPreset.addItems(withTitles: presets.map(\.rawValue))
+        if presets.isEmpty { serverPreset.addItem(withTitle: L10n.text("Custom")) }
+        serverPreset.isEnabled = presets.count > 1
+        serverPreset.selectItem(at: presets.firstIndex { $0.rawValue == configuration?.presetID } ?? 0)
+        serverEnabled.state = configuration?.enabled == false ? .off : .on
+        serverPath.stringValue = configuration?.executablePath ?? (language == .go && configuration == nil ? settings.goplsPath : nil) ?? ""
+        serverArguments.stringValue = configuration?.arguments
+            .flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        serverError.isHidden = true
+    }
+
+    @objc private func saveServerSettings() {
+        guard let language = selectedServerLanguage else { return }
+        let path = serverPath.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawArguments = serverArguments.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let arguments: [String]?
+        if rawArguments.isEmpty {
+            arguments = nil
+        } else if let parsed = try? JSONDecoder().decode([String].self, from: Data(rawArguments.utf8)) {
+            arguments = parsed
+        } else {
+            serverError.stringValue = L10n.text("Enter arguments as a JSON array of strings.")
+            serverError.isHidden = false
+            return
+        }
+        let selectedPreset = serverPreset.titleOfSelectedItem.flatMap(LanguageServerPreset.init(rawValue:))
+        let presetID = selectedPreset == LanguageServerPreset.defaultPreset(for: language) ? nil : selectedPreset?.rawValue
+        settings.languageServerConfigurations[language] = LanguageServerConfiguration(
+            enabled: serverEnabled.state == .on, executablePath: path.isEmpty ? nil : path,
+            arguments: arguments, presetID: presetID
+        )
+        populateServerSettings()
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
-        if obj.object as? NSTextField === goplsPath { savePath() }
         if obj.object as? NSTextField === formatterPath { saveFormatterPath() }
     }
 
@@ -420,8 +500,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         picker.prompt = L10n.text("Choose")
         picker.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = picker.url else { return }
-            self?.goplsPath.stringValue = url.path
-            self?.savePath()
+            self?.serverPath.stringValue = url.path
         }
     }
 }

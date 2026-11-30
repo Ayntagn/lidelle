@@ -52,9 +52,10 @@ enum LocalizedIssue {
                 return output
             case let .timedOut(method): return L10n.format("The language server timed out waiting for %@.", method)
             case .invalidPosition: return L10n.text("This position is outside a valid UTF-16 line range.")
-            case .executableNotFound: return L10n.text("gopls is unavailable. Set its executable path in Settings.")
-            case .unsupportedDocument: return L10n.text("Choose a saved Go file or Go workspace.")
-            case .staleDocument: return L10n.text("The Go document changed while the request was running.")
+            case .executableNotFound: return L10n.text("Language server unavailable. Set its executable path in Settings.")
+            case .unsupportedDocument: return L10n.text("Open a saved source file with an enabled language server.")
+            case .staleDocument: return L10n.text("The document changed while the request was running.")
+            case .unsupportedCapability: return L10n.text("The language server does not support this request.")
             case let .positionEncoding(value):
                 return L10n.format("The language server selected unsupported position encoding %@.", value)
             case let .response(_, output): return output

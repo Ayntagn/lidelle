@@ -1,4 +1,17 @@
 import Foundation
+import LiteEditCore
+
+package struct EditorTextEditGroup {
+    package let documentID: DocumentID
+    package let revision: Int
+    package let edits: [EditorTextEdit]
+
+    package init(documentID: DocumentID, revision: Int, edits: [EditorTextEdit]) {
+        self.documentID = documentID
+        self.revision = revision
+        self.edits = edits
+    }
+}
 
 package struct EditorTextEdit: Sendable {
     package let range: NSRange

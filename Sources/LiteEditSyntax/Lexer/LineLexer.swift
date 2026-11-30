@@ -1,17 +1,20 @@
 import Foundation
+import LiteEditCore
 
-struct PilotLineLexer {
+struct LineLexer {
     let units: [UInt16]
-    let language: PilotLanguage
+    let language: DocumentLanguage
+    let embeddingDepth: Int
     var state: LexerLineState
-    private var index = 0
-    private var end = 0
-    private var hasTerminator = false
+    var index = 0
+    var end = 0
+    var hasTerminator = false
 
-    init(units: [UInt16], language: PilotLanguage, state: LexerLineState) {
+    init(units: [UInt16], language: DocumentLanguage, state: LexerLineState, embeddingDepth: Int = 0) {
         self.units = units
         self.language = language
         self.state = state
+        self.embeddingDepth = embeddingDepth
     }
 
     mutating func scanLine(at start: Int, relativeTo origin: Int, tokens: inout [SyntaxTokenSpan]) -> Int {
@@ -24,46 +27,58 @@ struct PilotLineLexer {
             next += 1
             if units[end] == 13, next < units.count, units[next] == 10 { next += 1 }
         }
-        let joinsPrevious = state.lineContinuation
-        state.lineContinuation = false
         if start == 0, unit() == 0xFEFF { index += 1 }
         var output = TokenOutput(origin: origin, lineStart: start, tokens: tokens)
         tokens = []
-        switch language {
-        case .c, .jsonc: scanCLike(joinsPrevious: joinsPrevious, output: &output)
-        case .shell: scanShell(joinsPrevious: joinsPrevious, output: &output)
-        }
+        scanLanguage(output: &output)
         tokens = output.tokens
         return next
     }
 
-    private static func isLineEnding(_ unit: UInt16) -> Bool {
+    mutating func scanLanguage(output: inout TokenOutput) {
+        let joinsPrevious = state.lineContinuation
+        state.lineContinuation = false
+        switch language {
+        case .c, .cpp, .objectiveC, .json, .jsonc: scanCLike(joinsPrevious: joinsPrevious, output: &output)
+        case .shell: scanShell(joinsPrevious: joinsPrevious, output: &output)
+        case .markdown: scanMarkdown(output: &output)
+        case .html, .xml: scanMarkup(output: &output)
+        case .makefile, .just, .dockerfile: scanBuildFile(joinsPrevious: joinsPrevious, output: &output)
+        case .diff: scanDiff(output: &output)
+        case .plainText: break
+        default: scanCode(output: &output)
+        }
+    }
+
+    static func isLineEnding(_ unit: UInt16) -> Bool {
         switch unit {
         case 10, 13, 0x85, 0x2028, 0x2029: return true
         default: return false
         }
     }
 
-    private func unit(_ offset: Int = 0) -> UInt16 {
+    func unit(_ offset: Int = 0) -> UInt16 {
         index + offset < end ? units[index + offset] : 0
     }
 
-    private static func isDigit(_ value: UInt16) -> Bool { (48...57).contains(value) }
-    private static func isHexDigit(_ value: UInt16) -> Bool {
+    static func isDigit(_ value: UInt16) -> Bool { (48...57).contains(value) }
+    static func isHexDigit(_ value: UInt16) -> Bool {
         isDigit(value) || (65...70).contains(value) || (97...102).contains(value)
     }
-    private static func isLetter(_ value: UInt16) -> Bool {
+    static func isLetter(_ value: UInt16) -> Bool {
         (65...90).contains(value) || (97...122).contains(value)
     }
-    private static func isWordStart(_ value: UInt16) -> Bool { isLetter(value) || value == 95 || value >= 128 }
-    private static func isWord(_ value: UInt16) -> Bool { isWordStart(value) || isDigit(value) }
+    static func isWordStart(_ value: UInt16) -> Bool { isLetter(value) || value == 95 || value >= 128 }
+    static func isWord(_ value: UInt16) -> Bool { isWordStart(value) || isDigit(value) }
 
-    private mutating func skipSpace() {
+    mutating func skipSpace() {
         while unit() == 32 || unit() == 9 { index += 1 }
     }
 
-    private mutating func scanCLike(joinsPrevious: Bool, output: inout TokenOutput) {
-        let isC = language == .c
+    var isCFamily: Bool { language == .c || language == .cpp || language == .objectiveC }
+
+    mutating func scanCLike(joinsPrevious: Bool, output: inout TokenOutput) {
+        let isC = isCFamily
         var canStartDirective = isC && !joinsPrevious
         if index == end, state.modes.last == .lineComment { state.modes.removeLast() }
         if state.escapedCQuote, index < end {
@@ -75,10 +90,14 @@ struct PilotLineLexer {
         while index < end {
             let start = index
             let first = unit()
-            if state.modes.last == .blockComment {
+            if state.block != nil {
+                scanDelimited(from: start, output: &output)
+                continue
+            } else if state.modes.last == .blockComment {
                 blockComment(from: start, output: &output)
                 continue
-            } else if state.modes.last == .lineComment || (first == 47 && unit(1) == 47 && state.modes.isEmpty) {
+            } else if state.modes.last == .lineComment ||
+                        (language != .json && first == 47 && unit(1) == 47 && state.modes.isEmpty) {
                 output.add(start, end, .comment)
                 let continues = isC && hasTerminator && units[end - 1] == 92
                 state.modes = continues ? [.lineComment] : []
@@ -102,18 +121,33 @@ struct PilotLineLexer {
                 case 9, 11, 12, 32:
                     index += 1
                     continue
-                case 47 where unit(1) == 42:
+                case 47 where unit(1) == 42 && language != .json:
                     index += 2
                     state.modes.append(.blockComment)
                     blockComment(from: start, output: &output)
                     continue
                 case 35 where canStartDirective:
                     directive(output: &output)
+                case 82, 76, 85, 117:
+                    if language != .cpp || !scanCppRawString(output: &output) {
+                        word(language, output: &output)
+                    }
                 case 34, 39:
                     index += 1
                     if first == 34 || isC {
                         output.add(start, index, .string)
                         state.modes.append(.quote(first))
+                    }
+                case 64 where language == .objectiveC:
+                    index += 1
+                    if unit() == 34 {
+                        index += 1
+                        output.add(start, index, .string)
+                        state.modes.append(.quote(34))
+                    } else if Self.isWordStart(unit()) {
+                        word(language, output: &output, whenUnknown: .keyword, prefixStart: start)
+                    } else {
+                        output.add(start, index, .operatorToken)
                     }
                 case 48...57:
                     number()
@@ -128,9 +162,19 @@ struct PilotLineLexer {
                     output.add(start, index, .escape)
                 case 91, 93, 123, 125, 58, 44:
                     index += 1
-                    if !isC { output.add(start, index, .punctuation) }
+                    if !isC || language == .objectiveC { output.add(start, index, .punctuation) }
+                    if language == .objectiveC {
+                        if first == 91 { state.objectiveCBracketDepth += 1 }
+                        if first == 93 { state.objectiveCBracketDepth = max(0, state.objectiveCBracketDepth - 1) }
+                    }
                 default:
-                    if Self.isWordStart(first) { word(isC ? .c : .jsonc, output: &output) }
+                    if Self.isWordStart(first) {
+                        if language == .objectiveC, state.objectiveCBracketDepth > 0 {
+                            scanObjectiveCSelector(output: &output)
+                        } else {
+                            word(language, output: &output)
+                        }
+                    }
                     else { index += 1 }
                 }
             }
@@ -150,7 +194,41 @@ struct PilotLineLexer {
         }
     }
 
-    private mutating func blockComment(from start: Int, output: inout TokenOutput) {
+    private mutating func scanCppRawString(output: inout TokenOutput) -> Bool {
+        var prefix = 0
+        switch unit() {
+        case 76, 85: prefix = 1
+        case 117: prefix = unit(1) == 56 ? 2 : 1
+        default: break
+        }
+        guard unit(prefix) == 82, unit(prefix + 1) == 34 else { return false }
+        let delimiter = index + prefix + 2
+        var finish = delimiter
+        while finish < end, finish - delimiter <= 16 {
+            let mark = units[finish]
+            if mark == 40 {
+                startDelimited(after: finish + 1, terminator: [41] + units[delimiter..<finish] + [34],
+                               role: .string, output: &output)
+                return true
+            }
+            guard mark > 32, mark < 127, mark != 41, mark != 92 else { break }
+            finish += 1
+        }
+        return false
+    }
+
+    private mutating func scanObjectiveCSelector(output: inout TokenOutput) {
+        let start = index
+        repeat { index += 1 } while Self.isWord(unit())
+        let next = relativeUnit(at: afterSpace(at: index))
+        let separated = start == output.lineStart || Self.isHorizontalSpace(units[start - 1])
+        let selector = next == 58 || next == 93 && separated
+        if let role = LexerWordTable.role(of: units, from: start, to: index, language: language) ?? (selector ? .function : nil) {
+            output.add(start, index, role)
+        }
+    }
+
+    mutating func blockComment(from start: Int, output: inout TokenOutput) {
         while index < end {
             if unit() == 42, unit(1) == 47 {
                 index += 2
@@ -162,7 +240,7 @@ struct PilotLineLexer {
         output.add(start, index, .comment)
     }
 
-    private mutating func directive(output: inout TokenOutput) {
+    mutating func directive(output: inout TokenOutput) {
         let start = index
         index += 1
         skipSpace()
@@ -173,7 +251,7 @@ struct PilotLineLexer {
         state.expectsCHeader = operation == "include" || operation == "include_next" || operation == "import"
     }
 
-    private mutating func cQuote(_ mark: UInt16, output: inout TokenOutput) {
+    mutating func cQuote(_ mark: UInt16, output: inout TokenOutput) {
         let start = index
         while index < end {
             switch unit() {
@@ -192,14 +270,14 @@ struct PilotLineLexer {
                     if designator == 117 || designator == 85 {
                         let limit = min(end, index + (designator == 117 ? 4 : 8))
                         while index < limit, Self.isHexDigit(unit()) { index += 1 }
-                    } else if language == .c, designator == 120 {
+                    } else if isCFamily, designator == 120 {
                         while Self.isHexDigit(unit()) { index += 1 }
-                    } else if language == .c, (48...55).contains(designator) {
+                    } else if isCFamily, (48...55).contains(designator) {
                         let limit = min(end, index + 2)
                         while index < limit, (48...55).contains(unit()) { index += 1 }
                     }
                 } else {
-                    state.lineContinuation = language == .c && hasTerminator
+                    state.lineContinuation = isCFamily && hasTerminator
                 }
                 output.add(escape, index, .escape)
                 return
@@ -210,10 +288,10 @@ struct PilotLineLexer {
         output.add(start, index, .string)
     }
 
-    private mutating func number() {
+    mutating func number() {
         if unit() == 45 { index += 1 }
-        let hexadecimal = language == .c && unit() == 48 && (unit(1) == 120 || unit(1) == 88)
-        let binary = language == .c && unit() == 48 && (unit(1) == 98 || unit(1) == 66)
+        let hexadecimal = isCFamily && unit() == 48 && (unit(1) == 120 || unit(1) == 88)
+        let binary = isCFamily && unit() == 48 && (unit(1) == 98 || unit(1) == 66)
         if hexadecimal || binary { index += 2 }
         digits(hexadecimal: hexadecimal, binary: binary)
         if !binary, unit() == 46 {
@@ -229,29 +307,30 @@ struct PilotLineLexer {
                 digits(hexadecimal: false, binary: false)
             }
         }
-        if language == .c {
+        if isCFamily {
             while [70, 76, 85, 102, 108, 117].contains(unit()) { index += 1 }
         }
     }
 
-    private mutating func digits(hexadecimal: Bool, binary: Bool) {
+    mutating func digits(hexadecimal: Bool, binary: Bool) {
         func valid(_ value: UInt16) -> Bool {
             if hexadecimal { return Self.isHexDigit(value) }
             if binary { return value == 48 || value == 49 }
             return Self.isDigit(value)
         }
-        while valid(unit()) || (language == .c && unit() == 39 && valid(unit(1))) { index += 1 }
+        while valid(unit()) || (isCFamily && unit() == 39 && valid(unit(1))) { index += 1 }
     }
 
-    private mutating func word(_ language: PilotLanguage, output: inout TokenOutput) {
+    mutating func word(_ language: DocumentLanguage, output: inout TokenOutput,
+                       whenUnknown: SyntaxTokenRole? = nil, prefixStart: Int? = nil) {
         let start = index
         repeat { index += 1 } while Self.isWord(unit())
-        if let role = LexerWordTable.role(of: units, from: start, to: index, language: language) {
-            output.add(start, index, role)
+        if let role = LexerWordTable.role(of: units, from: start, to: index, language: language) ?? whenUnknown {
+            output.add(prefixStart ?? start, index, role)
         }
     }
 
-    private mutating func scanShell(joinsPrevious: Bool, output: inout TokenOutput) {
+    mutating func scanShell(joinsPrevious: Bool, output: inout TokenOutput) {
         if !joinsPrevious { state.shellWordBoundary = true }
         if let baseDepth = state.heredocBaseDepth, let heredoc = state.heredocs.first {
             let start = index
@@ -285,7 +364,7 @@ struct PilotLineLexer {
         }
     }
 
-    private mutating func shellCode(output: inout TokenOutput) {
+    mutating func shellCode(output: inout TokenOutput) {
         let start = index
         let wasBoundary = state.shellWordBoundary
         state.shellWordBoundary = false
@@ -350,12 +429,12 @@ struct PilotLineLexer {
         }
     }
 
-    private var inShellArithmetic: Bool {
+    var inShellArithmetic: Bool {
         if case let .command(_, arithmetic) = state.modes.last { return arithmetic }
         return false
     }
 
-    private mutating func shellString(mark: UInt16?, output: inout TokenOutput) {
+    mutating func shellString(mark: UInt16?, output: inout TokenOutput) {
         let start = index
         while index < end {
             let first = unit()
@@ -382,11 +461,11 @@ struct PilotLineLexer {
         output.add(start, index, .string)
     }
 
-    private func shellStringEscapes(_ next: UInt16, mark: UInt16?) -> Bool {
+    func shellStringEscapes(_ next: UInt16, mark: UInt16?) -> Bool {
         index + 1 == end || next == 36 || next == 92 || next == 96 || (mark == 34 && next == 34)
     }
 
-    private mutating func shellEscape(output: inout TokenOutput) {
+    mutating func shellEscape(output: inout TokenOutput) {
         let start = index
         index += 1
         if index < end {
@@ -397,13 +476,13 @@ struct PilotLineLexer {
         output.add(start, index, .escape)
     }
 
-    private mutating func consumeScalar() {
+    mutating func consumeScalar() {
         let first = unit()
         index += 1
         if (0xD800...0xDBFF).contains(first), (0xDC00...0xDFFF).contains(unit()) { index += 1 }
     }
 
-    private mutating func expansion(output: inout TokenOutput) -> Bool {
+    mutating func expansion(output: inout TokenOutput) -> Bool {
         let start = index
         switch unit(1) {
         case 40:
@@ -426,7 +505,7 @@ struct PilotLineLexer {
         return true
     }
 
-    private mutating func readHeredoc(stripTabs: Bool, output: inout TokenOutput) {
+    mutating func readHeredoc(stripTabs: Bool, output: inout TokenOutput) {
         skipSpace()
         let start = index
         var mark: UInt16?
@@ -469,7 +548,7 @@ struct PilotLineLexer {
         state.heredocs.append(.init(delimiter: delimiter, stripTabs: stripTabs, expands: !quoted))
     }
 
-    private struct TokenOutput {
+    struct TokenOutput {
         let origin: Int
         let lineStart: Int
         var tokens: [SyntaxTokenSpan]

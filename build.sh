@@ -4,11 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP="LiteEdit"
-BUILD=".build/release"
 BUNDLE="${APP}.app"
 
 echo "▸ Building ${APP} and lite (release)…"
 swift build -c release "$@" 2>&1
+BUILD="$(swift build -c release --show-bin-path "$@")"
 
 echo "▸ Packaging ${BUNDLE}…"
 rm -rf "${BUNDLE}"
@@ -128,9 +128,9 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
 </plist>
 PLIST
 
-# The SwiftPM products retain debug and symbol data for development.
-# Strip only the packaged copies before applying their final signatures.
-xcrun strip -S "${BUNDLE}/Contents/MacOS/${APP}"
+# Keep debug and local symbols in the SwiftPM products for development.
+# Strip the packaged copies before applying their final signatures.
+xcrun strip -S -x "${BUNDLE}/Contents/MacOS/${APP}"
 xcrun strip -S -x "${BUNDLE}/Contents/Helpers/lite"
 codesign --force --sign - "${BUNDLE}/Contents/Helpers/lite"
 codesign --force --sign - "${BUNDLE}"

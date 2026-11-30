@@ -47,7 +47,7 @@ final class WorkspaceEditApplierTests: XCTestCase {
             XCTFail("Applied an edit after the deferred tab's file changed on disk")
         } catch {
             XCTAssertEqual(error.localizedDescription,
-                           L10n.format("%@ changed while gopls was preparing the edit. Try again.", url.lastPathComponent))
+                           L10n.format("%@ changed while the language server was preparing the edit. Try again.", url.lastPathComponent))
         }
 
         let document = try XCTUnwrap(applier.documents.document(id: deferred.id))

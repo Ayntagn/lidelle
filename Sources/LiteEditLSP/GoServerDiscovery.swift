@@ -1,112 +1,109 @@
 import Foundation
 
-enum GoServerDiscovery {
-    private static let shellProbe = ShellProbe()
+// Search local installation directories and the inherited absolute PATH. Tools
+// explicitly chosen in Settings may live elsewhere, including inside a project.
+enum LanguageServerDiscovery {
     private static let home = FileManager.default.homeDirectoryForCurrentUser
 
-    private static let fallbackDirectories = [
-        "/Users/tangyan/go/bin", home.appendingPathComponent("go/bin").path,
-        "/opt/homebrew/bin", "/usr/local/go/bin", "/usr/local/bin",
-    ]
-
-    static func executable(configuredPath: String?, environment: [String: String]) async -> URL? {
-        if let path = configuredPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-            return executable(at: (path as NSString).expandingTildeInPath)
+    static func executable(preset: LanguageServerPreset?, configuredPath: String?, environment: [String: String],
+                           excludedRoots: [URL] = []) async -> URL? {
+        if let configuredPath, !configuredPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return executable(at: (configuredPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString)
+                .expandingTildeInPath)
         }
-        let pathDirectories = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        for directory in pathDirectories + fallbackDirectories {
-            let url = URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("gopls")
-            if let executable = executable(at: url.path) { return executable }
+        guard let preset else { return nil }
+        let directories = installDirectories(environment)
+        for directory in directories {
+            guard let candidate = executable(at: directory + "/" + preset.rawValue),
+                  outside(candidate, excludedRoots: excludedRoots) else { continue }
+            return candidate
         }
-        return await shellProbe.get().executable
+        guard preset == .sourcekitLSP,
+              let candidate = await findSourceKit(environment: environment),
+              outside(candidate, excludedRoots: excludedRoots) else { return nil }
+        return candidate
     }
 
-    static func launchEnvironment(_ environment: [String: String], executable: URL) async -> [String: String] {
+    static func launchEnvironment(_ environment: [String: String], executable: URL, excludedRoots: [URL]) -> [String: String] {
         var result = environment
         var seen = Set<String>()
-        let inherited = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        var directories = inherited + [executable.deletingLastPathComponent().path] + fallbackDirectories
-            + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        if !directories.contains(where: { GoServerDiscovery.executable(at: $0 + "/go") != nil }) {
-            directories += await shellProbe.get().path
-        }
-        result["PATH"] = directories.filter { seen.insert($0).inserted }.joined(separator: ":")
+        let directories = [executable.deletingLastPathComponent().path] + installDirectories(environment)
+        result["PATH"] = directories.filter {
+            seen.insert($0).inserted &&
+            outside(URL(fileURLWithPath: $0, isDirectory: true), excludedRoots: excludedRoots)
+        }.joined(separator: ":")
         return result
     }
 
+    private static func installDirectories(_ environment: [String: String]) -> [String] {
+        let inherited = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let tools = (environment["GOPATH"] ?? "").split(separator: ":").map { String($0) + "/bin" }
+        let developerFolders = [
+            environment["DEVELOPER_DIR"], "/Applications/Xcode.app/Contents/Developer",
+            "/Library/Developer/CommandLineTools",
+        ].compactMap { $0 }
+        let xcode = developerFolders.flatMap { [
+            $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin", $0 + "/usr/bin",
+        ] }
+        let standard = [
+            home.appendingPathComponent("go/bin").path, home.appendingPathComponent(".cargo/bin").path,
+            home.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin",
+            "/usr/local/go/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+        ]
+        let goBin: [String] = environment["GOBIN"].map { [$0] } ?? []
+        let directories = inherited + goBin + tools + standard + xcode
+        return directories.filter { $0.hasPrefix("/") }
+    }
+
+    private static func outside(_ url: URL, excludedRoots: [URL]) -> Bool {
+        let resolved = LSPFileURI.canonicalURL(url)
+        return !excludedRoots.contains { url.standardizedFileURL.isInside($0) || resolved.isInside($0) }
+    }
+
     private static func executable(at path: String) -> URL? {
-        var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), !directory.boolValue,
-              FileManager.default.isExecutableFile(atPath: path) else { return nil }
-        return URL(fileURLWithPath: path).standardizedFileURL
+        guard path.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
+        // Keep the invoked basename so rustup and similar executable shims dispatch correctly.
+        return url
     }
 
-    private struct ShellEnvironment: Sendable {
-        var executable: URL?
-        var path: [String] = []
+    private static func findSourceKit(environment: [String: String]) async -> URL? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: probeSourceKit(environment: environment))
+            }
+        }
     }
 
-    private actor ShellProbe {
-        private var result: Task<ShellEnvironment, Never>?
-
-        func get() async -> ShellEnvironment {
-            if let result { return await result.value }
-            let probe = Task {
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .utility).async {
-                        continuation.resume(returning: Self.run())
-                    }
-                }
+    private static func probeSourceKit(environment: [String: String]) -> URL? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "sourcekit-lsp"]
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        process.environment = environment
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        for _ in 0..<100 {
+            if !process.isRunning {
+                guard process.terminationStatus == 0,
+                      let data = try? output.fileHandleForReading.read(upToCount: 8192) else { return nil }
+                return executable(at: String(decoding: data, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
             }
-            result = probe
-            return await probe.value
+            Thread.sleep(forTimeInterval: 0.02)
         }
+        process.terminate()
+        return nil
+    }
+}
 
-        private static func run() -> ShellEnvironment {
-            let process = Process()
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("lite-gopls-\(UUID())")
-            guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return ShellEnvironment() }
-            defer { try? FileManager.default.removeItem(at: url) }
-            guard let sink = try? FileHandle(forUpdating: url) else { return ShellEnvironment() }
-            defer { try? sink.close() }
-            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            let prefix = "liteedit-path="
-            process.arguments = ["-lc", """
-                printf '%s%s\\n' '\(prefix)' "$PATH"
-                command -v gopls
-                """]
-            process.standardOutput = sink
-            process.standardError = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return ShellEnvironment() }
-            wait(for: process, polls: 100)
-            guard !process.isRunning else {
-                process.terminate()
-                wait(for: process, polls: 10)
-                if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-                return ShellEnvironment()
-            }
-            let limit = 64 * 1024
-            guard let end = try? sink.seekToEnd() else { return ShellEnvironment() }
-            try? sink.seek(toOffset: end > limit ? end - UInt64(limit) : 0)
-            guard let data = try? sink.read(upToCount: limit) else { return ShellEnvironment() }
-            var discovered = ShellEnvironment()
-            for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
-                if line.hasPrefix(prefix) {
-                    discovered.path = line.dropFirst(prefix.count).split(separator: ":").map(String.init)
-                } else if line.hasPrefix("/"), process.terminationStatus == 0,
-                          let executable = GoServerDiscovery.executable(at: String(line)),
-                          executable.lastPathComponent == "gopls" {
-                    discovered.executable = executable
-                }
-            }
-            return discovered
-        }
-
-        private static func wait(for process: Process, polls: Int) {
-            for _ in 0..<polls {
-                guard process.isRunning else { return }
-                Thread.sleep(forTimeInterval: 0.02)
-            }
-        }
+enum GoServerDiscovery {
+    static func executable(configuredPath: String?, environment: [String: String]) async -> URL? {
+        await LanguageServerDiscovery.executable(preset: .gopls, configuredPath: configuredPath, environment: environment)
     }
 }

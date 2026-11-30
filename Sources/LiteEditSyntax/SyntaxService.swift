@@ -182,6 +182,25 @@ package final class SyntaxService {
         snapshot(for: document)?.selectionAncestors(containing: range) ?? []
     }
 
+    package func documentSymbols(for document: Document) async -> [SyntaxDocumentSymbol] {
+        let tree: TreeSitterHighlightSnapshot?
+        if LanguageRegistry.supports(document.language) {
+            if let cached = snapshot(for: document) { tree = cached }
+            else { tree = await manager.treeSnapshot(for: document) }
+        } else {
+            tree = nil
+        }
+        guard !Task.isCancelled else { return [] }
+        let extraction = Task.detached(priority: .userInitiated) {
+            tree?.documentSymbols() ?? FallbackDocumentSymbols.extract(from: document)
+        }
+        return await withTaskCancellationHandler {
+            await extraction.value
+        } onCancel: {
+            extraction.cancel()
+        }
+    }
+
     package func stickyHeaders(for document: Document, at offset: Int) -> [StickyScopeHeader] {
         snapshot(for: document)?.stickyHeaders(at: offset) ?? []
     }

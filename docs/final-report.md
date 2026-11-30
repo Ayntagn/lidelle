@@ -212,6 +212,35 @@ The signed arm64 app contains **15,213,944 bytes**, measured by summing regular 
 
 Source and package checks found zero AppKit, Cocoa, SwiftUI, or WebKit imports in Core, Syntax, Git, and LSP, and zero WebViews, embedded PTY entry points, or remote SwiftPM dependencies. The app has no direct WebKit linkage. The CLI target depends only on LiteEditCore.
 
+## Phase N6 · Language Intelligence, Tier-2 Syntax, and Project Review
+
+LiteEdit starts language servers when it opens eligible files and routes requests by workspace root and server identity. The built-in presets cover Go, Swift, Rust, TypeScript and JavaScript, and Python. Python offers Ruff as a selectable preset. Settings can override the executable and argument array per language or disable its server. The Status Bar shows the focused file’s server, and the Activity Log records session state and server messages.
+
+The editor’s floating symbol picker uses server symbols and can populate immediately from the cached Tree-sitter snapshot or local document headings. Selecting a symbol records the jump and reveals any enclosing fold. The caret-anchored Signature Help HUD handles server trigger characters and displays the active parameter while the editor retains focus.
+
+The 64-line checkpointed lexer covers 31 Tier-2 dialects, including Justfile. It checkpoints embedded state for Markdown fences, HTML script and style blocks, Makefile recipes, and Dockerfile RUN. Top-level Go, Swift, Rust, TypeScript, and Python continue to use Tree-sitter. The lexer rules and tables are original Swift.
+
+Project Search previews before-and-after lines and lets the user include or exclude files. Replacement matching follows Project Search’s line-by-line semantics and supports numbered regex captures. Apply checks open-buffer revisions and the exact bytes of closed files before publication. Shared buffers receive one undo group per file. Closed files use atomic writes with rollback if publication fails. All Changes can filter staged and unstaged sections and navigate once per changed path.
+
+### Verification
+
+The Xcode 27.2 debug run on arm64 macOS 27.0.1 recorded **322 tests, 318 passed, 4 skipped, and 0 failures**. Both real `gopls` tests and the AppKit Go symbol inspector test passed. Mock stdio tests covered all built-in presets, including shared TypeScript/JavaScript sessions and Ruff. The managed host denied FSEvents startup, native pasteboard writes, and system Trash access. The workspace reconciliation tests used their event-delivery fallback, and the GitWatcher stream test was skipped. The fourth skip was the scroll and fold benchmark, which passed in release.
+
+All three release `TreeSitterPerformanceTests` passed. The figures below include buffered viewport queries and AppKit attribute painting on 100,000-line fixtures, with nine measured samples per fixture.
+
+| Fixture | Median (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Go | 0.600 | 0.611 |
+| Go with N3 decorations | 0.629 | 0.641 |
+| C | 0.151 | 0.161 |
+| Shell | 0.230 | 0.237 |
+| HTML | 0.332 | 0.362 |
+| Markdown | 0.066 | 0.069 |
+
+The signed arm64 bundle measured **13,715,248 bytes**, below the **16,300,000-byte** ceiling and within the 10–20 MB hard range. Packaging strips local and debug symbols from both shipped executables. SwiftPM retains those symbols in the development builds. Both bundle locations passed strict deep signature verification. The relocated app compiled its five bundled syntax queries, loaded **582 matching keys** in each localization, and reported `lite 1.0.0` from the relocated helper.
+
+Core, Syntax, Git, and LSP had zero AppKit, Cocoa, SwiftUI, or WebKit imports. Source and manifest checks found zero WebViews, embedded PTY entry points, or remote SwiftPM packages. The `lite` target’s sole dependency is `LiteEditCore`.
+
 ## 100,000-line Go release benchmarks
 
 The fixture contains 100,000 lines, 2,500,000 bytes, and 1,900,000 UTF-16 units, with CJK text and emoji. Benchmarks use a warm-up and nine measured samples per operation. File reads generally use the OS cache. TextKit glyph layout, launch to first frame, and idle memory are outside these headless timings. The regex viewport requests 6,760 UTF-16 units. The Tree-sitter viewport spans 6,764 units after line alignment. [Baseline methodology](architecture-audit.md#measured-baseline)

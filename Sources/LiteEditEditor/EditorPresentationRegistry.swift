@@ -49,6 +49,28 @@ package final class EditorPresentationRegistry {
         return presentation(for: document).apply(edits, revision: revision, actionName: actionName)
     }
 
+    /// Validate every presentation before mutating storage. Distribute the store
+    /// changes after every TextKit transaction and its inverse have been registered.
+    package func applyTextEditGroups(_ groups: [EditorTextEditGroup], actionName: String) -> Bool {
+        var seen: Set<DocumentID> = []
+        var prepared: [(DocumentPresentation, [EditorTextEdit])] = []
+        for group in groups {
+            guard seen.insert(group.documentID).inserted,
+                  let document = documents.document(id: group.documentID), document.revision == group.revision,
+                  document.isContentLoaded, !document.isStreaming, !document.isAssetPlaceholder,
+                  documents.hasUncommittedInput?(document.id) != true else { return false }
+            let presentation = presentation(for: document)
+            guard let edits = presentation.validatedEdits(group.edits, revision: group.revision) else { return false }
+            prepared.append((presentation, edits))
+        }
+        documents.withDeferredEvents {
+            for (presentation, edits) in prepared {
+                presentation.applyValidatedEdits(edits, actionName: actionName)
+            }
+        }
+        return true
+    }
+
     func setDiagnostics(_ values: [EditorDiagnostic], for id: DocumentID, revision: Int) {
         guard let document = documents.document(id: id), document.revision == revision else { return }
         let length = document.content.utf16.count
@@ -387,10 +409,19 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     @discardableResult
     func apply(_ edits: [EditorTextEdit], revision: Int, actionName: String) -> Bool {
-        guard !closed, document.revision == revision, pending?.editCount ?? 0 == 0,
-              let edits = EditorTextEdit.ordered(edits, in: storage.string as NSString) else { return false }
+        guard let edits = validatedEdits(edits, revision: revision) else { return false }
         guard !edits.isEmpty else { return true }
+        applyValidatedEdits(edits, actionName: actionName)
+        return document.revision != revision
+    }
 
+    func validatedEdits(_ edits: [EditorTextEdit], revision: Int) -> [EditorTextEdit]? {
+        guard !closed, document.revision == revision, !hasPendingText else { return nil }
+        return EditorTextEdit.ordered(edits, in: storage.string as NSString)
+    }
+
+    func applyValidatedEdits(_ edits: [EditorTextEdit], actionName: String) {
+        guard !edits.isEmpty else { return }
         prepareEdit(origin: nil, proposed: edits)
         applying = true
         storage.beginEditing()
@@ -398,7 +429,6 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         storage.endEditing()
         applying = false
         finishEdit(actionName: actionName)
-        return document.revision != revision
     }
 
     func breakUndoCoalescing(for editor: EditorViewController? = nil) {

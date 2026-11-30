@@ -1,5 +1,6 @@
 import AppKit
 import LiteEditCore
+import LiteEditEditor
 
 @MainActor
 final class SearchModule: EditorModule {
@@ -7,17 +8,21 @@ final class SearchModule: EditorModule {
     let id = SearchModule.panel.id.rawValue
 
     private let openMatch: (URL, WorkspaceSearchLineMatch, NSRange) -> Void
+    private let applyBuffers: ([EditorTextEditGroup]) -> Bool
     private var controller: ProjectSearchViewController?
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
 
-    init(openMatch: @escaping (URL, WorkspaceSearchLineMatch, NSRange) -> Void) {
+    init(openMatch: @escaping (URL, WorkspaceSearchLineMatch, NSRange) -> Void,
+         applyBuffers: @escaping ([EditorTextEditGroup]) -> Bool) {
         self.openMatch = openMatch
+        self.applyBuffers = applyBuffers
     }
 
     func activate(context: ModuleContext) async throws {
         self.context = context
-        let controller = ProjectSearchViewController(openMatch: openMatch)
+        let controller = ProjectSearchViewController(documents: context.documents, applyBuffers: applyBuffers,
+                                                     openMatch: openMatch)
         self.controller = controller
         controller.setRoot(context.workspace.rootURL)
         context.panels.register(PanelDescriptor(id: Self.panel.id, placement: .sidebar,
@@ -27,7 +32,7 @@ final class SearchModule: EditorModule {
         subscription = context.events.subscribe { [weak controller] event in
             switch event {
             case let .workspaceOpened(url): controller?.setRoot(url)
-            case .documentSaved, .repositoryCheckout: controller?.scheduleSearch()
+            case .documentSaved, .repositoryCheckout: controller?.refreshSearch()
             default: break
             }
         }

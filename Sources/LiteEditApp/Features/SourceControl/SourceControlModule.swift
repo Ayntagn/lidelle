@@ -10,6 +10,8 @@ final class SourceControlModule: EditorModule {
     static let actions: [CommandDescriptor] = [
         CommandDescriptor(id: .gitRefresh, title: "Refresh Source Control", category: "Git"),
         CommandDescriptor(id: .gitAllChanges, title: "Show All Uncommitted Changes", category: "Git", keywords: ["diff"]),
+        CommandDescriptor(id: .gitNextChangedFile, title: "Next Changed File", category: "Git", keywords: ["diff", "review"]),
+        CommandDescriptor(id: .gitPreviousChangedFile, title: "Previous Changed File", category: "Git", keywords: ["diff", "review"]),
         CommandDescriptor(id: .gitStageAll, title: "Stage All", category: "Git", keywords: ["add"]),
         CommandDescriptor(id: .gitUnstageAll, title: "Unstage All", category: "Git", keywords: ["reset"]),
         CommandDescriptor(id: .gitCommit, title: "Commit…", category: "Git"),
@@ -257,6 +259,9 @@ final class SourceControlModule: EditorModule {
         switch id {
         case .gitRefresh: manualRefresh()
         case .gitAllChanges: showDiff(.all)
+        case .gitNextChangedFile, .gitPreviousChangedFile:
+            if selection != .all { showDiff(.all) }
+            diffViewer?.navigateChangedFile(forward: id == .gitNextChangedFile)
         case .gitStageAll: stageAll()
         case .gitUnstageAll: unstageAll()
         case .gitCommit: controller?.submitCommit()
@@ -489,7 +494,8 @@ final class SourceControlModule: EditorModule {
             }
         }
         if self.selection != selection {
-            viewer.setSelection(title: selection.title, scope: selection.scope, readOnly: selection.isIndependent)
+            viewer.setSelection(title: selection.title, scope: selection.scope, readOnly: selection.isIndependent,
+                                allowsReview: selection == .all)
         }
         self.selection = selection
         diffViewer = viewer
@@ -533,6 +539,8 @@ final class SourceControlModule: EditorModule {
 extension CommandID {
     static let gitRefresh = CommandID("git.refresh")
     static let gitAllChanges = CommandID("git.allChanges")
+    static let gitNextChangedFile = CommandID("git.nextChangedFile")
+    static let gitPreviousChangedFile = CommandID("git.previousChangedFile")
     static let gitStageAll = CommandID("git.stageAll")
     static let gitUnstageAll = CommandID("git.unstageAll")
     static let gitCommit = CommandID("git.commit")

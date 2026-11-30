@@ -22,6 +22,8 @@ final class EditorTextView: NSTextView {
     var documentUndoManager: (() -> UndoManager?)?
     var onCompositionChange: (() -> Void)?
     var onBreakUndoCoalescing: (() -> Void)?
+    var onTypeCharacter: ((String) -> Void)?
+    var onCancelLanguageHelp: (() -> Bool)?
     private var compositionDepth = 0
     private(set) var isTypingInsertion = false
 
@@ -43,6 +45,7 @@ final class EditorTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         let commitsComposition = isComposing
+        let previousRange = selectedRange()
         if !commitsComposition, replacementRange.location == NSNotFound,
            let text = (string as? String) ?? (string as? NSAttributedString)?.string,
            onMultiInsert?(text) == true { return }
@@ -51,11 +54,13 @@ final class EditorTextView: NSTextView {
             isTypingInsertion = !commitsComposition && text.count == 1 && !first.isNewline && first != "\t"
         }
         super.insertText(string, replacementRange: replacementRange)
+        let typedCharacter = isTypingInsertion && selectedRange() != previousRange ? string as? String : nil
         isTypingInsertion = false
         if commitsComposition {
             compositionDepth -= 1
             onCompositionChange?()
         }
+        if let typedCharacter { onTypeCharacter?(typedCharacter) }
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -76,6 +81,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, !isComposing, onCancelLanguageHelp?() == true { return }
         if event.modifierFlags.contains(.command) || event.characters?.unicodeScalars.allSatisfy({
             CharacterSet.controlCharacters.contains($0) || (0xF700...0xF8FF).contains($0.value)
         }) != false {

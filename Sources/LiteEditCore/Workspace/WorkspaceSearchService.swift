@@ -24,15 +24,31 @@ package struct WorkspaceSearchService: Sendable {
     package init() {}
 
     package func search(
-        root: URL, query: String, caseSensitive: Bool = false, useRegex: Bool = false
+        root: URL, query: String, caseSensitive: Bool = false, useRegex: Bool = false, wholeWord: Bool = false
     ) async throws -> [WorkspaceSearchFileResult] {
         try Task.checkCancellation()
         guard !query.isEmpty else { return [] }
 
+        return try await Self.scan {
+            let pattern = try SearchPattern(query: query, caseSensitive: caseSensitive, useRegex: useRegex,
+                                            wholeWord: wholeWord)
+            return try Self.walk(root) { url, path in
+                guard let data = try Self.readTextData(url), let text = String(data: data, encoding: .utf8) else {
+                    return nil
+                }
+                let matches = try Self.matchingLines(in: text) { preview, _, lineNumber in
+                    let ranges = try pattern.ranges(in: preview)
+                    return ranges.isEmpty ? nil : WorkspaceSearchLineMatch(lineNumber: lineNumber, preview: preview, ranges: ranges)
+                }
+                return matches.isEmpty ? nil : WorkspaceSearchFileResult(fileURL: url, relativePath: path, matches: matches)
+            }
+        }
+    }
+
+    static func scan<Result: Sendable>(_ operation: @escaping @Sendable () throws -> Result) async throws -> Result {
         let worker = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            let pattern = try SearchPattern(query: query, caseSensitive: caseSensitive, useRegex: useRegex)
-            return try Self.walk(root.standardizedFileURL, matching: pattern)
+            return try operation()
         }
         return try await withTaskCancellationHandler {
             let results = try await worker.value
@@ -49,11 +65,11 @@ package struct WorkspaceSearchService: Sendable {
         let inheritedRules: [GitignoreRule]
     }
 
-    private static func walk(_ root: URL, matching pattern: SearchPattern) throws -> [WorkspaceSearchFileResult] {
+    static func walk<Result>(_ root: URL, visit: (URL, String) throws -> Result?) throws -> [Result] {
         let fileManager = FileManager.default
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        var pending = [Directory(url: root, relativePrefix: "", inheritedRules: [])]
-        var results: [WorkspaceSearchFileResult] = []
+        var pending = [Directory(url: root.standardizedFileURL, relativePrefix: "", inheritedRules: [])]
+        var results: [(String, Result)] = []
 
         while let directory = pending.popLast() {
             try Task.checkCancellation()
@@ -85,19 +101,16 @@ package struct WorkspaceSearchService: Sendable {
 
                 if isDirectory {
                     pending.append(Directory(url: url, relativePrefix: path + "/", inheritedRules: rules))
-                } else if properties.isRegularFile == true {
-                    let matches = try searchFile(url, matching: pattern)
-                    if !matches.isEmpty {
-                        results.append(WorkspaceSearchFileResult(fileURL: url, relativePath: path, matches: matches))
-                    }
+                } else if properties.isRegularFile == true, let result = try visit(url, path) {
+                    results.append((path, result))
                 }
             }
         }
-        return results.sorted { $0.relativePath < $1.relativePath }
+        return results.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    private static func searchFile(_ url: URL, matching pattern: SearchPattern) throws -> [WorkspaceSearchLineMatch] {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+    static func readTextData(_ url: URL) throws -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         // Stop as soon as a NUL marks binary content, and check cancellation between reads.
         var data = Data()
@@ -105,19 +118,23 @@ package struct WorkspaceSearchService: Sendable {
             try Task.checkCancellation()
             do {
                 guard let block = try handle.read(upToCount: 128 * 1024), !block.isEmpty else { break }
-                guard !block.contains(0) else { return [] }
+                guard !block.contains(0) else { return nil }
                 data.append(block)
             } catch {
-                return []
+                return nil
             }
         }
-        // Use the same UTF-8 encoding as Document.open.
-        guard let content = String(data: data, encoding: .utf8) else { return [] }
+        return data
+    }
+
+    static func matchingLines<Result>(
+        in content: String, visit: (String, NSRange, Int) throws -> Result?
+    ) throws -> [Result] {
         let text = content as NSString
         var cursor = 0
         var contentEnd = 0
         var lineNumber = 1
-        var matches: [WorkspaceSearchLineMatch] = []
+        var matches: [Result] = []
 
         // Use the same line boundaries as TextCoordinateMap, including the trailing empty line.
         repeat {
@@ -128,10 +145,9 @@ package struct WorkspaceSearchService: Sendable {
                 text.getLineStart(nil, end: &next, contentsEnd: &contentEnd,
                                   for: NSRange(location: cursor, length: 0))
             }
-            let preview = text.substring(with: NSRange(location: cursor, length: contentEnd - cursor))
-            let ranges = try pattern.ranges(in: preview, length: contentEnd - cursor)
-            if !ranges.isEmpty {
-                matches.append(WorkspaceSearchLineMatch(lineNumber: lineNumber, preview: preview, ranges: ranges))
+            let range = NSRange(location: cursor, length: contentEnd - cursor)
+            if let match = try visit(text.substring(with: range), range, lineNumber) {
+                matches.append(match)
             }
             cursor = next
             lineNumber += 1
@@ -141,20 +157,33 @@ package struct WorkspaceSearchService: Sendable {
     }
 }
 
-private enum SearchPattern {
+enum SearchPattern {
     case literal(String, NSString.CompareOptions)
     case regex(NSRegularExpression)
 
-    init(query: String, caseSensitive: Bool, useRegex: Bool) throws {
-        if useRegex {
-            self = .regex(try NSRegularExpression(pattern: query, options: caseSensitive ? [] : .caseInsensitive))
+    init(query: String, caseSensitive: Bool, useRegex: Bool, wholeWord: Bool) throws {
+        if useRegex || wholeWord {
+            let pattern = useRegex ? query : NSRegularExpression.escapedPattern(for: query)
+            let bounded = wholeWord ? "(?<!\\w)(?:\(pattern))(?!\\w)" : pattern
+            self = .regex(try NSRegularExpression(pattern: bounded, options: caseSensitive ? [] : .caseInsensitive))
         } else {
             self = .literal(query, caseSensitive ? [] : .caseInsensitive)
         }
     }
 
-    func ranges(in line: String, length: Int) throws -> [NSRange] {
+    var captureCount: Int {
+        if case let .regex(expression) = self { return expression.numberOfCaptureGroups }
+        return 0
+    }
+
+    func ranges(in line: String) throws -> [NSRange] {
         var ranges: [NSRange] = []
+        try forEachMatch(in: line) { range, _ in ranges.append(range) }
+        return ranges
+    }
+
+    func forEachMatch(in line: String, _ visit: (NSRange, NSTextCheckingResult?) -> Void) throws {
+        let length = line.utf16.count
         switch self {
         case let .literal(query, options):
             let text = line as NSString
@@ -164,7 +193,7 @@ private enum SearchPattern {
                 let remaining = NSRange(location: cursor, length: length - cursor)
                 let match = text.range(of: query, options: options, range: remaining)
                 guard match.location != NSNotFound, match.length > 0 else { break }
-                ranges.append(match)
+                visit(match, nil)
                 cursor = NSMaxRange(match)
             }
         case let .regex(expression):
@@ -173,12 +202,11 @@ private enum SearchPattern {
                 if Task.isCancelled {
                     stop.pointee = true
                 } else if let result {
-                    ranges.append(result.range)
+                    visit(result.range, result)
                 }
             }
             try Task.checkCancellation()
         }
-        return ranges
     }
 }
 

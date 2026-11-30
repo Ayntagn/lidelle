@@ -29,6 +29,7 @@ package final class EventBus {
     private var subscriptions: [(token: Token, handler: (EditorEvent) -> Void)] = []
     private var pending: [EditorEvent] = []
     private var isDelivering = false
+    private var deferred = 0
 
     package init() {}
 
@@ -50,7 +51,20 @@ package final class EventBus {
     // Queue nested emissions behind the current operation for every subscriber.
     func emit(_ events: [EditorEvent]) {
         pending.append(contentsOf: events)
-        guard !isDelivering else { return }
+        deliverPending()
+    }
+
+    func withDeferredDelivery<T>(_ operation: () throws -> T) rethrows -> T {
+        deferred += 1
+        defer {
+            deferred -= 1
+            deliverPending()
+        }
+        return try operation()
+    }
+
+    private func deliverPending() {
+        guard deferred == 0, !isDelivering, !pending.isEmpty else { return }
         isDelivering = true
         var index = 0
         while index < pending.count {

@@ -51,7 +51,7 @@ package struct ExternalFormatterService: Sendable {
         switch language {
         case .go: return [.gofmt]
         case .rust: return [.rustfmt]
-        case .typescript, .javascript, .json, .jsonc, .css, .html, .markdown: return [.prettier]
+        case .typescript, .javascript, .json, .jsonc, .css, .scss, .html, .markdown: return [.prettier]
         case .python: return [.black, .ruff]
         default: return []
         }

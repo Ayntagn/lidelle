@@ -12,6 +12,27 @@ struct DiffSection: Sendable {
 
 @MainActor
 final class DiffViewerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    enum ReviewFilter: Int, CaseIterable {
+        case all, staged, unstaged
+
+        var title: String {
+            switch self {
+            case .all: return L10n.text("All")
+            case .staged: return L10n.text("Staged")
+            case .unstaged: return L10n.text("Unstaged")
+            }
+        }
+
+        func includes(_ section: DiffSection) -> Bool {
+            self == .all || section.staged == (self == .staged)
+        }
+    }
+
+    private struct FileStart: Sendable {
+        let path: String
+        let row: Int
+    }
+
     private struct HunkID: Hashable, Sendable {
         let section: Int
         let hunk: Int
@@ -24,11 +45,16 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         case unified(GitDiffLine, HunkID?, lineIndex: Int?)
         case note(String)
 
-        static func build(sections: [DiffSection], sideBySide: Bool) throws -> (rows: [Row], longestLine: Int) {
+        static func build(sections: [DiffSection], sideBySide: Bool) throws
+            -> (rows: [Row], longestLine: Int, files: [FileStart]) {
             var rows: [Row] = []
             var longestLine = 0
+            var files: [FileStart] = []
             for (sectionIndex, section) in sections.enumerated() {
                 try Task.checkCancellation()
+                if files.last?.path != section.path {
+                    files.append(FileStart(path: section.path, row: rows.count))
+                }
                 rows.append(.file(section))
                 if section.file.hunks.isEmpty {
                     rows.append(.note(section.file.isBinary ? L10n.text("Binary file") : L10n.text("File metadata changed")))
@@ -50,7 +76,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
                     }
                 }
             }
-            return (rows, longestLine)
+            return (rows, longestLine, files)
         }
     }
 
@@ -68,6 +94,11 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     private let message = NSTextField(wrappingLabelWithString: "")
     private let layoutControl = NSSegmentedControl(labels: [L10n.text("Side-by-Side"), L10n.text("Unified")], trackingMode: .selectOne,
                                                    target: nil, action: nil)
+    private let filterControl = NSSegmentedControl(labels: ReviewFilter.allCases.map(\.title),
+                                                   trackingMode: .selectOne, target: nil, action: nil)
+    private let previousFile = ChromeIconButton("chevron.up", label: L10n.text("Previous Changed File"), size: 11)
+    private let nextFile = ChromeIconButton("chevron.down", label: L10n.text("Next Changed File"), size: 11)
+    private let reviewBar = NSStackView()
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
     private let scroll = NSScrollView()
@@ -77,7 +108,14 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     private var requiredWidth: CGFloat = 0
     private var busy = false
     private var hunksReady = false
+    private var awaitingSections = false
     private var readOnly = false
+    private var allowsReview = false
+    private var reviewFilter = ReviewFilter.all
+    private var files: [FileStart] = []
+    private var currentFile: String?
+    private var pendingNavigation: Bool?
+    var changedFilePaths: [String] { files.map(\.path) }
     private var selectedLines: [HunkID: IndexSet] = [:]
 
     override func loadView() {
@@ -105,8 +143,18 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         close.toolTip = L10n.text("Close Diff (⌘W)")
         close.setAccessibilityLabel(L10n.text("Close Diff"))
 
+        filterControl.controlSize = .small
+        filterControl.selectedSegment = 0
+        filterControl.setAccessibilityLabel(L10n.text("Filter changes"))
+        filterControl.target = self
+        filterControl.action = #selector(filterChanged)
+        previousFile.target = self
+        previousFile.action = #selector(goToPreviousFile)
+        nextFile.target = self
+        nextFile.action = #selector(goToNextFile)
         let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl, close])
         header.spacing = 8
+        header.detachesHiddenViews = true
         scopeLabel.lineBreakMode = .byTruncatingTail
         scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let headerBackground = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
@@ -144,7 +192,12 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         for child in [header, message, scroll] {
             child.translatesAutoresizingMaskIntoConstraints = false
         }
-        let body = NSStackView(views: [message, scroll])
+        let reviewControls = NSStackView(views: [filterControl, NSView(), previousFile, nextFile])
+        reviewControls.spacing = 6
+        reviewControls.translatesAutoresizingMaskIntoConstraints = false
+        reviewBar.addArrangedSubview(reviewControls)
+        reviewBar.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 8)
+        let body = NSStackView(views: [reviewBar, message, scroll])
         body.orientation = .vertical
         body.alignment = .leading
         body.spacing = 0
@@ -167,6 +220,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
             separator.bottomAnchor.constraint(equalTo: headerBackground.bottomAnchor),
             body.topAnchor.constraint(equalTo: headerBackground.bottomAnchor),
             scroll.widthAnchor.constraint(equalTo: body.widthAnchor),
+            reviewBar.widthAnchor.constraint(equalTo: body.widthAnchor),
             message.widthAnchor.constraint(equalTo: body.widthAnchor),
             body.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             body.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -175,12 +229,20 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         message.isHidden = true
     }
 
-    func setSelection(title: String, scope: String, readOnly: Bool = false) {
+    func setSelection(title: String, scope: String, readOnly: Bool = false, allowsReview: Bool = false) {
         _ = view
         titleLabel.stringValue = title
         titleLabel.toolTip = title
         scopeLabel.stringValue = scope
         self.readOnly = readOnly
+        self.allowsReview = allowsReview
+        scopeLabel.isHidden = allowsReview
+        reviewBar.isHidden = !allowsReview
+        reviewFilter = .all
+        filterControl.selectedSegment = reviewFilter.rawValue
+        files = []
+        currentFile = nil
+        pendingNavigation = nil
         sections = []
         beginReload()
         rows = []
@@ -191,9 +253,54 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     }
 
     func show(sections: [DiffSection]) {
+        awaitingSections = false
         self.sections = sections
-        setMessage(sections.isEmpty ? L10n.text("No changes in this diff.") : nil)
         render()
+    }
+
+    func waitForRender() async { await renderTask?.value }
+
+    func setReviewFilter(_ filter: ReviewFilter) {
+        guard allowsReview, reviewFilter != filter else { return }
+        reviewFilter = filter
+        filterControl.selectedSegment = filter.rawValue
+        resetHunkSelection()
+        rows = []
+        files = []
+        table.reloadData()
+        if !awaitingSections { render() }
+    }
+
+    @objc private func filterChanged() {
+        if let filter = ReviewFilter(rawValue: filterControl.selectedSegment) { setReviewFilter(filter) }
+    }
+
+    @objc private func goToPreviousFile() { navigateChangedFile(forward: false) }
+    @objc private func goToNextFile() { navigateChangedFile(forward: true) }
+
+    @discardableResult
+    func navigateChangedFile(forward: Bool) -> String? {
+        guard allowsReview else { return nil }
+        guard hunksReady else { pendingNavigation = forward; return nil }
+        guard !files.isEmpty else { return nil }
+        let index: Int
+        if let currentFile, let current = files.firstIndex(where: { $0.path == currentFile }) {
+            index = (current + (forward ? 1 : files.count - 1)) % files.count
+        } else {
+            index = forward ? 0 : files.count - 1
+        }
+        let file = files[index]
+        currentFile = file.path
+        reveal(file)
+        return file.path
+    }
+
+    private func reveal(_ file: FileStart) {
+        let clip = scroll.contentView
+        var origin = clip.bounds.origin
+        origin.y = table.rect(ofRow: file.row).minY
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+        scroll.reflectScrolledClipView(clip)
     }
 
     func showError(_ error: Error) {
@@ -207,9 +314,16 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     }
 
     func beginReload() {
+        awaitingSections = true
+        resetHunkSelection()
+    }
+
+    private func resetHunkSelection() {
         cancelRender()
         hunksReady = false
         selectedLines.removeAll()
+        previousFile.isEnabled = false
+        nextFile.isEnabled = false
         updateHunkControls()
     }
 
@@ -270,7 +384,14 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
 
     private func render() {
         cancelRender()
-        let sections = self.sections
+        let sections: [DiffSection]
+        if allowsReview {
+            let grouped = Dictionary(grouping: self.sections.filter(reviewFilter.includes), by: \.path)
+            sections = grouped.keys.sorted().flatMap { grouped[$0] ?? [] }
+        } else {
+            sections = self.sections
+        }
+        setMessage(sections.isEmpty ? L10n.text("No changes in this diff.") : nil)
         let sideBySide = layoutControl.selectedSegment == 0
         let builder = Task.detached(priority: .userInitiated) {
             try Row.build(sections: sections, sideBySide: sideBySide)
@@ -280,10 +401,21 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
                 guard let result = try? await builder.value, !Task.isCancelled, let self else { return }
                 self.rows = result.rows
                 self.hunksReady = true
+                self.files = result.files
+                self.previousFile.isEnabled = !result.files.isEmpty
+                self.nextFile.isEnabled = !result.files.isEmpty
                 self.requiredWidth = sideBySide ? 0 : CGFloat(result.longestLine) * 8 + 136
                 self.scroll.hasHorizontalScroller = !sideBySide
                 self.updateWidth()
                 self.table.reloadData()
+                if let pending = self.pendingNavigation {
+                    self.pendingNavigation = nil
+                    self.navigateChangedFile(forward: pending)
+                } else if let file = result.files.first(where: { $0.path == self.currentFile }) {
+                    self.reveal(file)
+                } else {
+                    self.currentFile = nil
+                }
                 // The user can switch layouts while the first render is in progress.
                 if sideBySide != (self.layoutControl.selectedSegment == 0) { self.render() }
             } onCancel: {

@@ -71,6 +71,22 @@ package final class DocumentStore {
         return document
     }
 
+    /// Install all requested restored buffers only after every read succeeds.
+    package func loadDocumentContents(ids: [DocumentID]) throws {
+        var materialized: [Document] = []
+        for id in ids {
+            guard var document = document(id: id) else { throw CocoaError(.fileNoSuchFile) }
+            guard !document.isContentLoaded else { continue }
+            try document.loadContent()
+            materialized.append(document)
+        }
+        if !materialized.isEmpty { install(paneTree, materialized: materialized) }
+    }
+
+    package func withDeferredEvents<T>(_ operation: () throws -> T) rethrows -> T {
+        try events.withDeferredDelivery(operation)
+    }
+
     package func selectDocument(id: DocumentID, in paneID: PaneID? = nil) {
         let target = paneID ?? paneTree.focusedPaneID
         guard let tab = paneTree.pane(id: target)?.tabs.first(where: { $0.documentID == id }) else { return }

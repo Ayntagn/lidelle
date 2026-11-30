@@ -6,10 +6,12 @@ import LiteEditCore
 
 extension TreeSitterPerformanceTests {
     @MainActor
-    func testN5ResumableLexerQueryAndPaint100000LineFiles() throws {
+    func testN6ResumableLexerQueryAndPaint100000LineFiles() throws {
         let fixtures: [(DocumentLanguage, String, SyntaxTokenRole)] = [
             (.c, "const char *value = \"中文🙂\"; /* value */\r\n", .type),
             (.shell, "echo \"中文🙂 ${USER}\" # value\r\n", .function),
+            (.html, "<div class=\"value\">中文🙂</div>\r\n", .attribute),
+            (.markdown, "Read [中文🙂](https://example.test) and `code`\r\n", .type),
         ]
         for (language, line, role) in fixtures {
             let text = String(repeating: line, count: 100_000)
@@ -57,8 +59,12 @@ extension TreeSitterPerformanceTests {
             let (damage, editTime) = try n5Timed { try session.applyEdit(edit, content: updated, revision: 1) }
             XCTAssertLessThanOrEqual(damage.length, 64 * lineLength)
             let sorted = timings.sorted()
-            print(String(format: "N5 %@ 100000 lines | full scan %.3f ms | incremental edit %.3f ms | viewport query + AppKit paint median %.3f ms, p95 %.3f ms | n=%d",
-                         language.displayName, scan, editTime, sorted[sorted.count / 2], sorted.last ?? 0, sorted.count))
+            let median = sorted[sorted.count / 2]
+            print(String(format: "N6 %@ 100000 lines | full scan %.3f ms | incremental edit %.3f ms | viewport query + AppKit paint median %.3f ms, p95 %.3f ms | n=%d",
+                         language.displayName, scan, editTime, median, sorted.last ?? 0, sorted.count))
+            #if !DEBUG
+            XCTAssertLessThanOrEqual(median, 0.70, language.displayName)
+            #endif
         }
     }
 

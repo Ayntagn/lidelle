@@ -57,7 +57,7 @@ final class SymbolInspectorTests: XCTestCase {
         var peerResult: InspectorViewController.Symbol?
         let module = LanguageSupportModule(
             editor: focusedEditor, window: nil, settings: settings, isEditorVisible: { true },
-            prefersWorkspaceRoot: { false }, navigate: { _ in }, revealPanel: {},
+            navigate: { _ in }, revealPanel: {},
             isPanelVisible: { false }, isSymbolInspectorVisible: { inspectorVisible },
             updateSymbol: { symbol in
                 guard let symbol, symbol.referenceCount != nil else { return }

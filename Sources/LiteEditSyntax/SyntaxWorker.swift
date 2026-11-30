@@ -53,6 +53,12 @@ final class SyntaxWorker: Sendable {
         queue.async { [worker] in worker.remove(id) }
     }
 
+    func treeSnapshot(for document: Document) async -> TreeSitterHighlightSnapshot? {
+        await withCheckedContinuation { reply in
+            queue.async { [worker] in reply.resume(returning: worker.treeSnapshot(for: document)) }
+        }
+    }
+
     struct ParsedSyntax: Sendable {
         let snapshot: SyntaxSnapshot
         let damage: [NSRange]
@@ -143,6 +149,15 @@ final class SyntaxWorker: Sendable {
 
         func remove(_ id: DocumentID) {
             entries[id] = nil
+        }
+
+        func treeSnapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
+            if let session = entries[document.id]?.session, session.revision == document.revision,
+               session.language == document.language, case let .treeSitter(tree) = session {
+                return tree.snapshot()
+            }
+            return try? TreeSitterDocumentSession(language: document.language, content: document.content,
+                                                  revision: document.revision, registry: registry).snapshot()
         }
 
         private func merge(_ ranges: [NSRange]) -> [NSRange] {

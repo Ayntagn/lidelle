@@ -40,11 +40,11 @@ extension LSPConnection {
     }
 
     func incomingCalls(item: LSPCallHierarchyItem) async throws -> [LSPCallHierarchyIncomingCall] {
-        try await hierarchy("callHierarchy/incomingCalls", item: item)
+        try await hierarchy("callHierarchy/incomingCalls", item: item, uri: item.uri)
     }
 
     func outgoingCalls(item: LSPCallHierarchyItem) async throws -> [LSPCallHierarchyOutgoingCall] {
-        try await hierarchy("callHierarchy/outgoingCalls", item: item)
+        try await hierarchy("callHierarchy/outgoingCalls", item: item, uri: item.uri)
     }
 
     func prepareTypeHierarchy(document: Document, offset: Int) async throws -> [LSPTypeHierarchyItem] {
@@ -52,14 +52,14 @@ extension LSPConnection {
     }
 
     func supertypes(item: LSPTypeHierarchyItem) async throws -> [LSPTypeHierarchyItem] {
-        try await hierarchy("typeHierarchy/supertypes", item: item)
+        try await hierarchy("typeHierarchy/supertypes", item: item, uri: item.uri)
     }
 
     func subtypes(item: LSPTypeHierarchyItem) async throws -> [LSPTypeHierarchyItem] {
-        try await hierarchy("typeHierarchy/subtypes", item: item)
+        try await hierarchy("typeHierarchy/subtypes", item: item, uri: item.uri)
     }
 
-    private func hierarchy<T: Decodable & Sendable>(_ method: String, item: some Encodable) async throws -> [T] {
-        try await request(method, params: .object(["item": try .from(item)])) ?? []
+    private func hierarchy<T: Decodable & Sendable>(_ method: String, item: some Encodable, uri: String) async throws -> [T] {
+        try await request(method, params: .object(["item": try .from(item)]), uri: uri) ?? []
     }
 }

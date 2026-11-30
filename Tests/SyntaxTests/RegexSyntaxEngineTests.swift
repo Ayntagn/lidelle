@@ -18,7 +18,10 @@ final class RegexSyntaxEngineTests: XCTestCase {
             (.go, "package main", "package", .keyword),
             (.c, "unsigned size_t n;", "size_t", .type),
             (.cpp, "std::vector<int> v;", "vector", .type),
+            (.objectiveC, "unsigned size_t n;", "size_t", .type),
             (.java, "class Main {}", "class", .keyword),
+            (.kotlin, "class Main {}", "class", .keyword),
+            (.csharp, "class Main {}", "class", .keyword),
             (.ruby, "puts :symbol", ":symbol", .string),
             (.shell, "echo \"$HOME\"", "$HOME", .type),
             (.xml, "<ns:node />", "<ns:node", .keyword),
@@ -32,6 +35,14 @@ final class RegexSyntaxEngineTests: XCTestCase {
             (.just, "build: compile", "build", .function),
             (.ini, "indent_size = 4", "indent_size", .property),
             (.diff, "@@ -1 +1 @@", "@@ -1 +1 @@", .keyword),
+            (.scss, ".class { width: 20px; }", "20px", .number),
+            // These profiles temporarily use plain text while the lexer builds its first snapshot.
+            (.zig, "const value = 42", "const", .plain),
+            (.lua, "local value = 42", "local", .plain),
+            (.protobuf, "message Item {}", "message", .plain),
+            (.graphql, "type Item {}", "type", .plain),
+            (.hcl, "variable \"item\" {}", "variable", .plain),
+            (.nginx, "server {}", "server", .plain),
             (.plainText, "return", "return", .plain),
         ]
         XCTAssertEqual(Set(fixtures.map(\.0)), Set(DocumentLanguage.allCases))

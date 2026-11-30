@@ -138,7 +138,7 @@ struct WorkspaceEditApplier {
         for entry in try edit.textDocumentEdits() {
             guard let url = LSPFileURI.decode(entry.textDocument.uri),
                   seen.insert(LSPFileURI.encode(url)).inserted else {
-                throw EditFailure(message: "gopls returned an invalid or duplicate file in its workspace edit.")
+                throw EditFailure(message: L10n.text("The language server returned an invalid or duplicate file in its workspace edit."))
             }
             if entry.edits.isEmpty { continue }
             let open = snapshot.openFiles[LSPFileURI.encode(url)] ?? []
@@ -177,6 +177,6 @@ struct WorkspaceEditApplier {
     }
 
     private nonisolated static func changed(_ url: URL) -> EditFailure {
-        EditFailure(message: L10n.format("%@ changed while gopls was preparing the edit. Try again.", url.lastPathComponent))
+        EditFailure(message: L10n.format("%@ changed while the language server was preparing the edit. Try again.", url.lastPathComponent))
     }
 }

@@ -98,3 +98,29 @@ final class LanguageDetectorTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.document(id: eof)?.languageSource, .shebang)
     }
 }
+
+extension LanguageDetectorTests {
+    func testTierTwoExtensionsFilenamesShebangsAndAliases() {
+        let fixtures: [(String, DocumentLanguage)] = [
+            ("a.c", .c), ("a.cxx", .cpp), ("a.mm", .objectiveC), ("a.java", .java), ("a.kts", .kotlin),
+            ("a.cs", .csharp), ("a.zig", .zig), ("a.jsx", .javascript), ("a.ru", .ruby), ("a.lua", .lua),
+            ("a.bash", .shell), ("Containerfile.dev", .dockerfile), ("GNUmakefile", .makefile),
+            ("CMakeLists.txt", .cmake), ("a.patch", .diff), ("a.json", .json), ("a.jsonc", .jsonc),
+            ("a.yml", .yaml), ("a.toml", .toml), ("a.sql", .sql), ("a.proto", .protobuf),
+            ("a.graphqls", .graphql), ("a.ini", .ini), ("a.tfvars", .hcl), ("nginx.conf", .nginx),
+            ("a.htm", .html), ("a.css", .css), ("a.scss", .scss), ("a.svg", .xml), ("a.mdx", .markdown),
+            ("a.mts", .typescript), ("a.cts", .typescript),
+        ]
+        for (name, expected) in fixtures {
+            XCTAssertEqual(DocumentLanguage.detect(for: directory.appendingPathComponent(name)), expected, name)
+        }
+        let hints: [(String, DocumentLanguage)] = [("ts", .typescript), (" JS ", .javascript), ("py", .python),
+            ("sh", .shell), ("cpp", .cpp), ("objc", .objectiveC), ("c#", .csharp), ("gql", .graphql)]
+        for (name, expected) in hints {
+            XCTAssertEqual(LanguageDetector.language(forAlias: name), expected, name)
+        }
+        XCTAssertNil(LanguageDetector.language(forAlias: "unknown"))
+        XCTAssertEqual(LanguageDetector.detect(content: "#!/usr/bin/env lua5.4\r\n").source, .shebang)
+        XCTAssertEqual(LanguageDetector.detect(content: "#!/usr/bin/env tsx\n").language, .typescript)
+    }
+}

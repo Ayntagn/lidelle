@@ -4,6 +4,31 @@ import XCTest
 
 final class ModuleSettingsStoreTests: XCTestCase {
     @MainActor
+    func testLanguageServerSettingsPreservePerLanguageArgumentsAndEnabledState() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let events = EventBus()
+        var changes: [EditorEvent] = []
+        events.subscribe { changes.append($0) }
+        let settings = ModuleSettingsStore(defaults: defaults, events: events)
+        settings.goplsPath = "~/old/gopls"
+        let configurations: [DocumentLanguage: LanguageServerConfiguration] = [
+            .python: .init(executablePath: "/Applications/My Tools/ruff", arguments: ["server", "with spaces", ""],
+                           presetID: "ruff"),
+            .javascript: .init(enabled: false),
+            .typescript: .init(arguments: []),
+        ]
+        settings.languageServerConfigurations = configurations
+        settings.languageServerConfigurations = configurations
+
+        let reopened = ModuleSettingsStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertEqual(reopened.languageServerConfigurations, configurations)
+        XCTAssertEqual(reopened.goplsPath, "~/old/gopls")
+        XCTAssertEqual(changes, [.moduleSettingsChanged(.goplsPath), .moduleSettingsChanged(.languageServers)])
+    }
+
+    @MainActor
     func testAppearanceDefaultsToSystemAndPersistsChanges() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

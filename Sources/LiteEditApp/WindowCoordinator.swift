@@ -61,7 +61,6 @@ final class WindowCoordinator: NSWindowController,
     private var blameTask: Task<Void, Never>?
     private(set) var showsGitBlame = false
     private var terminating = false
-    private var prefersGoWorkspace = false
 
     private let documents: DocumentStore
     private let workspace: WorkspaceService
@@ -585,7 +584,11 @@ final class WindowCoordinator: NSWindowController,
             explorer
         })
         modules.register(id: SearchModule.panel.id.rawValue) { [weak self] in
-            SearchModule { [weak self] url, line, range in self?.openSearchMatch(url, line: line, range: range) }
+            SearchModule(openMatch: { [weak self] url, line, range in
+                self?.openSearchMatch(url, line: line, range: range)
+            }, applyBuffers: { [weak self] groups in
+                self?.editorVC.applyTextEditGroups(groups, actionName: L10n.text("Replace All")) ?? false
+            })
         }
         modules.register(id: SourceControlModule.panel.id.rawValue) { [weak self] in
             let module = SourceControlModule(
@@ -618,8 +621,8 @@ final class WindowCoordinator: NSWindowController,
             let module = LanguageSupportModule(
                 editor: { [weak self] in self?.activeEditor }, window: window, settings: settings,
                 isEditorVisible: { [weak self] in self?.showingDiff == false && self?.showsMediaPreview == false },
-                prefersWorkspaceRoot: { [weak self] in self?.prefersGoWorkspace == true },
                 navigate: { [weak self] in self?.openLanguageLocation($0) },
+                navigateInDocument: { [weak self] id, range in self?.jumpToDocumentSymbol(id: id, range: range) },
                 revealPanel: { [weak self] in self?.showLanguagePanel() },
                 isPanelVisible: { [weak self] in
                     guard let self else { return false }
@@ -647,7 +650,7 @@ final class WindowCoordinator: NSWindowController,
                 dismissFilePicker: { [weak self] in
                     if let picker = self?.quickOpen, picker.isVisible { picker.dismiss() }
                     if let picker = self?.commandPalette, picker.isVisible { picker.dismiss() }
-                })
+                }, log: { [weak self] message in self?.drawerVC.log(message) })
             self?.languageSupport = module
             return module
         }
@@ -705,7 +708,10 @@ final class WindowCoordinator: NSWindowController,
                 guard let self, !self.terminating else { return false }
                 if id == .formatDocument { return self.canFormatDocument }
                 guard self.settings.isEnabled(.languageSupport) else { return false }
-                return !id.requiresGoSource || self.canUseGoSourceEditor
+                if id == .documentSymbolPicker {
+                    return self.documents.activeDocument != nil && !self.showingDiff && !self.showsMediaPreview
+                }
+                return !id.requiresLanguageServer || self.canUseLanguageServer
             }
             commands.register(descriptor) { [weak self] in self?.runLanguageCommand(id) }
         }
@@ -746,7 +752,8 @@ final class WindowCoordinator: NSWindowController,
     private var canFormatDocument: Bool {
         guard canSaveCurrentDocument, window?.attachedSheet == nil, let document = documents.activeDocument,
               document.allowsLanguageAutomation else { return false }
-        return !ExternalFormatterService.tools(for: document.language).isEmpty
+        return !ExternalFormatterService.tools(for: document.language).isEmpty ||
+            (settings.isEnabled(.languageSupport) && supportsLanguageServer(document))
     }
 
     @discardableResult
@@ -755,14 +762,14 @@ final class WindowCoordinator: NSWindowController,
         let editor = activeEditor
         editor.finishMarkedText()
         guard let document = documents.activeDocument else { return nil }
-        let provider = languageSupport?.goFormattingProvider(for: document)
+        let provider = languageSupport?.formattingProvider(for: document)
         let overrides = settings.formatterOverrides
         let root = workspace.rootURL
         formatTask?.cancel()
         let task = Task { [weak self, weak editor] in
             do {
                 let edits = try await DocumentFormatter().edits(for: document, workspace: root,
-                                                              overrides: overrides, goProvider: provider)
+                                                              overrides: overrides, serverProvider: provider)
                 try Task.checkCancellation()
                 guard let self, !self.terminating, let editor, editor.presentedDocumentID == document.id,
                       self.documents.activeDocumentID == document.id,
@@ -817,16 +824,17 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func performLanguageCommand(_ command: CommandID, offset: Int?) {
-        if command.requiresGoSource, prefersGoWorkspace, canUseGoSourceEditor {
-            prefersGoWorkspace = false
-            languageSupport?.scheduleContextUpdate()
-        }
         languageSupport?.run(command, offset: offset)
     }
 
-    var canUseGoSourceEditor: Bool {
+    private var canUseLanguageServer: Bool {
         !showingDiff && !showsMediaPreview && window?.attachedSheet == nil &&
-            documents.activeDocument.map(LanguageServerManager.supports) == true
+            documents.activeDocument.map(supportsLanguageServer) == true
+    }
+
+    private func supportsLanguageServer(_ document: Document) -> Bool {
+        let language = LanguageServerManager.effectiveLanguage(for: document)
+        return LanguageServerManager.supports(document, configuration: settings.languageServerConfigurations[language])
     }
 
     var editorHasFocus: Bool {
@@ -838,18 +846,9 @@ final class WindowCoordinator: NSWindowController,
         let id = ModuleID.languageSupport.rawValue
         guard !terminating, settings.isEnabled(.languageSupport), !modules.isActive(id: id) else { return }
         languageActivationTask?.cancel()
-        let goDocument = documents.activeDocument.flatMap { LanguageServerManager.supports($0) ? $0 : nil }
-            ?? documents.documents.first(where: LanguageServerManager.supports)
-        if documents.activeDocument?.allowsLanguageAutomation == false && goDocument == nil { return }
-        let file = goDocument?.fileURL
-        let root = workspace.rootURL
-        let preferWorkspace = prefersGoWorkspace
-        guard root != nil || file != nil else { return }
+        guard documents.documents.contains(where: supportsLanguageServer) else { return }
         languageActivationTask = Task { [weak self] in
-            let goRoot = await Task.detached(priority: .userInitiated) {
-                LanguageSupportModule.workspaceRoot(file: file, folder: root, preferWorkspace: preferWorkspace)
-            }.value
-            guard goRoot != nil, !Task.isCancelled, let self, !self.terminating else { return }
+            guard !Task.isCancelled, let self, !self.terminating else { return }
             try? await self.modules.activate(id: id)
         }
     }
@@ -955,6 +954,12 @@ final class WindowCoordinator: NSWindowController,
         } catch {
             if let window { LocalizedIssue.alert(error).beginSheetModal(for: window) }
         }
+    }
+
+    private func jumpToDocumentSymbol(id: DocumentID, range: NSRange) {
+        guard !showingDiff, !showsMediaPreview, documents.activeDocumentID == id else { return }
+        let origin = displayedLocation
+        if editorVC.selectUTF16Range(range) { recordJump(from: origin) }
     }
 
     func prepareForTermination() async {
@@ -1066,6 +1071,7 @@ final class WindowCoordinator: NSWindowController,
         }
         settingsWindow?.refresh()
         commandPalette?.refreshCommands()
+        if change == .languageServers || change == .goplsPath { activateLanguageForContext() }
         guard case let .enabled(module, enabled) = change else { return }
         updateSidebarAvailability()
         if module == .sourceControl {
@@ -1257,9 +1263,21 @@ final class WindowCoordinator: NSWindowController,
     private func configureDefinitionClick(for pane: EditorPaneViewController) {
         let id = pane.id
         pane.editor.onDefinitionClick = settings.isEnabled(.languageSupport) ? { [weak self] offset in
-            self?.focusPane(id)
-            self?.runLanguageCommand(.goToDefinition, offset: offset)
+            guard let self, let documentID = self.editorLayout.activeDocumentID(in: id),
+                  let document = self.documents.document(id: documentID), self.supportsLanguageServer(document) else { return false }
+            self.focusPane(id)
+            self.runLanguageCommand(.goToDefinition, offset: offset)
+            return true
         } : nil
+        pane.editor.onTypeLanguageCharacter = { [weak self] character in
+            guard let self, self.editorLayout.focusedPaneID == id else { return }
+            self.languageSupport?.typedLanguageCharacter(character)
+        }
+        pane.editor.onCancelLanguageHelp = { [weak self] in self?.languageSupport?.dismissSignatureHelp() == true }
+        pane.editor.onResignEditorFocus = { [weak self] in
+            guard let self, self.editorLayout.focusedPaneID == id else { return }
+            self.languageSupport?.dismissSignatureHelp()
+        }
     }
 
     var canToggleMarkdownPreview: Bool {
@@ -2124,7 +2142,6 @@ final class WindowCoordinator: NSWindowController,
             beginWatchingWorkspace(url)
             updateGitViewport(force: true)
             searchNavigationTask?.cancel()
-            prefersGoWorkspace = true
             showSidebarAndOpen(url)
             updateToolbarTitle()
             refreshBranch()
@@ -2303,7 +2320,6 @@ final class WindowCoordinator: NSWindowController,
         }
         displayedPaneID = paneID
         displayedDocumentID = document?.id
-        prefersGoWorkspace = false
         tabBar.selectTab(id: selectedTab)
         refreshBreadcrumbs(in: focusedPane)
         if showsMediaPreview { workspaceVC.setFindBarVisible(false) }
@@ -2368,6 +2384,7 @@ final class WindowCoordinator: NSWindowController,
         }
         guard vc === editorVC, !showingDiff, !showsMediaPreview else { return }
         statusBar.updateCursor(line: line, col: col)
+        languageSupport?.signatureCursorMoved()
         languageSupport?.refreshSymbolInspection()
     }
 

@@ -56,12 +56,28 @@ package enum InvisibleCharactersMode: String, CaseIterable, Sendable {
     }
 }
 
+package struct LanguageServerConfiguration: Codable, Hashable, Sendable {
+    package var enabled: Bool
+    package var executablePath: String?
+    package var arguments: [String]?
+    package var presetID: String?
+
+    package init(enabled: Bool = true, executablePath: String? = nil, arguments: [String]? = nil,
+                 presetID: String? = nil) {
+        self.enabled = enabled
+        self.executablePath = executablePath
+        self.arguments = arguments
+        self.presetID = presetID
+    }
+}
+
 @MainActor
 package final class ModuleSettingsStore {
     package enum Change: Equatable, Sendable {
         case enabled(ModuleID, Bool)
         case inlayHints
         case goplsPath
+        case languageServers
         case languageMode
         case appearanceMode
         case glassSurfaceMode
@@ -171,6 +187,24 @@ package final class ModuleSettingsStore {
             guard path != goplsPath else { return }
             defaults.set(path, forKey: Self.goplsPathKey)
             events.emit(.moduleSettingsChanged(.goplsPath))
+        }
+    }
+
+    package var languageServerConfigurations: [DocumentLanguage: LanguageServerConfiguration] {
+        get {
+            guard let data = defaults.data(forKey: "LiteEdit.LanguageServers"),
+                  let stored = try? JSONDecoder().decode([String: LanguageServerConfiguration].self, from: data)
+            else { return [:] }
+            return Dictionary(uniqueKeysWithValues: stored.compactMap { key, value in
+                DocumentLanguage(rawValue: key).map { ($0, value) }
+            })
+        }
+        set {
+            guard newValue != languageServerConfigurations else { return }
+            let stored = Dictionary(uniqueKeysWithValues: newValue.map { ($0.key.rawValue, $0.value) })
+            guard let data = try? JSONEncoder().encode(stored) else { return }
+            defaults.set(data, forKey: "LiteEdit.LanguageServers")
+            events.emit(.moduleSettingsChanged(.languageServers))
         }
     }
 

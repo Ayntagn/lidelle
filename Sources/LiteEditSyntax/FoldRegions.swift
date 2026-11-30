@@ -207,72 +207,101 @@ enum FallbackFolds {
         return FoldRegion.sorted(regions)
     }
 
-    static func markdown(_ text: NSString) -> [FoldRegion] {
-        struct Line {
-            let number: Int
-            let start: Int
-            let end: Int
-        }
+    struct MarkdownLine {
+        let number: Int
+        let start: Int
+        let end: Int
+    }
 
-        var stack: [(level: Int, header: Line, through: Int)] = []
-        var previous: Line?
-        var titleCandidate: (line: Line, before: Line?)?
-        var fence: (character: UInt16, count: Int)?
+    struct MarkdownHeading {
+        let line: MarkdownLine
+        let title: NSRange
+        let level: Int
+        let through: Int
+        let previous: MarkdownLine?
+    }
+
+    static func markdown(_ text: NSString) -> [FoldRegion] {
+        var stack: [MarkdownHeading] = []
         var regions: [FoldRegion] = []
-        func addHeading(_ header: Line, through line: Int, level: Int, before: Line?) {
-            while let current = stack.last, current.level >= level {
-                stack.removeLast()
-                finish(current, at: before)
-            }
-            stack.append((level, header, line))
-        }
-        func finish(_ heading: (level: Int, header: Line, through: Int), at last: Line?) {
+        func finish(_ heading: MarkdownHeading, at last: MarkdownLine?) {
             guard let last, last.number > heading.through else { return }
-            regions.append(FoldRegion(startLine: heading.header.number, endLine: last.number,
-                                      startUTF16: heading.header.start, endUTF16: last.end, kind: .heading))
+            regions.append(FoldRegion(startLine: heading.line.number, endLine: last.number,
+                                      startUTF16: heading.line.start, endUTF16: last.end, kind: .heading))
+        }
+        let last = scanMarkdown(text) { heading in
+            while let current = stack.last, current.level >= heading.level {
+                stack.removeLast()
+                finish(current, at: heading.previous)
+            }
+            stack.append(heading)
+        }
+        for heading in stack { finish(heading, at: last) }
+        return FoldRegion.sorted(regions)
+    }
+
+    @discardableResult
+    static func scanMarkdown(_ text: NSString, visit: (MarkdownHeading) -> Void) -> MarkdownLine? {
+        var previous: MarkdownLine?
+        var titleCandidate: (line: MarkdownLine, range: NSRange, before: MarkdownLine?)?
+        var fence: (character: UInt16, count: Int)?
+        func space(at index: Int) -> Bool { text.character(at: index) == 32 || text.character(at: index) == 9 }
+        func title(from start: Int, to end: Int, stripHashes: Bool) -> NSRange {
+            var first = start
+            var last = end
+            while first < last, space(at: first) { first += 1 }
+            while first < last, space(at: last - 1) { last -= 1 }
+            if stripHashes {
+                var suffix = last
+                while suffix > first, text.character(at: suffix - 1) == 35 { suffix -= 1 }
+                if suffix < last, suffix == first || space(at: suffix - 1) {
+                    last = suffix
+                    while first < last, space(at: last - 1) { last -= 1 }
+                }
+            }
+            return NSRange(location: first, length: last - first)
         }
 
         scanLines(text) { number, start, contentEnd, next in
             var marker = start
-            while marker < contentEnd, text.character(at: marker) == 32 || text.character(at: marker) == 9 {
-                marker += 1
-            }
+            while marker < contentEnd, space(at: marker) { marker += 1 }
             guard marker < contentEnd else { titleCandidate = nil; return }
 
-            let current = Line(number: number, start: start, end: next)
+            let current = MarkdownLine(number: number, start: start, end: next)
             let character = text.character(at: marker)
             var run = marker
             while run < contentEnd, text.character(at: run) == character { run += 1 }
             let count = run - marker
-            let tailIsBlank = (run..<contentEnd).allSatisfy {
-                text.character(at: $0) == 32 || text.character(at: $0) == 9
-            }
+            let tailIsBlank = (run..<contentEnd).allSatisfy { space(at: $0) }
             let canMark = marker - start <= 3
                 && (start..<marker).allSatisfy { text.character(at: $0) == 32 }
 
             if let open = fence {
                 if canMark, character == open.character, count >= open.count, tailIsBlank { fence = nil }
                 titleCandidate = nil
-            } else if canMark, character == 96 || character == 126, count >= 3 {
+            } else if canMark, (character == 96 || character == 126), count >= 3,
+                      character != 96 || !(run..<contentEnd).contains(where: { text.character(at: $0) == 96 }) {
                 fence = (character, count)
                 titleCandidate = nil
             } else if canMark, character == 35, count <= 6,
-                      run == contentEnd || text.character(at: run) == 32 || text.character(at: run) == 9 {
-                addHeading(current, through: number, level: count, before: previous)
+                      run == contentEnd || space(at: run) {
+                visit(.init(line: current, title: title(from: run, to: contentEnd, stripHashes: true),
+                            level: count, through: number, previous: previous))
                 titleCandidate = nil
             } else if canMark, character == 61 || character == 45, tailIsBlank, let title = titleCandidate {
-                addHeading(title.line, through: number, level: character == 61 ? 1 : 2, before: title.before)
+                visit(.init(line: title.line, title: title.range, level: character == 61 ? 1 : 2,
+                            through: number, previous: title.before))
                 titleCandidate = nil
             } else {
-                titleCandidate = canMark && !(character == 45 && tailIsBlank) ? (current, previous) : nil
+                titleCandidate = canMark && !(character == 45 && tailIsBlank)
+                    ? (current, title(from: marker, to: contentEnd, stripHashes: false), previous) : nil
             }
             previous = current
         }
-        for heading in stack { finish(heading, at: previous) }
-        return FoldRegion.sorted(regions)
+        return previous
     }
 
-    private static func scanLines(_ text: NSString, _ visit: (Int, Int, Int, Int) -> Void) {
+    static func scanLines(_ text: NSString, _ visit: (Int, Int, Int, Int) -> Void) {
         var line = 1
         var start = 0
         while start < text.length {

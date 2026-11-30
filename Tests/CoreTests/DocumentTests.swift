@@ -103,7 +103,7 @@ final class DocumentTests: TemporaryDirectoryTestCase {
             ("main.GO", .go), ("Package.swift", .swift), ("notes.MarkDown", .markdown),
             ("data.JSON", .json), ("main.rs", .rust), ("tool.pyw", .python),
             ("module.cjs", .javascript), ("view.tsx", .typescript), ("index.htm", .html),
-            ("style.scss", .css), ("header.h", .c), ("header.HXX", .cpp),
+            ("style.scss", .scss), ("header.h", .c), ("header.HXX", .cpp),
             ("Main.java", .java), ("tasks.rb", .ruby), ("setup.zsh", .shell),
             ("Info.plist", .xml), ("settings.yml", .yaml), ("query.sql", .sql),
             ("config.toml", .toml), ("Makefile", .makefile), ("code.unknown", .plainText),

@@ -127,6 +127,10 @@ final class TreeSitterPerformanceTests: XCTestCase {
         for (mode, timings) in zip(modes, modePaint) {
             report("\(mode.rawValue) cached palette viewport query + AppKit paint", timings)
         }
+        #if !DEBUG
+        XCTAssertLessThanOrEqual(highlights.sorted()[highlights.count / 2], 0.70)
+        XCTAssertLessThanOrEqual(aidsPaint.sorted()[aidsPaint.count / 2], 0.70)
+        #endif
     }
 
     private func timed<T>(_ operation: () throws -> T) rethrows -> (T, Double) {

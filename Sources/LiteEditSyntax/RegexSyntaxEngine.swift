@@ -106,7 +106,7 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
                 ("/>|>", .keyword),
                 ("\\b[a-zA-Z-]+=", .function),
             ]
-        case .css:
+        case .css, .scss:
             defs = [
                 ("/\\*[\\s\\S]*?\\*/", .comment),
                 ("\"(?:[^\"\\\\]|\\\\.)*\"", .string),
@@ -197,7 +197,7 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
                 ("\\b(?i)(INT|INTEGER|BIGINT|VARCHAR|TEXT|BOOLEAN|DATE|TIMESTAMP|FLOAT|DECIMAL|SERIAL)\\b", .type),
                 ("\\b\\d+(\\.\\d+)?\\b", .number),
             ]
-        case .c, .cpp:
+        case .c, .cpp, .objectiveC:
             defs = [
                 ("//.*$", .comment),
                 ("/\\*[\\s\\S]*?\\*/", .comment),
@@ -210,7 +210,7 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
                 ("\\b\\d+(\\.\\d+)?\\b|\\b0x[0-9a-fA-F]+\\b", .number),
                 ("\\b([a-zA-Z_]\\w*)\\s*\\(", .function),
             ]
-        case .java:
+        case .java, .kotlin, .csharp:
             defs = [
                 ("//.*$", .comment),
                 ("/\\*[\\s\\S]*?\\*/", .comment),
@@ -273,7 +273,7 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
                 ("^\\+(?!\\+\\+ ).*$", .string),
                 ("^-(?!-- ).*$", .comment),
             ]
-        case .plainText:
+        case .zig, .lua, .protobuf, .graphql, .hcl, .nginx, .plainText:
             defs = []
         }
 

@@ -41,7 +41,10 @@ package struct EditorTextSettings: Equatable {
 
 package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package weak var delegate: EditorViewControllerDelegate?
-    package var onDefinitionClick: ((Int) -> Void)?
+    package var onDefinitionClick: ((Int) -> Bool)?
+    package var onTypeLanguageCharacter: ((String) -> Void)?
+    package var onCancelLanguageHelp: (() -> Bool)?
+    package var onResignEditorFocus: (() -> Void)?
     package var onFocus: (() -> Void)?
 
     private(set) var scrollView: NSScrollView!
@@ -189,6 +192,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             guard let self else { return }
             self.finishMarkedText()
             self.dismissHover()
+            self.onResignEditorFocus?()
             self.documentPresentation?.breakUndoCoalescing(for: self)
         }
         input?.onMultiInsert = { [weak self] text in
@@ -197,6 +201,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             return true
         }
         input?.onBeginComposition = { [weak self] in self?.exitMultiEdit() }
+        input?.onTypeCharacter = { [weak self] in self?.onTypeLanguageCharacter?($0) }
+        input?.onCancelLanguageHelp = { [weak self] in self?.onCancelLanguageHelp?() == true }
         input?.onSelectColumn = { [weak self] anchor, point in self?.selectColumn(from: anchor, to: point) }
         input?.foldState = paneFolds
         input?.onUnfold = { [weak self] line in self?.toggleFold(at: line, unfoldingOnly: true) }
@@ -215,11 +221,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             }
         }
         (textView as? EditorTextView)?.definitionClick = { [weak self] offset in
-            guard let self, self.boundDocument?.language == .go, let action = self.onDefinitionClick else {
-                return false
-            }
-            action(offset)
-            return true
+            self?.onDefinitionClick?(offset) == true
         }
         (textView as? EditorTextView)?.onInsertIndent = { [weak self] in
             guard let self, self.textView.isEditable else { return false }
@@ -747,6 +749,18 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
     }
 
+    package func caretScreenRect(at offset: Int) -> NSRect? {
+        guard let textView = textView as? EditorTextView, let window = textView.window,
+              let anchor = textView.anchorRect(atUTF16Offset: offset),
+              anchor.intersects(textView.visibleRect) else { return nil }
+        return window.convertToScreen(textView.convert(anchor, to: nil))
+    }
+
+    package func localDocumentSymbols(for document: Document) async -> [SyntaxDocumentSymbol] {
+        guard boundDocument?.id == document.id, let documentPresentation else { return [] }
+        return await documentPresentation.syntax.documentSymbols(for: document)
+    }
+
     package func finishMarkedText() {
         if textView?.hasMarkedText() == true { textView.unmarkText() }
     }
@@ -783,6 +797,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     @discardableResult
     package func applyTextEdits(_ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String) -> Bool {
         presentations.applyTextEdits(edits, to: id, revision: revision, actionName: actionName)
+    }
+
+    package func applyTextEditGroups(_ groups: [EditorTextEditGroup], actionName: String) -> Bool {
+        presentations.applyTextEditGroups(groups, actionName: actionName)
     }
 
     // MARK: - NSTextViewDelegate

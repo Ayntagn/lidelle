@@ -19,7 +19,11 @@ package enum LanguageDetector {
     ) -> LanguageDetection {
         if let manual { return .init(language: manual, source: .manual) }
         if let fileURL {
-            if let language = filenames[fileURL.lastPathComponent] { return .init(language: language, source: .filename) }
+            let filename = fileURL.lastPathComponent.lowercased()
+            if let language = filenames[filename] { return .init(language: language, source: .filename) }
+            if filename.hasPrefix("dockerfile.") || filename.hasPrefix("containerfile.") {
+                return .init(language: .dockerfile, source: .filename)
+            }
             if let language = DocumentLanguage.forExtension(fileURL.pathExtension) { return .init(language: language, source: .extension) }
         }
         return detectText(content, stream: false, complete: true, inferContent: fileURL?.pathExtension.isEmpty ?? true)
@@ -30,10 +34,11 @@ package enum LanguageDetector {
     }
 
     private static let filenames: [String: DocumentLanguage] = [
-        "Makefile": .makefile, "makefile": .makefile, "GNUmakefile": .makefile,
-        "Dockerfile": .dockerfile, "Containerfile": .dockerfile,
-        "CMakeLists.txt": .cmake, "Justfile": .just, "justfile": .just,
-        "Brewfile": .ruby, "Podfile": .ruby, "Gemfile": .ruby, "Rakefile": .ruby,
+        "makefile": .makefile, "gnumakefile": .makefile, "bsdmakefile": .makefile,
+        "dockerfile": .dockerfile, "containerfile": .dockerfile,
+        "cmakelists.txt": .cmake, "justfile": .just, ".justfile": .just,
+        "brewfile": .ruby, "podfile": .ruby, "gemfile": .ruby, "rakefile": .ruby, "vagrantfile": .ruby,
+        "nginx.conf": .nginx, "nginx.conf.default": .nginx, "mime.types": .nginx,
         ".gitignore": .ini, ".gitattributes": .ini, ".gitconfig": .ini, ".editorconfig": .ini,
         ".bashrc": .shell, ".bash_profile": .shell, ".bash_login": .shell, ".profile": .shell,
         ".zshrc": .shell, ".zprofile": .shell, ".zshenv": .shell, ".zlogin": .shell,
@@ -42,10 +47,17 @@ package enum LanguageDetector {
 
     private static let aliases: [String: DocumentLanguage] = [
         "text": .plainText, "plaintext": .plainText, "fundamental": .plainText,
-        "sh": .shell, "bash": .shell, "zsh": .shell, "fish": .shell, "shell-script": .shell,
-        "js": .javascript, "jsx": .javascript, "js2": .javascript,
-        "ts": .typescript, "tsx": .typescript, "c++": .cpp, "conf": .ini, "make": .makefile,
+        "shell-script": .shell, "shellsession": .shell, "console": .shell,
+        "js2": .javascript, "node": .javascript, "golang": .go, "py3": .python, "python3": .python,
+        "objc": .objectiveC, "obj-c": .objectiveC, "objectivec": .objectiveC, "objcpp": .objectiveC,
+        "objective-c++": .objectiveC, "c#": .csharp, "c-sharp": .csharp, "make": .makefile,
+        "docker": .dockerfile, "terraform": .hcl, "proto3": .protobuf, "postgresql": .sql,
     ]
+
+    package static func language(forAlias name: String) -> DocumentLanguage? {
+        let id = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return aliases[id] ?? DocumentLanguage(rawValue: id) ?? DocumentLanguage.forExtension(id)
+    }
 
     private static let emacs = try! NSRegularExpression(pattern: #"-\*-\s*(.*?)\s*-\*-"#)
     private static let emacsMode = try! NSRegularExpression(pattern: #"(?:^|;)\s*mode\s*:\s*([A-Za-z][A-Za-z0-9_+.-]*)\s*(?=;|$)"#, options: .caseInsensitive)
@@ -92,13 +104,9 @@ package enum LanguageDetector {
     private static func modeline(_ line: Substring) -> DocumentLanguage? {
         guard line.utf8.prefix(513).count <= 512 else { return nil }
         let line = String(line)
-        func language(_ name: String) -> DocumentLanguage? {
-            let id = name.lowercased()
-            return aliases[id] ?? DocumentLanguage(rawValue: id)
-        }
         if let block = capture(emacs, in: line),
-           let detected = language(capture(emacsMode, in: block) ?? block) { return detected }
-        if let block = capture(vim, in: line), let mode = capture(vimMode, in: block) { return language(mode) }
+           let detected = language(forAlias: capture(emacsMode, in: block) ?? block) { return detected }
+        if let block = capture(vim, in: line), let mode = capture(vimMode, in: block) { return language(forAlias: mode) }
         return nil
     }
 
@@ -152,7 +160,11 @@ package enum LanguageDetector {
         switch name {
         case "sh", "bash", "dash", "zsh", "ksh", "fish", "ash": return .shell
         case "node", "nodejs", "bun", "deno": return .javascript
+        case "tsx", "ts-node": return .typescript
         case "ruby", "jruby": return .ruby
+        case "lua", "luajit", "lua5.1", "lua5.2", "lua5.3", "lua5.4": return .lua
+        case "kotlin", "kotlinc": return .kotlin
+        case "csx", "csi": return .csharp
         case "swift": return .swift
         default: return matches(python, name) ? .python : nil
         }

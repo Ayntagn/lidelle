@@ -353,9 +353,11 @@ package struct LSPSemanticTokens: Codable, Sendable {
         self.resultId = resultId
     }
 
-    package func spans(in text: String, legend: LSPSemanticTokensLegend) throws -> [SemanticTokenSpan] {
+    package func spans(in text: String, legend: LSPSemanticTokensLegend,
+                       encoding: LSPPositionEncoding = .utf16) throws -> [SemanticTokenSpan] {
         guard data.count.isMultiple(of: 5) else { throw LSPModelError.invalidSemanticTokens }
         let map = TextCoordinateMap(lspText: text)
+        let utf8 = encoding == .utf8 ? LSPUTF8Coordinates(text) : nil
         let roles = legend.tokenTypes.map(Self.role)
         var line = 0
         var column = 0
@@ -375,8 +377,9 @@ package struct LSPSemanticTokens: Codable, Sendable {
             }
             line = nextLine
             column = nextColumn
-            let range = LSPRange(start: LSPPosition(line: line, character: column),
-                                 end: LSPPosition(line: line, character: end))
+            let native = LSPRange(start: LSPPosition(line: line, character: column),
+                                  end: LSPPosition(line: line, character: end))
+            let range = try utf8?.convert(native, direction: .fromWire) ?? native
             guard let offsets = range.utf16Range(using: map) else {
                 throw LSPModelError.invalidSemanticTokens
             }

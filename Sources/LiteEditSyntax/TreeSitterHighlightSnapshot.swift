@@ -11,6 +11,7 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     let length: Int
     let lock = NSLock()
     var cachedFolds: [FoldRegion]?
+    var cachedSymbols: [SyntaxDocumentSymbol]?
     var foldImportSymbols: Set<TSSymbol> { grammar.foldImportSymbols }
 
     init(tree: OpaquePointer, grammar: TreeSitterGrammar, content: String, length: Int) {

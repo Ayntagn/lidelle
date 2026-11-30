@@ -73,6 +73,7 @@ final class JSONRPCTransport: JSONRPCTransportProtocol, @unchecked Sendable {
     let incoming: AsyncThrowingStream<Data, Error>
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private let process = Process()
+    private let onLog: @Sendable (String) -> Void
     private let input: FileHandle
     private let outputSource: DispatchSourceRead
     private let errorSource: DispatchSourceRead
@@ -80,13 +81,17 @@ final class JSONRPCTransport: JSONRPCTransportProtocol, @unchecked Sendable {
     private let state = NSLock()
     private var closing = false
     private var stderr = Data()
+    // Accessed only by the stderr dispatch source.
+    private var partialLog = Data()
     // Accessed only by the stdout dispatch source.
     private var framer = JSONRPCFramer()
 
-    init(executable: URL, arguments: [String] = [], directory: URL, environment: [String: String]) throws {
+    init(executable: URL, arguments: [String] = [], directory: URL, environment: [String: String],
+         onLog: @escaping @Sendable (String) -> Void = { _ in }) throws {
         let stream = AsyncThrowingStream<Data, Error>.makeStream()
         incoming = stream.stream
         continuation = stream.continuation
+        self.onLog = onLog
         let stdin = Pipe()
         let stdout = Pipe()
         let error = Pipe()
@@ -162,6 +167,8 @@ final class JSONRPCTransport: JSONRPCTransportProtocol, @unchecked Sendable {
 
     private func readError(_ handle: FileHandle) {
         guard let chunk = try? Self.readChunk(handle), !chunk.isEmpty else {
+            publishLog(partialLog)
+            partialLog.removeAll()
             errorSource.cancel()
             return
         }
@@ -170,6 +177,23 @@ final class JSONRPCTransport: JSONRPCTransportProtocol, @unchecked Sendable {
             let excess = stderr.count - 8 * 1024
             if excess > 0 { stderr.removeFirst(excess) }
         }
+        if let newline = chunk.lastIndex(of: 0x0A) {
+            partialLog.append(chunk[...newline])
+            publishLog(partialLog)
+            partialLog = Data(chunk.dropFirst(newline + 1))
+        } else {
+            partialLog.append(chunk)
+            if partialLog.count >= 8 * 1024 {
+                publishLog(partialLog)
+                partialLog.removeAll(keepingCapacity: true)
+            }
+        }
+    }
+
+    private func publishLog(_ data: Data) {
+        guard !data.isEmpty else { return }
+        let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !message.isEmpty { onLog(message) }
     }
 
     private static func readChunk(_ handle: FileHandle) throws -> Data {

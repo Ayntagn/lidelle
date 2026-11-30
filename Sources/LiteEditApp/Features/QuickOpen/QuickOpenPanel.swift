@@ -13,12 +13,16 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     enum Source {
         case files(WorkspaceService, open: (URL, TextPosition?) -> Void)
         case symbols(query: (String) async throws -> [Result])
+        case documentSymbols
+        case completions
         case commands(CommandRegistry)
 
         var placeholder: String {
             switch self {
             case .files: return L10n.text("Search files by name…")
             case .symbols: return L10n.text("Search workspace symbols…")
+            case .documentSymbols: return L10n.text("Search document symbols…")
+            case .completions: return L10n.text("Filter completions…")
             case .commands: return L10n.text("Type a command…")
             }
         }
@@ -43,6 +47,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
     private let source: Source
     private var filtered: [Match] = []
+    private var localResults: [Result]?
     private var searchTask: Task<Void, Never>?
     private weak var previousResponder: NSResponder?
 
@@ -269,11 +274,57 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
                     self?.show([], message: error.localizedDescription)
                 }
             }
+        case .documentSymbols, .completions:
+            let documentSymbols: Bool
+            if case .documentSymbols = source { documentSymbols = true } else { documentSymbols = false }
+            guard let localResults else {
+                show([], message: L10n.text(documentSymbols ? "Loading document symbols…" : "Loading completions…"))
+                return
+            }
+            let results = Self.filteredResults(localResults, query: query)
+            let message: String
+            if documentSymbols {
+                message = results.isEmpty ? L10n.text("No matching symbols.")
+                    : L10n.count(results.count, singular: "%ld symbol", plural: "%ld symbols")
+            } else {
+                message = results.isEmpty ? L10n.text("No matching completions.")
+                    : L10n.count(results.count, singular: "%ld completion", plural: "%ld completions")
+            }
+            show(results.map(Match.location), message: message)
         case let .commands(commands):
             let results = commands.searchCommands(query: query)
             let message = results.isEmpty ? "No matching commands." : L10n.count(results.count, singular: "%ld command", plural: "%ld commands")
             show(results.map(Match.command), message: message)
         }
+    }
+
+    func setLocalResults(_ results: [Result]) {
+        localResults = results
+        applyFilter(searchField.stringValue)
+    }
+
+    static func filteredResults(_ results: [Result], query: String) -> [Result] {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        let terms = query.folding(options: options, locale: .current).split(whereSeparator: \.isWhitespace)
+        guard !terms.isEmpty else { return results }
+        return results.enumerated().compactMap { index, result -> (Int, Int, Result)? in
+            let name = result.title.folding(options: options, locale: .current)
+            var score = 0
+            for term in terms {
+                if name == term { score += 3 }
+                else if name.hasPrefix(term) { score += 2 }
+                else if name.contains(term) { score += 1 }
+                else {
+                    var cursor = term.startIndex
+                    for character in name where character == term[cursor] {
+                        term.formIndex(after: &cursor)
+                        if cursor == term.endIndex { break }
+                    }
+                    guard cursor == term.endIndex else { return nil }
+                }
+            }
+            return (score, index, result)
+        }.sorted { ($0.0, -$0.1) > ($1.0, -$1.1) }.map(\.2)
     }
 
     private func show(_ results: [Match], message: String) {
@@ -288,7 +339,16 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
     // MARK: - Actions
 
-    private func confirmSelection(at row: Int) {
+    var resultTitles: [String] {
+        filtered.map {
+            switch $0 {
+            case .location(let result): return result.title
+            case .command(let command): return command.title
+            }
+        }
+    }
+
+    func confirmSelection(at row: Int) {
         guard filtered.indices.contains(row) else { return }
         switch filtered[row] {
         case let .location(result):

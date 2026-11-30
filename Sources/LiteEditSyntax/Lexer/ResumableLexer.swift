@@ -1,6 +1,16 @@
 import Foundation
 import LiteEditCore
 
+package func codeBlockSyntaxTokens(_ content: String, language: DocumentLanguage) -> [SyntaxTokenSpan] {
+    let range = NSRange(location: 0, length: content.utf16.count)
+    if let session = ResumableLexerSession(language: language, content: content, revision: 0) {
+        return session.snapshot().tokens(in: range)
+    }
+    var tokens: [SyntaxTokenSpan] = []
+    RegexSyntaxEngine.cached(for: language).enumerateLineTokens(in: content, range: range) { tokens.append($0) }
+    return tokens
+}
+
 struct LexerLineState: Equatable, Sendable {
     enum Mode: Equatable, Sendable {
         case blockComment, lineComment, quote(UInt16), command(depth: Int, arithmetic: Bool)
@@ -16,9 +26,47 @@ struct LexerLineState: Equatable, Sendable {
     var lineContinuation = false
     var expectsCHeader = false
     var escapedCQuote = false
+    var objectiveCBracketDepth = 0
     var shellWordBoundary = true
     var heredocs: [Heredoc] = []
     var heredocBaseDepth: Int?
+    var block: LexerDelimitedBlock?
+    var embedding: LexerEmbedding?
+    var tag: LexerTag?
+    var yamlScalarIndent: Int?
+}
+
+struct LexerDelimitedBlock: Equatable, Sendable {
+    let terminator: [UInt16]
+    let role: SyntaxTokenRole
+    var nestedStart: [UInt16] = []
+    var depth = 1
+    var escapes = false
+    var interpolation = false
+    var indentation: Int?
+}
+
+enum LexerBoundary: Equatable, Sendable {
+    case fence(UInt16, Int)
+    case rawHTML(HTMLRawTag)
+    case recipe
+}
+
+indirect enum LexerEmbedding: Equatable, Sendable {
+    case active(LexerBoundary, DocumentLanguage?, LexerLineState)
+}
+
+enum HTMLRawTag: Equatable, Sendable {
+    case script, style
+}
+
+struct LexerTag: Equatable, Sendable {
+    let rawTag: HTMLRawTag?
+    var language: DocumentLanguage?
+    var expectsLanguage = false
+    var readingValue = false
+    var quote: UInt16?
+    var rawValue: String?
 }
 
 /// Each block holds the complete incoming state and relative token offsets for
@@ -78,17 +126,20 @@ final class ResumableLexerSession {
     static let checkpointInterval = 64
     let language: DocumentLanguage
     private(set) var revision: Int
-    private let pilot: PilotLanguage
     private var units: [UInt16]
     private var current: LexerSnapshot
 
-    static func supports(_ language: DocumentLanguage) -> Bool { PilotLanguage(language) != nil }
+    static func supports(_ language: DocumentLanguage) -> Bool {
+        switch language {
+        case .go, .swift, .rust, .typescript, .python, .plainText: return false
+        default: return true
+        }
+    }
 
     init?(language: DocumentLanguage, content: String, revision: Int) {
-        guard let pilot = PilotLanguage(language) else { return nil }
+        guard Self.supports(language) else { return nil }
         self.language = language
         self.revision = revision
-        self.pilot = pilot
         units = Array(content.utf16)
         current = LexerSnapshot(checkpoints: [], length: units.count)
         current = scan(start: 0, state: LexerLineState(), prefix: [], edit: nil).snapshot
@@ -131,7 +182,7 @@ final class ResumableLexerSession {
     private func scan(
         start: Int, state: LexerLineState, prefix: [LexerSnapshot.Checkpoint], edit: SyntaxEdit?
     ) -> (snapshot: LexerSnapshot, reusedSuffixOffset: Int) {
-        var lexer = PilotLineLexer(units: units, language: pilot, state: state)
+        var lexer = LineLexer(units: units, language: language, state: state)
         var checkpoints = prefix
         var offset = start
         var checkpointStart = start
@@ -177,18 +228,5 @@ final class ResumableLexerSession {
         }
         finishBlock()
         return (LexerSnapshot(checkpoints: checkpoints, length: units.count), units.count)
-    }
-}
-
-enum PilotLanguage: Sendable {
-    case c, jsonc, shell
-
-    init?(_ language: DocumentLanguage) {
-        switch language {
-        case .c: self = .c
-        case .jsonc: self = .jsonc
-        case .shell: self = .shell
-        default: return nil
-        }
     }
 }
