@@ -1,7 +1,8 @@
 import Foundation
 
-package enum SyntaxTokenRole: Equatable, Sendable {
+package enum SyntaxTokenRole: Hashable, Sendable {
     case plain, keyword, string, comment, number, type, function
+    case escape, boolean, property, constant, attribute, operatorToken, punctuation, variable, parameter
 }
 
 package struct SyntaxTokenSpan: Equatable, Sendable {

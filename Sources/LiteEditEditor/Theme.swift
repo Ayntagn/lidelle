@@ -1,4 +1,5 @@
 import AppKit
+import LiteEditSyntax
 
 package enum Theme {
     // Monokai-inspired palette
@@ -10,6 +11,22 @@ package enum Theme {
     package static let function         = NSColor(srgbRed: 0.651, green: 0.886, blue: 0.182, alpha: 1) // #A6E22E
     package static let number           = NSColor(srgbRed: 0.682, green: 0.506, blue: 1.000, alpha: 1) // #AE81FF
     package static let type             = NSColor(srgbRed: 0.400, green: 0.851, blue: 0.937, alpha: 1) // #66D9EF
+    static let member                   = NSColor(srgbRed: 0.824, green: 0.890, blue: 0.953, alpha: 1)
+    static let syntaxAccent             = NSColor(srgbRed: 0.992, green: 0.592, blue: 0.122, alpha: 1)
+
+    static func color(for role: SyntaxTokenRole) -> NSColor {
+        switch role {
+        case .plain, .variable, .punctuation: return foreground
+        case .keyword, .operatorToken: return keyword
+        case .string: return string
+        case .comment: return comment
+        case .number, .boolean, .constant: return number
+        case .type: return type
+        case .function: return function
+        case .escape, .attribute: return syntaxAccent
+        case .property, .parameter: return member
+        }
+    }
 
     package static let selection        = NSColor(srgbRed: 0.286, green: 0.282, blue: 0.235, alpha: 1)
     package static let cursor           = NSColor(srgbRed: 0.973, green: 0.973, blue: 0.949, alpha: 1)

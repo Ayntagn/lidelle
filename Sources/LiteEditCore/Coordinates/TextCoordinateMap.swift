@@ -14,18 +14,22 @@ package struct TextCoordinateMap {
     private struct Line {
         var start: Int
         var contentEnd: Int
+        var hasNonLFEnding = false
     }
 
     private var text: NSString
     private var lines: [Line]
+    private var nonLFEndings: Int
 
     package init(_ text: String) {
         self.init(text as NSString)
     }
 
     private init(_ text: NSString) {
+        let scanned = Self.scan(text, from: 0, until: nil)
         self.text = text
-        self.lines = Self.scan(text, from: 0, until: nil).lines
+        self.lines = scanned.lines
+        self.nonLFEndings = scanned.nonLFEndings
     }
 
     // NSTextStorage reports a range in the new text and a signed change in length.
@@ -59,29 +63,44 @@ package struct TextCoordinateMap {
                 lines[index].contentEnd += delta
             }
         }
+        for line in lines[first..<suffix] where line.hasNonLFEnding { nonLFEndings -= 1 }
+        nonLFEndings += scanned.nonLFEndings
         lines.replaceSubrange(first..<suffix, with: scanned.lines)
         text = updated
     }
 
-    private static func scan(_ text: NSString, from start: Int, until end: Int?) -> (lines: [Line], end: Int) {
+    private static func scan(
+        _ text: NSString, from start: Int, until end: Int?
+    ) -> (lines: [Line], end: Int, nonLFEndings: Int) {
         var cursor = start
         var lines: [Line] = []
+        var nonLFEndings = 0
         while cursor < (end ?? text.length) {
             var next = 0
             var contentEnd = 0
             text.getLineStart(nil, end: &next, contentsEnd: &contentEnd,
                               for: NSRange(location: cursor, length: 0))
-            lines.append(Line(start: cursor, contentEnd: contentEnd))
+            let hasNonLFEnding = contentEnd < next && text.character(at: next - 1) != 0x0A
+            if hasNonLFEnding { nonLFEndings += 1 }
+            lines.append(Line(start: cursor, contentEnd: contentEnd, hasNonLFEnding: hasNonLFEnding))
             cursor = next
         }
         if end == nil, lines.last?.contentEnd != text.length {
             lines.append(Line(start: text.length, contentEnd: text.length))
         }
-        return (lines, cursor)
+        return (lines, cursor, nonLFEndings)
     }
 
     package func position(atUTF16Offset offset: Int) -> TextPosition {
         let offset = clampToCharacterBoundary(offset)
+        let line = lineIndex(at: offset)
+        return TextPosition(line: line, utf16Column: offset - lines[line].start)
+    }
+
+    /// The UI map also recognizes CR and Unicode line separators. For those
+    /// documents the parser's LF-only buffer supplies its own edit points.
+    package func lfPosition(atUTF16Offset offset: Int) -> TextPosition? {
+        guard nonLFEndings == 0, offset >= 0, offset <= text.length else { return nil }
         let line = lineIndex(at: offset)
         return TextPosition(line: line, utf16Column: offset - lines[line].start)
     }

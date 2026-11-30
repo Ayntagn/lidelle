@@ -54,6 +54,10 @@ final class EditorSurface {
         presentations[id]?.coordinates?.update(text, editedRange: editedRange, changeInLength: delta)
     }
 
+    func lfPosition(for id: DocumentID, at offset: Int) -> TextPosition? {
+        presentations[id]?.coordinates?.lfPosition(atUTF16Offset: offset)
+    }
+
     func captureViewport(for id: DocumentID, textView: NSTextView, scrollView: NSScrollView) {
         viewports[id] = EditorViewportState(caretOffset: textView.selectedRange().location,
                                            scrollOrigin: scrollView.contentView.bounds.origin)

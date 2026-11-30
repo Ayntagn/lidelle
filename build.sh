@@ -1,12 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
+cd "$(dirname "$0")"
+
 APP="LiteEdit"
 BUILD=".build/release"
 BUNDLE="${APP}.app"
 
 echo "▸ Building ${APP} (release)…"
-swift build -c release 2>&1
+swift build -c release "$@" 2>&1
 
 echo "▸ Packaging ${BUNDLE}…"
 rm -rf "${BUNDLE}"
@@ -14,6 +16,12 @@ mkdir -p "${BUNDLE}/Contents/MacOS"
 mkdir -p "${BUNDLE}/Contents/Resources"
 
 cp "${BUILD}/${APP}" "${BUNDLE}/Contents/MacOS/"
+cp -R "${BUILD}/LiteEdit_LiteEditSyntax.bundle" "${BUNDLE}/Contents/Resources/"
+
+mkdir -p "${BUNDLE}/Contents/Resources/Licenses"
+for project in tree-sitter tree-sitter-{go,swift,rust,typescript,javascript,python}; do
+  cp "Vendor/${project}/LICENSE" "${BUNDLE}/Contents/Resources/Licenses/${project}.txt"
+done
 
 if [ -f "LiteEdit.icns" ]; then
   cp "LiteEdit.icns" "${BUNDLE}/Contents/Resources/AppIcon.icns"
@@ -67,6 +75,8 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
 </dict>
 </plist>
 PLIST
+
+codesign --force --sign - "${BUNDLE}"
 
 echo ""
 echo "✓ Built ${BUNDLE} ($(du -sh "${BUNDLE}" | cut -f1) on disk)"

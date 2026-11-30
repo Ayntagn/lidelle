@@ -72,4 +72,12 @@ extension LineCoordinateTests {
             }
         }
     }
+
+    func testLFEditPointsUseRawUTF16ColumnsAcrossCRLF() {
+        var map = TextCoordinateMap("中👩‍💻\r\nvar")
+        XCTAssertEqual(map.lfPosition(atUTF16Offset: 7), TextPosition(line: 0, utf16Column: 7))
+        XCTAssertEqual(map.lfPosition(atUTF16Offset: 8), TextPosition(line: 1, utf16Column: 0))
+        map.update("中👩‍💻\rvar", editedRange: NSRange(location: 7, length: 0), changeInLength: -1)
+        XCTAssertNil(map.lfPosition(atUTF16Offset: 7))
+    }
 }

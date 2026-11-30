@@ -16,7 +16,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     private(set) var scrollView: NSScrollView!
     private(set) var textView: NSTextView!
     private var lineNumbers: LineNumberView?
-    private var renderer = DecorationRenderer(engine: RegexSyntaxEngine.cached(for: .plainText))
+    private let syntax = SyntaxService()
+    private var renderer = DecorationRenderer()
     private let surface = EditorSurface()
     private let documents: DocumentStore
     private var boundDocumentID: DocumentID?
@@ -33,6 +34,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     private var suppressTextChange = false
     private var suppressAutoIndent = false
     private var pendingEditRevision: Int?
+    private var storageEdit: SyntaxEdit?
+    private var hasStorageEdit = false
 
     package init(documents: DocumentStore, events: EventBus) {
         self.documents = documents
@@ -158,10 +161,15 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             if isViewLoaded { presentActiveDocument() }
 
         case let .documentClosed(id):
+            syntax.invalidate(id)
             surface.remove(id)
 
-        case let .documentContentChanged(id, revision) where id == boundDocumentID:
+        case let .documentContentChanged(id, revision):
             guard let document = documents.document(id: id), document.revision == revision else { return }
+            guard id == boundDocumentID else {
+                syntax.invalidate(id)
+                return
+            }
             if pendingEditRevision == revision {
                 boundRevision = revision
                 surface.trackEdit(id: id, revision: revision)
@@ -170,9 +178,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             }
 
         case let .documentSaved(id, _, languageChanged) where languageChanged:
+            syntax.invalidate(id)
             surface.resetSyntax(for: id)
             guard id == boundDocumentID, let document = documents.document(id: id) else { return }
-            renderer.setSyntaxEngine(RegexSyntaxEngine.cached(for: document.language))
+            updateSyntax(for: document)
             rehighlightAll()
 
         default:
@@ -190,6 +199,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         highlightWorkItem?.cancel()
         scrollHighlightItem?.cancel()
         suppressTextChange = true
+        storageEdit = nil
+        hasStorageEdit = false
         exitMultiEdit()
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         boundDocumentID = document?.id
@@ -200,7 +211,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.layoutManager?.replaceTextStorage(storage)
         storage.delegate = self
         textView.isEditable = document != nil
-        renderer.setSyntaxEngine(RegexSyntaxEngine.cached(for: document?.language ?? .plainText))
+        if let document { updateSyntax(for: document) }
         suppressTextChange = false
         lineNumbers?.needsDisplay = true
         scheduleViewportRestore()
@@ -254,16 +265,18 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     /// Highlights the visible range plus a buffer for smooth scrolling.
     private func highlightVisible() {
-        guard let ts = textView.textStorage, ts.length > 0 else { return }
-        let visible = visibleCharacterRange()
-        guard visible.length > 0 else { return }
+        guard let document = boundDocument, let storage = textView.textStorage,
+              let range = bufferedViewport(length: storage.length) else { return }
+        renderSyntax(for: document, in: storage, range: range)
+    }
 
+    private func bufferedViewport(length: Int) -> NSRange? {
+        let visible = visibleCharacterRange()
+        guard visible.length > 0 else { return nil }
         let buffer = 3000
         let start = max(0, visible.location - buffer)
-        let end = min(ts.length, NSMaxRange(visible) + buffer)
-        let range = NSRange(location: start, length: end - start)
-
-        renderer.render(in: ts, range: range)
+        let end = min(length, NSMaxRange(visible) + buffer)
+        return NSRange(location: start, length: end - start)
     }
 
     private func visibleCharacterRange() -> NSRange {
@@ -277,12 +290,99 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private func rehighlightAll() {
-        guard let ts = textView.textStorage, ts.length > 0 else { return }
-        if ts.length > Self.fullHighlightThreshold {
-            highlightVisible()
+        guard let document = boundDocument, let storage = textView.textStorage,
+              let range = highlightTarget(length: storage.length) else { return }
+        renderSyntax(for: document, in: storage, range: range)
+    }
+
+    private var boundDocument: Document? {
+        guard let id = boundDocumentID, let document = documents.document(id: id),
+              document.revision == boundRevision else { return nil }
+        return document
+    }
+
+    private func highlightTarget(length: Int) -> NSRange? {
+        guard length > 0 else { return nil }
+        return length <= Self.fullHighlightThreshold
+            ? NSRange(location: 0, length: length) : bufferedViewport(length: length)
+    }
+
+    private func renderSyntax(for document: Document, in storage: NSTextStorage, range: NSRange) {
+        let batch = syntax.highlights(for: document, in: range)
+        guard batch.range.length > 0 else { return }
+        renderer.render(in: storage, highlights: batch)
+    }
+
+    @discardableResult
+    private func updateSyntax(for document: Document, edit: SyntaxEdit? = nil) -> NSRange? {
+        syntax.update(document, edit: edit) { [weak self] damage in
+            self?.treeSitterReady(for: document, damage: damage)
+        }
+    }
+
+    private func treeSitterReady(for document: Document, damage: [NSRange]) {
+        guard isPresenting(document), let storage = textView.textStorage else {
+            syntax.acknowledgeTreeSitterHighlights(for: document)
             return
         }
-        renderer.render(in: ts, range: NSRange(location: 0, length: ts.length))
+        let ranges = visibleDamage(damage, in: storage)
+        guard !ranges.isEmpty else {
+            syntax.acknowledgeTreeSitterHighlights(for: document)
+            return
+        }
+        syntax.prepareTreeSitterHighlights(for: document, ranges: ranges) { [weak self] batches in
+            guard let self else { return }
+            if self.isPresenting(document), let storage = self.textView.textStorage,
+               let viewport = self.lineAlignedHighlightTarget(in: storage) {
+                for batch in batches { self.renderer.render(in: storage, highlights: batch, within: viewport) }
+            }
+            self.syntax.acknowledgeTreeSitterHighlights(for: document)
+        }
+    }
+
+    private func isPresenting(_ document: Document) -> Bool {
+        boundDocumentID == document.id && boundRevision == document.revision
+            && boundDocument?.language == document.language
+    }
+
+    private func visibleDamage(_ damage: [NSRange], in storage: NSTextStorage) -> [NSRange] {
+        guard let viewport = lineAlignedHighlightTarget(in: storage) else { return [] }
+        let text = storage.string as NSString
+        let ranges = damage.filter {
+            $0.location >= 0 && $0.location <= text.length && $0.length >= 0 && $0.length <= text.length - $0.location
+        }.map { text.lineRange(for: $0) }
+            .map { NSIntersectionRange(viewport, $0) }
+            .filter { $0.length > 0 }
+            .sorted { $0.location < $1.location }
+        var merged: [NSRange] = []
+        for range in ranges {
+            if let last = merged.last, NSMaxRange(last) >= range.location {
+                merged[merged.count - 1] = NSUnionRange(last, range)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+
+    private func lineAlignedHighlightTarget(in storage: NSTextStorage) -> NSRange? {
+        highlightTarget(length: storage.length).map { (storage.string as NSString).lineRange(for: $0) }
+    }
+
+    package func setSemanticTokens(
+        _ tokens: [SemanticTokenSpan], for id: DocumentID, revision: Int, language: DocumentLanguage
+    ) {
+        guard let document = documents.document(id: id), document.revision == revision, document.language == language,
+              let damage = syntax.setSemanticTokens(tokens, for: document), isPresenting(document),
+              let storage = textView.textStorage else { return }
+        for range in visibleDamage([damage], in: storage) {
+            renderSyntax(for: document, in: storage, range: range)
+        }
+    }
+
+    package func setDecorationProvider(_ provider: (any EditorDecorationProvider)?, for layer: EditorDecorationLayer) {
+        renderer.setProvider(provider, for: layer)
+        if isViewLoaded { rehighlightAll() }
     }
 
     // MARK: - NSTextViewDelegate
@@ -311,33 +411,51 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     package func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                              range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters), let id = boundDocumentID else { return }
+        let start = surface.lfPosition(for: id, at: editedRange.location)
+        let oldEnd = surface.lfPosition(for: id, at: NSMaxRange(editedRange) - delta)
         surface.updateCoordinates(for: id, text: textStorage.string, editedRange: editedRange, delta: delta)
+        let newEnd = surface.lfPosition(for: id, at: NSMaxRange(editedRange))
+        let points: SyntaxEdit.Points?
+        if let start, let oldEnd, let newEnd {
+            points = SyntaxEdit.Points(start: start, oldEnd: oldEnd, newEnd: newEnd)
+        } else {
+            points = nil
+        }
+        let oldLength = editedRange.length - delta
+        storageEdit = !hasStorageEdit && oldLength >= 0
+            ? SyntaxEdit(oldRange: NSRange(location: editedRange.location, length: oldLength),
+                         newRange: editedRange, points: points)
+            : nil
+        hasStorageEdit = true
     }
 
     package func textDidChange(_ n: Notification) {
         guard !suppressTextChange else { return }
         publishTextChange()
-
-        if let storage = textView.textStorage, storage.length > 0 {
-            let range: NSRange
-            if documents.activeDocument?.language == .markdown {
-                range = visibleCharacterRange()
-            } else {
-                let text = textView.string as NSString
-                range = text.lineRange(for: NSRange(
-                    location: min(textView.selectedRange().location, text.length), length: 0))
-            }
-            renderer.render(in: storage, range: range)
-        }
     }
 
     func publishTextChange() {
         guard let id = boundDocumentID else { return }
+        let edit = storageEdit
+        storageEdit = nil
+        hasStorageEdit = false
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
+        let previousRevision = boundRevision
         pendingEditRevision = boundRevision + 1
         documents.updateContent(id: id, content: textView.string)
         pendingEditRevision = nil
+        if let document = boundDocument, document.id == id, document.revision != previousRevision {
+            let semanticDamage = updateSyntax(for: document, edit: edit)
+            if let edit, document.language != .markdown, let storage = textView.textStorage {
+                let damage = [edit.newRange] + (semanticDamage.map { [$0] } ?? [])
+                for range in visibleDamage(damage, in: storage) {
+                    renderSyntax(for: document, in: storage, range: range)
+                }
+            } else {
+                rehighlightAll()
+            }
+        }
         lineNumbers?.needsDisplay = true
         emitCursor()
     }
@@ -435,7 +553,6 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         }
         textView.string = result
         publishTextChange()
-        rehighlightAll()
         return ranges.count
     }
 

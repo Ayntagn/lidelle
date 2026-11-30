@@ -39,6 +39,10 @@ package struct RegexSyntaxEngine: SyntaxHighlightingEngine {
         guard range.length > 0 else { return }
 
         visit(SyntaxTokenSpan(range: range, role: .plain))
+        enumerateLineTokens(in: text, range: range, visit)
+    }
+
+    func enumerateLineTokens(in text: String, range: NSRange, _ visit: (SyntaxTokenSpan) -> Void) {
         for (regex, role) in rules {
             regex.enumerateMatches(in: text, options: [], range: range) { match, _, _ in
                 guard let match else { return }

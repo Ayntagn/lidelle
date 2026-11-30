@@ -1,18 +1,20 @@
 import AppKit
 import LiteEditSyntax
 
-enum EditorDecorationLayer: CaseIterable {
+package enum EditorDecorationLayer: CaseIterable {
     case syntax, semantic, diagnostics, inlayHints
 }
 
 @MainActor
-protocol EditorDecorationProvider {
+package protocol EditorDecorationProvider {
     func render(in storage: NSTextStorage, range: NSRange)
 }
 
 @MainActor
 struct DecorationRenderer {
     private var layers: [EditorDecorationLayer: any EditorDecorationProvider] = [:]
+
+    init() {}
 
     init(engine: any SyntaxHighlightingEngine) {
         setSyntaxEngine(engine)
@@ -27,11 +29,41 @@ struct DecorationRenderer {
     }
 
     func render(in storage: NSTextStorage, range: NSRange) {
+        render(in: storage, range: range, highlights: nil)
+    }
+
+    func render(in storage: NSTextStorage, highlights: SyntaxHighlightBatch, within viewport: NSRange? = nil) {
+        let range = viewport.map { NSIntersectionRange(highlights.range, $0) } ?? highlights.range
+        guard range.length > 0 else { return }
+        render(in: storage, range: range, highlights: highlights)
+    }
+
+    private func render(in storage: NSTextStorage, range: NSRange, highlights: SyntaxHighlightBatch?) {
         storage.beginEditing()
+        defer { storage.endEditing() }
         for layer in EditorDecorationLayer.allCases {
+            if let highlights {
+                switch layer {
+                case .syntax:
+                    storage.addAttribute(.foregroundColor, value: Theme.foreground, range: range)
+                    for span in highlights.syntax {
+                        paint(span.role, span.range, within: range, in: storage)
+                    }
+                case .semantic:
+                    for span in highlights.semantic {
+                        paint(span.role, span.range, within: range, in: storage)
+                    }
+                case .diagnostics, .inlayHints: break
+                }
+            }
             layers[layer]?.render(in: storage, range: range)
         }
-        storage.endEditing()
+    }
+
+    private func paint(_ role: SyntaxTokenRole, _ span: NSRange, within range: NSRange, in storage: NSTextStorage) {
+        let clipped = NSIntersectionRange(span, range)
+        guard clipped.length > 0 else { return }
+        storage.addAttribute(.foregroundColor, value: Theme.color(for: role), range: clipped)
     }
 }
 
@@ -43,20 +75,8 @@ private struct SyntaxDecorations: EditorDecorationProvider {
             if span.role == .plain {
                 storage.addAttributes([.foregroundColor: Theme.foreground, .font: Theme.editorFont], range: span.range)
             } else {
-                storage.addAttribute(.foregroundColor, value: color(for: span.role), range: span.range)
+                storage.addAttribute(.foregroundColor, value: Theme.color(for: span.role), range: span.range)
             }
-        }
-    }
-
-    private func color(for role: SyntaxTokenRole) -> NSColor {
-        switch role {
-        case .plain: return Theme.foreground
-        case .keyword: return Theme.keyword
-        case .string: return Theme.string
-        case .comment: return Theme.comment
-        case .number: return Theme.number
-        case .type: return Theme.type
-        case .function: return Theme.function
         }
     }
 }
