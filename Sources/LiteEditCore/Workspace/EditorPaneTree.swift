@@ -136,6 +136,7 @@ package indirect enum EditorLayoutNode: Equatable, Sendable {
 package struct EditorPaneTree: Equatable, Sendable {
     package private(set) var root: EditorLayoutNode
     package private(set) var focusedPaneID: PaneID
+    package private(set) var recentTabIDs: [EditorTabID] = []
 
     package init() {
         let pane = PaneState()
@@ -143,7 +144,7 @@ package struct EditorPaneTree: Equatable, Sendable {
         focusedPaneID = pane.id
     }
 
-    package init(root: EditorLayoutNode, focusedPaneID: PaneID) {
+    package init(root: EditorLayoutNode, focusedPaneID: PaneID, recentTabIDs: [EditorTabID] = []) {
         // A raw enum case can be built with an invalid child count. Normalize
         // the incoming value once so reducers only ever traverse binary splits.
         var paneIDs: Set<PaneID> = []
@@ -151,6 +152,8 @@ package struct EditorPaneTree: Equatable, Sendable {
         let normalized = Self.normalizing(root, paneIDs: &paneIDs, tabIDs: &tabIDs)
         self.root = normalized ?? .leaf(PaneState(id: focusedPaneID))
         self.focusedPaneID = self.root.pane(id: focusedPaneID)?.id ?? self.root.panes[0].id
+        self.recentTabIDs = recentTabIDs
+        reconcileRecentTabs()
     }
 
     package var allPanes: [PaneState] { root.panes }
@@ -168,6 +171,19 @@ package struct EditorPaneTree: Equatable, Sendable {
         pane(id: paneID)?.activeTab?.documentID
     }
 
+    package func recentTabs(in paneID: PaneID? = nil) -> [(paneID: PaneID, tab: EditorTab)] {
+        if let paneID {
+            guard let pane = pane(id: paneID) else { return [] }
+            let tabs = Dictionary(uniqueKeysWithValues: pane.tabs.map { ($0.id, $0) })
+            let order = ([pane.activeTabID].compactMap { $0 }) + recentTabIDs.filter { $0 != pane.activeTabID }
+            return order.compactMap { id in tabs[id].map { (paneID: paneID, tab: $0) } }
+        }
+        let tabs = Dictionary(uniqueKeysWithValues: allPanes.flatMap { pane in
+            pane.tabs.map { ($0.id, (paneID: pane.id, tab: $0)) }
+        })
+        return recentTabIDs.compactMap { tabs[$0] }
+    }
+
     package func referenceCount(for documentID: DocumentID) -> Int {
         allPanes.reduce(0) { count, pane in
             pane.tabs.contains(where: { $0.documentID == documentID }) ? count + 1 : count
@@ -183,6 +199,7 @@ package struct EditorPaneTree: Equatable, Sendable {
         if let existing = target.tabs.first(where: { $0.documentID == documentID }) {
             target.activeTabID = existing.id
             replace(target)
+            reconcileRecentTabs(visiting: existing.id)
             return existing.id
         }
 
@@ -196,6 +213,7 @@ package struct EditorPaneTree: Equatable, Sendable {
         }
         target.activeTabID = newTab.id
         replace(target)
+        reconcileRecentTabs(visiting: newTab.id)
         return newTab.id
     }
 
@@ -203,6 +221,7 @@ package struct EditorPaneTree: Equatable, Sendable {
         guard var pane = pane(id: paneID), pane.tabs.contains(where: { $0.id == tabID }) else { return }
         pane.activeTabID = tabID
         replace(pane)
+        reconcileRecentTabs(visiting: tabID)
     }
 
     @discardableResult
@@ -213,13 +232,14 @@ package struct EditorPaneTree: Equatable, Sendable {
         root = root.replacingLeaf(source.id) { original in
             .split(axis: axis, ratio: 0.5, children: [.leaf(original), .leaf(newPane)])
         }
-        focusedPaneID = newPane.id
+        focusPane(newPane.id)
         return newPane.id
     }
 
     package mutating func focusPane(_ id: PaneID) {
         guard pane(id: id) != nil else { return }
         focusedPaneID = id
+        reconcileRecentTabs()
     }
 
     package mutating func focusNextPane() {
@@ -237,6 +257,7 @@ package struct EditorPaneTree: Equatable, Sendable {
             closePane(paneID)
         } else {
             replace(pane)
+            reconcileRecentTabs()
         }
     }
 
@@ -246,17 +267,26 @@ package struct EditorPaneTree: Equatable, Sendable {
         guard let node = removal.node, let nearest = removal.nearest else { return }
         root = node
         if focusedPaneID == paneID { focusedPaneID = nearest }
+        reconcileRecentTabs()
     }
 
     package mutating func mergeAllPanes() {
         var survivor = focusedPane
-        var documents = Set(survivor.tabs.map(\.documentID))
+        var retained = Dictionary(uniqueKeysWithValues: survivor.tabs.map { ($0.documentID, $0.id) })
+        var merged: [EditorTabID: EditorTabID] = [:]
         for pane in allPanes where pane.id != survivor.id {
-            for tab in pane.tabs where documents.insert(tab.documentID).inserted {
-                survivor.tabs.append(tab)
+            for tab in pane.tabs {
+                if let twin = retained[tab.documentID] {
+                    merged[tab.id] = twin
+                } else {
+                    retained[tab.documentID] = tab.id
+                    survivor.tabs.append(tab)
+                }
             }
         }
         root = .leaf(survivor)
+        recentTabIDs = recentTabIDs.map { merged[$0] ?? $0 }
+        reconcileRecentTabs()
     }
 
     // The insertion index names a slot in the displayed list, before removal.
@@ -284,9 +314,10 @@ package struct EditorPaneTree: Equatable, Sendable {
                 target.activeTabID = transferred.id
             }
             replace(target)
+            focusedPaneID = targetPane
             if !copy { closeTab(tabID, in: sourcePane) }
         }
-        focusedPaneID = targetPane
+        focusPane(targetPane)
     }
 
     package mutating func dropTabOnEdge(
@@ -301,8 +332,9 @@ package struct EditorPaneTree: Equatable, Sendable {
         root = root.replacingLeaf(targetPane) { original in
             .split(axis: edge.axis, ratio: 0.5, children: edge.ordering(.leaf(original), .leaf(newPane)))
         }
-        if !copy { closeTab(tabID, in: sourcePane) }
         focusedPaneID = newPane.id
+        if !copy { closeTab(tabID, in: sourcePane) }
+        reconcileRecentTabs()
     }
 
     package mutating func setRatio(_ ratio: Double, forSplitAt path: [Int]) {
@@ -317,7 +349,18 @@ package struct EditorPaneTree: Equatable, Sendable {
     private mutating func advanceFocus(by step: Int) {
         let panes = allPanes
         guard let current = panes.firstIndex(where: { $0.id == focusedPaneID }) else { return }
-        focusedPaneID = panes[(current + step + panes.count) % panes.count].id
+        focusPane(panes[(current + step + panes.count) % panes.count].id)
+    }
+
+    private mutating func reconcileRecentTabs(visiting tabID: EditorTabID? = nil) {
+        let panes = allPanes
+        let live = panes.flatMap { $0.tabs.map(\.id) }
+        var remaining = Set(live)
+        // A background tab can activate without displacing the focused tab.
+        // For old sessions, append unvisited tabs in stable pane order.
+        let preferred = [focusedPane.activeTabID, tabID].compactMap { $0 }
+        let fallbacks = panes.compactMap(\.activeTabID) + live
+        recentTabIDs = (preferred + recentTabIDs + fallbacks).filter { remaining.remove($0) != nil }
     }
 
     private static func clampedRatio(_ ratio: Double) -> Double {

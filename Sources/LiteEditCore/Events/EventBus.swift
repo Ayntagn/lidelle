@@ -15,6 +15,7 @@ package enum EditorEvent: Equatable, Sendable {
     case documentClosed(DocumentID)
     case repositoryCheckout
     case repositoryCommitted
+    case repositoryWorktreeChanged
     case moduleActivated(String)
     case moduleDeactivated(String)
     case moduleSettingsChanged(ModuleSettingsStore.Change)

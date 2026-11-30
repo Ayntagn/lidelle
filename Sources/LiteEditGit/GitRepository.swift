@@ -3,6 +3,20 @@ import Foundation
 public struct GitBranch: Equatable, Sendable {
     public let name: String
     public let isCurrent: Bool
+    fileprivate var remoteRef: String? = nil
+
+    public var isRemote: Bool { remoteRef != nil }
+
+    package static func canCreate(named name: String) -> Bool {
+        guard !name.isEmpty, name != "HEAD", !name.hasPrefix("-"), !name.hasSuffix("."),
+              !name.contains(".."), !name.contains("@{"),
+              !name.utf8.contains(where: { $0 <= 0x20 || $0 == 0x7f }),
+              !name.unicodeScalars.contains(where: { "~^:?*[\\".unicodeScalars.contains($0) })
+        else { return false }
+        return name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".lock")
+        }
+    }
 }
 
 public struct GitRepository: Sendable {
@@ -74,6 +88,50 @@ public struct GitRepository: Sendable {
             .map { GitBranch(name: String($0.dropFirst(2)), isCurrent: $0.first == "*") }
     }
 
+    public func branchesForCheckout() async throws -> [GitBranch] {
+        async let refs = runner.run([
+            "for-each-ref", "--sort=refname", "--format=%(HEAD)%00%(refname)%00%(upstream)%00%(symref)",
+            "refs/heads/", "refs/remotes/",
+        ], cwd: root)
+        // HEAD has no reflog before the first commit or when reflogs are disabled.
+        async let log = runner.run(["reflog", "show", "--no-color", "--format=%gs", "-n", "256", "HEAD", "--"],
+                                   cwd: root, acceptedExitStatuses: [0, 128])
+        let (branchRefs, reflog) = try await (refs, log)
+        let fields = String(decoding: branchRefs.stdout, as: UTF8.self).split(separator: "\n").map {
+            $0.split(separator: "\0", omittingEmptySubsequences: false)
+        }
+        guard fields.allSatisfy({ $0.count == 4 }) else {
+            throw GitError.malformedOutput("Invalid branch record.")
+        }
+
+        let localPrefix = "refs/heads/"
+        let remotePrefix = "refs/remotes/"
+        let locals = fields.filter { $0[1].hasPrefix(localPrefix) }
+        let upstreams = Set(locals.map { $0[2] })
+        let localBranches = locals.map {
+            GitBranch(name: String($0[1].dropFirst(localPrefix.count)), isCurrent: $0[0] == "*")
+        }
+        let remoteBranches = fields.compactMap { record -> GitBranch? in
+            let ref = record[1]
+            guard ref.hasPrefix(remotePrefix), record[3].isEmpty, !upstreams.contains(ref) else { return nil }
+            return GitBranch(name: String(ref.dropFirst(remotePrefix.count)), isCurrent: false, remoteRef: String(ref))
+        }
+        let checkoutPrefix = "checkout: moving from "
+        var recent: [Substring: Int] = [:]
+        for subject in String(decoding: reflog.stdout, as: UTF8.self).split(separator: "\n")
+        where subject.hasPrefix(checkoutPrefix) {
+            let names = subject.dropFirst(checkoutPrefix.count)
+            guard let separator = names.range(of: " to ") else { continue }
+            for name in [names[separator.upperBound...], names[..<separator.lowerBound]] where recent[name] == nil {
+                recent[name] = recent.count
+            }
+        }
+        func rank(_ branch: GitBranch) -> Int {
+            branch.isCurrent ? -1 : (recent[branch.name[...]] ?? Int.max)
+        }
+        return localBranches.sorted { rank($0) < rank($1) } + remoteBranches
+    }
+
     package func currentBranch() async throws -> String? {
         let result = try await runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"],
                                           cwd: root, acceptedExitStatuses: [0, 1])
@@ -85,9 +143,72 @@ public struct GitRepository: Sendable {
         _ = try await runner.run(["switch", "--", branch], cwd: root)
     }
 
+    public func checkout(_ branch: GitBranch) async throws {
+        if let remoteRef = branch.remoteRef {
+            _ = try await runner.run(["switch", "--track", "--", remoteRef], cwd: root)
+        } else {
+            _ = try await runner.run(["switch", "--no-guess", "--", branch.name], cwd: root)
+        }
+    }
+
     public func createBranch(name: String, checkout: Bool = true) async throws {
         // `switch -c` uses a required option argument for the new branch name.
         let arguments = checkout ? ["switch", "-c", name] : ["branch", "--", name]
+        _ = try await runner.run(arguments, cwd: root)
+    }
+
+    public func listStashes() async throws -> [GitStashEntry] {
+        let result = try await runner.run(
+            ["stash", "list", "--no-color", "--encoding=UTF-8", "-z", "--format=%gd%x00%H%x00%ct%x00%B"],
+            cwd: root)
+        return try GitStashEntry.parse(result.stdout)
+    }
+
+    public func createStash(message: String?, includeUntracked: Bool) async throws {
+        var arguments = ["stash", "push"]
+        if includeUntracked { arguments.append("--include-untracked") }
+        if let message, !message.isEmpty {
+            guard !message.utf8.contains(0) else { throw GitError.malformedOutput("Invalid stash message.") }
+            arguments.append("--message=\(message)")
+        }
+        _ = try await runner.run(arguments + ["--"], cwd: root)
+    }
+
+    public func stashDiff(ref: String) async throws -> [GitFileDiff] {
+        try GitStashEntry.validate(ref: ref, allowOID: true)
+        // Stash's combined tracked/untracked diff ignores explicit --src-prefix and --dst-prefix.
+        let arguments = Self.patchConfiguration + [
+            "-c", "diff.noPrefix=false", "-c", "diff.mnemonicPrefix=false",
+            "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "stash", "show",
+        ] + diffOptions(context: 3)
+        let result = try await runner.run(arguments + ["-p", "--include-untracked", ref, "--"], cwd: root)
+        return try GitDiff.parse(result.stdout)
+    }
+
+    public func applyStash(ref: String) async throws {
+        try GitStashEntry.validate(ref: ref, allowOID: true)
+        _ = try await runner.run(["stash", "apply", "--", ref], cwd: root)
+    }
+
+    public func popStash(ref: String, expectedOID: String? = nil) async throws {
+        try await updateStash("pop", ref: ref, expectedOID: expectedOID)
+    }
+
+    public func dropStash(ref: String, expectedOID: String? = nil) async throws {
+        try await updateStash("drop", ref: ref, expectedOID: expectedOID)
+    }
+
+    private func updateStash(_ action: String, ref: String, expectedOID: String?) async throws {
+        try GitStashEntry.validate(ref: ref)
+        let slot = ref == "stash" ? "stash@{0}" : ref
+        if let expectedOID {
+            let result = try await runner.run(["rev-parse", "--verify", "--quiet", "--end-of-options", slot],
+                                              cwd: root, acceptedExitStatuses: [0, 1])
+            guard String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines) == expectedOID else {
+                throw GitError.malformedOutput("The stash list has changed. Select the stash again.")
+            }
+        }
+        let arguments = ref == "stash" && expectedOID == nil ? ["stash", action] : ["stash", action, "--", slot]
         _ = try await runner.run(arguments, cwd: root)
     }
 
@@ -183,10 +304,35 @@ public struct GitRepository: Sendable {
     }
 
     public func blame(path: String, contents: String? = nil) async throws -> [GitBlameLine] {
+        try await blame(path: path, contents: contents, line: nil)
+    }
+
+    func blame(path: String, contents: String?, line: Int?) async throws -> [GitBlameLine] {
         var arguments = ["--literal-pathspecs", "blame", "--line-porcelain", "--encoding=UTF-8"]
         if contents != nil { arguments += ["--contents", "-"] }
+        if let line { arguments += ["-L", "\(line),\(line)"] }
         let result = try await runner.run(arguments + ["--", path], cwd: root, input: contents.map { Data($0.utf8) })
         return try GitBlame.parse(result.stdout)
+    }
+
+    private func revisionID(for ref: String) async throws -> String? {
+        let result = try await runner.run(["rev-parse", "--verify", "--quiet", ref], cwd: root,
+                                          acceptedExitStatuses: [0, 1])
+        guard result.exitStatus == 0 else { return nil }
+        let oid = String(decoding: result.stdout.dropLast(), as: UTF8.self)
+        guard [40, 64].contains(oid.utf8.count), GitHistory.isHex(oid) else {
+            throw GitError.malformedOutput("Invalid Git object ID.")
+        }
+        return oid
+    }
+
+    func blameHead() async throws -> String? {
+        try await revisionID(for: "HEAD")
+    }
+
+    func isTrackedForBlame(_ path: String) async throws -> Bool {
+        let result = try await runner.run(["--literal-pathspecs", "ls-files", "-z", "--", path], cwd: root)
+        return !result.stdout.isEmpty
     }
 
     private static func resolve(_ argument: String, cwd: URL, runner: GitCommandRunner) async throws -> URL {
@@ -235,11 +381,18 @@ public struct GitRepository: Sendable {
         return try GitDiff.parse(result.stdout)
     }
 
+    private static let patchConfiguration = [
+        "--literal-pathspecs", "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false",
+    ]
+
     private func diffArguments(command: String = "diff", context: Int) -> [String] {
+        Self.patchConfiguration + [command, "--src-prefix=a/", "--dst-prefix=b/"] + diffOptions(context: context)
+    }
+
+    private func diffOptions(context: Int) -> [String] {
         [
-            "--literal-pathspecs", "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false", command,
             "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--word-diff=none",
-            "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--unified=\(max(0, context))",
+            "--find-renames", "--unified=\(max(0, context))",
             "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ",
         ]
     }

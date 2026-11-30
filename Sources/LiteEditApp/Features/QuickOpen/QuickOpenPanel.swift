@@ -16,6 +16,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         case documentSymbols
         case completions
         case commands(CommandRegistry)
+        case local(placeholder: String, emptyMessage: String, search: (String) -> [Result])
 
         var placeholder: String {
             switch self {
@@ -24,6 +25,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
             case .documentSymbols: return L10n.text("Search document symbols…")
             case .completions: return L10n.text("Filter completions…")
             case .commands: return L10n.text("Type a command…")
+            case let .local(placeholder, _, _): return placeholder
             }
         }
     }
@@ -295,6 +297,9 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
             let results = commands.searchCommands(query: query)
             let message = results.isEmpty ? "No matching commands." : L10n.count(results.count, singular: "%ld command", plural: "%ld commands")
             show(results.map(Match.command), message: message)
+        case let .local(_, emptyMessage, search):
+            let results = search(query)
+            show(results.map(Match.location), message: results.isEmpty ? emptyMessage : "")
         }
     }
 
@@ -303,20 +308,23 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         applyFilter(searchField.stringValue)
     }
 
-    static func filteredResults(_ results: [Result], query: String) -> [Result] {
+    static func filteredResults(_ results: [Result], query: String, includeDetail: Bool = false) -> [Result] {
         let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
         let terms = query.folding(options: options, locale: .current).split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return results }
         return results.enumerated().compactMap { index, result -> (Int, Int, Result)? in
             let name = result.title.folding(options: options, locale: .current)
+            let detail = includeDetail ? result.detail.folding(options: options, locale: .current) : ""
             var score = 0
             for term in terms {
                 if name == term { score += 3 }
                 else if name.hasPrefix(term) { score += 2 }
                 else if name.contains(term) { score += 1 }
+                else if detail.contains(term) { continue }
                 else {
                     var cursor = term.startIndex
-                    for character in name where character == term[cursor] {
+                    let searchable = includeDetail ? name + " " + detail : name
+                    for character in searchable where character == term[cursor] {
                         term.formIndex(after: &cursor)
                         if cursor == term.endIndex { break }
                     }
@@ -446,7 +454,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     }
 }
 
-private final class QuickOpenResultCell: NSTableCellView {
+final class QuickOpenResultCell: NSTableCellView {
     private let icon = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let path = NSTextField(labelWithString: "")

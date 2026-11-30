@@ -241,6 +241,45 @@ The signed arm64 bundle measured **13,715,248 bytes**, below the **16,300,000-by
 
 Core, Syntax, Git, and LSP had zero AppKit, Cocoa, SwiftUI, or WebKit imports. Source and manifest checks found zero WebViews, embedded PTY entry points, or remote SwiftPM packages. The `lite` target’s sole dependency is `LiteEditCore`.
 
+## Phase N7-Lite · Git Workflows, Recent Navigation, and Structured Data
+
+The floating Branch Picker ranks the current branch and recent checkouts, includes remote branches that can be tracked locally, and supports creating a branch from the search field. Source Control can create stashes with an optional message and untracked files, preview their patches, and apply, pop, or confirm and drop an entry. Branch switches and stash changes reconcile clean open buffers through the document store and preserve local edits on conflict.
+
+Inline Git Blame starts off. When enabled, it debounces attribution for the active line and caches lookups by file, saved revision, Git HEAD, and line. Attribution for a dirty buffer is limited to unchanged lines that can be mapped back to the saved content. The editor draws the label within the viewport using existing TextKit geometry. Clicking the annotation or running **Inspect Inline Blame Commit** opens the commit diff.
+
+Welcome opens on an empty workspace and is also available from File. The recent projects picker opens with `⌃⌘P`. The tab switcher cycles across panes with `⌃Tab` and `⌃⇧Tab`, commits on Control release or Return, and cancels on Escape. The saved session preserves tab visit order for files that still exist.
+
+JSON pretty-print and minify preserve the bytes of keys, values, numbers, and escapes. Pretty-print uses per-file indentation and caps its output at 64 MiB. Each command applies one undo transaction to the shared document. CSV and TSV previews use a virtualized native table with sortable columns, row numbers, and copy actions. Preview parsing uses 64 KiB reads and caps the preview at 50,000 rows, 256 columns, 16 KiB per cell, 16 MiB of input, and 500,000 cells. Open Source loads the file in the normal editor.
+
+### Verification
+
+On arm64 macOS 27.0.1 with Xcode 27.2, the full debug suite recorded **350 tests, 346 passed, 4 skipped, and 0 failures**. Both real `gopls` integration tests and the AppKit Go symbol inspector passed. The managed host denied FSEvents startup, writable pasteboard access, and system Trash access. Workspace sync passed using its event-delivery fallback. The fourth skip was the release-only scrolling and folding benchmark.
+
+All three release `TreeSitterPerformanceTests` passed. These 100,000-line buffered viewport measurements include AppKit paint and use nine measured samples per fixture.
+
+| Fixture | Median (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| Go | 0.608 | 0.621 |
+| Go with N3 decorations | 0.638 | 0.652 |
+| C | 0.152 | 0.159 |
+| Shell | 0.222 | 0.231 |
+| HTML | 0.333 | 0.363 |
+| Markdown | 0.068 | 0.071 |
+
+Every viewport median met the **0.70 ms** gate. The real Go scroll step, default indent-guide paint, and fold/unfold including layout took **0.034 ms**, **0.016 ms**, and **0.317 ms** median, respectively, over 20 samples each.
+
+The signed arm64 bundle measured **14,111,376 bytes (14.11 MB)** by summing regular file sizes. This meets the 14.10–15.00 MB target and the 16,500,000-byte ceiling. The original bundle and its relocated copy passed strict deep signature checks. The relocated app compiled all five Tree-sitter queries, loaded **651 matching English and Simplified Chinese keys**, and ran the bundled helper, which reported `lite 1.0.0`.
+
+Core, Syntax, Git, and LSP passed the UI import checks. Source and manifest checks found zero WebViews, embedded PTY entry points, or remote SwiftPM dependencies. The app has zero direct WebKit links. The CLI target depends only on Core.
+
+### Wave 2 (Option B: N5–N7-Lite) Completion Summary
+
+| Milestone | Delivered | Debug tests (passed / skipped / failed) | Signed arm64 bytes | 100k Go viewport median |
+| --- | --- | ---: | ---: | ---: |
+| N5 | Folding, multi-cursor editing, EditorConfig, Explorer operations, disk sync, and lexer pilot | 289 / 4 / 0 | 15,213,944 | 0.603 ms |
+| N6 | Multi-language LSP, signature help, symbol picker, 31 Tier-2 lexers, and project replace preview | 318 / 4 / 0 | 13,715,248 | 0.600 ms |
+| N7-Lite | Branch and stash workflows, inline blame, recent projects, MRU tabs, lossless JSON commands, and bounded CSV/TSV preview | 346 / 4 / 0 | 14,111,376 | 0.608 ms |
+
 ## 100,000-line Go release benchmarks
 
 The fixture contains 100,000 lines, 2,500,000 bytes, and 1,900,000 UTF-16 units, with CJK text and emoji. Benchmarks use a warm-up and nine measured samples per operation. File reads generally use the OS cache. TextKit glyph layout, launch to first frame, and idle memory are outside these headless timings. The regex viewport requests 6,760 UTF-16 units. The Tree-sitter viewport spans 6,764 units after line alignment. [Baseline methodology](architecture-audit.md#measured-baseline)

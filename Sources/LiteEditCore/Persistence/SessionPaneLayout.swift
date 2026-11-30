@@ -108,6 +108,7 @@ package struct SessionPaneLayout: Codable, Sendable {
     // of tree depth and gives validation a simple check against cycles.
     private let nodes: [Node]
     private let focusedPaneID: PaneID
+    private let recentTabIDs: [EditorTabID]?
 
     fileprivate init(
         tree: EditorPaneTree, documents: [Document], caretOffsets: CaretOffsets, viewStates: ViewStates,
@@ -145,6 +146,7 @@ package struct SessionPaneLayout: Codable, Sendable {
         self.files = files
         self.nodes = nodes
         self.focusedPaneID = tree.focusedPaneID
+        self.recentTabIDs = tree.recentTabIDs
     }
 
     fileprivate func restore(asset: (URL) -> Document?) -> Restoration? {
@@ -184,7 +186,7 @@ package struct SessionPaneLayout: Codable, Sendable {
         }
 
         let root = restoreNode(rootIndex) ?? .leaf(PaneState(id: focusedPaneID))
-        var tree = EditorPaneTree(root: root, focusedPaneID: focusedPaneID)
+        var tree = EditorPaneTree(root: root, focusedPaneID: focusedPaneID, recentTabIDs: recentTabIDs ?? [])
         if tree.pane(id: focusedPaneID) == nil, let originalFocus = panes.firstIndex(where: { $0.id == focusedPaneID }) {
             let candidates = panes[originalFocus...].map(\.id) + panes[..<originalFocus].reversed().map(\.id)
             if let nearest = candidates.first(where: { tree.pane(id: $0) != nil }) {

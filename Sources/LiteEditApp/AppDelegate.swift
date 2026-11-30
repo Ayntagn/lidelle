@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @discardableResult
     private func ensureWindowControllerReady() -> WindowCoordinator {
         if let wc = windowController { return wc }
-        let wc = WindowCoordinator(commands: commands)
+        let wc = WindowCoordinator(commands: commands, startsWithWelcome: true)
         windowController = wc
         wc.showWindow(nil)
         wc.restoreSession()
@@ -107,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let recentItem = NSMenuItem(title: L10n.text("Open Recent"), action: nil, keyEquivalent: "")
         recentItem.submenu = recentMenu
         fileMenu.addItem(recentItem)
+        fileMenu.addItem(menuItem(RecentNavigationCommand.openProject.descriptor, modifiers: [.command, .control]))
+        fileMenu.addItem(menuItem(RecentNavigationCommand.welcome.descriptor))
 
         fileMenu.addItem(.separator())
         fileMenu.addItem(commandItem(.save, "Save", "s", category: "File") { $0.saveDocument() })
@@ -131,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         for action in EditorShortcuts.editingMenuActions {
             editMenu.addItem(menuItem(action.descriptor, modifiers: action.modifiers))
         }
+        editMenu.addItem(.separator())
+        editMenu.addItem(menuItem(StructuredDataCommands.pretty))
+        editMenu.addItem(menuItem(StructuredDataCommands.minify))
         editItem.submenu = editMenu
         main.addItem(editItem)
 
@@ -165,10 +170,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             $0.toggleMarkdownPreview()
         })
         viewMenu.addItem(commandItem(.openSVGSource, "Open Source", "", category: "View",
-                                     keywords: ["SVG", "XML"]) { $0.toggleSVGSource(showSource: true) })
+                                     keywords: ["SVG", "XML", "CSV", "TSV"]) {
+            if $0.canToggleTableSource { $0.toggleTableSource(showSource: true) }
+            else { $0.toggleSVGSource(showSource: true) }
+        })
         viewMenu.addItem(commandItem(.openSVGPreview, "Open SVG Preview", "", category: "View") {
             $0.toggleSVGSource(showSource: false)
         })
+        viewMenu.addItem(menuItem(StructuredDataCommands.table))
         viewMenu.addItem(commandItem(.mediaZoomIn, "Zoom In", "=", category: "View") {
             $0.activeMediaPreview?.zoom(.inwards)
         })
@@ -184,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         for command in PaneCommand.allCases {
             viewMenu.addItem(menuItem(command.descriptor, modifiers: command.modifiers))
         }
+        viewMenu.addItem(menuItem(RecentNavigationCommand.previousTab.descriptor))
         viewMenu.addItem(.separator())
         for panel in SidebarPanel.allCases {
             let descriptor = CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut.lowercased())
@@ -193,11 +203,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         main.addItem(viewItem)
 
         let gitItem = NSMenuItem()
-        let gitMenu = NSMenu(title: "Git")
+        let gitMenu = NSMenu(title: L10n.text("Git"))
         for command in SourceControlModule.actions {
             gitMenu.addItem(menuItem(command))
         }
         gitMenu.addItem(menuItem(CommandDescriptor(id: .toggleGitBlame, title: "Git Blame")))
+        gitMenu.addItem(menuItem(.inlineBlameToggle))
+        gitMenu.addItem(menuItem(.inlineBlameInspect))
         gitItem.submenu = gitMenu
         main.addItem(gitItem)
 
@@ -269,9 +281,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .toggleMarkdownPreview: return controller.canToggleMarkdownPreview
         case .toggleGitBlame: return controller.canToggleGitBlame || controller.showsGitBlame
         case .installCLI: return controller.window?.attachedSheet == nil
-        case .openSVGSource: return controller.canToggleSVGSource && controller.showsMediaPreview
+        case .openSVGSource: return (controller.canToggleSVGSource || controller.canToggleTableSource) && controller.showsMediaPreview
         case .openSVGPreview: return controller.canToggleSVGSource && !controller.showsMediaPreview
-        case .mediaZoomIn, .mediaZoomOut, .mediaZoomFit: return controller.activeMediaPreview != nil && controller.showsMediaPreview
+        case .mediaZoomIn, .mediaZoomOut, .mediaZoomFit:
+            return controller.activeMediaPreview != nil && controller.showsMediaPreview &&
+                controller.activeMediaPreview?.asset.kind.tableDelimiter == nil
         case .save, .saveAs: return controller.canSaveCurrentDocument
         case .find:
             return controller.showsMediaPreview ? controller.activeMediaPreview?.asset.kind == .pdf
@@ -303,6 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             menuItem.state = controller.showsMarkdownPreview ? .on : .off
         case .toggleGitBlame:
             menuItem.state = controller.showsGitBlame ? .on : .off
+        case .toggleInlineBlame:
+            menuItem.state = controller.settings.inlineBlameEnabled ? .on : .off
         case .toggleInlayHints:
             menuItem.state = controller.settings.inlayHintsEnabled ? .on : .off
         default:
@@ -376,6 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func doClearRecent() {
         RecentItems.clearAll()
+        windowController?.updateWelcome()
     }
 }
 

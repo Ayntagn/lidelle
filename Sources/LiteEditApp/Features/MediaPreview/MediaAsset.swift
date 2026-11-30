@@ -4,12 +4,31 @@ import LiteEditCore
 import UniformTypeIdentifiers
 
 enum MediaKind: Sendable {
-    case raster, svg, pdf
+    case raster, svg, pdf, csv, tsv
+
+    var hasEditableSource: Bool { self == .svg || tableDelimiter != nil }
+
+    var tableDelimiter: DelimitedTableParser.Delimiter? {
+        switch self {
+        case .csv: return .csv
+        case .tsv: return .tsv
+        default: return nil
+        }
+    }
+
+    static func classifyTable(_ url: URL) -> Self? {
+        switch url.pathExtension.lowercased() {
+        case "csv": return .csv
+        case "tsv": return .tsv
+        default: return nil
+        }
+    }
 
     static func classify(_ url: URL) -> Self? {
         // Use suffix-derived UTIs first, including for corrupt files that still
         // need to open in a media tab and report a useful decoding error.
         let suffix = url.pathExtension.lowercased()
+        if let kind = classifyTable(url) { return kind }
         if let kind = classify(UTType(filenameExtension: suffix)) { return kind }
         // LaunchServices can return an undeclared dynamic UTI when its
         // database is unavailable, including in isolated test processes.

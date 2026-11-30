@@ -21,7 +21,7 @@ package enum RecentItems {
     }
 
     package static func folders(in defaults: UserDefaults) -> [URL] {
-        paths(for: foldersKey, in: defaults).map { URL(fileURLWithPath: $0) }
+        Array(folderPaths(in: defaults).prefix(maxFolders))
     }
 
     // MARK: - Write
@@ -31,7 +31,11 @@ package enum RecentItems {
     }
 
     package static func addFolder(_ url: URL, in defaults: UserDefaults = .standard) {
-        add(url.path, to: foldersKey, max: maxFolders, in: defaults)
+        let folder = url.standardizedFileURL
+        guard isDirectory(folder) else { return }
+        let canonicalPath = folder.resolvingSymlinksInPath().path
+        let previous = folderPaths(in: defaults).filter { $0.resolvingSymlinksInPath().path != canonicalPath }
+        defaults.set(([folder] + previous).prefix(maxFolders).map(\.path), forKey: foldersKey)
     }
 
     package static func clearAll(in defaults: UserDefaults = .standard) {
@@ -40,6 +44,21 @@ package enum RecentItems {
     }
 
     // MARK: - Internal
+
+    private static func folderPaths(in defaults: UserDefaults) -> [URL] {
+        var canonicalPaths: Set<String> = []
+        return (defaults.stringArray(forKey: foldersKey) ?? []).compactMap { path in
+            guard path.hasPrefix("/") else { return nil }
+            let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            guard isDirectory(url), canonicalPaths.insert(url.resolvingSymlinksInPath().path).inserted else { return nil }
+            return url
+        }
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) && directory.boolValue
+    }
 
     private static func paths(for key: String, in defaults: UserDefaults) -> [String] {
         (defaults.stringArray(forKey: key) ?? [])

@@ -15,6 +15,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private weak var workspaceWindow: NSWindow?
     private let invisibleCharacters = NSPopUpButton()
     private var viewportButtons: [ViewportAid: NSButton] = [:]
+    private let inlineBlame = NSButton(checkboxWithTitle: L10n.text("Inline Git Blame"), target: nil, action: nil)
     private let formatterTool = NSPopUpButton()
     private let formatterPath = NSTextField()
     private var formatterIndex = 0
@@ -96,6 +97,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         for (aid, button) in viewportButtons {
             button.state = settings.isViewportAidEnabled(aid) ? .on : .off
         }
+        inlineBlame.state = settings.inlineBlameEnabled ? .on : .off
         invisibleCharacters.selectItem(at: InvisibleCharactersMode.allCases.firstIndex(of: settings.invisibleCharactersMode) ?? 0)
         if formatterPath.currentEditor() == nil { populateFormatterPath() }
         inlayHints.state = settings.inlayHintsEnabled ? .on : .off
@@ -232,7 +234,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         let whitespaceRow = NSStackView(views: [NSTextField(labelWithString: L10n.text("Invisible Characters")),
                                                invisibleCharacters])
         whitespaceRow.spacing = 8
-        let editor = section(L10n.text("Editor"), views: aidRows + [whitespaceRow])
+        inlineBlame.target = self
+        inlineBlame.action = #selector(toggleInlineBlame)
+        let editor = section(L10n.text("Editor"), views: aidRows + [inlineBlame, whitespaceRow])
         formatterTool.addItems(withTitles: ExternalFormatterService.Tool.allCases.map(\.rawValue))
         formatterTool.target = self
         formatterTool.action = #selector(changeFormatterTool)
@@ -413,6 +417,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     @objc private func toggleViewportAid(_ sender: NSButton) {
         guard let aid = viewportButtons.first(where: { $0.value === sender })?.key else { return }
         settings.setViewportAid(aid, enabled: sender.state == .on)
+    }
+
+    @objc private func toggleInlineBlame(_ sender: NSButton) {
+        settings.inlineBlameEnabled = sender.state == .on
     }
 
     private func populateFormatterPath() {

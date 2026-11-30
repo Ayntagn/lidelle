@@ -4,9 +4,30 @@ import LiteEditGit
 
 @MainActor
 final class SourceControlViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate {
+    enum StashAction: CaseIterable {
+        case apply, pop, drop
+
+        var title: String {
+            switch self {
+            case .apply: return L10n.text("Apply Stash")
+            case .pop: return L10n.text("Pop Stash")
+            case .drop: return L10n.text("Drop Stash")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .apply: return "arrow.down.to.line"
+            case .pop: return "tray.and.arrow.up"
+            case .drop: return "trash"
+            }
+        }
+    }
+
     private enum Row {
         case group(String, Int)
         case file(GitStatusEntry, staged: Bool)
+        case stash(GitStashEntry)
     }
 
     var onRefresh: (() -> Void)?
@@ -17,16 +38,26 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     var onFileAction: ((GitStatusEntry, Bool) -> Void)?
     var onCommit: ((String) -> Void)?
     var onBranches: (() -> Void)?
-    var onCheckout: ((String) -> Void)?
-    var onCreateBranch: ((String) -> Void)?
+    var onStash: ((String?, Bool) -> Void)?
+    var onStashSelected: ((GitStashEntry) -> Void)?
+    var onStashAction: ((StashAction, GitStashEntry) -> Void)?
+    var confirmDropStash: (GitStashEntry, NSWindow, @escaping (Bool) -> Void) -> Void = { entry, window, complete in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.format("Drop %@?", entry.ref)
+        alert.informativeText = L10n.format("This removes the stash “%@”.", entry.previewTitle)
+        alert.addButton(withTitle: L10n.text("Drop Stash"))
+        alert.addButton(withTitle: L10n.text("Cancel"))
+        alert.beginSheetModal(for: window) { result in complete(result == .alertFirstButtonReturn) }
+    }
     var onHistory: ((Bool) -> Void)?
     var onCommitSelected: ((GitCommit) -> Void)?
     var onBlame: (() -> Void)?
 
     var historyVisible: Bool { mode.selectedSegment == 1 }
 
-    private let mode = NSSegmentedControl(labels: [L10n.text("Changes"), "History"], trackingMode: .selectOne, target: nil, action: nil)
-    private let blame = NSButton(title: "Blame", target: nil, action: nil)
+    private let mode = NSSegmentedControl(labels: [L10n.text("Changes"), L10n.text("History")], trackingMode: .selectOne, target: nil, action: nil)
+    private let blame = NSButton(title: L10n.text("Blame"), target: nil, action: nil)
     private let changes = NSView()
     private var graphController: CommitGraphViewController?
     private let branch = NSButton(title: L10n.text("Branch"), target: nil, action: nil)
@@ -38,10 +69,13 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     private let stageAll = NSButton(title: L10n.text("Stage All"), target: nil, action: nil)
     private let unstageAll = NSButton(title: L10n.text("Unstage All"), target: nil, action: nil)
     private let allChanges = NSButton(title: L10n.text("All Changes"), target: nil, action: nil)
+    private let stash = NSButton()
     private let banner = NSTextField(wrappingLabelWithString: "")
     private let table = NSTableView()
     private var rows: [Row] = []
     private var status: GitStatus?
+    private var stashes: [GitStashEntry] = []
+    private var workspaceGeneration = UUID()
     private var busy = false
     private var workspaceHint = L10n.text("Open a folder or a file to use Source Control.")
 
@@ -128,7 +162,15 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         }
         let commitActions = NSStackView(views: [commit, NSView(), allChanges])
         commitActions.spacing = 4
-        let stageActions = NSStackView(views: [stageAll, unstageAll, NSView()])
+        stash.image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil)
+        stash.imagePosition = .imageOnly
+        stash.toolTip = L10n.text("Stash Changes…")
+        stash.setAccessibilityLabel(stash.toolTip)
+        stash.controlSize = .small
+        stash.bezelStyle = .rounded
+        stash.target = self
+        stash.action = #selector(promptToCreateStash)
+        let stageActions = NSStackView(views: [stageAll, unstageAll, NSView(), stash])
         stageActions.spacing = 4
 
         banner.font = Theme.uiFontSmall
@@ -191,16 +233,19 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     }
 
     func reset(hint: String) {
+        workspaceGeneration = UUID()
         workspaceHint = hint
         status = nil
+        stashes = []
         if isViewLoaded {
             updateStatus()
             graphController?.reset(message: hint)
         }
     }
 
-    func show(_ status: GitStatus) {
+    func show(_ status: GitStatus, stashes: [GitStashEntry]) {
         self.status = status
+        self.stashes = stashes
         if isViewLoaded { updateStatus() }
     }
 
@@ -212,14 +257,21 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
                 for cell in row.subviews.compactMap({ $0 as? SourceControlFileCell }) {
                     cell.button.isEnabled = !busy
                 }
+                for cell in row.subviews.compactMap({ $0 as? SourceControlStashCell }) {
+                    cell.setActionsEnabled(!busy)
+                }
             }
         }
     }
 
     func showError(_ error: Error) {
+        showNotice(LocalizedIssue.message(error))
+    }
+
+    func showNotice(_ notice: String) {
         _ = view
         banner.isHidden = false
-        banner.stringValue = LocalizedIssue.message(error)
+        banner.stringValue = notice
         banner.toolTip = banner.stringValue
         banner.textColor = .secondaryLabelColor
     }
@@ -240,21 +292,20 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         textDidChange(Notification(name: NSText.didChangeNotification, object: message))
     }
 
-    func showBranches(_ branches: [GitBranch]) {
-        guard let window = branch.window, window.isVisible else { return }
-        let menu = NSMenu()
-        for entry in branches {
-            let item = NSMenuItem(title: entry.name, action: #selector(checkoutClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = entry.name
-            item.state = entry.isCurrent ? .on : .off
-            menu.addItem(item)
+    func revealStashes() {
+        _ = view
+        if historyVisible {
+            mode.selectedSegment = 0
+            modeChanged()
         }
-        if !branches.isEmpty { menu.addItem(.separator()) }
-        let create = NSMenuItem(title: L10n.text("Create and Switch Branch…"), action: #selector(createClicked), keyEquivalent: "")
-        create.target = self
-        menu.addItem(create)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: branch.bounds.minY), in: branch)
+        if let row = stashGroupRow {
+            table.scrollRowToVisible(row)
+            view.window?.makeFirstResponder(table)
+        }
+    }
+
+    private var stashGroupRow: Int? {
+        status == nil ? nil : rows.count - stashes.count - 1
     }
 
     private func updateStatus() {
@@ -289,6 +340,10 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
             guard !entries.isEmpty else { return [] }
             return [.group(title, entries.count)] + entries.map { .file($0, staged: staged) }
         }
+        if status != nil {
+            rows.append(.group(L10n.text("Stashes"), stashes.count))
+            rows.append(contentsOf: stashes.map(Row.stash))
+        }
         table.reloadData()
         updateControls()
     }
@@ -301,6 +356,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         stageAll.isEnabled = unstaged && !busy
         unstageAll.isEnabled = staged && !busy
         allChanges.isEnabled = hasStatus && !busy
+        stash.isEnabled = hasStatus && !busy && status?.entries.isEmpty == false
         message.isEditable = hasStatus && !busy
         commit.isEnabled = staged && !busy && !message.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -350,39 +406,61 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         onCommit?(message.string)
     }
 
-    @objc private func checkoutClicked(_ sender: NSMenuItem) {
-        if let name = sender.representedObject as? String { onCheckout?(name) }
-    }
-
-    @objc private func createClicked() {
-        guard let window = view.window, window.attachedSheet == nil else { return }
+    @objc func promptToCreateStash() {
+        guard status != nil, !busy, let window = view.window, window.attachedSheet == nil else { return }
+        let generation = workspaceGeneration
         let alert = NSAlert()
-        alert.messageText = L10n.text("Create and Switch Branch")
-        alert.addButton(withTitle: L10n.text("Create"))
+        alert.messageText = L10n.text("Stash Changes")
+        alert.addButton(withTitle: L10n.text("Stash"))
         alert.addButton(withTitle: L10n.text("Cancel"))
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
-        input.placeholderString = L10n.text("Branch name")
-        alert.accessoryView = input
+        let input = NSTextField()
+        input.placeholderString = L10n.text("Stash message (optional)")
+        input.setAccessibilityLabel(input.placeholderString)
+        let includeUntracked = NSButton(checkboxWithTitle: L10n.text("Include untracked files"), target: nil, action: nil)
+        let accessory = NSStackView(views: [input, includeUntracked])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 8
+        accessory.frame.size = NSSize(width: 260, height: 52)
+        input.widthAnchor.constraint(equalTo: accessory.widthAnchor).isActive = true
+        alert.accessoryView = accessory
         alert.window.initialFirstResponder = input
         alert.beginSheetModal(for: window) { [weak self] response in
-            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if response == .alertFirstButtonReturn, !name.isEmpty {
-                self?.onCreateBranch?(name)
-            }
+            guard response == .alertFirstButtonReturn, let self, self.workspaceGeneration == generation else { return }
+            let message = input.stringValue
+            self.onStash?(message.isEmpty ? nil : message, includeUntracked.state == .on)
+        }
+    }
+
+    private func performStashAction(_ action: StashAction, entry: GitStashEntry) {
+        guard !busy else { return }
+        guard action == .drop else {
+            onStashAction?(action, entry)
+            return
+        }
+        guard let window = view.window, window.attachedSheet == nil else { return }
+        let generation = workspaceGeneration
+        confirmDropStash(entry, window) { [weak self] confirmed in
+            guard confirmed, let self, self.workspaceGeneration == generation else { return }
+            self.onStashAction?(.drop, entry)
         }
     }
 
     @objc private func fileClicked() {
         let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
-        guard rows.indices.contains(row), case let .file(entry, staged) = rows[row] else { return }
-        onFile?(entry, staged)
+        guard rows.indices.contains(row) else { return }
+        switch rows[row] {
+        case let .file(entry, staged): onFile?(entry, staged)
+        case let .stash(entry): onStashSelected?(entry)
+        case .group: break
+        }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if case .file = rows[row] { return true }
-        return false
+        if case .group = rows[row] { return false }
+        return true
     }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
@@ -405,7 +483,71 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
             cell.configure(entry, staged: staged, busy: busy)
             cell.onClick = { [weak self] in self?.onFileAction?(entry, staged) }
             return cell
+        case let .stash(entry):
+            let id = NSUserInterfaceItemIdentifier("stash")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? SourceControlStashCell)
+                ?? SourceControlStashCell()
+            cell.identifier = id
+            cell.configure(entry, busy: busy)
+            cell.onAction = { [weak self] action in self?.performStashAction(action, entry: entry) }
+            return cell
         }
+    }
+}
+
+@MainActor
+private final class SourceControlStashCell: NSView {
+    var onAction: ((SourceControlViewController.StashAction) -> Void)?
+
+    private let label = NSTextField(labelWithString: "")
+    private var buttons: [NSButton] = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        label.font = Theme.uiFont
+        label.textColor = Theme.sidebarText
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for (index, action) in SourceControlViewController.StashAction.allCases.enumerated() {
+            let button = NSButton()
+            button.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
+            button.imagePosition = .imageOnly
+            button.bezelStyle = .inline
+            button.controlSize = .small
+            button.toolTip = action.title
+            button.setAccessibilityLabel(action.title)
+            button.tag = index
+            button.target = self
+            button.action = #selector(clicked(_:))
+            buttons.append(button)
+        }
+        let row = NSStackView(views: [label, NSView()] + buttons)
+        row.spacing = 4
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ entry: GitStashEntry, busy: Bool) {
+        label.stringValue = entry.previewTitle.isEmpty ? entry.ref : entry.previewTitle
+        let date = entry.date.formatted(date: .abbreviated, time: .shortened)
+        toolTip = [entry.ref, entry.branch, date, entry.message].compactMap { $0 }.joined(separator: "\n")
+        setActionsEnabled(!busy)
+    }
+
+    func setActionsEnabled(_ enabled: Bool) {
+        for button in buttons { button.isEnabled = enabled }
+    }
+
+    @objc private func clicked(_ sender: NSButton) {
+        onAction?(SourceControlViewController.StashAction.allCases[sender.tag])
     }
 }
 

@@ -24,6 +24,10 @@ final class EditorTextView: NSTextView {
     var onBreakUndoCoalescing: (() -> Void)?
     var onTypeCharacter: ((String) -> Void)?
     var onCancelLanguageHelp: (() -> Bool)?
+    var inlineBlame: InlineBlameDecoration? {
+        didSet { if inlineBlame != oldValue { setNeedsDisplay(visibleRect) } }
+    }
+    var onInlineBlameClick: (() -> Void)?
     private var compositionDepth = 0
     private(set) var isTypingInsertion = false
 
@@ -183,6 +187,9 @@ final class EditorTextView: NSTextView {
         drawWhitespaceAndFolds(in: dirtyRect)
         drawSecondaryCarets(in: dirtyRect)
         inlayHints.draw(in: dirtyRect, textView: self, palette: themePalette)
+        if let blame = inlineBlameDrawing(), blame.rect.intersects(dirtyRect) {
+            blame.text.draw(with: blame.rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
         if let layout = layoutManager, let container = textContainer, !activeBrackets.isEmpty {
             let origin = textContainerOrigin
             let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y),
@@ -198,10 +205,18 @@ final class EditorTextView: NSTextView {
         }
     }
 
+    func inlineBlameDrawing() -> (rect: NSRect, text: NSAttributedString)? {
+        inlineBlame?.drawing(in: self)
+    }
+
     override func mouseDown(with event: NSEvent) {
         onBreakUndoCoalescing?()
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let point = convert(event.locationInWindow, from: nil)
+        if modifiers.isEmpty, inlineBlameDrawing()?.rect.contains(point) == true, let onInlineBlameClick {
+            onInlineBlameClick()
+            return
+        }
         if let line = foldPills.first(where: { $0.value.contains(point) })?.key,
            foldState?.isCollapsed(line: line) == true {
             onUnfold?(line)

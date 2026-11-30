@@ -44,9 +44,10 @@ enum L10n {
     private static let chinese = Catalog(mode: .simplifiedChinese)
 
     static func text(_ english: String) -> String { active.text(english) }
+    static var locale: Locale { Locale(identifier: active.identifier) }
 
     static func format(_ english: String, _ arguments: CVarArg...) -> String {
-        String(format: text(english), locale: Locale(identifier: active.identifier), arguments: arguments)
+        String(format: text(english), locale: locale, arguments: arguments)
     }
 
     private static func languageKey(_ language: DocumentLanguage) -> String {

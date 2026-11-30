@@ -63,6 +63,26 @@ final class RecentItemsTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(defaults.string(forKey: "OtherSetting"), "keep")
     }
 
+    func testRecentProjectsPromoteAliasesWithoutDuplicatingOrKeepingInvalidFolders() throws {
+        let project = directory.appendingPathComponent("project", isDirectory: true)
+        let alias = directory.appendingPathComponent("project-link")
+        let other = directory.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: project)
+        let file = try makeFile("ordinary-file")
+
+        RecentItems.addFolder(project, in: defaults)
+        RecentItems.addFolder(other, in: defaults)
+        RecentItems.addFolder(alias, in: defaults)
+        RecentItems.addFolder(file, in: defaults)
+        XCTAssertEqual(RecentItems.folders(in: defaults).map(\.path), [alias.path, other.path])
+
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        try FileManager.default.removeItem(at: project)
+        XCTAssertEqual(RecentItems.folders(in: reopened).map(\.path), [other.path])
+    }
+
     private func makeFile(_ name: String) throws -> URL {
         let url = directory.appendingPathComponent(name)
         try Data().write(to: url)

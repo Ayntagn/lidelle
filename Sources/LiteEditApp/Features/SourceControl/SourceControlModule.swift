@@ -15,6 +15,10 @@ final class SourceControlModule: EditorModule {
         CommandDescriptor(id: .gitStageAll, title: "Stage All", category: "Git", keywords: ["add"]),
         CommandDescriptor(id: .gitUnstageAll, title: "Unstage All", category: "Git", keywords: ["reset"]),
         CommandDescriptor(id: .gitCommit, title: "Commit…", category: "Git"),
+        CommandDescriptor(id: .gitSwitchBranch, title: "Git: Switch Branch…", category: "Git", keywords: ["checkout", "create branch"]),
+        CommandDescriptor(id: .gitStashChanges, title: "Git: Stash Changes…", category: "Git", keywords: ["stash", "shelve"]),
+        CommandDescriptor(id: .gitPopLatestStash, title: "Git: Pop Latest Stash", category: "Git", keywords: ["stash", "apply"]),
+        CommandDescriptor(id: .gitViewStashes, title: "Git: View Stashes", category: "Git", keywords: ["stash", "shelve"]),
     ]
 
     private enum DiffSelection: Equatable, Sendable {
@@ -22,15 +26,18 @@ final class SourceControlModule: EditorModule {
         case worktree(URL)
         case file(path: String, staged: Bool)
         case commit(hash: String, fileURL: URL?)
+        case stash(GitStashEntry)
 
-        var isCommit: Bool {
-            if case .commit = self { return true }
-            return false
+        var followsWorktree: Bool {
+            switch self {
+            case .all, .file, .worktree: return true
+            case .commit, .stash: return false
+            }
         }
 
         var isIndependent: Bool {
             if case .worktree = self { return true }
-            return isCommit
+            return !followsWorktree
         }
 
         var title: String {
@@ -39,6 +46,7 @@ final class SourceControlModule: EditorModule {
             case let .worktree(url): return url.lastPathComponent
             case let .file(path, _): return path
             case let .commit(hash, _): return L10n.format("Commit %@", String(hash.prefix(8)))
+            case let .stash(entry): return L10n.format("%@ · %@", entry.ref, entry.previewTitle)
             }
         }
 
@@ -48,6 +56,7 @@ final class SourceControlModule: EditorModule {
             case .worktree: return L10n.text("Unstaged")
             case let .file(_, staged): return staged ? L10n.text("Staged") : L10n.text("Unstaged")
             case .commit: return L10n.text("Commit")
+            case .stash: return L10n.text("Stash")
             }
         }
 
@@ -91,6 +100,12 @@ final class SourceControlModule: EditorModule {
                 }
                 let files = try await commitRepository.commitDiff(hash: hash)
                 return files.map { DiffSection(file: $0, staged: false, canApplyHunks: false) }
+            case let .stash(entry):
+                guard let repository else { return [] }
+                // Stash indices can shift independently of a displayed preview.
+                return try await repository.stashDiff(ref: entry.oid).map {
+                    DiffSection(file: $0, staged: false, canApplyHunks: false)
+                }
             }
         }
 
@@ -120,6 +135,8 @@ final class SourceControlModule: EditorModule {
     private let presentDiff: (String, DiffViewerViewController) -> Void
     private let dismissDiff: (DiffViewerViewController) -> Void
     private let toggleBlame: () -> Void
+    private let presentBranchPicker: (QuickOpenPanel.Source) -> Void
+    private let reportBranchIssue: (Error) -> Void
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
     private var controller: SourceControlViewController?
@@ -138,18 +155,23 @@ final class SourceControlModule: EditorModule {
     private var branchTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     private var refreshRequested = false
-    private var mutationInProgress = false
+    private var mutatingRoots: Set<URL> = []
+    private var mutationInProgress: Bool { repository.map { mutatingRoots.contains($0.root) } ?? false }
     private var failure: Error?
 
     init(presentDiff: @escaping (String, DiffViewerViewController) -> Void,
          dismissDiff: @escaping (DiffViewerViewController) -> Void,
          toggleBlame: @escaping () -> Void = {}, refreshGutter: @escaping () -> Void = {},
-         updateBranch: @escaping (URL, String?) -> Void = { _, _ in }) {
+         updateBranch: @escaping (URL, String?) -> Void = { _, _ in },
+         presentBranchPicker: @escaping (QuickOpenPanel.Source) -> Void = { _ in },
+         reportBranchIssue: @escaping (Error) -> Void = { _ in }) {
         self.presentDiff = presentDiff
         self.dismissDiff = dismissDiff
         self.toggleBlame = toggleBlame
         self.refreshGutter = refreshGutter
         self.updateBranch = updateBranch
+        self.presentBranchPicker = presentBranchPicker
+        self.reportBranchIssue = reportBranchIssue
     }
 
     func activate(context: ModuleContext) async throws {
@@ -181,11 +203,14 @@ final class SourceControlModule: EditorModule {
         }
         controller.onCommitSelected = { [weak self] commit in self?.showCommitDiff(hash: commit.hash) }
         controller.onBlame = toggleBlame
-        controller.onCheckout = { [weak self] name in
-            self?.mutate(refreshOpenFiles: true) { try await $0.checkout(branch: name) }
+        controller.onStash = { [weak self] message, includeUntracked in
+            self?.mutate(diskEvent: .repositoryWorktreeChanged) {
+                try await $0.createStash(message: message, includeUntracked: includeUntracked)
+            }
         }
-        controller.onCreateBranch = { [weak self] name in
-            self?.mutate(refreshOpenFiles: true) { try await $0.createBranch(name: name, checkout: true) }
+        controller.onStashSelected = { [weak self] entry in self?.showDiff(.stash(entry)) }
+        controller.onStashAction = { [weak self] action, entry in
+            self?.runStashAction(action, entry: entry)
         }
         context.panels.register(PanelDescriptor(id: Self.panel.id, placement: .sidebar,
                                                title: Self.panel.title, icon: Self.panel.symbol) {
@@ -265,6 +290,11 @@ final class SourceControlModule: EditorModule {
         case .gitStageAll: stageAll()
         case .gitUnstageAll: unstageAll()
         case .gitCommit: controller?.submitCommit()
+        case .gitSwitchBranch: loadBranches()
+        case .gitStashChanges: controller?.promptToCreateStash()
+        case .gitPopLatestStash:
+            mutate(diskEvent: .repositoryWorktreeChanged) { try await $0.popStash(ref: "stash") }
+        case .gitViewStashes: controller?.revealStashes()
         default: break
         }
     }
@@ -286,7 +316,6 @@ final class SourceControlModule: EditorModule {
         status = nil
         failure = nil
         refreshRequested = false
-        mutationInProgress = false
         controller?.setBusy(false)
         closeDiff()
     }
@@ -338,6 +367,7 @@ final class SourceControlModule: EditorModule {
                     self.failure = error
                 }
                 self.repository = repository
+                self.controller?.setBusy(self.mutationInProgress)
                 self.discoveryTask = nil
                 self.requestRefresh()
             } catch {
@@ -375,14 +405,24 @@ final class SourceControlModule: EditorModule {
         refreshRequested = false
         refreshTask = Task { [weak self] in
             do {
+                async let stashList = repository.listStashes()
                 let status = try await repository.status()
+                let stashes: [GitStashEntry]
+                let stashError: Error?
+                do {
+                    stashes = try await stashList
+                    stashError = nil
+                } catch {
+                    stashes = []
+                    stashError = error
+                }
                 try Task.checkCancellation()
                 guard let self, self.workspaceGeneration == generation else { return }
                 self.status = status
                 self.updateBranch(directory, status.branch.isDetached ? L10n.text("Detached HEAD") : (status.branch.head ?? "HEAD"))
-                self.controller?.show(status)
-                if let failure = self.failure { self.controller?.showError(failure) }
-                if self.selection?.isCommit == false { self.refreshDiff() }
+                self.controller?.show(status, stashes: stashes)
+                if let failure = self.failure ?? stashError { self.controller?.showError(failure) }
+                if self.selection?.followsWorktree == true { self.refreshDiff() }
                 self.refreshHistory()
             } catch {
                 guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
@@ -398,10 +438,21 @@ final class SourceControlModule: EditorModule {
     private func stageAll() { mutate { try await $0.stageAll() } }
     private func unstageAll() { mutate { try await $0.unstageAll() } }
 
-    private func mutate(clearCommitMessage: Bool = false, refreshOpenFiles: Bool = false,
+    private func runStashAction(_ action: SourceControlViewController.StashAction, entry: GitStashEntry) {
+        switch action {
+        case .apply:
+            mutate(diskEvent: .repositoryWorktreeChanged) { try await $0.applyStash(ref: entry.oid) }
+        case .pop:
+            mutate(diskEvent: .repositoryWorktreeChanged) { try await $0.popStash(ref: entry.ref, expectedOID: entry.oid) }
+        case .drop:
+            mutate { try await $0.dropStash(ref: entry.ref, expectedOID: entry.oid) }
+        }
+    }
+
+    private func mutate(clearCommitMessage: Bool = false, diskEvent: EditorEvent? = nil,
                         operation: @escaping @Sendable (GitRepository) async throws -> Void) {
         guard let repository, !mutationInProgress else { return }
-        mutationInProgress = true
+        mutatingRoots.insert(repository.root)
         failure = nil
         refreshTask?.cancel()
         refreshTask = nil
@@ -416,9 +467,9 @@ final class SourceControlModule: EditorModule {
         let context = self.context
         Task { [weak self] in
             do {
-                if refreshOpenFiles, let context {
+                if let diskEvent, let context {
                     try await context.documents.performDiskChange(in: repository.root) { try await operation(repository) }
-                    context.events.emit(.repositoryCheckout)
+                    if self?.workspaceGeneration == generation { context.events.emit(diskEvent) }
                 } else {
                     try await operation(repository)
                 }
@@ -428,13 +479,18 @@ final class SourceControlModule: EditorModule {
                     context?.events.emit(.repositoryCommitted)
                 }
             } catch {
-                guard let self, self.workspaceGeneration == generation else { return }
-                self.failure = error
-                self.controller?.showError(error)
-                if self.selection?.isIndependent == false { self.diffViewer?.showError(error) }
+                if let self, self.workspaceGeneration == generation {
+                    // Apply/pop may change some files even when Git reports a merge conflict.
+                    if diskEvent == .repositoryWorktreeChanged { context?.events.emit(.repositoryWorktreeChanged) }
+                    self.failure = error
+                    self.controller?.showError(error)
+                    if diskEvent == .repositoryCheckout { self.reportBranchIssue(error) }
+                    if self.selection?.isIndependent == false { self.diffViewer?.showError(error) }
+                }
             }
-            guard let self, self.workspaceGeneration == generation else { return }
-            self.mutationInProgress = false
+            guard let self else { return }
+            self.mutatingRoots.remove(repository.root)
+            guard self.repository?.root == repository.root else { return }
             self.controller?.setBusy(false)
             self.diffViewer?.setBusy(false)
             self.refreshGutter()
@@ -446,16 +502,27 @@ final class SourceControlModule: EditorModule {
         guard let repository, !mutationInProgress, branchTask == nil else { return }
         let generation = workspaceGeneration
         branchTask = Task { [weak self] in
+            defer {
+                if self?.workspaceGeneration == generation { self?.branchTask = nil }
+            }
             do {
-                let branches = try await repository.branches()
-                guard !Task.isCancelled, let self, self.workspaceGeneration == generation else { return }
-                self.controller?.showBranches(branches)
+                let branches = try await repository.branchesForCheckout()
+                guard !Task.isCancelled, let self, self.workspaceGeneration == generation,
+                      !self.mutationInProgress else { return }
+                self.presentBranchPicker(GitBranchPicker.source(branches: branches) { [weak self] selection in
+                    guard let self, self.workspaceGeneration == generation else { return }
+                    switch selection {
+                    case let .existing(branch):
+                        self.mutate(diskEvent: .repositoryCheckout) { try await $0.checkout(branch) }
+                    case let .create(name):
+                        self.mutate(diskEvent: .repositoryCheckout) { try await $0.createBranch(name: name) }
+                    }
+                })
             } catch {
                 guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
                 self?.controller?.showError(error)
+                self?.reportBranchIssue(error)
             }
-            guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
-            self?.branchTask = nil
         }
     }
 
@@ -544,4 +611,14 @@ extension CommandID {
     static let gitStageAll = CommandID("git.stageAll")
     static let gitUnstageAll = CommandID("git.unstageAll")
     static let gitCommit = CommandID("git.commit")
+    static let gitSwitchBranch = CommandID("git.switchBranch")
+    static let gitStashChanges = CommandID("git.stashChanges")
+    static let gitPopLatestStash = CommandID("git.popLatestStash")
+    static let gitViewStashes = CommandID("git.viewStashes")
+}
+
+extension GitStashEntry {
+    var previewTitle: String {
+        String(message.prefix { !$0.isNewline })
+    }
 }

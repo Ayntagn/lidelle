@@ -42,6 +42,9 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
 
     private let workspace: WorkspaceService
     private let trail = NSStackView()
+    private var previewButton: NSButton?
+    private var previewGap: NSLayoutConstraint?
+    private var onPreviewTable: (() -> Void)?
     private let symbolTrail = NSStackView()
     private let symbolButton = NSButton(title: "", target: nil, action: nil)
     private var path: [Segment] = []
@@ -88,6 +91,28 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func showTablePreviewAction(_ action: (() -> Void)?) {
+        onPreviewTable = action
+        if action != nil, previewButton == nil {
+            let button = NSButton(title: L10n.text("Preview Table"), target: self, action: #selector(previewTable))
+            button.controlSize = .small
+            button.bezelStyle = .rounded
+            button.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(button)
+            let gap = trail.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -8)
+            previewGap = gap
+            previewButton = button
+            NSLayoutConstraint.activate([
+                button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+        previewButton?.isHidden = action == nil
+        previewGap?.isActive = action != nil
+    }
+
+    @objc private func previewTable() { onPreviewTable?() }
 
     func showDocument(_ document: Document?) {
         if documentID != document?.id || fileURL != document?.fileURL || symbolRevision != document?.revision {

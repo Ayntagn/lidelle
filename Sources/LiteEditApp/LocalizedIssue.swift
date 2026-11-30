@@ -14,6 +14,13 @@ enum LocalizedIssue {
             }
         case let error as DocumentDiskConflict:
             return L10n.format("%@ changed on disk.", error.fileName)
+        case let error as JSONFormatter.SyntaxError:
+            return L10n.format("Invalid JSON at line %ld, column %ld. %@", error.line, error.column,
+                               L10n.text(error.reason.rawValue))
+        case is JSONFormatter.OutputError:
+            return L10n.text("The formatted JSON exceeds the output limit.")
+        case let error as DelimitedTableParser.ParseError:
+            return L10n.format("Invalid table data at row %ld, column %ld.", error.row, error.column)
         case let error as ExternalFormatterService.Failure:
             switch error {
             case let .unavailable(tools): return L10n.format("Formatter unavailable. Install or configure %@.", tools)
@@ -29,6 +36,9 @@ enum LocalizedIssue {
             case let .launchFailed(executable, output): return append(output, to: L10n.format("Could not run %@.", executable))
             case let .ioFailed(output): return append(output, to: L10n.text("Could not read or write Git command data."))
             case let .commandFailed(arguments, status, stderr):
+                if arguments.prefix(2).elementsEqual(["stash", "pop"]), stderr.contains("No stash entries found.") {
+                    return L10n.text("No stashes to pop.")
+                }
                 return stderr.isEmpty ? L10n.format("Git %@ exited with status %d.", arguments.first ?? "", status) : stderr
             case let .malformedOutput(output): return append(L10n.text(output), to: L10n.text("Could not read Git output."))
             case .watcherFailed: return L10n.text("Could not watch the Git repository for changes.")

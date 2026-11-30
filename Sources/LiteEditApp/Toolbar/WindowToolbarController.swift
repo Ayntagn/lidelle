@@ -30,7 +30,7 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
         projectButton.toolTip = L10n.format("%1$@ · Quick Open (⌘P)", title)
         projectButton.setAccessibilityLabel(projectButton.toolTip)
         branchTitle.stringValue = branch ?? ""
-        branchButton.toolTip = branch.map { L10n.format("%@ · Show Source Control", $0) }
+        branchButton.toolTip = branch.map { L10n.format("%@ · Switch Branch…", $0) }
         branchButton.setAccessibilityLabel(branchButton.toolTip)
         branchRow.isHidden = branch == nil
         headerIcon.image = WorkspaceIconBadge(symbol: branch == nil ? "folder" : "arrow.triangle.branch")
@@ -91,7 +91,7 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
         configureTitleRow(projectRow, label: projectTitle, button: projectButton,
                           action: #selector(openQuickOpen), height: 16)
         configureTitleRow(branchRow, label: branchTitle, button: branchButton,
-                          action: #selector(showSourceControl), height: 14)
+                          action: #selector(switchGitBranch), height: 14)
         branchRow.isHidden = branchTitle.stringValue.isEmpty
         let text = NSStackView(views: [projectRow, branchRow])
         text.orientation = .vertical
@@ -148,7 +148,7 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
     }
 
     @objc private func openQuickOpen() { coordinator?.showQuickOpen() }
-    @objc private func showSourceControl() { coordinator?.showSourceControl() }
+    @objc private func switchGitBranch() { coordinator?.runGitCommand(.gitSwitchBranch) }
     @objc private func toggleSidebar() { coordinator?.toggleSidebar() }
     @objc private func toggleInspector() { coordinator?.toggleInspector() }
 }

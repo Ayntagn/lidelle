@@ -117,9 +117,9 @@ final class EditorChromeTests: XCTestCase {
     func testStatusBarShowsBranchAndDiagnosticsAndRoutesButtons() async throws {
         _ = NSApplication.shared
         let bar = StatusBarView()
-        var sourceControlClicks = 0
+        var branchPickerClicks = 0
         var diagnosticsClicks = 0
-        bar.onShowSourceControl = { sourceControlClicks += 1 }
+        bar.onSwitchGitBranch = { branchPickerClicks += 1 }
         bar.onShowDiagnostics = { diagnosticsClicks += 1 }
         XCTAssertTrue(bar.branchButton.isHidden)
         bar.updateBranch("feature/native")
@@ -131,7 +131,7 @@ final class EditorChromeTests: XCTestCase {
         XCTAssertTrue(diagnostics?.contains(L10n.warningCount(3)) == true)
         bar.branchButton.performClick(nil)
         bar.diagnosticsButton.performClick(nil)
-        XCTAssertEqual(sourceControlClicks, 1)
+        XCTAssertEqual(branchPickerClicks, 1)
         XCTAssertEqual(diagnosticsClicks, 1)
         bar.updateBranch(nil)
         bar.updateLanguageServer(nil, errors: 0, warnings: 0)
@@ -168,7 +168,12 @@ final class EditorChromeTests: XCTestCase {
         try await waitForBranch("native-ui", on: branch)
         coordinator.toggleSidebar()
         branch.performClick(nil)
-        XCTAssertTrue(coordinator.isSidebarVisible)
+        for _ in 0..<100 where coordinator.gitBranchPicker?.isVisible != true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(coordinator.gitBranchPicker?.isVisible == true)
+        XCTAssertFalse(coordinator.isSidebarVisible)
+        coordinator.gitBranchPicker?.dismiss()
         try await coordinator.modules.activate(id: SourceControlModule.panel.id.rawValue)
 
         try git(["symbolic-ref", "HEAD", "refs/heads/updated-ui"], in: directory)

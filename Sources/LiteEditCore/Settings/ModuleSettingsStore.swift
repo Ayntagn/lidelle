@@ -85,6 +85,7 @@ package final class ModuleSettingsStore {
         case themeSelection
         case viewportAid(ViewportAid)
         case invisibleCharacters
+        case inlineBlame
     }
 
     private let defaults: UserDefaults
@@ -234,6 +235,15 @@ package final class ModuleSettingsStore {
             guard newValue != invisibleCharactersMode else { return }
             defaults.set(newValue.rawValue, forKey: "LiteEdit.Editor.InvisibleCharacters")
             events.emit(.moduleSettingsChanged(.invisibleCharacters))
+        }
+    }
+
+    package var inlineBlameEnabled: Bool {
+        get { defaults.bool(forKey: "LiteEdit.Editor.InlineBlame") }
+        set {
+            guard newValue != inlineBlameEnabled else { return }
+            defaults.set(newValue, forKey: "LiteEdit.Editor.InlineBlame")
+            events.emit(.moduleSettingsChanged(.inlineBlame))
         }
     }
 

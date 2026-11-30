@@ -19,6 +19,8 @@ final class WorkspaceViewController: NSViewController {
     private let sourceItem: NSSplitViewItem
     private let themeManager: ThemeManager
     private var focusedPaneID: PaneID
+    private var welcome: WelcomeView?
+    var showsWelcome: Bool { welcome?.isHidden == false }
 
     init(tree: EditorPaneTree, drawer: BottomDrawerViewController, themeManager: ThemeManager,
          makePane: @escaping (PaneID) -> EditorPaneViewController) {
@@ -152,6 +154,40 @@ final class WorkspaceViewController: NSViewController {
         (splitContainer.view as? AppearanceBackgroundView)?.fillColor = .clear
         for pane in splitContainer.panes.values { pane.applyPalette(palette, translucent: translucent) }
         findSurface.surfaceMode = themeManager.surfaceMode
+        welcome?.surfaceMode = themeManager.surfaceMode
+    }
+
+    func showWelcome(projects: [URL], canReturn: Bool, onAction: @escaping (WelcomeView.Action) -> Void) {
+        let canvas = welcome ?? mountWelcome()
+        canvas.onAction = onAction
+        canvas.update(projects: projects, canReturn: canReturn)
+        canvas.isHidden = false
+        splitContainer.view.isHidden = true
+    }
+
+    func hideWelcome() {
+        welcome?.isHidden = true
+        splitContainer.view.isHidden = false
+    }
+
+    func focusWelcome() {
+        if let welcome, showsWelcome { welcome.window?.makeFirstResponder(welcome.openFolderButton) }
+    }
+
+    private func mountWelcome() -> WelcomeView {
+        let canvas = WelcomeView()
+        canvas.surfaceMode = themeManager.surfaceMode
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        let host = editorHost.view
+        host.addSubview(canvas)
+        NSLayoutConstraint.activate([
+            canvas.topAnchor.constraint(equalTo: host.topAnchor),
+            canvas.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            canvas.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+        ])
+        welcome = canvas
+        return canvas
     }
 
     func setDrawerVisible(_ visible: Bool) {

@@ -356,7 +356,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
                                   tabWidth: tabWidth, indentWidth: indentWidth)
     }
 
-    var indentUnit: String {
+    package var indentUnit: String {
         let width = textSettings.indentWidth
         let tabs = textSettings.usesTabs ? width / textSettings.tabWidth : 0
         return String(repeating: "\t", count: tabs) + String(repeating: " ", count: width - tabs * textSettings.tabWidth)
@@ -403,6 +403,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             if isViewLoaded { presentActiveDocument() }
         case .moduleSettingsChanged(.viewportAid), .moduleSettingsChanged(.invisibleCharacters):
             if isViewLoaded { configureViewportAids() }
+        case .moduleSettingsChanged(.inlineBlame):
+            if settings?.inlineBlameEnabled != true { clearInlineBlame() }
         case let .documentEditabilityChanged(id), let .documentContentChanged(id, _):
             if isViewLoaded, documentPresentation?.document.id == id,
                let document = documents.document(id: id) {
@@ -457,6 +459,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         scrollHighlightItem?.cancel()
         occurrenceWork?.cancel()
         clearOccurrenceHighlight()
+        clearInlineBlame()
         selectionHistory.removeAll()
         expandedSelection = nil
         presentation.breakUndoCoalescing(for: self)
@@ -565,6 +568,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         dismissHover()
+        clearInlineBlame()
         refreshLanguageDecorations()
         if let document = boundDocument, gitMarkerRevision != document.revision || document.isModified {
             clearGitLineChanges()
@@ -849,6 +853,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package func textViewDidChangeSelection(_ n: Notification) {
         lineNumbers?.needsDisplay = true
         (textView as? EditorTextView)?.invalidateCurrentLine()
+        if let view = textView as? EditorTextView, let blame = view.inlineBlame,
+           !NSLocationInRange(view.selectedRange().location, blame.range),
+           view.selectedRange().location != blame.contentEnd {
+            clearInlineBlame()
+        }
         if !suppressTextChange {
             if !isInstallingEditingSelections, !multiEditCursors.isEmpty,
                textView.selectedRanges.map(\.rangeValue) != nativeEditingSelections {

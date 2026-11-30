@@ -20,6 +20,7 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
     private var resolutionWork: Task<Void, Never>?
     private var imageHost: ImageZoomScroll?
     private(set) var pdfView: MediaPDFView?
+    private(set) var tablePreview: DelimitedTablePreview?
     private(set) var isReady = false
     private(set) var previewError: String?
     private var closed = false
@@ -64,7 +65,7 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
         pageLabel.lineBreakMode = .byTruncatingTail
         pageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         toolbar.addArrangedSubview(pageLabel)
-        if asset.kind == .svg {
+        if asset.kind.hasEditableSource {
             let button = NSButton(title: L10n.text("Open Source"), target: self, action: #selector(showSource))
             button.bezelStyle = .rounded
             toolbar.addArrangedSubview(button)
@@ -81,9 +82,11 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
             find.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
             toolbar.addArrangedSubview(find)
         }
-        controls.addArrangedSubview(button("minus.magnifyingglass", "Zoom Out", #selector(zoomOut)))
-        controls.addArrangedSubview(button("plus.magnifyingglass", "Zoom In", #selector(zoomIn)))
-        controls.addArrangedSubview(button("arrow.up.left.and.arrow.down.right", "Zoom to Fit", #selector(zoomFit)))
+        if asset.kind.tableDelimiter == nil {
+            controls.addArrangedSubview(button("minus.magnifyingglass", "Zoom Out", #selector(zoomOut)))
+            controls.addArrangedSubview(button("plus.magnifyingglass", "Zoom In", #selector(zoomIn)))
+            controls.addArrangedSubview(button("arrow.up.left.and.arrow.down.right", "Zoom to Fit", #selector(zoomFit)))
+        }
 
         for item in [toolbar, body, message] { item.translatesAutoresizingMaskIntoConstraints = false }
         canvas.addSubview(toolbar)
@@ -161,6 +164,8 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
                     self?.showError(error is MediaError ? error : MediaError.svg)
                 }
             }
+        case .csv, .tsv:
+            if let delimiter = asset.kind.tableDelimiter { loadTable(delimiter) }
         case .pdf:
             work = Task { [weak self] in
                 let decode = Task.detached(priority: .userInitiated) {
@@ -175,6 +180,38 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
                 } catch {
                     if !Task.isCancelled { self?.showError(error) }
                 }
+            }
+        }
+    }
+
+    private func loadTable(_ delimiter: DelimitedTableParser.Delimiter) {
+        let url = asset.url
+        work = Task { [weak self, source] in
+            let parse = Task.detached(priority: .userInitiated) {
+                if let source { return try DelimitedTableParser.parse(source, delimiter: delimiter) }
+                return try DelimitedTableParser.parse(url, delimiter: delimiter)
+            }
+            do {
+                let result = try await withTaskCancellationHandler {
+                    try await parse.value
+                } onCancel: {
+                    parse.cancel()
+                }
+                guard let self, !self.closed, !Task.isCancelled else { return }
+                let preview = DelimitedTablePreview(result, delimiter: delimiter)
+                self.tablePreview = preview
+                self.showCanvas(preview)
+                self.message.isHidden = true
+                self.pageLabel.stringValue = L10n.count(result.rows.count, singular: "%ld row", plural: "%ld rows")
+                self.observeScroll(preview.scroll.contentView)
+                let clip = preview.scroll.contentView
+                clip.scroll(to: NSPoint(x: self.initial.x, y: self.initial.y))
+                preview.scroll.reflectScrolledClipView(clip)
+                self.isReady = true
+                if self.view.window?.firstResponder === self.view { self.focus() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.showError(error)
             }
         }
     }
@@ -397,6 +434,7 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
         _ = view
         if let host = imageHost { host.window?.makeFirstResponder(host) }
         else if let pdfView, isReady { pdfView.window?.makeFirstResponder(pdfView) }
+        else if let table = tablePreview?.table { table.window?.makeFirstResponder(table) }
         else { view.window?.makeFirstResponder(view) }
     }
 
@@ -411,19 +449,25 @@ final class MediaPreviewController: NSViewController, PDFDocumentDelegate {
             return .init(zoom: host.scaleFactor, x: origin.x, y: origin.y,
                          page: document.index(for: page), fit: host.autoScales)
         }
+        if let preview = tablePreview {
+            let origin = preview.scroll.contentView.bounds.origin
+            return .init(x: origin.x, y: origin.y)
+        }
         return initial
     }
 
     private func showError(_ error: Error) {
         guard !closed else { return }
-        previewError = error.localizedDescription
-        message.stringValue = error.localizedDescription
+        let description = LocalizedIssue.message(error)
+        previewError = description
+        message.stringValue = description
         message.isHidden = false
     }
 
     func cancelRendering() {
         work?.cancel()
         resolutionWork?.cancel()
+        tablePreview?.cancelSorting()
     }
 
     func close() {

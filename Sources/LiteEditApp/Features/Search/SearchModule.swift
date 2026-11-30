@@ -32,7 +32,7 @@ final class SearchModule: EditorModule {
         subscription = context.events.subscribe { [weak controller] event in
             switch event {
             case let .workspaceOpened(url): controller?.setRoot(url)
-            case .documentSaved, .repositoryCheckout: controller?.refreshSearch()
+            case .documentSaved, .repositoryCheckout, .repositoryWorktreeChanged: controller?.refreshSearch()
             default: break
             }
         }

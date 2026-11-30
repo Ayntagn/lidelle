@@ -163,6 +163,110 @@ final class GitRepositoryTests: XCTestCase {
         }
     }
 
+    func testBranchPickerListsRecentCheckoutsAndUsefulRemoteBranches() async throws {
+        try await withRepository { fixture in
+            try fixture.write("baseline\n", to: "seed.txt")
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            try await fixture.repository.createBranch(name: "unused", checkout: false)
+            try await fixture.repository.createBranch(name: "release")
+            try await fixture.repository.createBranch(name: "feature/branch")
+            try await fixture.repository.checkout(branch: "main")
+            try await fixture.git(["config", "remote.origin.url", "example.invalid"])
+            try await fixture.git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"])
+            try await fixture.git(["update-ref", "refs/remotes/origin/review/topic", "HEAD"])
+            try await fixture.git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/review/topic"])
+
+            let branches = try await fixture.repository.branchesForCheckout()
+            XCTAssertEqual(branches.map(\.name), ["main", "feature/branch", "release", "unused", "origin/review/topic"])
+            XCTAssertEqual(branches.filter(\.isCurrent).map(\.name), ["main"])
+            let remote = try XCTUnwrap(branches.last)
+            XCTAssertTrue(remote.isRemote)
+            try await fixture.repository.checkout(remote)
+            let status = try await fixture.repository.status()
+            XCTAssertEqual(status.branch.head, "review/topic")
+            XCTAssertEqual(status.branch.upstream, "origin/review/topic")
+            let refreshed = try await fixture.repository.branchesForCheckout()
+            XCTAssertFalse(refreshed.contains { $0.name == "origin/review/topic" })
+        }
+    }
+
+    func testStashLifecycleIncludesUntrackedFilesAndPreservesMessage() async throws {
+        try await withRepository { fixture in
+            let tracked = "tracked [draft].txt"
+            let untracked = "untracked 改动.txt"
+            try fixture.write("before\n", to: tracked)
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            let initiallyEmpty = try await fixture.repository.listStashes()
+            XCTAssertTrue(initiallyEmpty.isEmpty)
+
+            try fixture.write("after\n", to: tracked)
+            try fixture.write("new\n", to: untracked)
+            let message = "Work in progress 🙂\n\nA second paragraph"
+            try await fixture.repository.createStash(message: message, includeUntracked: true)
+            let entries = try await fixture.repository.listStashes()
+            XCTAssertEqual(entries.count, 1)
+            let entry = try XCTUnwrap(entries.first)
+            XCTAssertEqual(entry.ref, "stash@{0}")
+            XCTAssertEqual(entry.branch, "main")
+            XCTAssertEqual(entry.message, message)
+            XCTAssertFalse(entry.oid.isEmpty)
+            XCTAssertLessThan(abs(entry.date.timeIntervalSinceNow), 60)
+
+            let clean = try await fixture.repository.status()
+            XCTAssertTrue(clean.entries.isEmpty)
+            // Repositories can customize diff prefixes. The parser still needs Git's standard paths.
+            try await fixture.git(["config", "diff.noprefix", "true"])
+            let diff = try await fixture.repository.stashDiff(ref: entry.ref)
+            XCTAssertEqual(Set(diff.compactMap(\.newPath)), [tracked, untracked])
+            XCTAssertTrue(diff.flatMap(\.hunks).flatMap(\.lines).contains { $0.text == "new" })
+
+            try await fixture.repository.applyStash(ref: entry.oid)
+            let applied = try await fixture.repository.listStashes()
+            XCTAssertEqual(applied, entries)
+            XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent(untracked), encoding: .utf8), "new\n")
+            try await fixture.git(["restore", "--", tracked])
+            try FileManager.default.removeItem(at: fixture.root.appendingPathComponent(untracked))
+
+            try await fixture.repository.popStash(ref: entry.ref)
+            let popped = try await fixture.repository.listStashes()
+            XCTAssertTrue(popped.isEmpty)
+            XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent(tracked), encoding: .utf8), "after\n")
+            XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent(untracked), encoding: .utf8), "new\n")
+            try await fixture.repository.createStash(message: nil, includeUntracked: false)
+            let trackedOnly = try await fixture.repository.listStashes()
+            let newest = try XCTUnwrap(trackedOnly.first)
+            let trackedDiffs = try await fixture.repository.stashDiff(ref: newest.ref)
+            XCTAssertEqual(trackedDiffs.compactMap(\.newPath), [tracked])
+            try await fixture.repository.dropStash(ref: newest.ref)
+            let dropped = try await fixture.repository.listStashes()
+            XCTAssertTrue(dropped.isEmpty)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent(untracked).path))
+        }
+    }
+
+    func testDropRejectsAReusedStashIndex() async throws {
+        try await withRepository { fixture in
+            try fixture.write("baseline\n", to: "seed.txt")
+            try await fixture.repository.stageAll()
+            try await fixture.repository.commit(message: "Baseline")
+            try fixture.write("first change\n", to: "seed.txt")
+            try await fixture.repository.createStash(message: "First", includeUntracked: false)
+            let stashes = try await fixture.repository.listStashes()
+            let first = try XCTUnwrap(stashes.first)
+            try fixture.write("second change\n", to: "seed.txt")
+            try await fixture.repository.createStash(message: "Second", includeUntracked: false)
+            do {
+                try await fixture.repository.dropStash(ref: first.ref, expectedOID: first.oid)
+                XCTFail("Dropping a stale index should fail.")
+            } catch GitError.malformedOutput {
+                let remaining = try await fixture.repository.listStashes()
+                XCTAssertEqual(remaining.map(\.message), ["Second", "First"])
+            }
+        }
+    }
+
     func testBulkAndUntrackedDiffsLeaveTheIndexUnchanged() async throws {
         try await withRepository { fixture in
             try fixture.write("old\n", to: "first.txt")

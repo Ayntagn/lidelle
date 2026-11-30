@@ -34,6 +34,7 @@ package struct Document: Identifiable, Sendable {
     package private(set) var fileURL: URL?
     package private(set) var content: String
     package private(set) var savedContent: String
+    package private(set) var savedRevision = 0
     package private(set) var revision = 0
     package private(set) var language: DocumentLanguage
     package private(set) var languageSource: LanguageDetectionSource
@@ -74,6 +75,7 @@ package struct Document: Identifiable, Sendable {
         isAssetPlaceholder = false
         content = source
         savedContent = source
+        savedRevision += 1
         revision += 1
         redetectLanguage()
     }
@@ -105,6 +107,7 @@ package struct Document: Identifiable, Sendable {
         let text = try Self.read(fileURL)
         content = text
         savedContent = text
+        savedRevision += 1
         isContentLoaded = true
         redetectLanguage()
     }
@@ -153,7 +156,7 @@ package struct Document: Identifiable, Sendable {
         streamingDetection = nil
         updateContent(output)
         redetectLanguage()
-        savedContent = content
+        updateSavedContent(content)
         isModified = false
         setDiskState(.current)
     }
@@ -198,7 +201,7 @@ package struct Document: Identifiable, Sendable {
     mutating func resolveDiskChange(keepingLocal: Bool) {
         guard let diskComparisonContent else { return }
         if keepingLocal {
-            savedContent = diskComparisonContent
+            updateSavedContent(diskComparisonContent)
             isModified = !Self.sameBytes(content, savedContent)
             setDiskState(.current)
         } else {
@@ -212,10 +215,16 @@ package struct Document: Identifiable, Sendable {
     }
 
     private mutating func reloadFromDisk(_ replacement: String) {
-        savedContent = replacement
+        updateSavedContent(replacement)
         if updateContent(replacement) { redetectLanguage() }
         isModified = false
         setDiskState(.current)
+    }
+
+    private mutating func updateSavedContent(_ content: String) {
+        guard !Self.sameBytes(savedContent, content) else { return }
+        savedContent = content
+        savedRevision += 1
     }
 
     private mutating func setDiskState(_ state: DocumentDiskState, comparison: String? = nil) {

@@ -14,7 +14,7 @@ final class WindowCoordinator: NSWindowController,
     private var sidebarItem: NSSplitViewItem!
     private var inspectorItem: NSSplitViewItem!
     private var centerItem: NSSplitViewItem!
-    private var workspaceVC: WorkspaceViewController!
+    private(set) var workspaceVC: WorkspaceViewController!
     private let inspectorVC = InspectorViewController()
     let drawerVC = BottomDrawerViewController()
     private var toolbarController: WindowToolbarController!
@@ -29,6 +29,11 @@ final class WindowCoordinator: NSWindowController,
     private var statusBar: StatusBarView!
 
     private var quickOpen: QuickOpenPanel?
+    var recentProjectsPicker: QuickOpenPanel?
+    var recentTabSwitcher: RecentTabSwitcher?
+    var welcomeRequested = false
+    let recentDefaults: UserDefaults
+    private(set) var gitBranchPicker: QuickOpenPanel?
     private var workspaceWatcher: WorkspaceWatcher?
     private var workspaceReadTask: Task<Void, Never>?
     var isWatchingWorkspace: Bool { workspaceWatcher != nil }
@@ -54,17 +59,23 @@ final class WindowCoordinator: NSWindowController,
         guard !showingDiff, let id = documents.activeDocumentID else { return false }
         return mediaAssets[id]?.kind == .svg
     }
+    var canToggleTableSource: Bool {
+        guard !showingDiff, let id = documents.activeDocumentID else { return false }
+        return mediaAssets[id]?.kind.tableDelimiter != nil
+    }
     private var settingsWindow: SettingsWindowController?
     private var themeObservation: NSObjectProtocol?
     private var startupThemeErrors: [ThemeFileError] = []
     private let gitViewport = GitViewportChanges()
+    private let inlineBlame = InlineBlameLens()
+    private weak var inlineBlameEditor: EditorViewController?
     private var blameTask: Task<Void, Never>?
     private(set) var showsGitBlame = false
     private var terminating = false
 
-    private let documents: DocumentStore
-    private let workspace: WorkspaceService
-    private let commands: CommandRegistry
+    let documents: DocumentStore
+    let workspace: WorkspaceService
+    let commands: CommandRegistry
     private let panels = PanelRegistry()
     let modules: ModuleRegistry
     private var shellAttachments: CLIAttachments?
@@ -115,7 +126,8 @@ final class WindowCoordinator: NSWindowController,
     }
 
     init(commands: CommandRegistry, defaults: UserDefaults = .standard,
-         themeCatalog: ThemeCatalog = ThemeCatalog(), confirmClose: CloseConfirmation? = nil) {
+         themeCatalog: ThemeCatalog = ThemeCatalog(), startsWithWelcome: Bool = false,
+         confirmClose: CloseConfirmation? = nil) {
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -134,6 +146,7 @@ final class WindowCoordinator: NSWindowController,
         documents = DocumentStore(events: events)
         workspace = WorkspaceService(events: events)
         self.commands = commands
+        recentDefaults = defaults
         sessions = SessionStore(defaults: defaults)
         self.confirmClose = confirmClose ?? Self.showCloseConfirmation
         let settings = ModuleSettingsStore(defaults: defaults, events: events)
@@ -168,10 +181,15 @@ final class WindowCoordinator: NSWindowController,
                 pane.editor.setGitLineChanges(markers, for: key.id, revision: key.revision)
             }
         }
+        inlineBlame.onChange = { [weak self] request, attribution in
+            self?.displayInlineBlame(request, attribution)
+        }
         installPaneCommands()
         installExplorerCommands()
+        installStructuredDataCommands()
+        installRecentNavigationCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
-        newDocument()
+        if startsWithWelcome { updateWelcome() } else { newDocument() }
         installKeyMonitor()
     }
 
@@ -184,8 +202,10 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
+            if self.handleRecentNavigation(event, in: event.window) { return nil }
+            if event.type == .flagsChanged { return event }
             if event.type == .leftMouseDown {
                 if event.window === self.window, let content = self.window?.contentView,
                    let hit = content.hitTest(content.convert(event.locationInWindow, from: nil)),
@@ -206,6 +226,7 @@ final class WindowCoordinator: NSWindowController,
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if event.window === self.window, self.handleExplorerShortcut(event) { return nil }
             if event.window === self.window, self.showsMediaPreview, self.window?.attachedSheet == nil,
+               self.activeMediaPreview?.asset.kind.tableDelimiter == nil,
                (flags == .command || flags == [.command, .shift]),
                let key = event.charactersIgnoringModifiers {
                 switch key {
@@ -246,7 +267,7 @@ final class WindowCoordinator: NSWindowController,
         findBar = workspaceVC.findBar
         findBar.delegate = self
         statusBar = workspaceVC.statusBar
-        statusBar.onShowSourceControl = { [weak self] in self?.showSourceControl() }
+        statusBar.onSwitchGitBranch = { [weak self] in self?.runGitCommand(.gitSwitchBranch) }
         statusBar.onToggleDrawer = { [weak self] in self?.toggleUtilityDrawer() }
         statusBar.onShowDiagnostics = { [weak self] in self?.showDiagnostics() }
         drawerVC.onClose = { [weak self] in self?.setDrawerVisible(false) }
@@ -454,8 +475,9 @@ final class WindowCoordinator: NSWindowController,
         if moveResponder { focusEditorResponder() }
     }
 
-    private func focusEditorResponder() {
-        if showingDiff, let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
+    func focusEditorResponder() {
+        if workspaceVC.showsWelcome { workspaceVC.focusWelcome() }
+        else if showingDiff, let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
         else if let preview = activeMediaPreview { preview.focus() }
         else { editorVC.focus() }
     }
@@ -600,6 +622,11 @@ final class WindowCoordinator: NSWindowController,
                     guard let self, self.branchDirectory == directory else { return }
                     self.branchTask?.cancel()
                     self.setBranch(name)
+                },
+                presentBranchPicker: { [weak self] source in self?.presentGitBranchPicker(source) },
+                reportBranchIssue: { [weak self] error in
+                    guard let window = self?.window, window.attachedSheet == nil else { return }
+                    LocalizedIssue.alert(error).beginSheetModal(for: window)
                 })
             self?.sourceControl = module
             return module
@@ -670,9 +697,19 @@ final class WindowCoordinator: NSWindowController,
         }
         for var descriptor in SourceControlModule.actions {
             let id = descriptor.id
-            descriptor.isEnabled = { [weak self] in self?.settings.isEnabled(.sourceControl) == true }
+            descriptor.isEnabled = { [weak self] in
+                guard let self, self.settings.isEnabled(.sourceControl), self.window?.attachedSheet == nil else { return false }
+                return id != .gitSwitchBranch || self.branchDirectory != nil
+            }
             commands.register(descriptor) { [weak self] in self?.runGitCommand(id) }
         }
+        commands.register(.inlineBlameToggle) { [weak self] in
+            guard let settings = self?.settings else { return }
+            settings.inlineBlameEnabled.toggle()
+        }
+        var inspectBlame = CommandDescriptor.inlineBlameInspect
+        inspectBlame.isEnabled = { [weak self] in self?.inlineBlame.attribution != nil }
+        commands.register(inspectBlame) { [weak self] in self?.inspectInlineBlame() }
         for aid in ViewportAid.allCases {
             let id = CommandID("editor.toggle.\(aid.rawValue)")
             commands.register(.init(id: id, title: "Toggle \(aid.title)", category: "Editor")) { [weak self] in
@@ -746,7 +783,88 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func runGitCommand(_ command: CommandID) {
+        if command == .gitSwitchBranch {
+            guard settings.isEnabled(.sourceControl), window?.attachedSheet == nil else { return }
+            if let gitBranchPicker, gitBranchPicker.isVisible {
+                gitBranchPicker.dismiss()
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                do { try await self.modules.activate(id: ModuleID.sourceControl.rawValue) }
+                catch { return }
+                guard !self.terminating else { return }
+                self.sourceControl?.runWhenReady(command)
+            }
+            return
+        }
         showSidebarPanel(.sourceControl, command: command)
+    }
+
+    private func presentGitBranchPicker(_ source: QuickOpenPanel.Source) {
+        guard let window, window.attachedSheet == nil, !terminating, !approvedWindowClose else { return }
+        dismissFloatingPickers()
+        let picker = QuickOpenPanel(relativeTo: window, source: source)
+        picker.onDismiss = { [weak self] in self?.gitBranchPicker = nil }
+        gitBranchPicker = picker
+        picker.surfaceMode = settings.glassSurfaceMode
+        picker.present(in: window)
+    }
+
+    func dismissFloatingPickers() {
+        languageSupport?.dismissPicker()
+        quickOpen?.dismiss()
+        commandPalette?.dismiss()
+        gitBranchPicker?.dismiss()
+        recentProjectsPicker?.dismiss()
+    }
+
+    private func installStructuredDataCommands() {
+        for var command in [StructuredDataCommands.pretty, StructuredDataCommands.minify] {
+            let id = command.id
+            command.isEnabled = { [weak self] in self?.canFormatJSON == true }
+            commands.register(command) { [weak self] in
+                guard let self else { return }
+                if id == .minifyJSON {
+                    self.formatJSON(.minify)
+                } else {
+                    self.formatJSON(.prettyPrint(indent: self.editorVC.indentUnit,
+                        lineEnding: self.documents.activeDocument?.editorConfig?.endOfLine?.text ?? "\n"))
+                }
+            }
+        }
+        var table = StructuredDataCommands.table
+        table.isEnabled = { [weak self] in self?.canToggleTableSource == true && self?.showsMediaPreview == false }
+        commands.register(table) { [weak self] in self?.toggleTableSource(showSource: false) }
+    }
+
+    var canFormatJSON: Bool {
+        !terminating && canSaveCurrentDocument && window?.attachedSheet == nil && documents.activeDocument?.language == .json
+    }
+
+    @discardableResult
+    func formatJSON(_ style: JSONFormatter.Style) -> Task<Void, Never>? {
+        guard canFormatJSON else { return nil }
+        let editor = activeEditor
+        editor.finishMarkedText()
+        guard let document = documents.activeDocument else { return nil }
+        let name: String
+        switch style {
+        case .minify: name = StructuredDataCommands.minify.title
+        case .prettyPrint: name = StructuredDataCommands.pretty.title
+        }
+        return applyFormatting(to: document, in: editor, named: name) {
+            let work = Task.detached(priority: .userInitiated) {
+                let output = try JSONFormatter.format(document.content, style: style)
+                return EditorTextEdit.difference(from: document.content as NSString, to: output as NSString)
+                    .map { [$0] } ?? []
+            }
+            return try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        }
     }
 
     private var canFormatDocument: Bool {
@@ -765,11 +883,18 @@ final class WindowCoordinator: NSWindowController,
         let provider = languageSupport?.formattingProvider(for: document)
         let overrides = settings.formatterOverrides
         let root = workspace.rootURL
+        return applyFormatting(to: document, in: editor, named: "Format Document") {
+            try await DocumentFormatter().edits(for: document, workspace: root,
+                                                overrides: overrides, serverProvider: provider)
+        }
+    }
+
+    private func applyFormatting(to document: Document, in editor: EditorViewController, named action: String,
+                                 edits: @escaping @MainActor () async throws -> [EditorTextEdit]) -> Task<Void, Never> {
         formatTask?.cancel()
         let task = Task { [weak self, weak editor] in
             do {
-                let edits = try await DocumentFormatter().edits(for: document, workspace: root,
-                                                              overrides: overrides, serverProvider: provider)
+                let edits = try await edits()
                 try Task.checkCancellation()
                 guard let self, !self.terminating, let editor, editor.presentedDocumentID == document.id,
                       self.documents.activeDocumentID == document.id,
@@ -777,7 +902,7 @@ final class WindowCoordinator: NSWindowController,
                       current.revision == document.revision, current.language == document.language,
                       current.fileURL == document.fileURL, !edits.isEmpty else { return }
                 guard editor.applyTextEdits(edits, to: document.id, revision: document.revision,
-                                            actionName: L10n.text("Format Document")) else {
+                                            actionName: L10n.text(action)) else {
                     self.drawerVC.log(L10n.format("Format · %@ · The editor could not apply the edits.", document.displayName))
                     return
                 }
@@ -964,6 +1089,8 @@ final class WindowCoordinator: NSWindowController,
 
     func prepareForTermination() async {
         terminating = true
+        inlineBlame.update(nil)
+        gitBranchPicker?.dismiss()
         workspaceWatcher = nil
         workspaceReadTask?.cancel()
         diskComparisonTask?.cancel()
@@ -1061,8 +1188,12 @@ final class WindowCoordinator: NSWindowController,
 
     private func handleSettingsChange(_ change: ModuleSettingsStore.Change) {
         if change == .appearanceMode { applyAppearance() }
+        if change == .inlineBlame { refreshInlineBlame() }
         if change == .viewportAid(.gitGutterBars) { updateGitViewport() }
-        if case .enabled(.sourceControl, _) = change { updateGitViewport() }
+        if case .enabled(.sourceControl, _) = change {
+            updateGitViewport()
+            refreshInlineBlame()
+        }
         if change == .viewportAid(.overviewBar), !findBar.isHidden {
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.findBar.isHidden else { return }
@@ -1121,6 +1252,8 @@ final class WindowCoordinator: NSWindowController,
         workspaceVC.refreshAppearance()
         quickOpen?.surfaceMode = settings.glassSurfaceMode
         commandPalette?.surfaceMode = settings.glassSurfaceMode
+        gitBranchPicker?.surfaceMode = settings.glassSurfaceMode
+        recentProjectsPicker?.surfaceMode = settings.glassSurfaceMode
         languageSupport?.updatePickerSurface()
         settingsWindow?.refresh()
     }
@@ -1182,6 +1315,10 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func windowWillClose(_ notification: Notification) {
+        recentTabSwitcher?.dismiss()
+        recentProjectsPicker?.dismiss()
+        gitBranchPicker?.dismiss()
+        inlineBlame.update(nil)
         workspaceWatcher = nil
         workspaceReadTask?.cancel()
         diskComparisonTask?.cancel()
@@ -1195,6 +1332,11 @@ final class WindowCoordinator: NSWindowController,
 
     func windowDidBecomeKey(_ notification: Notification) {
         refreshBranch()
+        refreshInlineBlame()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        recentTabSwitcher?.dismiss()
     }
 
     private func setBranch(_ name: String?) {
@@ -1309,6 +1451,18 @@ final class WindowCoordinator: NSWindowController,
         tabBar.showSplitMenu(actions)
     }
 
+    private func refreshTableAssets(matching includes: (URL) -> Bool) {
+        var changed = false
+        for (id, previous) in mediaAssets where previous.kind.tableDelimiter != nil && includes(previous.url) {
+            let current = MediaAsset(url: previous.url, kind: previous.kind, sourceRevision: previous.sourceRevision)
+            if previous != current {
+                mediaAssets[id] = current
+                changed = true
+            }
+        }
+        if changed { updateMediaPreviews() }
+    }
+
     private func updateMediaPreviews(focus: Bool = false) {
         if let mediaPreview, modules.isActive(id: MediaPreviewModule.moduleID) {
             mediaPreview.restore(restoredMediaStates)
@@ -1318,15 +1472,28 @@ final class WindowCoordinator: NSWindowController,
                                    loadSource: { (try? documents.openAssetSource(id: $0)) != nil },
                                    dirtySource: { id in
                                        guard let document = documents.document(id: id), document.isModified,
-                                             mediaAssets[id]?.kind == .svg else { return nil }
+                                             mediaAssets[id]?.kind.hasEditableSource == true else { return nil }
                                        return document.content
                                    }, onViewportChange: { [weak self] in self?.scheduleSessionSave() }) { [weak self] pane, tab in
                 guard let self else { return }
                 self.focusPane(pane, moveResponder: false)
                 guard self.editorLayout.focusedPane.activeTab?.id == tab else { return }
-                self.toggleSVGSource(showSource: true)
+                self.toggleMediaSource(showSource: true)
+            }
+            for pane in workspaceVC.splitContainer.panes.values {
+                let tab = editorLayout.pane(id: pane.id)?.activeTab
+                let canPreview = !pane.showingDiff && pane.mediaPreview == nil &&
+                    tab.flatMap { mediaAssets[$0.documentID]?.kind.tableDelimiter } != nil
+                let paneID = pane.id
+                pane.breadcrumbs.showTablePreviewAction(canPreview ? { [weak self] in
+                    guard let self else { return }
+                    self.focusPane(paneID, moveResponder: false)
+                    guard self.editorLayout.focusedPane.activeTab?.id == tab?.id else { return }
+                    self.toggleTableSource(showSource: false)
+                } : nil)
             }
             updateActiveStatusLanguage()
+            refreshInlineBlame()
             if focus { focusEditorResponder() }
             return
         }
@@ -1345,7 +1512,7 @@ final class WindowCoordinator: NSWindowController,
         }
     }
 
-    private func openSVGSource(_ tab: EditorTab) throws {
+    private func openMediaSource(_ tab: EditorTab) throws {
         try documents.openAssetSource(id: tab.documentID)
         if let mediaPreview {
             mediaPreview.setSource(true, tab: tab.id)
@@ -1360,14 +1527,23 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func toggleSVGSource(showSource: Bool) {
-        guard canToggleSVGSource, let tab = editorLayout.focusedPane.activeTab else { return }
+        if canToggleSVGSource { toggleMediaSource(showSource: showSource) }
+    }
+
+    func toggleTableSource(showSource: Bool) {
+        if canToggleTableSource { toggleMediaSource(showSource: showSource) }
+    }
+
+    private func toggleMediaSource(showSource: Bool) {
+        guard !showingDiff, let tab = editorLayout.focusedPane.activeTab,
+              let kind = mediaAssets[tab.documentID]?.kind, kind.hasEditableSource else { return }
         if showSource {
-            do { try openSVGSource(tab) }
+            do { try openMediaSource(tab) }
             catch { if let window { LocalizedIssue.alert(error).beginSheetModal(for: window) } }
         } else {
             editorVC.finishMarkedText()
             if let document = documents.document(id: tab.documentID), let url = document.fileURL {
-                mediaAssets[tab.documentID] = MediaAsset(url: url, kind: .svg,
+                mediaAssets[tab.documentID] = MediaAsset(url: url, kind: kind,
                                                          sourceRevision: document.isModified ? document.revision : nil)
             }
             if let mediaPreview { mediaPreview.setSource(false, tab: tab.id) }
@@ -1402,6 +1578,63 @@ final class WindowCoordinator: NSWindowController,
 
     var canToggleGitBlame: Bool {
         settings.isEnabled(.sourceControl) && !showingDiff && documents.activeDocument?.fileURL != nil
+    }
+
+    func refreshInlineBlame(line: Int? = nil, force: Bool = false) {
+        guard settings.inlineBlameEnabled, settings.isEnabled(.sourceControl), !terminating, !approvedWindowClose,
+              !workspaceVC.showsWelcome, !showingDiff, !showsMediaPreview, let document = documents.activeDocument,
+              document.fileURL != nil, document.isContentLoaded, document.diskState == .current,
+              !document.isAssetPlaceholder, !document.isStreaming else {
+            inlineBlame.update(nil)
+            inlineBlameEditor = nil
+            return
+        }
+        if let previous = inlineBlameEditor, previous !== editorVC {
+            previous.clearInlineBlame()
+            inlineBlame.update(nil)
+        }
+        inlineBlameEditor = editorVC
+        let line = line ?? editorVC.inlineBlameCurrentLine
+        guard let range = editorVC.inlineBlameRange(line: line), range.length > 0 else {
+            inlineBlame.update(nil)
+            return
+        }
+        inlineBlame.update(.init(document: document, line: line, range: range), force: force)
+    }
+
+    private func displayInlineBlame(_ request: InlineBlameLens.Request?, _ attribution: GitBlameLine?) {
+        inlineBlameEditor?.clearInlineBlame()
+        commandPalette?.refreshCommands()
+        guard let request, let attribution, inlineBlameEditor === editorVC,
+              documents.activeDocument?.id == request.document.id,
+              documents.activeDocument?.revision == request.document.revision,
+              documents.activeDocument?.savedRevision == request.document.savedRevision,
+              documents.activeDocument?.fileURL == request.document.fileURL else { return }
+        let date = attribution.timestamp.map {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.locale = L10n.locale
+            return formatter.localizedString(for: $0, relativeTo: Date())
+        }
+        let name = String(attribution.author.prefix(120))
+        let author = date.map { L10n.format("%@, %@", name, $0) } ?? name
+        let summary = attribution.summary.prefix(240)
+        let label = "\(author) · \(summary)"
+        editorVC.setInlineBlame(label, for: request.document.id, revision: request.document.revision, line: request.line) {
+            [weak self] in self?.inspectInlineBlame()
+        }
+    }
+
+    private func inspectInlineBlame() {
+        guard let attribution = inlineBlame.attribution, let document = documents.activeDocument,
+              let url = document.fileURL else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await self.modules.activate(id: ModuleID.sourceControl.rawValue) }
+            catch { return }
+            guard self.documents.activeDocumentID == document.id,
+                  self.inlineBlame.attribution == attribution else { return }
+            self.sourceControl?.showCommitDiff(hash: attribution.commitHash, fileURL: url)
+        }
     }
 
     func toggleGitBlame() {
@@ -1491,6 +1724,7 @@ final class WindowCoordinator: NSWindowController,
             editorVC.captureViewport()
         }
         focusedPane.setDiffVisible(visible)
+        refreshInlineBlame()
         updateMediaPreviews()
         diffViewer?.view.isHidden = !(diffPane?.showingDiff ?? false)
         refreshBreadcrumbs(in: focusedPane)
@@ -1610,9 +1844,10 @@ final class WindowCoordinator: NSWindowController,
             guard values.isReadable == true, values.isRegularFile == true else { throw CocoaError(.fileReadNoPermission) }
         }
         let opened = try documents.openFile(url: url, inNewTab: inNewTab, asAsset: kind != nil)
+        leaveWelcome()
         if let kind {
             mediaAssets[opened.id] = MediaAsset(url: url, kind: kind,
-                                                sourceRevision: kind == .svg && opened.isModified ? opened.revision : nil)
+                                                sourceRevision: kind.hasEditableSource && opened.isModified ? opened.revision : nil)
             if !findBar.isHidden { workspaceVC.setFindBarVisible(false) }
         }
         setDiffVisible(false)
@@ -1651,13 +1886,13 @@ final class WindowCoordinator: NSWindowController,
                 continue
             }
             let origin = displayedLocation
-            if target.line != nil, let kind = MediaKind.classify(url), kind != .svg {
+            if target.line != nil, let kind = MediaKind.classify(url), !kind.hasEditableSource {
                 throw CLIError(L10n.format("A line location requires a text file: %@", url.path))
             }
             let opened = try openFileInPane(url, inNewTab: true)
-            if target.line != nil, mediaAssets[opened.id]?.kind == .svg,
+            if target.line != nil, mediaAssets[opened.id]?.kind.hasEditableSource == true,
                let tab = editorLayout.focusedPane.activeTab {
-                try openSVGSource(tab)
+                try openMediaSource(tab)
             }
             if let line = target.line {
                 let coordinates = TextCoordinateMap(documents.document(id: opened.id)?.content ?? opened.content)
@@ -1708,9 +1943,15 @@ final class WindowCoordinator: NSWindowController,
         searchNavigationTask?.cancel()
         let origin = displayedLocation
         do {
-            let document = try documents.openFile(url: url, inNewTab: true)
-            setDiffVisible(false)
-            RecentItems.addFile(url)
+            let document: Document
+            if MediaKind.classifyTable(url) != nil {
+                document = try openFileInPane(url, inNewTab: true)
+                if let tab = editorLayout.focusedPane.activeTab { try openMediaSource(tab) }
+            } else {
+                document = try documents.openFile(url: url, inNewTab: true)
+                setDiffVisible(false)
+                RecentItems.addFile(url)
+            }
             if editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview) {
                 recordJump(from: origin)
                 return
@@ -1809,7 +2050,7 @@ final class WindowCoordinator: NSWindowController,
             $0.isModified && !$0.isStreaming && !remaining.contains($0.id) && approved[$0.id] != $0.revision
         }) else {
             documents.updatePaneTree(change)
-            if documents.documents.isEmpty { newDocument() }
+            if documents.documents.isEmpty, workspace.rootURL != nil { newDocument() }
             focusEditorResponder()
             return
         }
@@ -1857,8 +2098,8 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func openFolderDirect(_ url: URL) {
+        RecentItems.addFolder(url, in: recentDefaults)
         workspace.openFolder(url)
-        RecentItems.addFolder(url)
     }
 
     private func installExplorerCommands() {
@@ -1977,6 +2218,10 @@ final class WindowCoordinator: NSWindowController,
         workspace.refreshFileIndex(for: changes)
         sidebarVC.refresh(changes)
         if changes.requiresRescan || !changes.entries.isEmpty { quickOpen?.refreshFiles() }
+        refreshTableAssets { url in
+            (changes.requiresRescan && WorkspacePathChanges.accepts(url, in: changes.root)) ||
+                changes.documents.contains { WorkspacePathChanges.accepts(url, in: $0) }
+        }
         let configurationFiles = changes.documents.filter { $0.lastPathComponent == ".editorconfig" }
         if changes.requiresRescan || !configurationFiles.isEmpty {
             for url in configurationFiles { EditorConfigResolver.shared.invalidate(changedAt: url) }
@@ -2090,6 +2335,8 @@ final class WindowCoordinator: NSWindowController,
             qo.dismiss()
             return
         }
+        gitBranchPicker?.dismiss()
+        recentProjectsPicker?.dismiss()
 
         languageSupport?.dismissPicker()
         commandPalette?.dismiss()
@@ -2100,8 +2347,11 @@ final class WindowCoordinator: NSWindowController,
                 do {
                     let origin = self.displayedLocation
                     let document = try self.openFileInPane(url, inNewTab: true)
+                    if self.canToggleTableSource, let tab = self.editorLayout.focusedPane.activeTab {
+                        try self.openMediaSource(tab)
+                    }
                     if !self.showsMediaPreview {
-                        let map = TextCoordinateMap(document.content)
+                        let map = TextCoordinateMap(self.documents.document(id: document.id)?.content ?? document.content)
                         let offset = map.utf16Offset(for: position)
                         self.editorVC.restoreNavigationOffset(offset)
                         self.recordJump(from: origin)
@@ -2128,6 +2378,8 @@ final class WindowCoordinator: NSWindowController,
         }
         languageSupport?.dismissPicker()
         quickOpen?.dismiss()
+        gitBranchPicker?.dismiss()
+        recentProjectsPicker?.dismiss()
         let palette = commandPalette ?? QuickOpenPanel(relativeTo: w, source: .commands(commands))
         commandPalette = palette
         palette.surfaceMode = settings.glassSurfaceMode
@@ -2139,6 +2391,8 @@ final class WindowCoordinator: NSWindowController,
     private func handle(_ event: EditorEvent) {
         switch event {
         case let .workspaceOpened(url):
+            welcomeRequested = false
+            updateWelcome()
             beginWatchingWorkspace(url)
             updateGitViewport(force: true)
             searchNavigationTask?.cancel()
@@ -2159,6 +2413,7 @@ final class WindowCoordinator: NSWindowController,
             reconcilingPanes = true
             workspaceVC.reconcile(tree)
             reconcilingPanes = false
+            updateWelcome()
             updateMediaPreviews()
             updateGitViewport()
             updatePaneMinimumSize()
@@ -2175,6 +2430,7 @@ final class WindowCoordinator: NSWindowController,
             commandPalette?.refreshCommands()
             scheduleSessionSave()
         case .activeDocumentChanged:
+            if documents.activeDocumentID != nil { leaveWelcome() }
             refreshFocusedContext()
         case let .documentClosed(id):
             mediaAssets.removeValue(forKey: id)
@@ -2182,9 +2438,10 @@ final class WindowCoordinator: NSWindowController,
             if let document = documents.document(id: id) { updateTabs(for: document) }
             commandPalette?.refreshCommands()
         case let .documentContentChanged(id, _):
-            if let asset = mediaAssets[id], asset.kind == .svg, let document = documents.document(id: id),
+            if id == documents.activeDocumentID { refreshInlineBlame() }
+            if let asset = mediaAssets[id], asset.kind.hasEditableSource, let document = documents.document(id: id),
                !document.isAssetPlaceholder, document.isModified || asset.sourceRevision != nil {
-                mediaAssets[id] = MediaAsset(url: asset.url, kind: .svg,
+                mediaAssets[id] = MediaAsset(url: asset.url, kind: asset.kind,
                                              sourceRevision: document.isModified ? document.revision : nil)
                 mediaPreview?.scheduleRefresh(for: asset) { [weak self] in self?.updateMediaPreviews() }
             }
@@ -2198,8 +2455,17 @@ final class WindowCoordinator: NSWindowController,
                 if showsGitBlame { refreshGitBlame(after: .milliseconds(250)) }
             }
         case let .documentSaved(id, url, _):
-            if mediaAssets[id] != nil {
-                mediaAssets[id] = MediaKind.classify(url) == .svg ? MediaAsset(url: url, kind: .svg) : nil
+            if id == documents.activeDocumentID { refreshInlineBlame(force: true) }
+            if let current = mediaAssets[id] {
+                let kind = current.url == url ? current.kind : MediaKind.classify(url)
+                mediaAssets[id] = kind.flatMap { $0.hasEditableSource ? MediaAsset(url: url, kind: $0) : nil }
+                updateMediaPreviews()
+            } else if let kind = MediaKind.classifyTable(url) {
+                mediaAssets[id] = MediaAsset(url: url, kind: kind)
+                for tab in editorLayout.allPanes.flatMap(\.tabs) where tab.documentID == id {
+                    if let mediaPreview { mediaPreview.setSource(true, tab: tab.id) }
+                    else { restoredMediaStates[tab.id] = .init(source: true) }
+                }
                 updateMediaPreviews()
             }
             for pane in workspaceVC.splitContainer.panes.values where pane.editor.presentedDocumentID == id {
@@ -2220,17 +2486,19 @@ final class WindowCoordinator: NSWindowController,
                 if showsGitBlame { refreshGitBlame() }
             }
         case let .documentDiskStateChanged(id):
+            if id == documents.activeDocumentID { refreshInlineBlame() }
             guard let document = documents.document(id: id) else { return }
             updateTabs(for: document)
             for pane in workspaceVC.splitContainer.panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
                 refreshDiskBanner(in: pane)
             }
         case let .documentFileURLChanged(id):
+            if id == documents.activeDocumentID { refreshInlineBlame() }
             guard let document = documents.document(id: id), let url = document.fileURL else { return }
             if let previous = mediaAssets[id] {
                 let kind = MediaKind.classify(url) ?? previous.kind
                 mediaAssets[id] = MediaAsset(url: url, kind: kind,
-                    sourceRevision: kind == .svg && document.isModified ? document.revision : nil)
+                    sourceRevision: kind.hasEditableSource && document.isModified ? document.revision : nil)
                 updateMediaPreviews()
             }
             updateTabs(for: document)
@@ -2258,11 +2526,14 @@ final class WindowCoordinator: NSWindowController,
         case .moduleActivated(ModuleID.languageSupport.rawValue):
             attachOutline()
             languageSupport?.refreshSymbolInspection()
-        case .repositoryCheckout, .repositoryCommitted:
+        case .repositoryCheckout, .repositoryCommitted, .repositoryWorktreeChanged:
+            if event != .repositoryCommitted { refreshTableAssets { _ in true } }
             updateGitViewport(force: true)
-            drawerVC.log(event == .repositoryCheckout ? L10n.text("Git · Checked out revision") : L10n.text("Git · Commit created"))
+            if event == .repositoryCheckout { drawerVC.log(L10n.text("Git · Checked out revision")) }
+            if event == .repositoryCommitted { drawerVC.log(L10n.text("Git · Commit created")) }
             refreshBranch()
             if showsGitBlame { refreshGitBlame() }
+            refreshInlineBlame(force: true)
         case let .moduleSettingsChanged(change):
             handleSettingsChange(change)
         default:
@@ -2320,6 +2591,7 @@ final class WindowCoordinator: NSWindowController,
         }
         displayedPaneID = paneID
         displayedDocumentID = document?.id
+        refreshInlineBlame()
         tabBar.selectTab(id: selectedTab)
         refreshBreadcrumbs(in: focusedPane)
         if showsMediaPreview { workspaceVC.setFindBarVisible(false) }
@@ -2383,19 +2655,25 @@ final class WindowCoordinator: NSWindowController,
             }
         }
         guard vc === editorVC, !showingDiff, !showsMediaPreview else { return }
+        if settings.inlineBlameEnabled { refreshInlineBlame(line: line) }
         statusBar.updateCursor(line: line, col: col)
         languageSupport?.signatureCursorMoved()
         languageSupport?.refreshSymbolInspection()
     }
 
-    private func selectTab(_ tab: TabID, in paneID: PaneID) {
-        focusPane(paneID, moveResponder: false)
+    func selectTab(_ tab: TabID, in paneID: PaneID) {
+        leaveWelcome()
         switch tab {
         case let .document(id):
-            documents.selectDocument(id: id, in: paneID)
+            guard let selected = editorLayout.pane(id: paneID)?.tabs.first(where: { $0.documentID == id }) else { return }
+            documents.updatePaneTree {
+                $0.selectTab(selected.id, in: paneID)
+                $0.focusPane(paneID)
+            }
             setDiffVisible(false)
             focusEditorResponder()
         case .diff:
+            focusPane(paneID, moveResponder: false)
             setDiffVisible(true)
         }
     }

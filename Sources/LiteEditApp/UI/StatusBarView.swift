@@ -13,7 +13,7 @@ final class StatusBarView: AppearanceBackgroundView {
     let branchButton = NSButton(title: "", target: nil, action: nil)
     let diagnosticsButton = NSButton(title: "", target: nil, action: nil)
     let drawerButton = ChromeIconButton("rectangle.bottomthird.inset.filled", label: L10n.text("Toggle Utility Drawer (⌘⇧Y)"))
-    var onShowSourceControl: (() -> Void)?
+    var onSwitchGitBranch: (() -> Void)?
     var onShowDiagnostics: (() -> Void)?
     var onToggleDrawer: (() -> Void)?
 
@@ -40,7 +40,7 @@ final class StatusBarView: AppearanceBackgroundView {
         branchButton.lineBreakMode = .byTruncatingMiddle
         branchButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         branchButton.target = self
-        branchButton.action = #selector(showSourceControl)
+        branchButton.action = #selector(switchGitBranch)
         branchButton.isHidden = true
 
         errorIcon.image = symbol("xmark.circle.fill")
@@ -124,8 +124,8 @@ final class StatusBarView: AppearanceBackgroundView {
     func updateBranch(_ branch: String?) {
         branchButton.title = branch ?? ""
         branchButton.isHidden = branch == nil
-        branchButton.toolTip = branch.map { L10n.format("%@ · Show Source Control", $0) }
-        branchButton.setAccessibilityLabel(branch.map { L10n.format("Git branch %@. Show Source Control.", $0) })
+        branchButton.toolTip = branch.map { L10n.format("%@ · Switch Branch…", $0) }
+        branchButton.setAccessibilityLabel(branch.map { L10n.format("Git branch %@. Switch branch.", $0) })
     }
 
     func updateCursor(line: Int, col: Int) {
@@ -138,6 +138,8 @@ final class StatusBarView: AppearanceBackgroundView {
         case .raster: langLabel.stringValue = L10n.text("Image")
         case .svg: langLabel.stringValue = "SVG"
         case .pdf: langLabel.stringValue = "PDF"
+        case .csv: langLabel.stringValue = "CSV"
+        case .tsv: langLabel.stringValue = "TSV"
         }
     }
 
@@ -161,7 +163,7 @@ final class StatusBarView: AppearanceBackgroundView {
         diagnosticsButton.setAccessibilityLabel(description)
     }
 
-    @objc private func showSourceControl() { onShowSourceControl?() }
+    @objc private func switchGitBranch() { onSwitchGitBranch?() }
     @objc private func showDiagnostics() { onShowDiagnostics?() }
     @objc private func toggleDrawer() { onToggleDrawer?() }
 
