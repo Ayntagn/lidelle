@@ -4,7 +4,7 @@ import LiteEditEditor
 @MainActor
 final class MarkdownPreviewViewController: NSViewController {
     // TextKit 1 lays out NSTextTableBlock paragraphs in native tables.
-    private let textView = NSTextView(usingTextLayoutManager: false)
+    private let textView = PreviewTextView(usingTextLayoutManager: false)
     private let scroll = NSScrollView()
     private let onHide: () -> Void
 
@@ -17,10 +17,7 @@ final class MarkdownPreviewViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        view = NSView()
-        view.appearance = NSAppearance(named: .darkAqua)
-        view.wantsLayer = true
-        view.layer?.backgroundColor = Theme.sidebarBg.cgColor
+        view = AppearanceBackgroundView(fillColor: Theme.background)
 
         let title = NSTextField(labelWithString: "Markdown Preview")
         title.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -89,5 +86,12 @@ final class MarkdownPreviewViewController: NSViewController {
 
     @objc private func closePreview() {
         onHide()
+    }
+}
+
+private final class PreviewTextView: NSTextView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        setNeedsDisplay(visibleRect)
     }
 }

@@ -5,18 +5,23 @@ import LiteEditGit
 import LiteEditLSP
 
 final class WindowCoordinator: NSWindowController,
-    NSSplitViewDelegate,
     EditorViewControllerDelegate,
     TabBarViewDelegate,
     SidebarDelegate,
     FindBarDelegate
 {
-    private var splitView: NSSplitView!
+    private let splitController = NSSplitViewController()
+    private var sidebarItem: NSSplitViewItem!
+    private var inspectorItem: NSSplitViewItem!
+    private var workspaceVC: WorkspaceViewController!
+    private let inspectorVC = InspectorViewController()
+    private let drawerVC = BottomDrawerViewController()
+    private var toolbarController: WindowToolbarController!
+    private var splitObservations: [NSKeyValueObservation] = []
+    private var hasOpenedInspector = false
     private var sidebarVC: SidebarViewController!
     private var sidebarHost: SidebarPanelHost!
-    private var editorHost: NSView!
-    private var sourceSplit: NSSplitView!
-    private var markdownPreviewView: NSView?
+    private var markdownPreviewController: MarkdownPreviewViewController?
     private var tabBar: TabBarView!
     private var findBar: FindBarView!
     private var editorVC: EditorViewController!
@@ -42,42 +47,48 @@ final class WindowCoordinator: NSWindowController,
     let modules: ModuleRegistry
     let settings: ModuleSettingsStore
     private let sessions = SessionStore()
-    private var sidebarManuallyCollapsed = false
-    private var sidebarWidth: CGFloat = 220
+    private var fileDetailsTask: Task<Void, Never>?
+    private var branchTask: Task<Void, Never>?
+    private var branch: String?
     private var requestedPanel = SidebarPanel.explorer
     private var currentPanel = SidebarPanel.explorer
     private var diffViewer: DiffViewerViewController?
     private var diffTitle = ""
     private var showingDiff = false
 
-    init(commands: CommandRegistry) {
+    init(commands: CommandRegistry, defaults: UserDefaults = .standard) {
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         w.minSize = NSSize(width: 640, height: 420)
         w.title = "LiteEdit"
+        w.titleVisibility = .hidden
+        w.toolbarStyle = .unified
         w.isReleasedWhenClosed = false
         if !w.setFrameUsingName("MainWindow") { w.center() }
         w.setFrameAutosaveName("MainWindow")
-        w.backgroundColor = Theme.background
+        w.backgroundColor = .windowBackgroundColor
 
         let events = EventBus()
         documents = DocumentStore(events: events)
         workspace = WorkspaceService(events: events)
         self.commands = commands
-        let settings = ModuleSettingsStore(events: events)
+        let settings = ModuleSettingsStore(defaults: defaults, events: events)
         self.settings = settings
         modules = ModuleRegistry(context: ModuleContext(
             workspace: workspace, documents: documents, commands: commands,
             panels: panels, events: events), settings: settings)
         super.init(window: w)
+        applyAppearance()
         buildUI(events: events)
         installSidebarModules()
         events.subscribe { [weak self] event in self?.handle(event) }
         newDocument()
         installKeyMonitor()
+        NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
+                                               name: NSWindow.didBecomeKeyNotification, object: w)
     }
 
     @available(*, unavailable)
@@ -101,96 +112,79 @@ final class WindowCoordinator: NSWindowController,
     }
 
     // MARK: - UI setup
-    // Tab bar and status bar are OUTSIDE the NSSplitView (direct children of contentView).
-    // This avoids NSSplitView layer compositing issues that made the tab bar invisible.
 
     private func buildUI(events: EventBus) {
-        guard let cv = window?.contentView else { return }
-
-        let tabH: CGFloat = 32
-        let statusH: CGFloat = 24
-
-        tabBar = TabBarView()
-        tabBar.delegate = self
-        tabBar.autoresizingMask = [.minYMargin]
-        tabBar.frame = NSRect(x: 0, y: cv.bounds.height - tabH, width: cv.bounds.width, height: tabH)
-        cv.addSubview(tabBar)
-
-        statusBar = StatusBarView()
-        statusBar.autoresizingMask = [.width, .maxYMargin]
-        statusBar.frame = NSRect(x: 0, y: 0, width: cv.bounds.width, height: statusH)
-        statusBar.onShowDiagnostics = { [weak self] in self?.runLanguageCommand(.showDiagnostics) }
-        cv.addSubview(statusBar)
-
-        findBar = FindBarView()
-        findBar.delegate = self
-        findBar.isHidden = true
-        findBar.autoresizingMask = [.width, .minYMargin]
-        findBar.frame = NSRect(x: 0, y: cv.bounds.height - tabH, width: cv.bounds.width, height: 0)
-        cv.addSubview(findBar)
-
-        splitView = NSSplitView()
-        splitView.isVertical = true
-        splitView.dividerStyle = .thin
-        splitView.delegate = self
-        splitView.autoresizingMask = [.width, .height]
-        splitView.frame = NSRect(x: 0, y: statusH, width: cv.bounds.width, height: cv.bounds.height - tabH - statusH)
-        cv.addSubview(splitView)
-
         sidebarVC = SidebarViewController(workspace: workspace)
         sidebarVC.sidebarDelegate = self
-        sidebarHost = SidebarPanelHost(frame: NSRect(x: 0, y: 0, width: sidebarWidth, height: splitView.bounds.height))
-        sidebarHost.onSelect = { [weak self] panel in
-            if panel == .outline { self?.runLanguageCommand(panel.command) }
-            else { self?.commands.execute(panel.command) }
-        }
+        sidebarHost = SidebarPanelHost()
+        sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
         sidebarHost.show(.explorer, view: sidebarVC.view)
         updateSidebarAvailability()
 
         editorVC = EditorViewController(documents: documents, events: events)
         editorVC.delegate = self
         updateDefinitionClick()
-        editorHost = NSView(frame: NSRect(x: 0, y: 0, width: splitView.bounds.width - sidebarWidth - 1,
-                                         height: splitView.bounds.height))
-        sourceSplit = NSSplitView(frame: editorHost.bounds)
-        sourceSplit.isVertical = true
-        sourceSplit.dividerStyle = .thin
-        sourceSplit.autoresizingMask = [.width, .height]
-        editorHost.addSubview(sourceSplit)
-        let editorView = editorVC.view
-        editorView.frame = sourceSplit.bounds
-        editorView.autoresizingMask = [.width, .height]
-        sourceSplit.addArrangedSubview(editorView)
-        sourceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 0)
 
-        splitView.addSubview(sidebarHost)
-        splitView.addSubview(editorHost)
-        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
-        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-
-        updateTabBarFrame()
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.splitView.setPosition(self.sidebarWidth, ofDividerAt: 0)
+        workspaceVC = WorkspaceViewController(editor: editorVC, drawer: drawerVC)
+        tabBar = workspaceVC.tabBar
+        tabBar.delegate = self
+        findBar = workspaceVC.findBar
+        findBar.delegate = self
+        statusBar = workspaceVC.statusBar
+        statusBar.onShowDiagnostics = { [weak self] in self?.showDiagnostics() }
+        drawerVC.onClose = { [weak self] in self?.setDrawerVisible(false) }
+        drawerVC.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
+        inspectorVC.onSectionChange = { [weak self] _ in self?.refreshInspector() }
+        inspectorVC.onShowReferences = { [weak self] offset in
+            self?.runLanguageCommand(.findReferences, offset: offset)
         }
-    }
 
-    private func updateTabBarFrame() {
-        guard let cv = window?.contentView else { return }
-        let tabH: CGFloat = 32
-        let editorX: CGFloat
-        if sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) {
-            editorX = 0
-        } else {
-            editorX = sidebarHost.frame.width + splitView.dividerThickness
+        let navigator = NSViewController()
+        navigator.view = sidebarHost
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: navigator)
+        sidebarItem.minimumThickness = 240
+        sidebarItem.maximumThickness = 360
+        sidebarItem.preferredThicknessFraction = 240.0 / 1100
+        sidebarItem.holdingPriority = .defaultHigh
+        sidebarItem.canCollapse = true
+        sidebarItem.allowsFullHeightLayout = true
+        sidebarItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+
+        let centerItem = NSSplitViewItem(viewController: workspaceVC)
+        centerItem.minimumThickness = 320
+        if #available(macOS 26.0, *) { centerItem.automaticallyAdjustsSafeAreaInsets = true }
+        inspectorItem = NSSplitViewItem(inspectorWithViewController: inspectorVC)
+        inspectorItem.minimumThickness = 220
+        inspectorItem.maximumThickness = 360
+        inspectorItem.preferredThicknessFraction = 260.0 / 1100
+        inspectorItem.holdingPriority = .defaultHigh
+        inspectorItem.canCollapse = true
+        inspectorItem.allowsFullHeightLayout = true
+        inspectorItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        inspectorItem.isCollapsed = true
+
+        let split = splitController.splitView
+        split.isVertical = true
+        split.dividerStyle = .thin
+        splitController.addSplitViewItem(sidebarItem)
+        splitController.addSplitViewItem(centerItem)
+        splitController.addSplitViewItem(inspectorItem)
+        window?.contentViewController = splitController
+        toolbarController = WindowToolbarController(splitView: split, coordinator: self)
+        window?.toolbar = toolbarController.toolbar
+        splitObservations = [sidebarItem, inspectorItem, workspaceVC.drawerItem].map { item in
+            item.observe(\.isCollapsed, options: [.new]) { [weak self] item, _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.toolbarController.refresh()
+                    if item === self.inspectorItem { self.refreshInspector() }
+                }
+            }
         }
-        tabBar.frame = NSRect(
-            x: editorX,
-            y: cv.bounds.height - tabH,
-            width: cv.bounds.width - editorX,
-            height: tabH
-        )
+
+        splitController.view.layoutSubtreeIfNeeded()
+        sidebarItem.minimumThickness = 200
+        toolbarController.refresh()
     }
 
     private func installSidebarModules() {
@@ -226,16 +220,24 @@ final class WindowCoordinator: NSWindowController,
                 revealPanel: { [weak self] in self?.showLanguagePanel() },
                 isPanelVisible: { [weak self] in
                     guard let self else { return false }
-                    return self.currentPanel == .outline && !self.sidebarHost.isHidden
+                    return self.isInspectorVisible && self.inspectorVC.section == .navigation
                 },
-                updateStatus: { [weak self] in self?.statusBar.updateLanguageServer($0, errors: $1, warnings: $2) },
+                isSymbolInspectorVisible: { [weak self] in
+                    guard let self else { return false }
+                    return self.isInspectorVisible && self.inspectorVC.section == .information
+                },
+                updateSymbol: { [weak self] in self?.inspectorVC.setSymbol($0) },
+                updateDiagnostics: { [weak self] status, rows, errors, warnings in
+                    self?.statusBar.updateLanguageServer(status, errors: errors, warnings: warnings)
+                    self?.drawerVC.update(rows, errors: errors, warnings: warnings)
+                },
                 dismissFilePicker: { [weak self] in
                     if let picker = self?.quickOpen, picker.isVisible { picker.dismiss() }
                 })
             self?.languageSupport = module
             return module
         }
-        for panel in SidebarPanel.allCases where panel != .outline {
+        for panel in SidebarPanel.allCases {
             commands.register(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)) { [weak self] in
                 self?.showSidebarPanel(panel)
             }
@@ -305,9 +307,83 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func showLanguagePanel() {
-        requestedPanel = .outline
-        revealSidebar()
-        showRegisteredPanel(.outline)
+        attachOutline()
+        inspectorVC.show(.navigation)
+        setInspectorVisible(true)
+    }
+
+    private func attachOutline() {
+        let descriptor = panels.descriptors.first { $0.id == LanguageSupportModule.panelID }
+        inspectorVC.setOutline(descriptor?.makeView() as? OutlineViewController)
+    }
+
+    var isSidebarVisible: Bool { !sidebarItem.isCollapsed }
+    var isInspectorVisible: Bool { !inspectorItem.isCollapsed }
+    var isDrawerVisible: Bool { !workspaceVC.drawerItem.isCollapsed }
+
+    func toggleInspector() { setInspectorVisible(!isInspectorVisible) }
+    func toggleUtilityDrawer() { setDrawerVisible(!isDrawerVisible) }
+    func showDiagnostics() { setDrawerVisible(true) }
+
+    private func setInspectorVisible(_ visible: Bool) {
+        guard isInspectorVisible != visible else { return }
+        let wasFocused = !visible && (window?.firstResponder as? NSView)?.isDescendant(of: inspectorVC.view) == true
+        if visible, !hasOpenedInspector {
+            hasOpenedInspector = true
+            // A collapsed item has no previous width for AppKit to restore.
+            inspectorItem.minimumThickness = 260
+            inspectorItem.isCollapsed = false
+            splitController.view.layoutSubtreeIfNeeded()
+            inspectorItem.minimumThickness = 220
+        } else {
+            inspectorItem.isCollapsed = !visible
+        }
+        if wasFocused, !showingDiff { editorVC.focus() }
+    }
+
+    private func setDrawerVisible(_ visible: Bool) {
+        guard isDrawerVisible != visible else { return }
+        let wasFocused = !visible && (window?.firstResponder as? NSView)?.isDescendant(of: drawerVC.view) == true
+        workspaceVC.setDrawerVisible(visible)
+        if wasFocused, !showingDiff { editorVC.focus() }
+    }
+
+    private func refreshInspector() {
+        languageSupport?.refreshSymbolInspection()
+        guard isInspectorVisible else {
+            fileDetailsTask?.cancel()
+            return
+        }
+        if inspectorVC.section == .navigation {
+            fileDetailsTask?.cancel()
+            attachOutline()
+            languageSupport?.refreshOutline()
+        } else {
+            refreshInspectorFile()
+        }
+    }
+
+    private func refreshInspectorFile(after delay: Duration = .zero) {
+        fileDetailsTask?.cancel()
+        guard isInspectorVisible, inspectorVC.section == .information else { return }
+        guard !showingDiff, let document = documents.activeDocument else {
+            inspectorVC.setFile(nil)
+            return
+        }
+        let relativePath = document.fileURL.flatMap(workspace.relativePath(for:))
+        fileDetailsTask = Task { [weak self] in
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) }
+                catch { return }
+            }
+            let details = await Task.detached(priority: .utility) {
+                InspectorViewController.FileDetails(document: document, relativePath: relativePath)
+            }.value
+            guard let self, !Task.isCancelled,
+                  self.documents.activeDocumentID == document.id,
+                  self.documents.activeDocument?.revision == document.revision else { return }
+            self.inspectorVC.setFile(details)
+        }
     }
 
     private func openLanguageLocation(_ location: LSPLocation) {
@@ -400,8 +476,13 @@ final class WindowCoordinator: NSWindowController,
 
     private func handleSettingsChange(_ change: ModuleSettingsStore.Change) {
         settingsWindow?.refresh()
+        if change == .appearanceMode { applyAppearance() }
         guard case let .enabled(module, enabled) = change else { return }
         updateSidebarAvailability()
+        if module == .sourceControl {
+            refreshBranch()
+        }
+        defer { toolbarController.refresh() }
         if module == .languageSupport { updateDefinitionClick() }
         if !enabled {
             if requestedPanel.module == module { requestedPanel = .explorer }
@@ -410,9 +491,47 @@ final class WindowCoordinator: NSWindowController,
                 showsGitBlame = false
                 refreshGitBlame()
             }
-            if module == .languageSupport { languageActivationTask?.cancel() }
+            if module == .languageSupport {
+                languageActivationTask?.cancel()
+                inspectorVC.setOutline(nil)
+                inspectorVC.setSymbol(nil)
+            }
         } else if module == .languageSupport {
             activateLanguageForContext()
+        }
+    }
+
+    private func applyAppearance() {
+        let appearance = settings.appearanceMode.appKitAppearance
+        NSApp.appearance = appearance
+        window?.appearance = appearance
+    }
+
+    private func updateToolbarTitle() {
+        let title = workspace.rootURL?.lastPathComponent
+            ?? (showingDiff ? diffTitle : documents.activeDocument?.displayName)
+            ?? "LiteEdit"
+        toolbarController.updateTitle(title, branch: branch)
+        toolbarController.refresh()
+    }
+
+    @objc private func windowDidBecomeKey(_ notification: Notification) {
+        if workspace.rootURL != nil { refreshBranch() }
+    }
+
+    private func refreshBranch() {
+        branchTask?.cancel()
+        guard settings.isEnabled(.sourceControl), let root = workspace.rootURL else {
+            branch = nil
+            updateToolbarTitle()
+            return
+        }
+        branchTask = Task { [weak self] in
+            let repository = try? await GitRepository.discover(at: root)
+            let branch = try? await repository?.currentBranch()
+            guard let self, !Task.isCancelled, self.workspace.rootURL == root else { return }
+            self.branch = branch
+            self.updateToolbarTitle()
         }
     }
 
@@ -427,7 +546,7 @@ final class WindowCoordinator: NSWindowController,
             documents.activeDocument.map(MarkdownPreviewModule.supports) == true
     }
 
-    var showsMarkdownPreview: Bool { !showingDiff && markdownPreviewView != nil }
+    var showsMarkdownPreview: Bool { !showingDiff && markdownPreviewController != nil }
 
     func toggleMarkdownPreview() {
         guard canToggleMarkdownPreview else { return }
@@ -440,27 +559,15 @@ final class WindowCoordinator: NSWindowController,
         }
     }
 
-    private func presentMarkdownPreview(_ preview: NSView?) {
-        guard markdownPreviewView !== preview else { return }
+    private func presentMarkdownPreview(_ preview: MarkdownPreviewViewController?) {
+        guard markdownPreviewController !== preview else { return }
         var previewHadFocus = false
-        if let old = markdownPreviewView {
+        if let old = markdownPreviewController?.view {
             previewHadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: old) == true
-            sourceSplit.removeArrangedSubview(old)
-            old.removeFromSuperview()
         }
-        markdownPreviewView = preview
-        if let preview {
-            let bounds = sourceSplit.bounds
-            let divider = sourceSplit.dividerThickness
-            let halfWidth = max(0, (bounds.width - divider) / 2)
-            preview.frame = NSRect(x: halfWidth + divider, y: 0, width: halfWidth, height: bounds.height)
-            sourceSplit.addArrangedSubview(preview)
-            sourceSplit.setHoldingPriority(.defaultLow, forSubviewAt: 1)
-            sourceSplit.adjustSubviews()
-            sourceSplit.setPosition(halfWidth, ofDividerAt: 0)
-        } else {
-            sourceSplit.adjustSubviews()
-        }
+        markdownPreviewController = preview
+        workspaceVC.setMarkdownPreview(preview)
+        toolbarController.refresh()
         if previewHadFocus, !showingDiff { editorVC.focus() }
     }
 
@@ -471,6 +578,7 @@ final class WindowCoordinator: NSWindowController,
     func toggleGitBlame() {
         guard showsGitBlame || canToggleGitBlame else { return }
         showsGitBlame.toggle()
+        toolbarController.refresh()
         refreshGitBlame(reportFailure: showsGitBlame)
     }
 
@@ -504,6 +612,7 @@ final class WindowCoordinator: NSWindowController,
                 self.editorVC.setBlameAnnotations([:], visible: false)
                 if reportFailure, let window = self.window {
                     self.showsGitBlame = false
+                    self.toolbarController.refresh()
                     NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil)
                 }
             }
@@ -514,20 +623,19 @@ final class WindowCoordinator: NSWindowController,
 
     private func presentDiff(_ title: String, viewer: DiffViewerViewController) {
         if diffViewer !== viewer {
-            diffViewer?.view.removeFromSuperview()
+            if let diffViewer { workspaceVC.removeDiff(diffViewer) }
             diffViewer = viewer
-            viewer.view.frame = editorHost.bounds
-            viewer.view.autoresizingMask = [.width, .height]
-            editorHost.addSubview(viewer.view)
+            workspaceVC.addDiff(viewer)
         }
         diffTitle = title
         setDiffVisible(true)
+        updateToolbarTitle()
         rebuildTabs()
     }
 
     private func dismissDiff(_ viewer: DiffViewerViewController) {
         guard diffViewer === viewer else { return }
-        viewer.view.removeFromSuperview()
+        workspaceVC.removeDiff(viewer)
         diffViewer = nil
         setDiffVisible(false)
         rebuildTabs()
@@ -541,10 +649,12 @@ final class WindowCoordinator: NSWindowController,
             editorVC.captureViewport()
             if let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
         }
-        sourceSplit.isHidden = visible
+        workspaceVC.setDiffVisible(visible)
         diffViewer?.view.isHidden = !visible
         tabBar.selectTab(id: selectedTab)
         if !visible { editorVC.focus() }
+        updateToolbarTitle()
+        refreshInspector()
     }
 
     private var selectedTab: TabID? {
@@ -717,36 +827,22 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func revealSidebar() {
-        guard sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) else { return }
-        sidebarManuallyCollapsed = false
-        sidebarHost.isHidden = false
-        splitView.adjustSubviews()
-        splitView.setPosition(sidebarWidth, ofDividerAt: 0)
-        updateTabBarFrame()
+        sidebarItem.isCollapsed = false
     }
 
     func toggleSidebar() {
-        if sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) {
-            revealSidebar()
-            if currentPanel == .outline { languageSupport?.refreshOutline() }
+        if isSidebarVisible {
+            let wasFocused = (window?.firstResponder as? NSView)?.isDescendant(of: sidebarHost) == true
+            sidebarItem.isCollapsed = true
+            if wasFocused, !showingDiff { editorVC.focus() }
         } else {
-            sidebarWidth = sidebarHost.frame.width
-            sidebarManuallyCollapsed = true
-            splitView.setPosition(0, ofDividerAt: 0)
-            sidebarHost.isHidden = true
+            revealSidebar()
         }
-        updateTabBarFrame()
     }
 
     func showFind() {
         setDiffVisible(false)
-        guard let cv = window?.contentView else { return }
-        let tabH: CGFloat = 32
-        let findH: CGFloat = 34
-        let statusH: CGFloat = 24
-        findBar.isHidden = false
-        findBar.frame = NSRect(x: 0, y: cv.bounds.height - tabH - findH, width: cv.bounds.width, height: findH)
-        splitView.frame = NSRect(x: 0, y: statusH, width: cv.bounds.width, height: cv.bounds.height - tabH - findH - statusH)
+        workspaceVC.setFindBarVisible(true)
         findBar.activate()
     }
 
@@ -767,15 +863,6 @@ final class WindowCoordinator: NSWindowController,
 
     func showQuickOpen() {
         guard let w = window else { return }
-        guard workspace.rootURL != nil else {
-            let a = NSAlert()
-            a.messageText = "No Folder Open"
-            a.informativeText = "Open a folder first (Cmd+Option+O) to use Quick Open."
-            a.addButton(withTitle: "OK")
-            a.beginSheetModal(for: w, completionHandler: nil)
-            return
-        }
-
         if let qo = quickOpen, qo.isVisible {
             qo.dismiss()
             return
@@ -800,6 +887,10 @@ final class WindowCoordinator: NSWindowController,
             searchNavigationTask?.cancel()
             prefersGoWorkspace = true
             showSidebarAndOpen(url)
+            branch = nil
+            updateToolbarTitle()
+            refreshBranch()
+            refreshInspectorFile()
             activateLanguageForContext()
             if showsGitBlame { refreshGitBlame() }
         case .documentOpened, .documentClosed:
@@ -810,22 +901,35 @@ final class WindowCoordinator: NSWindowController,
             tabBar.selectTab(id: selectedTab)
             statusBar.updateLanguage(document?.language ?? .plainText)
             window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
+            updateToolbarTitle()
+            inspectorVC.setFile(nil)
+            inspectorVC.setSymbol(nil)
+            refreshInspectorFile()
             if let url = document?.fileURL { sidebarVC.revealFile(url) }
             activateLanguageForContext()
             if showsGitBlame { refreshGitBlame() }
         case let .documentContentChanged(id, _):
             if let document = documents.document(id: id) { tabBar.updateTab(tabItem(document)) }
-            if showsGitBlame, id == documents.activeDocumentID { refreshGitBlame(after: .milliseconds(250)) }
+            if id == documents.activeDocumentID {
+                refreshInspectorFile(after: .milliseconds(180))
+                if showsGitBlame { refreshGitBlame(after: .milliseconds(250)) }
+            }
         case let .documentSaved(id, _, _):
             guard let document = documents.document(id: id) else { return }
             tabBar.updateTab(tabItem(document))
             if id == documents.activeDocumentID {
                 statusBar.updateLanguage(document.language)
                 window?.title = "LiteEdit — \(document.displayName)"
+                updateToolbarTitle()
+                refreshInspectorFile()
                 activateLanguageForContext()
                 if showsGitBlame { refreshGitBlame() }
             }
+        case .moduleActivated(ModuleID.languageSupport.rawValue):
+            attachOutline()
+            languageSupport?.refreshSymbolInspection()
         case .repositoryCheckout, .repositoryCommitted:
+            refreshBranch()
             if showsGitBlame { refreshGitBlame() }
         case let .moduleSettingsChanged(change):
             handleSettingsChange(change)
@@ -838,37 +942,11 @@ final class WindowCoordinator: NSWindowController,
         TabItem(id: .document(document.id), title: document.displayName, isModified: document.isModified)
     }
 
-    // MARK: - NSSplitViewDelegate
-
-    func splitView(_ sv: NSSplitView, constrainMinCoordinate pos: CGFloat, ofSubviewAt idx: Int) -> CGFloat {
-        idx == 0 ? 150 : pos
-    }
-
-    func splitView(_ sv: NSSplitView, constrainMaxCoordinate pos: CGFloat, ofSubviewAt idx: Int) -> CGFloat {
-        idx == 0 ? sv.bounds.width - 400 : pos
-    }
-
-    func splitView(_ sv: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
-        subview === sidebarHost && sidebarManuallyCollapsed
-    }
-
-    func splitView(_ sv: NSSplitView, shouldCollapseSubview subview: NSView, forDoubleClickOnDividerAt dividerIndex: Int) -> Bool {
-        if subview === sidebarHost {
-            sidebarWidth = sidebarHost.frame.width
-            sidebarManuallyCollapsed = true
-            return true
-        }
-        return false
-    }
-
-    func splitViewDidResizeSubviews(_ notification: Notification) {
-        updateTabBarFrame()
-    }
-
     // MARK: - EditorViewControllerDelegate
 
     func editorCursorMoved(_ vc: EditorViewController, line: Int, col: Int) {
         statusBar.updateCursor(line: line, col: col)
+        languageSupport?.refreshSymbolInspection()
     }
 
     // MARK: - TabBarViewDelegate
@@ -911,12 +989,7 @@ final class WindowCoordinator: NSWindowController,
         _ = editorVC.replaceAll(search, with: replacement, caseSensitive: caseSensitive)
     }
     func findBarDismissed() {
-        guard let cv = window?.contentView else { return }
-        let tabH: CGFloat = 32
-        let statusH: CGFloat = 24
-        findBar.isHidden = true
-        findBar.frame.size.height = 0
-        splitView.frame = NSRect(x: 0, y: statusH, width: cv.bounds.width, height: cv.bounds.height - tabH - statusH)
+        workspaceVC.setFindBarVisible(false)
         editorVC.focus()
     }
     func findBarMatchCount(_ text: String, caseSensitive: Bool) -> Int {

@@ -18,7 +18,7 @@ struct TabItem: Equatable {
     let isModified: Bool
 }
 
-final class TabBarView: NSView {
+final class TabBarView: AppearanceBackgroundView {
     weak var delegate: TabBarViewDelegate?
 
     private(set) var tabs: [TabItem] = []
@@ -28,22 +28,19 @@ final class TabBarView: NSView {
     private let tabHeight: CGFloat = 32
     private let tabWidth: CGFloat = 180
 
-    private var bgLayers: [NSView] = []
+    private var bgLayers: [AppearanceBackgroundView] = []
     private var accentLayers: [NSView] = []
     private var titleLabels: [NSTextField] = []
     private var closeLabels: [NSTextField] = []
     private var separators: [NSView] = []
-    private let bottomBorder = NSView()
+    private let bottomBorder = AppearanceBackgroundView(fillColor: Theme.border)
 
     override var isFlipped: Bool { true }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = Theme.tabBarBg.cgColor
-
-        bottomBorder.wantsLayer = true
-        bottomBorder.layer?.backgroundColor = Theme.border.cgColor
+        fillColor = Theme.tabBarBg
         addSubview(bottomBorder)
     }
 
@@ -107,20 +104,15 @@ final class TabBarView: NSView {
         clearAll()
 
         for (_, tab) in tabs.enumerated() {
-            let bg = NSView()
-            bg.wantsLayer = true
+            let bg = AppearanceBackgroundView(fillColor: Theme.tabInactive)
             addSubview(bg)
             bgLayers.append(bg)
 
-            let accent = NSView()
-            accent.wantsLayer = true
-            accent.layer?.backgroundColor = Theme.accent.cgColor
+            let accent = AppearanceBackgroundView(fillColor: Theme.accent)
             addSubview(accent)
             accentLayers.append(accent)
 
-            let sep = NSView()
-            sep.wantsLayer = true
-            sep.layer?.backgroundColor = Theme.tabBarBg.cgColor
+            let sep = AppearanceBackgroundView(fillColor: Theme.border)
             addSubview(sep)
             separators.append(sep)
 
@@ -158,11 +150,11 @@ final class TabBarView: NSView {
 
     private func updateAppearance(at i: Int) {
         let active = tabs[i].id == selectedID
-        bgLayers[i].layer?.backgroundColor = (active ? Theme.background : Theme.tabInactive).cgColor
+        bgLayers[i].fillColor = active ? Theme.background : Theme.tabInactive
         accentLayers[i].isHidden = !active
         titleLabels[i].textColor = active ? Theme.tabTextActive : Theme.tabText
         titleLabels[i].font = NSFont.systemFont(ofSize: 12, weight: active ? .medium : .regular)
-        closeLabels[i].textColor = active ? Theme.tabText : Theme.tabText.withAlphaComponent(0.3)
+        closeLabels[i].textColor = active ? Theme.tabText : .tertiaryLabelColor
         separators[i].isHidden = active
     }
 

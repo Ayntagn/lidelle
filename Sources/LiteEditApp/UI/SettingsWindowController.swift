@@ -1,5 +1,6 @@
 import AppKit
 import LiteEditCore
+import LiteEditEditor
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
@@ -7,10 +8,12 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private var moduleButtons: [ModuleID: NSButton] = [:]
     private let inlayHints = NSButton(checkboxWithTitle: "Show Inlay Hints", target: nil, action: nil)
     private let goplsPath = NSTextField()
+    private let appearance = NSSegmentedControl(labels: AppAppearanceMode.allCases.map { $0.rawValue.capitalized },
+                                                trackingMode: .selectOne, target: nil, action: nil)
 
     init(settings: ModuleSettingsStore) {
         self.settings = settings
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 340),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 378),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "LiteEdit Settings"
         window.isReleasedWhenClosed = false
@@ -29,6 +32,8 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func refresh() {
+        appearance.selectedSegment = AppAppearanceMode.allCases.firstIndex(of: settings.appearanceMode) ?? 0
+        window?.appearance = settings.appearanceMode.appKitAppearance
         for (module, button) in moduleButtons {
             button.state = settings.isEnabled(module) ? .on : .off
         }
@@ -41,8 +46,15 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private func buildContent(in window: NSWindow) {
         guard let content = window.contentView else { return }
         let heading = NSTextField(labelWithString: "Optional Modules")
-        heading.font = .systemFont(ofSize: 17, weight: .semibold)
-        let stack = NSStackView(views: [heading])
+        heading.font = Theme.uiTitleFont
+        let appearanceLabel = NSTextField(labelWithString: "Appearance")
+        appearanceLabel.font = Theme.uiTitleFont
+        appearance.target = self
+        appearance.action = #selector(changeAppearance)
+        appearance.setAccessibilityLabel("Appearance")
+        let appearanceRow = NSStackView(views: [appearanceLabel, appearance])
+        appearanceRow.spacing = 12
+        let stack = NSStackView(views: [appearanceRow, heading])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -64,7 +76,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         stack.addArrangedSubview(separator)
 
         let goHeading = NSTextField(labelWithString: "Go")
-        goHeading.font = .systemFont(ofSize: 17, weight: .semibold)
+        goHeading.font = Theme.uiTitleFont
         stack.addArrangedSubview(goHeading)
         inlayHints.target = self
         inlayHints.action = #selector(toggleHints)
@@ -91,6 +103,12 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
             pathRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
+    }
+
+    @objc private func changeAppearance() {
+        let index = appearance.selectedSegment
+        guard AppAppearanceMode.allCases.indices.contains(index) else { return }
+        settings.appearanceMode = AppAppearanceMode.allCases[index]
     }
 
     @objc private func toggleModule(_ sender: NSButton) {

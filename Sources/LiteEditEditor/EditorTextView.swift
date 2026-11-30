@@ -10,6 +10,12 @@ final class EditorTextView: NSTextView {
         setNeedsDisplay(visibleRect)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // Syntax and semantic attributes retain dynamic colors, so only the visible area needs redrawing.
+        setNeedsDisplay(visibleRect)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         inlayHints.draw(in: dirtyRect, textView: self)

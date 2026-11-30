@@ -74,6 +74,13 @@ public struct GitRepository: Sendable {
             .map { GitBranch(name: String($0.dropFirst(2)), isCurrent: $0.first == "*") }
     }
 
+    package func currentBranch() async throws -> String? {
+        let result = try await runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"],
+                                          cwd: root, acceptedExitStatuses: [0, 1])
+        guard result.exitStatus == 0 else { return nil }
+        return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+
     public func checkout(branch: String) async throws {
         _ = try await runner.run(["switch", "--", branch], cwd: root)
     }

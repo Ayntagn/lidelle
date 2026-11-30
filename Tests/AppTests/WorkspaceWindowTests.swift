@@ -1,0 +1,162 @@
+import AppKit
+import LiteEditCore
+import LiteEditEditor
+import LiteEditLSP
+@testable import LiteEditApp
+import XCTest
+
+final class WorkspaceWindowTests: XCTestCase {
+    @MainActor
+    func testNativeSplitItemsAndToolbarToggleTheWorkspacePanes() async throws {
+        _ = NSApplication.shared
+        let previousAppearance = NSApp.appearance
+        defer { NSApp.appearance = previousAppearance }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let commands = CommandRegistry()
+        let coordinator = WindowCoordinator(commands: commands, defaults: defaults)
+        let window = try XCTUnwrap(coordinator.window)
+        defer { window.close() }
+
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
+        XCTAssertEqual(window.toolbarStyle, .unified)
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        XCTAssertEqual(split.splitViewItems.count, 3)
+        XCTAssertEqual(split.splitViewItems.map(\.behavior), [.sidebar, .default, .inspector])
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.frame.width, 240, accuracy: 1)
+        XCTAssertTrue(coordinator.isSidebarVisible)
+        XCTAssertFalse(coordinator.isInspectorVisible)
+        XCTAssertFalse(coordinator.isDrawerVisible)
+
+        coordinator.settings.appearanceMode = .dark
+        XCTAssertEqual(window.appearance?.name, .darkAqua)
+        coordinator.settings.appearanceMode = .light
+        XCTAssertEqual(window.appearance?.name, .aqua)
+        coordinator.settings.appearanceMode = .system
+        XCTAssertNil(window.appearance)
+
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let items = toolbar.items.compactMap { $0 as? NSTrackingSeparatorToolbarItem }
+        XCTAssertEqual(items.map(\.dividerIndex), [0, 1])
+        XCTAssertTrue(items.allSatisfy { $0.splitView === split.splitView })
+
+        func press(_ label: String) throws {
+            let item = try XCTUnwrap(toolbar.items.first { $0.label == label })
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        try press("Toggle Sidebar")
+        XCTAssertFalse(coordinator.isSidebarVisible)
+        try press("Toggle Sidebar")
+        XCTAssertTrue(coordinator.isSidebarVisible)
+        try press("Toggle Inspector")
+        XCTAssertTrue(coordinator.isInspectorVisible)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(split.splitViewItems[2].viewController.view.frame.width, 260, accuracy: 1)
+        try press("Toggle Inspector")
+        XCTAssertFalse(coordinator.isInspectorVisible)
+        try press("Toggle Utility Drawer")
+        XCTAssertTrue(coordinator.isDrawerVisible)
+        try press("Toggle Utility Drawer")
+        XCTAssertFalse(coordinator.isDrawerVisible)
+        coordinator.showDiagnostics()
+        XCTAssertTrue(coordinator.isDrawerVisible)
+        coordinator.showDiagnostics()
+        XCTAssertTrue(coordinator.isDrawerVisible)
+
+        coordinator.toggleUtilityDrawer()
+        let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
+        workspace.statusBar.updateLanguageServer("gopls", errors: 1, warnings: 0)
+        let badge = try XCTUnwrap(workspace.statusBar.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first)
+        badge.performClick(nil)
+        XCTAssertTrue(coordinator.isDrawerVisible)
+
+        coordinator.toggleSidebar()
+        try await coordinator.modules.activate(id: ModuleID.languageSupport.rawValue)
+        commands.execute(.showOutline)
+        XCTAssertFalse(coordinator.isSidebarVisible)
+        XCTAssertTrue(coordinator.isInspectorVisible)
+        let inspector = try XCTUnwrap(split.splitViewItems[2].viewController as? InspectorViewController)
+        XCTAssertEqual(inspector.section, .navigation)
+        XCTAssertTrue(inspector.children.first is OutlineViewController)
+        await coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testDiagnosticsReturnNavigatesToThePublishedRange() async throws {
+        _ = NSApplication.shared
+        let drawer = BottomDrawerViewController()
+        let start = LSPPosition(line: 13, character: 7)
+        let end = LSPPosition(line: 13, character: 11)
+        let location = LSPLocation(uri: "file:///workspace/main.go", range: .init(start: start, end: end))
+        drawer.update([.init(location: location, file: "main.go", message: "Undefined name", severity: .error)],
+                      errors: 1, warnings: 0)
+        var selected: LSPLocation?
+        drawer.onNavigate = { selected = $0 }
+
+        let scroll = try XCTUnwrap(drawer.view.subviews.compactMap { $0 as? NSScrollView }.first)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
+        XCTAssertEqual(table.numberOfRows, 1)
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                 timestamp: 0, windowNumber: 0, context: nil,
+                                                 characters: "\r", charactersIgnoringModifiers: "\r",
+                                                 isARepeat: false, keyCode: 36))
+        table.keyDown(with: enter)
+        XCTAssertEqual(selected, location)
+    }
+
+    @MainActor
+    func testMarkdownAndDiffUseTheMainEditorArea() async throws {
+        _ = NSApplication.shared
+        let events = EventBus()
+        let editor = EditorViewController(documents: DocumentStore(events: events), events: events)
+        let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController())
+        workspace.view.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
+        workspace.view.layoutSubtreeIfNeeded()
+
+        let preview = MarkdownPreviewViewController(onHide: {})
+        workspace.setMarkdownPreview(preview)
+        workspace.view.layoutSubtreeIfNeeded()
+        let source = try XCTUnwrap(preview.parent as? NSSplitViewController)
+        XCTAssertEqual(source.splitViewItems.count, 2)
+        XCTAssertGreaterThan(preview.view.frame.width, 250)
+        XCTAssertGreaterThan(editor.view.frame.width, 250)
+
+        let diff = DiffViewerViewController()
+        workspace.addDiff(diff)
+        workspace.setDiffVisible(true)
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(source.view.isHidden)
+        XCTAssertEqual(diff.view.frame.width, 700, accuracy: 1)
+
+        workspace.removeDiff(diff)
+        workspace.setDiffVisible(false)
+        workspace.setMarkdownPreview(nil)
+        XCTAssertFalse(source.view.isHidden)
+        XCTAssertEqual(source.splitViewItems.count, 1)
+        XCTAssertTrue(source.splitViewItems[0].viewController === editor)
+    }
+
+    @MainActor
+    func testFindReplaceExpandsWithinTheWorkspaceSplit() async throws {
+        _ = NSApplication.shared
+        let events = EventBus()
+        let editor = EditorViewController(documents: DocumentStore(events: events), events: events)
+        let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController())
+        workspace.view.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        workspace.setFindBarVisible(true)
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.findBar.frame.height, 34, accuracy: 0.5)
+
+        let expand = try XCTUnwrap(workspace.findBar.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+            .first { $0.toolTip == "Toggle Replace" })
+        expand.performClick(nil)
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.findBar.frame.height, 66, accuracy: 0.5)
+        workspace.setFindBarVisible(false)
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(workspace.findBar.frame.height, 0, accuracy: 0.5)
+    }
+}

@@ -183,7 +183,7 @@ package enum MarkdownPreviewRenderer {
                                                 startingColumn: column, columnSpan: 1)
                     cell.setWidth(6, type: .absolute, for: .padding)
                     cell.setWidth(1, type: .absolute, for: .border)
-                    cell.setBorderColor(Theme.gutterText.withAlphaComponent(0.45))
+                    cell.setBorderColor(Theme.border)
                     cell.backgroundColor = row == 0 ? Theme.gutterBg : Theme.background
 
                     let style = NSMutableParagraphStyle()

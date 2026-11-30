@@ -5,7 +5,7 @@ import LiteEditLSP
 
 @MainActor
 final class LanguageSupportModule: EditorModule {
-    static let panel = SidebarPanel.outline
+    static let panelID = PanelID("outline")
 
     struct Action {
         let descriptor: CommandDescriptor
@@ -39,9 +39,8 @@ final class LanguageSupportModule: EditorModule {
     ]
 
     let id = ModuleID.languageSupport.rawValue
-    private static let diagnosticsAction = CommandDescriptor(id: .showDiagnostics, title: "Show Diagnostics")
     private static var descriptors: [CommandDescriptor] {
-        (actions + callHierarchyActions + typeHierarchyActions).map(\.descriptor) + [diagnosticsAction]
+        (actions + callHierarchyActions + typeHierarchyActions).map(\.descriptor)
     }
 
     private struct Failure: LocalizedError {
@@ -57,7 +56,9 @@ final class LanguageSupportModule: EditorModule {
     private let navigate: (LSPLocation) -> Void
     private let revealPanel: () -> Void
     private let isPanelVisible: () -> Bool
-    private let updateStatus: (String?, Int, Int) -> Void
+    private let isSymbolInspectorVisible: () -> Bool
+    private let updateSymbol: (InspectorViewController.Symbol?) -> Void
+    private let updateDiagnostics: (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void
     private let dismissFilePicker: () -> Void
 
     private var context: ModuleContext?
@@ -79,6 +80,9 @@ final class LanguageSupportModule: EditorModule {
     private var eventTask: Task<Void, Never>?
     private var syncTask: Task<Void, Never>?
     private var decorationsTask: Task<Void, Never>?
+    private var inspectionTask: Task<Void, Never>?
+    private var inspectionSymbols: (documentID: DocumentID, revision: Int, symbols: [LSPDocumentSymbol])?
+    private var inspectionRequest: (documentID: DocumentID, revision: Int, offset: Int)?
     private var commandTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
 
@@ -86,7 +90,10 @@ final class LanguageSupportModule: EditorModule {
          isEditorVisible: @escaping () -> Bool,
          prefersWorkspaceRoot: @escaping () -> Bool,
          navigate: @escaping (LSPLocation) -> Void, revealPanel: @escaping () -> Void,
-         isPanelVisible: @escaping () -> Bool, updateStatus: @escaping (String?, Int, Int) -> Void,
+         isPanelVisible: @escaping () -> Bool,
+         isSymbolInspectorVisible: @escaping () -> Bool,
+         updateSymbol: @escaping (InspectorViewController.Symbol?) -> Void,
+         updateDiagnostics: @escaping (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void,
          dismissFilePicker: @escaping () -> Void) {
         self.editor = editor
         self.window = window
@@ -96,7 +103,9 @@ final class LanguageSupportModule: EditorModule {
         self.navigate = navigate
         self.revealPanel = revealPanel
         self.isPanelVisible = isPanelVisible
-        self.updateStatus = updateStatus
+        self.isSymbolInspectorVisible = isSymbolInspectorVisible
+        self.updateSymbol = updateSymbol
+        self.updateDiagnostics = updateDiagnostics
         self.dismissFilePicker = dismissFilePicker
     }
 
@@ -108,8 +117,8 @@ final class LanguageSupportModule: EditorModule {
             if mode == .outline { self?.scheduleDecorations() }
         }
         controller = outline
-        context.panels.register(PanelDescriptor(id: Self.panel.id, placement: .sidebar,
-                                                title: Self.panel.title, icon: Self.panel.symbol) { outline })
+        context.panels.register(PanelDescriptor(id: Self.panelID, placement: .auxiliary,
+                                                title: "Document Outline", icon: "list.bullet.indent") { outline })
         for descriptor in Self.descriptors {
             context.commands.register(descriptor) { [weak self] in
                 self?.run(descriptor.id)
@@ -121,7 +130,7 @@ final class LanguageSupportModule: EditorModule {
 
     func deactivate() {
         if let subscription { context?.events.unsubscribe(subscription) }
-        context?.panels.unregister(Self.panel.id)
+        context?.panels.unregister(Self.panelID)
         for descriptor in Self.descriptors {
             context?.commands.unregister(descriptor.id)
         }
@@ -312,6 +321,8 @@ final class LanguageSupportModule: EditorModule {
         decorationsTask?.cancel()
         openedDocuments.removeAll()
         diagnostics.removeAll()
+        inspectionSymbols = nil
+        clearSymbolInspection()
         if hadScope {
             clearEditorDecorations()
             controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
@@ -391,6 +402,7 @@ final class LanguageSupportModule: EditorModule {
         case .disconnected:
             ready = false
             status = "gopls disconnected"
+            clearSymbolInspection()
             startupFailure = "gopls disconnected. Run a Language command to reconnect."
             diagnostics.removeAll()
             clearEditorDecorations()
@@ -403,21 +415,18 @@ final class LanguageSupportModule: EditorModule {
     private func publishDiagnostics() {
         var errors = 0
         var warnings = 0
-        var rows: [OutlineViewController.Item] = []
+        var rows: [BottomDrawerViewController.Diagnostic] = []
         for uri in diagnostics.keys.sorted() {
             guard let values = diagnostics[uri] else { continue }
-            let items = values.sorted { Self.before($0.range, $1.range) }.map { diagnostic in
+            let file = fileLabel(uri)
+            for diagnostic in values.sorted(by: { Self.before($0.range, $1.range) }) {
                 if diagnostic.severity == .error { errors += 1 }
                 if diagnostic.severity == .warning { warnings += 1 }
-                return OutlineViewController.Item(
-                    diagnostic.message, detail: Self.positionLabel(diagnostic.range),
-                    icon: Self.diagnosticIcon(diagnostic.severity),
-                    location: LSPLocation(uri: uri, range: diagnostic.range))
+                rows.append(.init(location: LSPLocation(uri: uri, range: diagnostic.range),
+                                  file: file, message: diagnostic.message, severity: diagnostic.severity))
             }
-            rows.append(.init(fileLabel(uri), icon: "doc", children: items))
         }
-        controller?.setItems(rows, for: .diagnostics)
-        updateStatus(status, errors, warnings)
+        updateDiagnostics(status, rows, errors, warnings)
         showActiveDiagnostics()
     }
 
@@ -459,6 +468,7 @@ final class LanguageSupportModule: EditorModule {
               let document = context?.documents.activeDocument, let url = document.fileURL,
               LanguageServerManager.supports(document), Self.contains(url, in: root) else { return }
 
+        refreshSymbolInspection()
         let wantsOutline = isPanelVisible() && controller?.mode == .outline
         let wantsHints = settings.inlayHintsEnabled
         let sync = syncTask
@@ -486,6 +496,129 @@ final class LanguageSupportModule: EditorModule {
             let uri = LSPFileURI.encode(url)
             self.controller?.setItems(outline.map { self.outlineItem($0, uri: uri) },
                                       for: .outline, emptyMessage: "No document symbols.")
+        }
+    }
+
+    func refreshSymbolInspection() {
+        guard isSymbolInspectorVisible(), isEditorVisible(), ready, let session, let token = sessionToken,
+              let document = context?.documents.activeDocument, let url = document.fileURL,
+              let root, LanguageServerManager.supports(document), Self.contains(url, in: root) else {
+            clearSymbolInspection()
+            return
+        }
+
+        let offset = editor.selectedUTF16Range.location
+        if let request = inspectionRequest, request.documentID == document.id,
+           request.revision == document.revision, request.offset == offset { return }
+        clearSymbolInspection()
+        inspectionRequest = (document.id, document.revision, offset)
+
+        let sync = syncTask
+        inspectionTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(240)) }
+            catch { return }
+            await sync?.value
+            guard let self, self.isCurrent(document, token: token), self.isSymbolInspectorVisible() else { return }
+
+            async let hover = try? session.hover(document: document, offset: offset)
+            let symbols: [LSPDocumentSymbol]
+            if let cached = self.inspectionSymbols, cached.documentID == document.id, cached.revision == document.revision {
+                symbols = cached.symbols
+            } else {
+                symbols = await Self.loadSymbols(session, document: document)
+                guard self.isCurrent(document, token: token) else { return }
+                self.inspectionSymbols = (document.id, document.revision, symbols)
+            }
+            let result = await hover
+            guard self.isCurrent(document, token: token), self.isSymbolInspectorVisible() else { return }
+
+            let match = await Task.detached(priority: .utility) {
+                Self.inspectSymbol(in: document, offset: offset, hover: result, symbols: symbols)
+            }.value
+            guard self.isCurrent(document, token: token), self.isSymbolInspectorVisible(), let match else { return }
+            self.updateSymbol(.init(name: match.name, kind: match.kind, signature: match.signature,
+                                    referenceCount: nil, offset: match.offset))
+            let references = try? await session.references(document: document, offset: match.offset, includeDeclaration: true)
+            guard self.isCurrent(document, token: token), self.isSymbolInspectorVisible() else { return }
+            self.updateSymbol(.init(name: match.name, kind: match.kind, signature: match.signature,
+                                    referenceCount: references?.count, offset: match.offset))
+        }
+    }
+
+    private func clearSymbolInspection() {
+        guard inspectionRequest != nil else { return }
+        inspectionTask?.cancel()
+        inspectionTask = nil
+        inspectionRequest = nil
+        updateSymbol(nil)
+    }
+
+    private nonisolated static func inspectSymbol(
+        in document: Document, offset: Int, hover: LSPHover?, symbols: [LSPDocumentSymbol]
+    ) -> (name: String, kind: String, signature: String, offset: Int)? {
+        let coordinates = TextCoordinateMap(lspText: document.content)
+        guard let position = coordinates.exactPosition(atUTF16Offset: offset) else { return nil }
+        let cursor = LSPPosition(line: position.line, character: position.utf16Column)
+
+        func containingSymbol(_ symbols: [LSPDocumentSymbol]) -> LSPDocumentSymbol? {
+            guard let parent = symbols.first(where: { $0.range.start <= cursor && cursor < $0.range.end }) else { return nil }
+            return containingSymbol(parent.children ?? []) ?? parent
+        }
+
+        let nearest = containingSymbol(symbols)
+        if let hover, let range = hover.range?.utf16Range(using: coordinates), range.length > 0 {
+            let name = (document.content as NSString).substring(with: range)
+            let signature = hoverSignature(hover.text)
+            let kind = nearest.flatMap { $0.name == name ? symbolKind($0.kind) : nil }
+                ?? hoverKind(signature)
+            return (name, kind, signature, offset)
+        }
+        guard let symbol = nearest, let declaration = symbol.selectionRange.start.utf16Offset(using: coordinates)
+        else { return nil }
+        let signature = symbol.selectionRange.start <= cursor && cursor < symbol.selectionRange.end
+            ? hover.map { hoverSignature($0.text) }.flatMap { $0.isEmpty ? nil : $0 }
+            : nil
+        return (symbol.name, symbolKind(symbol.kind), signature ?? symbol.detail ?? "", declaration)
+    }
+
+    private nonisolated static func hoverSignature(_ text: String) -> String {
+        let signature: String
+        if text.hasPrefix("```"), let firstNewline = text.firstIndex(of: "\n") {
+            signature = String(text[text.index(after: firstNewline)...].components(separatedBy: "```")[0])
+        } else {
+            signature = text.components(separatedBy: "\n\n")[0]
+        }
+        return String(signature.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+    }
+
+    private nonisolated static func hoverKind(_ signature: String) -> String {
+        if signature.hasPrefix("func (") { return "Method" }
+        switch signature.split(whereSeparator: \.isWhitespace).first {
+        case "func": return "Function"
+        case "type": return "Type"
+        case "var": return "Variable"
+        case "const": return "Constant"
+        case "field": return "Field"
+        case "package": return "Package"
+        default: return "Symbol"
+        }
+    }
+
+    private nonisolated static func symbolKind(_ kind: Int) -> String {
+        switch kind {
+        case 2, 4: return "Package"
+        case 5: return "Class"
+        case 6: return "Method"
+        case 7: return "Property"
+        case 8: return "Field"
+        case 9: return "Constructor"
+        case 11: return "Interface"
+        case 12: return "Function"
+        case 13: return "Variable"
+        case 14: return "Constant"
+        case 23: return "Struct"
+        case 26: return "Type Parameter"
+        default: return "Symbol"
         }
     }
 
@@ -530,9 +663,6 @@ final class LanguageSupportModule: EditorModule {
         case .showOutline:
             revealPanel()
             controller?.show(.outline)
-        case .showDiagnostics:
-            revealPanel()
-            controller?.show(.diagnostics)
         case .toggleInlayHints:
             settings.inlayHintsEnabled.toggle()
         case .configureGopls:
@@ -544,6 +674,18 @@ final class LanguageSupportModule: EditorModule {
                   document.language == .go, document.fileURL != nil else {
                 report(Failure(message: "Open a Go source file to use this command."))
                 return
+            }
+            switch command {
+            case .findReferences:
+                revealPanel()
+                controller?.setItems([], for: .references, emptyMessage: "Finding references…")
+                controller?.show(.references)
+            case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
+                revealPanel()
+                controller?.setHierarchy([], title: "", emptyMessage: "Finding related symbols…")
+                controller?.show(.hierarchy)
+            default:
+                break
             }
             let selection = offset.map { NSRange(location: $0, length: 0) } ?? editor.selectedUTF16Range
             commandTask?.cancel()
@@ -557,7 +699,16 @@ final class LanguageSupportModule: EditorModule {
                 } catch is CancellationError {
                     return
                 } catch {
-                    if self.isCurrent(document) { self.report(error) }
+                    guard self.isCurrent(document) else { return }
+                    switch command {
+                    case .findReferences:
+                        self.controller?.setItems([], for: .references, emptyMessage: error.localizedDescription)
+                    case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
+                        self.controller?.setHierarchy([], title: "", emptyMessage: error.localizedDescription)
+                    default:
+                        break
+                    }
+                    self.report(error)
                 }
             }
         }
@@ -583,8 +734,6 @@ final class LanguageSupportModule: EditorModule {
                 return OutlineViewController.Item(fileLabel(uri), icon: "doc", children: items)
             }
             controller?.setItems(rows, for: .references, emptyMessage: "No references found.")
-            revealPanel()
-            controller?.show(.references)
         case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
             try await showHierarchy(command, session: session, token: token, document: document, offset: offset)
         case .hoverDocumentation:
@@ -709,8 +858,6 @@ final class LanguageSupportModule: EditorModule {
         }
         guard isCurrent(document, token: token) else { return }
         controller?.setHierarchy(items, title: title, emptyMessage: "No hierarchy at the selected position.")
-        revealPanel()
-        controller?.show(.hierarchy)
     }
 
     private func hierarchyItem<Symbol: HierarchySymbol>(
@@ -830,14 +977,6 @@ final class LanguageSupportModule: EditorModule {
 
     private static func positionLabel(_ range: LSPRange) -> String {
         "\(UInt(max(0, range.start.line)) + 1):\(UInt(max(0, range.start.character)) + 1)"
-    }
-
-    private static func diagnosticIcon(_ severity: LSPDiagnosticSeverity?) -> String {
-        switch severity {
-        case .error: return "xmark.circle"
-        case .warning: return "exclamationmark.triangle"
-        case .information, .hint, nil: return "info.circle"
-        }
     }
 
     private static func symbolIcon(_ kind: Int) -> String {

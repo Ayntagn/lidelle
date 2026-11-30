@@ -75,6 +75,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         scrollView = EditorTextView.scrollableTextView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.borderType = .noBorder
+        scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
 

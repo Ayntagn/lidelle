@@ -1,16 +1,14 @@
 import AppKit
 import LiteEditCore
-import LiteEditEditor
 
 enum SidebarPanel: Int, CaseIterable {
-    case explorer, search, sourceControl, outline
+    case explorer, search, sourceControl
 
     var id: PanelID {
         switch self {
         case .explorer: return PanelID("explorer")
         case .search: return PanelID("search")
         case .sourceControl: return PanelID("sourceControl")
-        case .outline: return PanelID("outline")
         }
     }
 
@@ -19,16 +17,14 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return .showExplorer
         case .search: return .showSearch
         case .sourceControl: return .showSourceControl
-        case .outline: return .showOutline
         }
     }
 
     var title: String {
         switch self {
-        case .explorer: return "Explorer"
-        case .search: return "Project Search"
-        case .sourceControl: return "Source Control"
-        case .outline: return "Document Outline"
+        case .explorer: return "Files"
+        case .search: return "Search"
+        case .sourceControl: return "Git"
         }
     }
 
@@ -37,7 +33,6 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return "folder"
         case .search: return "magnifyingglass"
         case .sourceControl: return "arrow.triangle.branch"
-        case .outline: return "list.bullet.indent"
         }
     }
 
@@ -46,7 +41,6 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return nil
         case .search: return .search
         case .sourceControl: return .sourceControl
-        case .outline: return .languageSupport
         }
     }
 
@@ -55,7 +49,6 @@ enum SidebarPanel: Int, CaseIterable {
         case .explorer: return "E"
         case .search: return "F"
         case .sourceControl: return "G"
-        case .outline: return "O"
         }
     }
 }
@@ -72,9 +65,6 @@ final class SidebarPanelHost: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
-        layer?.backgroundColor = Theme.sidebarBg.cgColor
-        appearance = NSAppearance(named: .darkAqua)
         switcher.segmentStyle = .rounded
         switcher.controlSize = .small
         switcher.selectedSegment = SidebarPanel.explorer.rawValue
@@ -93,8 +83,8 @@ final class SidebarPanelHost: NSView {
             addSubview(child)
         }
         NSLayoutConstraint.activate([
-            switcher.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            switcher.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            switcher.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 7),
+            switcher.centerXAnchor.constraint(equalTo: centerXAnchor),
             divider.topAnchor.constraint(equalTo: switcher.bottomAnchor, constant: 7),
             divider.leadingAnchor.constraint(equalTo: leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -112,9 +102,14 @@ final class SidebarPanelHost: NSView {
         switcher.selectedSegment = panel.rawValue
         guard view.superview !== content else { return }
         content.subviews.forEach { $0.removeFromSuperview() }
-        view.frame = content.bounds
-        view.autoresizingMask = [.width, .height]
+        view.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: content.topAnchor),
+            view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
     }
 
     func setEnabled(_ enabled: Bool, for panel: SidebarPanel) {

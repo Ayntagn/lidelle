@@ -123,7 +123,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         let controls = NSStackView(views: [options, spacer, presentation])
         controls.spacing = 6
         summary.font = Theme.uiFontSmall
-        summary.textColor = Theme.sidebarText.withAlphaComponent(0.75)
+        summary.textColor = .secondaryLabelColor
         summary.maximumNumberOfLines = 3
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result"))
@@ -134,7 +134,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         outline.headerView = nil
         outline.rowHeight = 24
         outline.indentationPerLevel = 12
-        outline.backgroundColor = Theme.sidebarBg
+        outline.backgroundColor = .clear
         outline.dataSource = self
         outline.delegate = self
         outline.target = self
@@ -213,7 +213,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         let caseSensitive = options.isSelected(forSegment: 0)
         let useRegex = options.isSelected(forSegment: 1)
         let service = self.service
-        summary.textColor = Theme.sidebarText.withAlphaComponent(0.75)
+        summary.textColor = .secondaryLabelColor
         summary.stringValue = "Searching…"
         searchTask = Task { [weak self] in
             do {
@@ -233,7 +233,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
     }
 
     private func updateSummary(matches: Int = 0) {
-        summary.textColor = Theme.sidebarText.withAlphaComponent(0.75)
+        summary.textColor = .secondaryLabelColor
         if root == nil {
             summary.stringValue = "Open a folder to search."
         } else if query.stringValue.isEmpty {
@@ -313,7 +313,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
                 .font: Theme.lineNumFont, .foregroundColor: Theme.sidebarText,
             ])
             text.addAttribute(.foregroundColor, value: Theme.gutterText, range: NSRange(location: 0, length: prefix.utf16.count))
-            text.addAttribute(.backgroundColor, value: Theme.string.withAlphaComponent(0.27),
+            text.addAttribute(.backgroundColor, value: Theme.selection,
                               range: NSRange(location: prefix.utf16.count + leading.utf16.count + range.location - slice.location,
                                              length: range.length))
             if path != nil { label.maximumNumberOfLines = 2 }

@@ -116,12 +116,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b") { $0.toggleSidebar() })
+        let inspector = commandItem(.toggleInspector, "Toggle Inspector", "i") { $0.toggleInspector() }
+        inspector.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(inspector)
+        let drawer = commandItem(.toggleUtilityDrawer, "Toggle Utility Drawer", "y") { $0.toggleUtilityDrawer() }
+        drawer.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(drawer)
+        viewMenu.addItem(commandItem(.showDiagnostics, "Show Diagnostics", "") { $0.showDiagnostics() })
         viewMenu.addItem(commandItem(.toggleMarkdownPreview, "Toggle Markdown Preview", "V") {
             $0.toggleMarkdownPreview()
         })
         viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "B") { $0.toggleGitBlame() })
         viewMenu.addItem(.separator())
-        for panel in SidebarPanel.allCases where panel != .outline {
+        for panel in SidebarPanel.allCases {
             viewMenu.addItem(menuItem(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)))
         }
         viewItem.submenu = viewMenu
@@ -209,6 +216,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard let id = menuItem.representedObject as? CommandID,
               let controller = windowController else { return true }
         switch id {
+        case .toggleSidebar:
+            menuItem.state = controller.isSidebarVisible ? .on : .off
+            return true
+        case .toggleInspector:
+            menuItem.state = controller.isInspectorVisible ? .on : .off
+            return true
+        case .toggleUtilityDrawer:
+            menuItem.state = controller.isDrawerVisible ? .on : .off
+            return true
         case .toggleMarkdownPreview:
             menuItem.state = controller.showsMarkdownPreview ? .on : .off
             return controller.canToggleMarkdownPreview
@@ -317,4 +333,6 @@ extension CommandID {
     static let goToLine = CommandID("goToLine")
     static let quickOpen = CommandID("quickOpen")
     static let toggleSidebar = CommandID("toggleSidebar")
+    static let toggleInspector = CommandID("toggleInspector")
+    static let toggleUtilityDrawer = CommandID("toggleUtilityDrawer")
 }

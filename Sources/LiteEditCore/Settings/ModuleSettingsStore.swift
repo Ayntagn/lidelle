@@ -7,12 +7,17 @@ package enum ModuleID: String, CaseIterable, Sendable {
     case markdownPreview
 }
 
+package enum AppAppearanceMode: String, CaseIterable, Sendable {
+    case system, light, dark
+}
+
 @MainActor
 package final class ModuleSettingsStore {
     package enum Change: Equatable, Sendable {
         case enabled(ModuleID, Bool)
         case inlayHints
         case goplsPath
+        case appearanceMode
     }
 
     private let defaults: UserDefaults
@@ -20,6 +25,7 @@ package final class ModuleSettingsStore {
     // Keep existing Go preferences when upgrading from Phase 4.
     private static let inlayHintsKey = "LiteEdit.Go.InlayHints"
     package static let goplsPathKey = "LiteEdit.goplsPath"
+    private static let appearanceModeKey = "LiteEdit.AppearanceMode"
 
     package init(defaults: UserDefaults = .standard, events: EventBus? = nil) {
         self.defaults = defaults
@@ -28,6 +34,15 @@ package final class ModuleSettingsStore {
 
     package func isEnabled(_ module: ModuleID) -> Bool {
         defaults.object(forKey: key(for: module)) as? Bool ?? true
+    }
+
+    package var appearanceMode: AppAppearanceMode {
+        get { defaults.string(forKey: Self.appearanceModeKey).flatMap(AppAppearanceMode.init(rawValue:)) ?? .system }
+        set {
+            guard newValue != appearanceMode else { return }
+            defaults.set(newValue.rawValue, forKey: Self.appearanceModeKey)
+            events.emit(.moduleSettingsChanged(.appearanceMode))
+        }
     }
 
     package func setEnabled(_ enabled: Bool, for module: ModuleID) {

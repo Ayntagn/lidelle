@@ -140,7 +140,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         controls.alignment = .width
         controls.spacing = 5
 
-        table.backgroundColor = Theme.sidebarBg
+        table.backgroundColor = .clear
         table.headerView = nil
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.rowHeight = 25

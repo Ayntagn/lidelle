@@ -76,10 +76,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     private var selectedLines: [HunkID: IndexSet] = [:]
 
     override func loadView() {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.backgroundColor = Theme.background.cgColor
-        container.appearance = NSAppearance(named: .darkAqua)
+        let container = AppearanceBackgroundView(fillColor: Theme.background)
         view = container
 
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -341,7 +338,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
 }
 
 @MainActor
-private final class DiffHunkCell: NSView {
+private final class DiffHunkCell: AppearanceBackgroundView {
     let button = NSButton(title: "", target: nil, action: nil)
     let selectedButton = NSButton(title: "", target: nil, action: nil)
     var onClick: (() -> Void)?
@@ -351,7 +348,7 @@ private final class DiffHunkCell: NSView {
     init(background: NSColor) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = background.cgColor
+        fillColor = background
         label.font = Theme.lineNumFont
         label.textColor = Theme.gutterActiveText
         label.lineBreakMode = .byTruncatingTail

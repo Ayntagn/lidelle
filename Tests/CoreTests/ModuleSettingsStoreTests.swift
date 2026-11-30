@@ -4,6 +4,30 @@ import XCTest
 
 final class ModuleSettingsStoreTests: XCTestCase {
     @MainActor
+    func testAppearanceDefaultsToSystemAndPersistsChanges() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let events = EventBus()
+        var changes: [EditorEvent] = []
+        events.subscribe { changes.append($0) }
+        let settings = ModuleSettingsStore(defaults: defaults, events: events)
+        XCTAssertEqual(settings.appearanceMode, .system)
+
+        settings.appearanceMode = .dark
+        settings.appearanceMode = .dark
+        let reopened = ModuleSettingsStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertEqual(reopened.appearanceMode, .dark)
+        settings.appearanceMode = .light
+        XCTAssertEqual(reopened.appearanceMode, .light)
+        settings.appearanceMode = .system
+        XCTAssertEqual(reopened.appearanceMode, .system)
+        XCTAssertEqual(changes, [.moduleSettingsChanged(.appearanceMode),
+                                 .moduleSettingsChanged(.appearanceMode),
+                                 .moduleSettingsChanged(.appearanceMode)])
+    }
+
+    @MainActor
     func testSettingsPersistAndKeepLegacyGoPreferences() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

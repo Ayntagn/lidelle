@@ -1,0 +1,125 @@
+import AppKit
+import LiteEditEditor
+
+final class WorkspaceViewController: NSViewController {
+    let tabBar = TabBarView()
+    let findBar = FindBarView()
+    let statusBar = StatusBarView()
+    let drawerItem: NSSplitViewItem
+
+    private let utilitySplit = NSSplitViewController()
+    private let sourceSplit = NSSplitViewController()
+    private let editorHost = NSViewController()
+    private var previewItem: NSSplitViewItem?
+    private var findBarHeight: NSLayoutConstraint!
+
+    init(editor: EditorViewController, drawer: BottomDrawerViewController) {
+        drawerItem = NSSplitViewItem(viewController: drawer)
+        super.init(nibName: nil, bundle: nil)
+
+        sourceSplit.splitView.isVertical = true
+        sourceSplit.splitView.dividerStyle = .thin
+        sourceSplit.addSplitViewItem(NSSplitViewItem(viewController: editor))
+
+        editorHost.view = AppearanceBackgroundView(fillColor: Theme.background)
+        editorHost.addChild(sourceSplit)
+        pin(sourceSplit.view, to: editorHost.view)
+
+        utilitySplit.splitView.isVertical = false
+        utilitySplit.splitView.dividerStyle = .thin
+        let sourceItem = NSSplitViewItem(viewController: editorHost)
+        sourceItem.minimumThickness = 160
+        drawerItem.canCollapse = true
+        drawerItem.isCollapsed = true
+        drawerItem.minimumThickness = 100
+        drawerItem.preferredThicknessFraction = 0.27
+        drawerItem.holdingPriority = .defaultHigh
+        drawerItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        utilitySplit.addSplitViewItem(sourceItem)
+        utilitySplit.addSplitViewItem(drawerItem)
+        addChild(utilitySplit)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = AppearanceBackgroundView(fillColor: Theme.background)
+        let safeArea = view.safeAreaLayoutGuide
+        findBar.isHidden = true
+        findBarHeight = findBar.heightAnchor.constraint(equalToConstant: 0)
+        findBar.onHeightChange = { [weak self] height in
+            guard let self, !self.findBar.isHidden else { return }
+            self.findBarHeight.constant = height
+        }
+
+        let split = utilitySplit.view
+        for child in [tabBar, findBar, split, statusBar] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: safeArea.topAnchor),
+            tabBar.heightAnchor.constraint(equalToConstant: 32),
+            findBar.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            findBarHeight,
+            split.topAnchor.constraint(equalTo: findBar.bottomAnchor),
+            split.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: 24),
+            statusBar.bottomAnchor.constraint(equalTo: safeArea.bottomAnchor),
+        ])
+    }
+
+    func setFindBarVisible(_ visible: Bool) {
+        findBarHeight.constant = visible ? findBar.intrinsicContentSize.height : 0
+        findBar.isHidden = !visible
+    }
+
+    func setDrawerVisible(_ visible: Bool) {
+        drawerItem.isCollapsed = !visible
+    }
+
+    func setMarkdownPreview(_ preview: MarkdownPreviewViewController?) {
+        if let item = previewItem { sourceSplit.removeSplitViewItem(item) }
+        previewItem = nil
+        guard let preview else { return }
+        let item = NSSplitViewItem(viewController: preview)
+        item.preferredThicknessFraction = 0.5
+        previewItem = item
+        sourceSplit.addSplitViewItem(item)
+        let split = sourceSplit.splitView
+        split.layoutSubtreeIfNeeded()
+        if split.bounds.width > split.dividerThickness {
+            split.setPosition((split.bounds.width - split.dividerThickness) / 2, ofDividerAt: 0)
+        }
+    }
+
+    func addDiff(_ diff: DiffViewerViewController) {
+        editorHost.addChild(diff)
+        pin(diff.view, to: editorHost.view)
+    }
+
+    func removeDiff(_ diff: DiffViewerViewController) {
+        diff.view.removeFromSuperview()
+        diff.removeFromParent()
+    }
+
+    func setDiffVisible(_ visible: Bool) {
+        sourceSplit.view.isHidden = visible
+    }
+
+    private func pin(_ child: NSView, to container: NSView) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: container.topAnchor),
+            child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        ])
+    }
+}

@@ -81,12 +81,11 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     // MARK: - UI
 
     private func buildUI() {
-        guard let cv = contentView else { return }
-        cv.wantsLayer = true
-        cv.layer?.backgroundColor = Theme.sidebarBg.cgColor
+        let cv = AppearanceBackgroundView(fillColor: Theme.sidebarBg)
+        contentView = cv
         cv.layer?.cornerRadius = 8
         cv.layer?.masksToBounds = true
-        cv.layer?.borderColor = Theme.border.cgColor
+        cv.outlineColor = Theme.border
         cv.layer?.borderWidth = 1
 
         searchField.placeholderString = source.placeholder
@@ -100,9 +99,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         searchField.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(searchField)
 
-        let sep = NSView()
-        sep.wantsLayer = true
-        sep.layer?.backgroundColor = Theme.border.cgColor
+        let sep = AppearanceBackgroundView(fillColor: Theme.border)
         sep.translatesAutoresizingMaskIntoConstraints = false
         cv.addSubview(sep)
 
@@ -175,6 +172,10 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         searchTask?.cancel()
         switch source {
         case let .files(workspace, open):
+            guard workspace.rootURL != nil else {
+                show([], message: "Open a folder (⌘⌥O) to search its files.")
+                return
+            }
             let entries = workspace.rankedFiles(matching: query)
             let results = entries.map { entry in
                 Result(title: entry.url.lastPathComponent, detail: entry.relative,

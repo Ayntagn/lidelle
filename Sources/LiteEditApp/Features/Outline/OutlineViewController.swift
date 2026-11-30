@@ -5,13 +5,12 @@ import LiteEditLSP
 @MainActor
 final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     enum Mode: Int, CaseIterable {
-        case outline, references, diagnostics, hierarchy
+        case outline, references, hierarchy
 
         var title: String {
             switch self {
             case .outline: return "Outline"
             case .references: return "References"
-            case .diagnostics: return "Diagnostics"
             case .hierarchy: return "Hierarchy"
             }
         }
@@ -48,7 +47,6 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
     private var messages: [Mode: String] = [
         .outline: "Open a Go file to see its symbols.",
         .references: "Use Find References to look up a Go symbol.",
-        .diagnostics: "No workspace diagnostics.",
         .hierarchy: "Choose a call or type hierarchy from the Language menu.",
     ]
 
@@ -83,7 +81,8 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outline.rowHeight = 23
         outline.indentationPerLevel = 12
-        outline.backgroundColor = Theme.sidebarBg
+        outline.style = .sourceList
+        outline.backgroundColor = .clear
         outline.allowsEmptySelection = true
         outline.dataSource = self
         outline.delegate = self
@@ -211,7 +210,7 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let item = item as? Item else { return nil }
         let title = NSTextField(labelWithString: item.title)
         title.font = Theme.uiFontSmall
-        title.textColor = Theme.foreground
+        title.textColor = .labelColor
         title.lineBreakMode = .byTruncatingTail
         let content = NSStackView()
         content.orientation = .horizontal

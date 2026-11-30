@@ -66,13 +66,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     override func loadView() {
         let wrapper = NSView()
-        wrapper.wantsLayer = true
-        wrapper.layer?.backgroundColor = Theme.sidebarBg.cgColor
-        wrapper.appearance = NSAppearance(named: .darkAqua)
 
-        headerLabel = NSTextField(labelWithString: "EXPLORER")
-        headerLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        headerLabel.textColor = Theme.sidebarText.withAlphaComponent(0.5)
+        headerLabel = NSTextField(labelWithString: "Files")
+        headerLabel.font = Theme.uiTitleFont
+        headerLabel.textColor = .secondaryLabelColor
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
         wrapper.addSubview(headerLabel)
 
@@ -86,10 +83,10 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
         outlineView = SidebarOutlineView()
         outlineView.headerView = nil
-        outlineView.backgroundColor = Theme.sidebarBg
+        outlineView.style = .sourceList
+        outlineView.backgroundColor = .clear
         outlineView.indentationPerLevel = 16
         outlineView.rowHeight = 24
-        outlineView.selectionHighlightStyle = .regular
         outlineView.allowsMultipleSelection = false
 
         outlineView.onCmdClick = { [weak self] row in
@@ -126,7 +123,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func openFolder(_ url: URL) {
         rootItems = workspace.children(of: url).map { FileItem(entry: $0, workspace: workspace) }
-        headerLabel.stringValue = url.lastPathComponent.uppercased()
+        headerLabel.stringValue = url.lastPathComponent
         outlineView.reloadData()
     }
 
@@ -199,12 +196,12 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         let iconName = fi.isDirectory ? "folder.fill" : workspaceFileIcon(fi.url)
         iv.image = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)
         iv.contentTintColor = fi.isDirectory
-            ? NSColor(srgbRed: 0.4, green: 0.85, blue: 0.94, alpha: 1)
+            ? .controlAccentColor
             : Theme.sidebarText
         iv.imageScaling = .scaleProportionallyDown
 
         let tf = NSTextField(labelWithString: fi.name)
-        tf.font = Theme.uiFontSmall
+        tf.font = Theme.uiFont
         tf.textColor = Theme.sidebarText
         tf.lineBreakMode = .byTruncatingTail
         tf.translatesAutoresizingMaskIntoConstraints = false

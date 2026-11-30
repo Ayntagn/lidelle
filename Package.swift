@@ -38,6 +38,7 @@ let package = Package(
         .target(name: "LiteEditGit", dependencies: ["LiteEditCore"]),
         .target(name: "LiteEditLSP", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
         .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
+        .testTarget(name: "AppTests", dependencies: ["LiteEditApp", "LiteEditCore", "LiteEditEditor", "LiteEditLSP"]),
         .testTarget(name: "CoreTests", dependencies: ["LiteEditCore"]),
         .testTarget(name: "GitTests", dependencies: ["LiteEditCore", "LiteEditGit"]),
         .testTarget(name: "SyntaxTests", dependencies: ["LiteEditCore", "LiteEditSyntax"]),

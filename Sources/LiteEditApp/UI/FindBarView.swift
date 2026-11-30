@@ -10,8 +10,9 @@ protocol FindBarDelegate: AnyObject {
     func findBarMatchCount(_ text: String, caseSensitive: Bool) -> Int
 }
 
-final class FindBarView: NSView, NSTextFieldDelegate {
+final class FindBarView: AppearanceBackgroundView, NSTextFieldDelegate {
     weak var delegate: FindBarDelegate?
+    var onHeightChange: ((CGFloat) -> Void)?
 
     let searchField  = NSTextField()
     let replaceField = NSTextField()
@@ -34,7 +35,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = Theme.findBarBg.cgColor
+        fillColor = Theme.findBarBg
         buildUI()
     }
 
@@ -58,6 +59,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
         searchField.placeholderString = "Find"
         searchField.font = Theme.uiFontSmall
         searchField.focusRingType = .none
+        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
 
@@ -68,6 +70,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
 
         matchLabel.font = Theme.uiFontSmall
         matchLabel.textColor = Theme.statusText
+        matchLabel.lineBreakMode = .byTruncatingTail
         matchLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let e = btn("⇅", "Toggle Replace", #selector(toggleReplace))
@@ -101,7 +104,10 @@ final class FindBarView: NSView, NSTextFieldDelegate {
         addSubview(searchRow)
         addSubview(replaceRow)
 
+        let preferredWidth = searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            preferredWidth,
             searchRow.topAnchor.constraint(equalTo: topAnchor),
             searchRow.leadingAnchor.constraint(equalTo: leadingAnchor),
             searchRow.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -113,7 +119,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
 
             searchField.leadingAnchor.constraint(equalTo: expandBtn.trailingAnchor, constant: 4),
             searchField.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
 
             matchLabel.leadingAnchor.constraint(equalTo: searchField.trailingAnchor, constant: 8),
             matchLabel.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
@@ -129,6 +135,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
 
             nextBtn.leadingAnchor.constraint(equalTo: prevBtn.trailingAnchor, constant: 4),
             nextBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
+            nextBtn.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -6),
 
             closeBtn.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor, constant: -8),
             closeBtn.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
@@ -147,6 +154,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
 
             replAllBtn.leadingAnchor.constraint(equalTo: replBtn.trailingAnchor, constant: 6),
             replAllBtn.centerYAnchor.constraint(equalTo: replaceRow.centerYAnchor),
+            replAllBtn.trailingAnchor.constraint(lessThanOrEqualTo: replaceRow.trailingAnchor, constant: -8),
         ])
     }
 
@@ -194,7 +202,7 @@ final class FindBarView: NSView, NSTextFieldDelegate {
         showReplace.toggle()
         replaceRow.isHidden = !showReplace
         invalidateIntrinsicContentSize()
-        superview?.needsLayout = true
+        onHeightChange?(intrinsicContentSize.height)
     }
 
     private func refreshCount() {

@@ -7,7 +7,7 @@ final class MarkdownPreviewModule: EditorModule {
     static let moduleID = ModuleID.markdownPreview.rawValue
     let id = MarkdownPreviewModule.moduleID
 
-    private let present: (NSView?) -> Void
+    private let present: (MarkdownPreviewViewController?) -> Void
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
     private var controller: MarkdownPreviewViewController?
@@ -27,7 +27,7 @@ final class MarkdownPreviewModule: EditorModule {
         }
     }
 
-    init(present: @escaping (NSView?) -> Void) {
+    init(present: @escaping (MarkdownPreviewViewController?) -> Void) {
         self.present = present
     }
 
@@ -100,7 +100,7 @@ final class MarkdownPreviewModule: EditorModule {
         } else {
             controller = MarkdownPreviewViewController { [weak self] in self?.hidePreview() }
             self.controller = controller
-            present(controller.view)
+            present(controller)
         }
         if newDocument { controller.display(NSAttributedString(), resetViewport: true) }
 
