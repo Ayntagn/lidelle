@@ -90,4 +90,39 @@ final class DocumentStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.documents.map(\.id), [dirty.id, opened.id])
         XCTAssertEqual(store.activeDocumentID, opened.id)
     }
+
+    @MainActor
+    func testDiskChangeRefreshesCleanTabsAndProtectsDirtyBuffers() async throws {
+        let events = EventBus()
+        let store = DocumentStore(events: events)
+        let cleanURL = directory.appendingPathComponent("clean.txt")
+        let dirtyURL = directory.appendingPathComponent("dirty.txt")
+        try Data("branch A".utf8).write(to: cleanURL)
+        try Data("branch A".utf8).write(to: dirtyURL)
+        let clean = try store.openFile(url: cleanURL, inNewTab: true)
+        let dirty = try store.openFile(url: dirtyURL, inNewTab: true)
+        store.updateContent(id: dirty.id, content: "unsaved edits")
+        var observed: [EditorEvent] = []
+        events.subscribe { observed.append($0) }
+
+        try await store.performDiskChange(in: directory) {
+            XCTAssertThrowsError(try store.save(id: dirty.id))
+            try Data("branch B".utf8).write(to: cleanURL)
+            try Data("branch B".utf8).write(to: dirtyURL)
+        }
+
+        XCTAssertEqual(store.documents.map(\.id), [clean.id, dirty.id])
+        XCTAssertEqual(store.activeDocumentID, dirty.id)
+        XCTAssertEqual(store.document(id: clean.id)?.content, "branch B")
+        XCTAssertEqual(store.document(id: clean.id)?.savedContent, "branch B")
+        XCTAssertEqual(store.document(id: clean.id)?.isModified, false)
+        XCTAssertEqual(store.document(id: dirty.id)?.content, "unsaved edits")
+        XCTAssertEqual(store.document(id: dirty.id)?.isModified, true)
+        XCTAssertEqual(observed, [.documentContentChanged(id: clean.id, revision: 1)])
+        XCTAssertThrowsError(try store.save(id: dirty.id))
+        XCTAssertEqual(try Data(contentsOf: dirtyURL), Data("branch B".utf8))
+        let copy = directory.appendingPathComponent("recovered.txt")
+        try store.save(id: dirty.id, to: copy)
+        XCTAssertEqual(try Data(contentsOf: copy), Data("unsaved edits".utf8))
+    }
 }

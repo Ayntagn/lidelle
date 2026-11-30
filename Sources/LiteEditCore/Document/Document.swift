@@ -14,6 +14,7 @@ package struct Document: Identifiable, Sendable {
     package private(set) var revision = 0
     package private(set) var language: DocumentLanguage
     package private(set) var isModified = false
+    private var conflictsWithDisk = false
 
     package init(fileURL: URL? = nil, content: String = "", language: DocumentLanguage? = nil) {
         self.fileURL = fileURL
@@ -50,10 +51,35 @@ package struct Document: Identifiable, Sendable {
     }
 
     package mutating func save(to url: URL) throws {
+        if conflictsWithDisk, fileURL?.standardizedFileURL == url.standardizedFileURL {
+            throw DocumentDiskConflict(fileName: displayName)
+        }
         try content.write(to: url, atomically: true, encoding: .utf8)
         fileURL = url
         language = DocumentLanguage.detect(for: url)
         savedContent = content
         isModified = false
+        conflictsWithDisk = false
     }
+
+    mutating func reconcileDiskContents(_ replacement: String?) -> Bool {
+        guard let replacement else {
+            conflictsWithDisk = true
+            return false
+        }
+        if isModified {
+            conflictsWithDisk = !Self.sameBytes(replacement, savedContent)
+            return false
+        }
+        conflictsWithDisk = false
+        savedContent = replacement
+        return updateContent(replacement)
+    }
+}
+
+private struct DocumentDiskConflict: LocalizedError {
+    let fileName: String
+
+    var errorDescription: String? { "\(fileName) changed on disk." }
+    var recoverySuggestion: String? { "Use Save As to keep this buffer in a different file." }
 }

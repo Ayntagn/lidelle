@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         windowController?.saveSession()
+        windowController?.deactivateSidebarModules()
     }
 
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
@@ -98,8 +99,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b") { $0.toggleSidebar() })
+        viewMenu.addItem(.separator())
+        for panel in SidebarPanel.allCases {
+            viewMenu.addItem(menuItem(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)))
+        }
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
+
+        let gitItem = NSMenuItem()
+        let gitMenu = NSMenu(title: "Git")
+        for command in SourceControlModule.actions {
+            gitMenu.addItem(menuItem(command, action: #selector(runGitCommand(_:))))
+        }
+        gitItem.submenu = gitMenu
+        main.addItem(gitItem)
 
         // Window menu
         let winItem = NSMenuItem()
@@ -120,16 +133,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             action(self.ensureWindowControllerReady())
         }
-        let item = NSMenuItem(title: descriptor.title, action: #selector(runCommand(_:)),
+        return menuItem(descriptor)
+    }
+
+    private func menuItem(_ descriptor: CommandDescriptor, action: Selector = #selector(runCommand(_:))) -> NSMenuItem {
+        let item = NSMenuItem(title: descriptor.title, action: action,
                               keyEquivalent: descriptor.shortcut ?? "")
         item.target = self
-        item.representedObject = id
+        item.representedObject = descriptor.id
         return item
     }
 
     @objc private func runCommand(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? CommandID else { return }
         commands.execute(id)
+    }
+
+    @objc private func runGitCommand(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? CommandID else { return }
+        ensureWindowControllerReady().runGitCommand(id)
     }
 
     // MARK: - NSMenuDelegate (Open Recent)

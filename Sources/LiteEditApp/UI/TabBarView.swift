@@ -3,12 +3,17 @@ import LiteEditEditor
 import LiteEditCore
 
 protocol TabBarViewDelegate: AnyObject {
-    func tabBarDidSelectTab(id: DocumentID)
-    func tabBarDidCloseTab(id: DocumentID)
+    func tabBarDidSelectTab(id: TabID)
+    func tabBarDidCloseTab(id: TabID)
+}
+
+enum TabID: Hashable {
+    case document(DocumentID)
+    case diff
 }
 
 struct TabItem: Equatable {
-    let id: DocumentID
+    let id: TabID
     let title: String
     let isModified: Bool
 }
@@ -17,8 +22,8 @@ final class TabBarView: NSView {
     weak var delegate: TabBarViewDelegate?
 
     private(set) var tabs: [TabItem] = []
-    private var indices: [DocumentID: Int] = [:]
-    private var selectedID: DocumentID?
+    private var indices: [TabID: Int] = [:]
+    private var selectedID: TabID?
 
     private let tabHeight: CGFloat = 32
     private let tabWidth: CGFloat = 180
@@ -47,7 +52,7 @@ final class TabBarView: NSView {
 
     // MARK: - Public update API
 
-    func setTabs(_ newTabs: [TabItem], selectedID: DocumentID?) {
+    func setTabs(_ newTabs: [TabItem], selectedID: TabID?) {
         let needsRebuild = newTabs.count != tabs.count
         tabs = newTabs
         indices = Dictionary(uniqueKeysWithValues: tabs.enumerated().map { ($0.element.id, $0.offset) })
@@ -60,7 +65,7 @@ final class TabBarView: NSView {
         }
     }
 
-    func selectTab(id: DocumentID?) {
+    func selectTab(id: TabID?) {
         guard id != selectedID else { return }
         let previous = selectedID
         selectedID = id
@@ -79,13 +84,14 @@ final class TabBarView: NSView {
         let b = bounds
         bottomBorder.frame = NSRect(x: 0, y: tabHeight - 1, width: b.width, height: 1)
 
+        let width = currentTabWidth
         for (i, bg) in bgLayers.enumerated() {
-            let x = CGFloat(i) * tabWidth
-            bg.frame = NSRect(x: x, y: 0, width: tabWidth, height: tabHeight)
-            accentLayers[i].frame = NSRect(x: x, y: 0, width: tabWidth, height: 2)
-            titleLabels[i].frame = NSRect(x: x + 14, y: 8, width: tabWidth - 42, height: 16)
-            closeLabels[i].frame = NSRect(x: x + tabWidth - 26, y: 8, width: 14, height: 16)
-            separators[i].frame = NSRect(x: x + tabWidth - 1, y: 4, width: 1, height: tabHeight - 8)
+            let x = CGFloat(i) * width
+            bg.frame = NSRect(x: x, y: 0, width: width, height: tabHeight)
+            accentLayers[i].frame = NSRect(x: x, y: 0, width: width, height: 2)
+            titleLabels[i].frame = NSRect(x: x + 9, y: 8, width: max(0, width - 36), height: 16)
+            closeLabels[i].frame = NSRect(x: x + width - 22, y: 8, width: 14, height: 16)
+            separators[i].frame = NSRect(x: x + width - 1, y: 4, width: 1, height: tabHeight - 8)
         }
     }
 
@@ -162,14 +168,19 @@ final class TabBarView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        let idx = Int(pt.x / tabWidth)
+        let width = currentTabWidth
+        let idx = Int(pt.x / width)
         guard idx >= 0, idx < tabs.count else { return }
 
-        let tabRight = CGFloat(idx + 1) * tabWidth
-        if pt.x > tabRight - 30 {
+        let tabRight = CGFloat(idx + 1) * width
+        if pt.x > tabRight - 26 {
             delegate?.tabBarDidCloseTab(id: tabs[idx].id)
         } else {
             delegate?.tabBarDidSelectTab(id: tabs[idx].id)
         }
+    }
+
+    private var currentTabWidth: CGFloat {
+        min(tabWidth, max(64, (bounds.width / CGFloat(max(1, tabs.count))).rounded(.down)))
     }
 }

@@ -1,0 +1,408 @@
+import AppKit
+import LiteEditCore
+import LiteEditGit
+
+@MainActor
+final class SourceControlModule: EditorModule {
+    static let panel = SidebarPanel.sourceControl
+    let id = SourceControlModule.panel.id.rawValue
+
+    static let actions: [CommandDescriptor] = [
+        CommandDescriptor(id: .gitRefresh, title: "Refresh Source Control"),
+        CommandDescriptor(id: .gitAllChanges, title: "Show All Uncommitted Changes"),
+        CommandDescriptor(id: .gitStageAll, title: "Stage All"),
+        CommandDescriptor(id: .gitUnstageAll, title: "Unstage All"),
+        CommandDescriptor(id: .gitCommit, title: "Commit…"),
+    ]
+
+    private enum DiffSelection: Equatable, Sendable {
+        case all
+        case file(path: String, staged: Bool)
+
+        var title: String {
+            switch self {
+            case .all: return "All Uncommitted Changes"
+            case let .file(path, _): return path
+            }
+        }
+
+        var scope: String {
+            switch self {
+            case .all: return "Staged / Unstaged"
+            case let .file(_, staged): return staged ? "Staged" : "Unstaged"
+            }
+        }
+
+        func load(from repository: GitRepository, status: GitStatus) async throws -> [DiffSection] {
+            let conflicts = Set(status.entries.filter { $0.kind == .unmerged }.map(\.path))
+            func sections(_ files: [GitFileDiff], staged: Bool) -> [DiffSection] {
+                files.map { file in
+                    let conflict = conflicts.contains(file.newPath ?? file.oldPath ?? "")
+                    return DiffSection(file: file, staged: staged, canApplyHunks: !conflict)
+                }
+            }
+
+            switch self {
+            case let .file(path, staged):
+                guard let entry = status.entries.first(where: { $0.path == path }) else { return [] }
+                return sections(try await repository.diff(for: entry, staged: staged), staged: staged)
+            case .all:
+                async let staged = repository.diff(staged: true)
+                async let unstaged = repository.diff(staged: false)
+                async let untracked = Self.previewUntracked(
+                    status.entries.filter { $0.kind == .untracked }, in: repository)
+                var result = try await sections(staged, staged: true)
+                result += try await sections(unstaged, staged: false)
+                result += try await sections(untracked, staged: false)
+                return result
+            }
+        }
+
+        private static func previewUntracked(_ entries: [GitStatusEntry], in repository: GitRepository) async throws -> [GitFileDiff] {
+            try await withThrowingTaskGroup(of: (Int, [GitFileDiff]).self) { group in
+                var results = [[GitFileDiff]](repeating: [], count: entries.count)
+                let indices = entries.indices
+                var next = 0
+                // Git's no-index diff accepts one file pair. Bound the number of child processes.
+                for index in indices.prefix(4) {
+                    group.addTask { (index, try await repository.untrackedDiff(for: entries[index])) }
+                    next += 1
+                }
+                while let (index, files) = try await group.next() {
+                    results[index] = files
+                    if indices.contains(next) {
+                        let pending = next
+                        group.addTask { (pending, try await repository.untrackedDiff(for: entries[pending])) }
+                        next += 1
+                    }
+                }
+                return results.flatMap { $0 }
+            }
+        }
+    }
+
+    private let presentDiff: (String, DiffViewerViewController) -> Void
+    private let dismissDiff: (DiffViewerViewController) -> Void
+    private var context: ModuleContext?
+    private var subscription: EventBus.Token?
+    private var registeredCommands: [CommandID] = []
+    private var controller: SourceControlViewController?
+    private var diffViewer: DiffViewerViewController?
+    private var selection: DiffSelection?
+    private var repository: GitRepository?
+    private var status: GitStatus?
+    private var watcher: GitWatcher?
+    private var workspaceGeneration = UUID()
+    private var discoveryTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var diffTask: Task<Void, Never>?
+    private var branchTask: Task<Void, Never>?
+    private var refreshRequested = false
+    private var mutationInProgress = false
+    private var failure: Error?
+
+    init(presentDiff: @escaping (String, DiffViewerViewController) -> Void,
+         dismissDiff: @escaping (DiffViewerViewController) -> Void) {
+        self.presentDiff = presentDiff
+        self.dismissDiff = dismissDiff
+    }
+
+    func activate(context: ModuleContext) async throws {
+        self.context = context
+        let controller = SourceControlViewController()
+        self.controller = controller
+        controller.onRefresh = { [weak self] in self?.manualRefresh() }
+        controller.onAllChanges = { [weak self] in self?.showDiff(.all) }
+        controller.onStageAll = { [weak self] in self?.stageAll() }
+        controller.onUnstageAll = { [weak self] in self?.unstageAll() }
+        controller.onFile = { [weak self] entry, staged in self?.showDiff(.file(path: entry.path, staged: staged)) }
+        controller.onFileAction = { [weak self] entry, staged in
+            self?.mutate { repository in
+                if staged { try await repository.unstage(entry) }
+                else { try await repository.stage(entry) }
+            }
+        }
+        controller.onCommit = { [weak self] message in
+            self?.mutate(clearCommitMessage: true) { try await $0.commit(message: message) }
+        }
+        controller.onBranches = { [weak self] in self?.loadBranches() }
+        controller.onCheckout = { [weak self] name in
+            self?.mutate(refreshOpenFiles: true) { try await $0.checkout(branch: name) }
+        }
+        controller.onCreateBranch = { [weak self] name in
+            self?.mutate(refreshOpenFiles: true) { try await $0.createBranch(name: name, checkout: true) }
+        }
+        context.panels.register(PanelDescriptor(id: Self.panel.id, placement: .sidebar,
+                                               title: Self.panel.title, icon: Self.panel.symbol) {
+            controller
+        })
+        for command in Self.actions where context.commands.register(command, action: { [weak self] in
+            self?.runWhenReady(command.id)
+        }) {
+            registeredCommands.append(command.id)
+        }
+        subscription = context.events.subscribe { [weak self] event in
+            switch event {
+            case let .workspaceOpened(url): self?.openWorkspace(url)
+            case .documentSaved: self?.requestRefresh()
+            default: break
+            }
+        }
+        openWorkspace(context.workspace.rootURL)
+    }
+
+    private func runWhenReady(_ id: CommandID) {
+        guard id != .gitRefresh, status == nil else {
+            run(id)
+            return
+        }
+        let generation = workspaceGeneration
+        Task { [weak self] in
+            await self?.discoveryTask?.value
+            await self?.refreshTask?.value
+            guard let self, self.workspaceGeneration == generation, self.status != nil else { return }
+            self.run(id)
+        }
+    }
+
+    func deactivate() {
+        if let subscription { context?.events.unsubscribe(subscription) }
+        context?.panels.unregister(Self.panel.id)
+        for id in registeredCommands { context?.commands.unregister(id) }
+        registeredCommands.removeAll()
+        stopWorkspace()
+        controller = nil
+        subscription = nil
+        context = nil
+    }
+
+    private func run(_ id: CommandID) {
+        switch id {
+        case .gitRefresh: manualRefresh()
+        case .gitAllChanges: showDiff(.all)
+        case .gitStageAll: stageAll()
+        case .gitUnstageAll: unstageAll()
+        case .gitCommit: controller?.submitCommit()
+        default: break
+        }
+    }
+
+    private func stopWorkspace() {
+        workspaceGeneration = UUID()
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        branchTask?.cancel()
+        branchTask = nil
+        watcher?.stop()
+        watcher = nil
+        repository = nil
+        status = nil
+        failure = nil
+        refreshRequested = false
+        mutationInProgress = false
+        controller?.setBusy(false)
+        closeDiff()
+    }
+
+    private func openWorkspace(_ url: URL?) {
+        stopWorkspace()
+        guard let url else {
+            controller?.reset(hint: "Open a folder to use Source Control.")
+            return
+        }
+        controller?.clearMessage()
+        controller?.reset(hint: "Detecting Git repository…")
+        let generation = workspaceGeneration
+        discoveryTask = Task { [weak self] in
+            do {
+                let repository = try await GitRepository.discover(at: url)
+                try Task.checkCancellation()
+                guard let self, self.workspaceGeneration == generation else { return }
+                guard let repository else {
+                    self.discoveryTask = nil
+                    self.controller?.reset(hint: "This folder is outside a Git repository.")
+                    return
+                }
+                do {
+                    let watcher = try await Self.startWatcher(for: repository) { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard self?.workspaceGeneration == generation else { return }
+                            self?.requestRefresh()
+                        }
+                    }
+                    guard !Task.isCancelled, self.workspaceGeneration == generation else {
+                        watcher.stop()
+                        return
+                    }
+                    self.watcher = watcher
+                } catch {
+                    guard !Task.isCancelled, self.workspaceGeneration == generation else { return }
+                    self.failure = error
+                }
+                self.repository = repository
+                self.discoveryTask = nil
+                self.requestRefresh()
+            } catch {
+                guard !Task.isCancelled, let self, self.workspaceGeneration == generation else { return }
+                self.discoveryTask = nil
+                self.controller?.showError(error)
+            }
+        }
+    }
+
+    private nonisolated static func startWatcher(for repository: GitRepository,
+                                                onChange: @escaping @Sendable () -> Void) async throws -> GitWatcher {
+        try GitWatcher(repository: repository, onChange: onChange)
+    }
+
+    private func manualRefresh() {
+        guard !mutationInProgress else { return }
+        failure = nil
+        if repository != nil {
+            requestRefresh()
+        } else if discoveryTask == nil {
+            openWorkspace(context?.workspace.rootURL)
+        }
+    }
+
+    private func requestRefresh() {
+        guard let repository else { return }
+        guard !mutationInProgress, refreshTask == nil else {
+            refreshRequested = true
+            return
+        }
+        let generation = workspaceGeneration
+        refreshRequested = false
+        refreshTask = Task { [weak self] in
+            do {
+                let status = try await repository.status()
+                try Task.checkCancellation()
+                guard let self, self.workspaceGeneration == generation else { return }
+                self.status = status
+                self.controller?.show(status)
+                if let failure = self.failure { self.controller?.showError(failure) }
+                self.refreshDiff()
+            } catch {
+                guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
+                self?.controller?.showError(error)
+            }
+            guard let self, self.workspaceGeneration == generation, !Task.isCancelled else { return }
+            self.refreshTask = nil
+            if self.refreshRequested { self.requestRefresh() }
+        }
+    }
+
+    private func stageAll() { mutate { try await $0.stageAll() } }
+    private func unstageAll() { mutate { try await $0.unstageAll() } }
+
+    private func mutate(clearCommitMessage: Bool = false, refreshOpenFiles: Bool = false,
+                        operation: @escaping @Sendable (GitRepository) async throws -> Void) {
+        guard let repository, !mutationInProgress else { return }
+        mutationInProgress = true
+        failure = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        diffTask?.cancel()
+        controller?.setBusy(true)
+        diffViewer?.beginReload()
+        diffViewer?.setBusy(true)
+        let generation = workspaceGeneration
+        let context = self.context
+        Task { [weak self] in
+            do {
+                if refreshOpenFiles, let context {
+                    try await context.documents.performDiskChange(in: repository.root) { try await operation(repository) }
+                    context.events.emit(.repositoryCheckout)
+                } else {
+                    try await operation(repository)
+                }
+                guard let self, self.workspaceGeneration == generation else { return }
+                if clearCommitMessage { self.controller?.clearMessage() }
+            } catch {
+                guard let self, self.workspaceGeneration == generation else { return }
+                self.failure = error
+                self.controller?.showError(error)
+                self.diffViewer?.showError(error)
+            }
+            guard let self, self.workspaceGeneration == generation else { return }
+            self.mutationInProgress = false
+            self.controller?.setBusy(false)
+            self.diffViewer?.setBusy(false)
+            self.requestRefresh()
+        }
+    }
+
+    private func loadBranches() {
+        guard let repository, !mutationInProgress, branchTask == nil else { return }
+        let generation = workspaceGeneration
+        branchTask = Task { [weak self] in
+            do {
+                let branches = try await repository.branches()
+                guard !Task.isCancelled, let self, self.workspaceGeneration == generation else { return }
+                self.controller?.showBranches(branches)
+            } catch {
+                guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
+                self?.controller?.showError(error)
+            }
+            guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
+            self?.branchTask = nil
+        }
+    }
+
+    private func showDiff(_ selection: DiffSelection) {
+        guard repository != nil else { return }
+        let viewer = diffViewer ?? DiffViewerViewController()
+        viewer.onClose = { [weak self] in self?.closeDiff() }
+        viewer.onHunkAction = { [weak self] section, hunk in
+            self?.mutate { repository in
+                if section.staged { try await repository.unstageHunk(hunk, filePath: section.path) }
+                else { try await repository.stageHunk(hunk, filePath: section.path) }
+            }
+        }
+        if self.selection != selection {
+            viewer.setSelection(title: selection.title, scope: selection.scope)
+        }
+        self.selection = selection
+        diffViewer = viewer
+        viewer.setBusy(mutationInProgress)
+        presentDiff(selection.title, viewer)
+        refreshDiff()
+    }
+
+    private func refreshDiff() {
+        guard let repository, let status, let selection, let viewer = diffViewer, !mutationInProgress else { return }
+        diffTask?.cancel()
+        viewer.beginReload()
+        diffTask = Task { [weak viewer, weak self] in
+            do {
+                let sections = try await selection.load(from: repository, status: status)
+                try Task.checkCancellation()
+                viewer?.show(sections: sections)
+                if let failure = self?.failure { viewer?.showError(failure) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                viewer?.showError(error)
+            }
+        }
+    }
+
+    private func closeDiff() {
+        diffTask?.cancel()
+        diffTask = nil
+        selection = nil
+        guard let viewer = diffViewer else { return }
+        diffViewer = nil
+        viewer.cancelRender()
+        dismissDiff(viewer)
+    }
+}
+
+extension CommandID {
+    static let gitRefresh = CommandID("git.refresh")
+    static let gitAllChanges = CommandID("git.allChanges")
+    static let gitStageAll = CommandID("git.stageAll")
+    static let gitUnstageAll = CommandID("git.unstageAll")
+    static let gitCommit = CommandID("git.commit")
+}

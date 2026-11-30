@@ -464,4 +464,29 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.setSelectedRange(NSRange(location: range.location, length: 0))
         textView.scrollRangeToVisible(range)
     }
+
+    @discardableResult
+    package func selectMatch(atLine line: Int, range: NSRange, preview: String) -> Bool {
+        guard let lineRange = coordinates().lineRange(forOneBasedLine: line) else { return false }
+        let text = textView.string as NSString
+        let previewLength = (preview as NSString).length
+        guard range.location >= 0, range.location <= previewLength,
+              range.length >= 0, range.length <= previewLength - range.location,
+              previewLength <= lineRange.length else { return false }
+        var contentEnd = lineRange.location
+        if lineRange.length > 0 {
+            text.getLineStart(nil, end: nil, contentsEnd: &contentEnd,
+                              for: NSRange(location: lineRange.location, length: 0))
+        }
+        let content = NSRange(location: lineRange.location, length: contentEnd - lineRange.location)
+        guard text.substring(with: content).utf16.elementsEqual(preview.utf16) else { return false }
+        let selection = NSRange(location: lineRange.location + range.location, length: range.length)
+        restoreWorkItem?.cancel()
+        restoreWorkItem = nil
+        exitMultiEdit()
+        textView.setSelectedRange(selection)
+        textView.scrollRangeToVisible(selection)
+        focus()
+        return true
+    }
 }

@@ -7,6 +7,7 @@ package enum EditorEvent: Equatable, Sendable {
     case documentContentChanged(id: DocumentID, revision: Int)
     case documentSaved(id: DocumentID, url: URL, languageChanged: Bool)
     case documentClosed(DocumentID)
+    case repositoryCheckout
     case moduleActivated(String)
     case moduleDeactivated(String)
 }

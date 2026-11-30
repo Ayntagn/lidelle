@@ -12,6 +12,8 @@ final class WindowCoordinator: NSWindowController,
 {
     private var splitView: NSSplitView!
     private var sidebarVC: SidebarViewController!
+    private var sidebarHost: SidebarPanelHost!
+    private var editorHost: NSView!
     private var tabBar: TabBarView!
     private var findBar: FindBarView!
     private var editorVC: EditorViewController!
@@ -19,13 +21,21 @@ final class WindowCoordinator: NSWindowController,
 
     private var quickOpen: QuickOpenPanel?
     private var keyMonitor: Any?
+    private var searchNavigationTask: Task<Void, Never>?
 
     private let documents: DocumentStore
     private let workspace: WorkspaceService
     private let commands: CommandRegistry
+    private let panels = PanelRegistry()
     let modules: ModuleRegistry
     private let sessions = SessionStore()
     private var sidebarManuallyCollapsed = false
+    private var sidebarWidth: CGFloat = 220
+    private var requestedPanel = SidebarPanel.explorer
+    private var currentPanel = SidebarPanel.explorer
+    private var diffViewer: DiffViewerViewController?
+    private var diffTitle = ""
+    private var showingDiff = false
 
     init(commands: CommandRegistry) {
         let w = NSWindow(
@@ -46,9 +56,10 @@ final class WindowCoordinator: NSWindowController,
         self.commands = commands
         modules = ModuleRegistry(context: ModuleContext(
             workspace: workspace, documents: documents, commands: commands,
-            panels: PanelRegistry(), events: events))
+            panels: panels, events: events))
         super.init(window: w)
         buildUI(events: events)
+        installSidebarModules()
         events.subscribe { [weak self] event in self?.handle(event) }
         newDocument()
         installKeyMonitor()
@@ -111,23 +122,29 @@ final class WindowCoordinator: NSWindowController,
 
         sidebarVC = SidebarViewController(workspace: workspace)
         sidebarVC.sidebarDelegate = self
-        let sideView = sidebarVC.view
-        sideView.setFrameSize(NSSize(width: 220, height: splitView.bounds.height))
+        sidebarHost = SidebarPanelHost(frame: NSRect(x: 0, y: 0, width: sidebarWidth, height: splitView.bounds.height))
+        sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
+        sidebarHost.show(.explorer, view: sidebarVC.view)
 
         editorVC = EditorViewController(documents: documents, events: events)
         editorVC.delegate = self
+        editorHost = NSView(frame: NSRect(x: 0, y: 0, width: splitView.bounds.width - sidebarWidth - 1,
+                                         height: splitView.bounds.height))
         let editorView = editorVC.view
-        editorView.setFrameSize(NSSize(width: splitView.bounds.width - 221, height: splitView.bounds.height))
+        editorView.frame = editorHost.bounds
+        editorView.autoresizingMask = [.width, .height]
+        editorHost.addSubview(editorView)
 
-        splitView.addSubview(sideView)
-        splitView.addSubview(editorView)
+        splitView.addSubview(sidebarHost)
+        splitView.addSubview(editorHost)
         splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
         splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
 
         updateTabBarFrame()
 
         DispatchQueue.main.async { [weak self] in
-            self?.splitView.setPosition(220, ofDividerAt: 0)
+            guard let self else { return }
+            self.splitView.setPosition(self.sidebarWidth, ofDividerAt: 0)
         }
     }
 
@@ -135,10 +152,10 @@ final class WindowCoordinator: NSWindowController,
         guard let cv = window?.contentView else { return }
         let tabH: CGFloat = 32
         let editorX: CGFloat
-        if sidebarVC.view.isHidden {
+        if sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) {
             editorX = 0
         } else {
-            editorX = sidebarVC.view.frame.width + splitView.dividerThickness
+            editorX = sidebarHost.frame.width + splitView.dividerThickness
         }
         tabBar.frame = NSRect(
             x: editorX,
@@ -148,9 +165,116 @@ final class WindowCoordinator: NSWindowController,
         )
     }
 
+    private func installSidebarModules() {
+        let explorer = sidebarVC!
+        panels.register(PanelDescriptor(id: SidebarPanel.explorer.id, placement: .sidebar,
+                                       title: SidebarPanel.explorer.title, icon: SidebarPanel.explorer.symbol) {
+            explorer
+        })
+        modules.register(id: SearchModule.panel.id.rawValue) { [weak self] in
+            SearchModule { [weak self] url, line, range in self?.openSearchMatch(url, line: line, range: range) }
+        }
+        modules.register(id: SourceControlModule.panel.id.rawValue) { [weak self] in
+            SourceControlModule(
+                presentDiff: { [weak self] title, viewer in self?.presentDiff(title, viewer: viewer) },
+                dismissDiff: { [weak self] viewer in self?.dismissDiff(viewer) })
+        }
+        for panel in SidebarPanel.allCases {
+            commands.register(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)) { [weak self] in
+                self?.showSidebarPanel(panel)
+            }
+        }
+    }
+
+    func runGitCommand(_ command: CommandID) {
+        showSidebarPanel(.sourceControl, command: command)
+    }
+
+    private func showSidebarPanel(_ panel: SidebarPanel, command: CommandID? = nil) {
+        requestedPanel = panel
+        revealSidebar()
+        if panel == .explorer {
+            showRegisteredPanel(panel)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.modules.activate(id: panel.id.rawValue)
+                if self.requestedPanel == panel { self.showRegisteredPanel(panel) }
+                if let command { self.commands.execute(command) }
+            } catch {
+                guard self.requestedPanel == panel else { return }
+                self.requestedPanel = self.currentPanel
+                self.showRegisteredPanel(self.currentPanel)
+                if let window = self.window { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
+            }
+        }
+    }
+
+    private func showRegisteredPanel(_ panel: SidebarPanel) {
+        guard let descriptor = panels.descriptors.first(where: { $0.id == panel.id }),
+              let controller = descriptor.makeView() as? NSViewController else { return }
+        currentPanel = panel
+        sidebarHost.show(panel, view: controller.view)
+        (controller as? ProjectSearchViewController)?.focusSearch()
+    }
+
+    func deactivateSidebarModules() {
+        modules.deactivate(id: SearchModule.panel.id.rawValue)
+        modules.deactivate(id: SourceControlModule.panel.id.rawValue)
+        showRegisteredPanel(.explorer)
+    }
+
+    private func presentDiff(_ title: String, viewer: DiffViewerViewController) {
+        if diffViewer !== viewer {
+            diffViewer?.view.removeFromSuperview()
+            diffViewer = viewer
+            viewer.view.frame = editorHost.bounds
+            viewer.view.autoresizingMask = [.width, .height]
+            editorHost.addSubview(viewer.view)
+        }
+        diffTitle = title
+        setDiffVisible(true)
+        rebuildTabs()
+    }
+
+    private func dismissDiff(_ viewer: DiffViewerViewController) {
+        guard diffViewer === viewer else { return }
+        viewer.view.removeFromSuperview()
+        diffViewer = nil
+        setDiffVisible(false)
+        rebuildTabs()
+    }
+
+    private func setDiffVisible(_ visible: Bool) {
+        guard showingDiff != visible else { return }
+        showingDiff = visible
+        if visible {
+            if !findBar.isHidden { findBarDismissed() }
+            editorVC.captureViewport()
+            if let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
+        }
+        editorVC.view.isHidden = visible
+        diffViewer?.view.isHidden = !visible
+        tabBar.selectTab(id: selectedTab)
+        if !visible { editorVC.focus() }
+    }
+
+    private var selectedTab: TabID? {
+        showingDiff ? .diff : documents.activeDocumentID.map(TabID.document)
+    }
+
+    private func rebuildTabs() {
+        var items = documents.documents.map(tabItem)
+        if diffViewer != nil { items.insert(TabItem(id: .diff, title: diffTitle, isModified: false), at: 0) }
+        tabBar.setTabs(items, selectedID: selectedTab)
+    }
+
     // MARK: - Documents
 
     func newDocument() {
+        setDiffVisible(false)
         documents.newDocument()
     }
 
@@ -170,6 +294,7 @@ final class WindowCoordinator: NSWindowController,
         do {
             let previous = documents.activeDocumentID
             let opened = try documents.openFile(url: url, inNewTab: inNewTab)
+            setDiffVisible(false)
             RecentItems.addFile(url)
             if opened.id == previous { sidebarVC.revealFile(url) }
         } catch {
@@ -177,8 +302,30 @@ final class WindowCoordinator: NSWindowController,
         }
     }
 
+    private func openSearchMatch(_ url: URL, line: WorkspaceSearchLineMatch, range: NSRange) {
+        searchNavigationTask?.cancel()
+        do {
+            let document = try documents.openFile(url: url, inNewTab: true)
+            setDiffVisible(false)
+            RecentItems.addFile(url)
+            guard !editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview) else { return }
+            searchNavigationTask = Task { [weak self, documents] in
+                await documents.refreshFileFromDisk(id: document.id)
+                guard !Task.isCancelled, let self, documents.activeDocumentID == document.id, !self.showingDiff,
+                      !self.editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview),
+                      let window = self.window else { return }
+                let alert = NSAlert()
+                alert.messageText = "The match has changed in the editor."
+                alert.informativeText = "Project Search reads files from disk. Run the search again after saving or discarding any edits."
+                alert.beginSheetModal(for: window, completionHandler: nil)
+            }
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window) }
+        }
+    }
+
     func saveDocument() {
-        guard let document = documents.activeDocument else { return }
+        guard !showingDiff, let document = documents.activeDocument else { return }
         if document.fileURL == nil {
             saveAs(id: document.id)
         } else {
@@ -187,7 +334,7 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func saveDocumentAs() {
-        guard let id = documents.activeDocumentID else { return }
+        guard !showingDiff, let id = documents.activeDocumentID else { return }
         saveAs(id: id)
     }
 
@@ -219,6 +366,10 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func closeCurrentTab() {
+        if showingDiff {
+            diffViewer?.onClose?()
+            return
+        }
         guard let id = documents.activeDocumentID else { return }
         requestClose(id: id)
     }
@@ -275,28 +426,33 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func showSidebarAndOpen(_ url: URL) {
-        sidebarManuallyCollapsed = false
-        sidebarVC.view.isHidden = false
-        splitView.adjustSubviews()
-        splitView.setPosition(220, ofDividerAt: 0)
+        revealSidebar()
         sidebarVC.openFolder(url)
     }
 
+    private func revealSidebar() {
+        guard sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) else { return }
+        sidebarManuallyCollapsed = false
+        sidebarHost.isHidden = false
+        splitView.adjustSubviews()
+        splitView.setPosition(sidebarWidth, ofDividerAt: 0)
+        updateTabBarFrame()
+    }
+
     func toggleSidebar() {
-        if sidebarVC.view.isHidden || splitView.isSubviewCollapsed(sidebarVC.view) {
-            sidebarManuallyCollapsed = false
-            sidebarVC.view.isHidden = false
-            splitView.adjustSubviews()
-            splitView.setPosition(220, ofDividerAt: 0)
+        if sidebarHost.isHidden || splitView.isSubviewCollapsed(sidebarHost) {
+            revealSidebar()
         } else {
+            sidebarWidth = sidebarHost.frame.width
             sidebarManuallyCollapsed = true
             splitView.setPosition(0, ofDividerAt: 0)
-            sidebarVC.view.isHidden = true
+            sidebarHost.isHidden = true
         }
         updateTabBarFrame()
     }
 
     func showFind() {
+        setDiffVisible(false)
         guard let cv = window?.contentView else { return }
         let tabH: CGFloat = 32
         let findH: CGFloat = 34
@@ -308,6 +464,7 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func showGoToLine() {
+        setDiffVisible(false)
         let a = NSAlert()
         a.messageText = "Go to Line"
         a.addButton(withTitle: "Go")
@@ -371,12 +528,13 @@ final class WindowCoordinator: NSWindowController,
     private func handle(_ event: EditorEvent) {
         switch event {
         case let .workspaceOpened(url):
+            searchNavigationTask?.cancel()
             showSidebarAndOpen(url)
         case .documentOpened, .documentClosed:
-            tabBar.setTabs(documents.documents.map(tabItem), selectedID: documents.activeDocumentID)
+            rebuildTabs()
         case .activeDocumentChanged:
             let document = documents.activeDocument
-            tabBar.selectTab(id: document?.id)
+            tabBar.selectTab(id: selectedTab)
             statusBar.updateLanguage(document?.language ?? .plainText)
             window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
             if let url = document?.fileURL { sidebarVC.revealFile(url) }
@@ -395,7 +553,7 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func tabItem(_ document: Document) -> TabItem {
-        TabItem(id: document.id, title: document.displayName, isModified: document.isModified)
+        TabItem(id: .document(document.id), title: document.displayName, isModified: document.isModified)
     }
 
     // MARK: - NSSplitViewDelegate
@@ -409,11 +567,12 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func splitView(_ sv: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
-        subview === sidebarVC.view && sidebarManuallyCollapsed
+        subview === sidebarHost && sidebarManuallyCollapsed
     }
 
     func splitView(_ sv: NSSplitView, shouldCollapseSubview subview: NSView, forDoubleClickOnDividerAt dividerIndex: Int) -> Bool {
-        if subview === sidebarVC.view {
+        if subview === sidebarHost {
+            sidebarWidth = sidebarHost.frame.width
             sidebarManuallyCollapsed = true
             return true
         }
@@ -432,12 +591,21 @@ final class WindowCoordinator: NSWindowController,
 
     // MARK: - TabBarViewDelegate
 
-    func tabBarDidSelectTab(id: DocumentID) {
-        documents.selectDocument(id: id)
+    func tabBarDidSelectTab(id: TabID) {
+        switch id {
+        case let .document(id):
+            documents.selectDocument(id: id)
+            setDiffVisible(false)
+        case .diff:
+            setDiffVisible(true)
+        }
     }
 
-    func tabBarDidCloseTab(id: DocumentID) {
-        requestClose(id: id)
+    func tabBarDidCloseTab(id: TabID) {
+        switch id {
+        case let .document(id): requestClose(id: id)
+        case .diff: diffViewer?.onClose?()
+        }
     }
 
     // MARK: - SidebarDelegate

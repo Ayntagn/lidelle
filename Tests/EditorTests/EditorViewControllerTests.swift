@@ -82,6 +82,20 @@ final class EditorViewControllerTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testProjectSearchSelectsExactUTF16RangeAcrossCRLFAndCancelsViewportRestore() async {
+        let (editor, documents, _) = makeEditor(text: "original")
+        let file = documents.newDocument()
+        documents.updateContent(id: file.id, content: "prefix\r\n中🙂 launch🙂\r\nend")
+
+        XCTAssertTrue(editor.selectMatch(atLine: 2, range: NSRange(location: 10, length: 2), preview: "中🙂 launch🙂"))
+        await Task.yield()
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: 18, length: 2))
+        XCTAssertEqual((editor.textView.string as NSString).substring(with: editor.textView.selectedRange()), "🙂")
+        XCTAssertFalse(editor.selectMatch(atLine: 2, range: NSRange(location: 0, length: 1), preview: "outdated"))
+        XCTAssertEqual(editor.textView.selectedRange(), NSRange(location: 18, length: 2))
+    }
+
+    @MainActor
     private func makeEditor(text: String) -> (EditorViewController, DocumentStore, Document) {
         let events = EventBus()
         let documents = DocumentStore(events: events)

@@ -4,6 +4,7 @@ import Foundation
 package final class DocumentStore {
     private let events: EventBus
     private var indices: [DocumentID: Int] = [:]
+    private var diskChanges: [UUID: URL] = [:]
     package private(set) var documents: [Document] = []
     package private(set) var activeDocumentID: DocumentID?
 
@@ -58,9 +59,55 @@ package final class DocumentStore {
 
     package func save(id: DocumentID, to url: URL) throws {
         guard let index = indices[id] else { return }
+        if diskChanges.values.contains(where: { Self.contains(url, in: $0) }) {
+            throw WorkspaceDiskChangeInProgress()
+        }
         let previousLanguage = documents[index].language
         try documents[index].save(to: url)
         events.emit(.documentSaved(id: id, url: url, languageChanged: previousLanguage != documents[index].language))
+    }
+
+    package func performDiskChange(in directory: URL, operation: () async throws -> Void) async rethrows {
+        let id = UUID()
+        diskChanges[id] = directory
+        defer { diskChanges[id] = nil }
+        do {
+            try await operation()
+        } catch {
+            await refreshFilesFromDisk(in: directory)
+            throw error
+        }
+        await refreshFilesFromDisk(in: directory)
+    }
+
+    private func refreshFilesFromDisk(in directory: URL) async {
+        let openFiles = documents.compactMap { document -> DocumentID? in
+            guard let url = document.fileURL, Self.contains(url, in: directory) else { return nil }
+            return document.id
+        }
+        for id in openFiles {
+            guard !Task.isCancelled else { return }
+            await refreshFileFromDisk(id: id)
+        }
+    }
+
+    package func refreshFileFromDisk(id: DocumentID) async {
+        guard let original = document(id: id), let url = original.fileURL else { return }
+        let contents = await Self.readFile(url)
+        guard !Task.isCancelled, let index = indices[id], documents[index].fileURL == url,
+              documents[index].savedContent.utf8.elementsEqual(original.savedContent.utf8) else { return }
+        if documents[index].reconcileDiskContents(contents) {
+            events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
+        }
+    }
+
+    private nonisolated static func readFile(_ url: URL) async -> String? {
+        try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    private static func contains(_ url: URL, in directory: URL) -> Bool {
+        url.standardizedFileURL.pathComponents.starts(with: directory.standardizedFileURL.pathComponents)
+            || url.resolvingSymlinksInPath().pathComponents.starts(with: directory.resolvingSymlinksInPath().pathComponents)
     }
 
     // The caller resolves any save confirmation before requesting removal.
@@ -98,4 +145,8 @@ package final class DocumentStore {
         events.emit(changes)
         return document
     }
+}
+
+private struct WorkspaceDiskChangeInProgress: LocalizedError {
+    var errorDescription: String? { "Files in this workspace are being updated. Try saving again in a moment." }
 }

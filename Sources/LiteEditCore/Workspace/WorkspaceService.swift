@@ -9,7 +9,7 @@ package struct WorkspaceEntry {
 
 @MainActor
 package final class WorkspaceService {
-    private static let excludedNames: Set<String> = [
+    nonisolated package static let excludedNames: Set<String> = [
         ".git", ".svn", ".hg", "node_modules", ".build", ".swiftpm",
         "Pods", "DerivedData", ".next", "__pycache__", ".cache",
         "build", "dist", ".DS_Store", ".Trash",

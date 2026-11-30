@@ -89,6 +89,34 @@ final class RegistriesTests: XCTestCase {
     }
 
     @MainActor
+    func testActivatingOneSidebarModuleLeavesOtherModuleUnconstructed() async throws {
+        let context = makeContext()
+        let registry = ModuleRegistry(context: context)
+        var constructed: [String] = []
+        for name in ["search", "sourceControl"] {
+            registry.register(id: name) {
+                constructed.append(name)
+                return SampleModule(id: name)
+            }
+        }
+
+        XCTAssertTrue(constructed.isEmpty)
+        XCTAssertTrue(context.panels.descriptors.isEmpty)
+        try await registry.activate(id: "search")
+        XCTAssertEqual(constructed, ["search"])
+        XCTAssertFalse(registry.isActive(id: "sourceControl"))
+        XCTAssertEqual(context.panels.descriptors.map(\.id), [PanelID("search.panel")])
+
+        try await registry.activate(id: "sourceControl")
+        registry.deactivate(id: "search")
+        XCTAssertFalse(registry.isActive(id: "search"))
+        XCTAssertTrue(registry.isActive(id: "sourceControl"))
+        XCTAssertEqual(context.panels.descriptors.map(\.id), [PanelID("sourceControl.panel")])
+        registry.deactivate(id: "sourceControl")
+        XCTAssertTrue(context.panels.descriptors.isEmpty)
+    }
+
+    @MainActor
     private func makeContext() -> ModuleContext {
         let events = EventBus()
         return ModuleContext(workspace: WorkspaceService(events: events), documents: DocumentStore(events: events),
@@ -100,12 +128,13 @@ final class RegistriesTests: XCTestCase {
 private final class SampleModule: EditorModule {
     enum Failure: Error { case requested }
 
-    let id = "sample"
+    let id: String
     private let shouldFail: Bool
-    private let panelID = PanelID("sample.panel")
+    private var panelID: PanelID { PanelID(id + ".panel") }
     private var panels: PanelRegistry?
 
-    init(shouldFail: Bool = false) {
+    init(id: String = "sample", shouldFail: Bool = false) {
+        self.id = id
         self.shouldFail = shouldFail
     }
 
