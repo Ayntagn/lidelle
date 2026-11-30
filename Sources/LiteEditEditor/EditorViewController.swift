@@ -8,6 +8,12 @@ package protocol EditorViewControllerDelegate: AnyObject {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+    var onAppearanceChange: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
 }
 
 package struct EditorTextSettings: Equatable {
@@ -43,6 +49,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private let documents: DocumentStore
     private let paneID: PaneID?
     private let presentations: EditorPresentationRegistry
+    package let themeManager: ThemeManager?
+    private var themePalette: ThemePalette?
+    private var editorBackgroundIsOpaque: Bool?
     private(set) var documentPresentation: DocumentPresentation?
     private let emptyStorage = NSTextStorage()
     private var viewports: [DocumentID: EditorViewportState] = [:]
@@ -66,15 +75,20 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package init(
         documents: DocumentStore, events: EventBus, paneID: PaneID? = nil,
-        presentations: EditorPresentationRegistry? = nil
+        presentations: EditorPresentationRegistry? = nil, themeManager: ThemeManager? = nil
     ) {
         self.documents = documents
         self.events = events
         self.paneID = paneID
         self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events)
+        self.themeManager = themeManager
         super.init(nibName: nil, bundle: nil)
         self.presentations.register(self)
         subscription = events.subscribe { [weak self] event in self?.handle(event) }
+        if let themeManager {
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshTheme),
+                                                   name: ThemeManager.didChangeNotification, object: themeManager)
+        }
     }
 
     @available(*, unavailable)
@@ -108,7 +122,6 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         scrollView = EditorTextView.scrollableTextView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.borderType = .noBorder
-        scrollView.backgroundColor = Theme.background
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
 
@@ -121,12 +134,6 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         textView.allowsUndo = false
         textView.isRichText = false
         textView.usesFindBar = false
-        textView.backgroundColor = Theme.background
-        textView.insertionPointColor = Theme.cursor
-        textView.selectedTextAttributes = [
-            .backgroundColor: Theme.selection,
-            .foregroundColor: Theme.foreground,
-        ]
         textView.font = Theme.editorFont
         textView.textColor = Theme.foreground
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -198,7 +205,44 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         )
 
         view = wrapper
+        applyTheme(to: wrapper)
+        wrapper.onAppearanceChange = { [weak self] in self?.refreshTheme() }
         presentActiveDocument()
+    }
+
+    @objc private func refreshTheme() {
+        guard isViewLoaded else { return }
+        applyTheme(to: view)
+    }
+
+    private func applyTheme(to view: NSView) {
+        let palette = themeManager?.palette(for: view.effectiveAppearance)
+        let drawsBackground = themeManager?.usesTranslucentEditor != true
+        let paletteChanged = themePalette !== palette
+        guard paletteChanged || editorBackgroundIsOpaque != drawsBackground else { return }
+        editorBackgroundIsOpaque = drawsBackground
+        let background = palette?.background ?? Theme.background
+        if drawsBackground {
+            scrollView.backgroundColor = background
+            textView.backgroundColor = background
+        }
+        scrollView.drawsBackground = drawsBackground
+        textView.drawsBackground = drawsBackground
+        textView.insertionPointColor = palette?.cursor ?? Theme.cursor
+        textView.selectedTextAttributes = [
+            .backgroundColor: palette?.selection ?? Theme.selection,
+            .foregroundColor: palette?.foreground ?? Theme.foreground,
+        ]
+        let input = textView as? EditorTextView
+        input?.themePalette = palette
+        lineNumbers?.applyTheme(palette, drawsBackground: drawsBackground)
+        textView.setNeedsDisplay(textView.visibleRect)
+
+        guard paletteChanged else { return }
+        themePalette = palette
+        synchronizeTypingAttributes()
+        documentPresentation?.applyPalette(palette)
+        displayDiagnostics(displayedDiagnostics)
     }
 
     package override func viewDidAppear() {
@@ -241,8 +285,13 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         if let tabWidth = documentPresentation?.tabWidth { textSettings.tabWidth = tabWidth }
         let paragraph = documentPresentation?.paragraph ?? textSettings.paragraph
         textView.defaultParagraphStyle = paragraph
+        synchronizeTypingAttributes()
+    }
+
+    private func synchronizeTypingAttributes() {
         textView.typingAttributes = [
-            .font: Theme.editorFont, .foregroundColor: Theme.foreground, .paragraphStyle: paragraph,
+            .font: Theme.editorFont, .foregroundColor: themePalette?.foreground ?? Theme.foreground,
+            .paragraphStyle: textView.defaultParagraphStyle ?? textSettings.paragraph,
         ]
     }
 
@@ -290,11 +339,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
         suppressTextChange = true
         textSettings = documentTextSettings[document.id] ?? EditorTextSettings()
-        let presentation = presentations.presentation(for: document, textSettings: textSettings)
+        let presentation = presentations.presentation(for: document, textSettings: textSettings, palette: themePalette)
         documentPresentation = presentation
         attachLayout(to: presentation.storage)
         textView.isEditable = true
         configureTextView()
+        presentation.applyPalette(themePalette)
         refreshLanguageDecorations()
         suppressTextChange = false
         lineNumbers?.needsDisplay = true
@@ -502,7 +552,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private func displayDiagnostics(_ values: [EditorDiagnostic]) {
         guard !displayedDiagnostics.isEmpty || !values.isEmpty,
               let storage = textView.textStorage, let layout = textView.layoutManager else { return }
-        DiagnosticDecorations.render(values, in: storage, layout: layout, replacingExisting: !displayedDiagnostics.isEmpty)
+        DiagnosticDecorations.render(values, in: storage, layout: layout,
+                                     replacingExisting: !displayedDiagnostics.isEmpty, palette: themePalette)
         displayedDiagnostics = values
         var severities: [Int: EditorDiagnostic.Severity] = [:]
         let coordinates = coordinates()

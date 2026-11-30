@@ -21,8 +21,14 @@ final class LineNumberView: NSView {
     }
     var onBlameClick: ((Int) -> Void)?
     private var gutterWidth: NSLayoutConstraint!
+    private var background = Theme.gutterBg
+    private var foreground = Theme.gutterText
+    private var activeForeground = Theme.gutterActiveText
+    private var palette: ThemePalette?
+    private(set) var drawsBackground = true
 
     override var isFlipped: Bool { true }
+    override var isOpaque: Bool { drawsBackground }
 
     init(textView: NSTextView, lineNumberAtOffset: @escaping (Int) -> Int) {
         self.textView = textView
@@ -41,9 +47,22 @@ final class LineNumberView: NSView {
         needsDisplay = true
     }
 
+    func applyTheme(_ palette: ThemePalette?, drawsBackground: Bool) {
+        self.palette = palette
+        self.drawsBackground = drawsBackground
+        if let palette {
+            background = palette.gutterBackground
+            foreground = palette.gutterText
+            activeForeground = palette.gutterActiveText
+        }
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        Theme.gutterBg.setFill()
-        dirtyRect.fill()
+        if drawsBackground {
+            background.setFill()
+            dirtyRect.fill()
+        }
 
         guard let tv = textView,
               let lm = tv.layoutManager,
@@ -131,7 +150,7 @@ final class LineNumberView: NSView {
     private func drawNumber(_ num: Int, y: CGFloat, active: Bool) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: Theme.lineNumFont,
-            .foregroundColor: active ? Theme.gutterActiveText : Theme.gutterText
+            .foregroundColor: active ? activeForeground : foreground
         ]
         let str = "\(num)" as NSString
         let sz = str.size(withAttributes: attrs)
@@ -142,7 +161,7 @@ final class LineNumberView: NSView {
 
     private func drawDiagnostic(on line: Int, y: CGFloat, height: CGFloat) {
         guard let severity = diagnosticSeverities[line] else { return }
-        severity.color.setFill()
+        (palette?.diagnosticColor(for: severity) ?? severity.color).setFill()
         NSBezierPath(ovalIn: NSRect(x: 4, y: y + (height - 5) / 2, width: 5, height: 5)).fill()
     }
 
@@ -154,6 +173,6 @@ final class LineNumberView: NSView {
         (label as NSString).draw(
             in: NSRect(x: 15, y: y + (height - font.pointSize) / 2 - 1,
                        width: bounds.width - 68, height: height),
-            withAttributes: [.font: font, .foregroundColor: Theme.gutterText, .paragraphStyle: style])
+            withAttributes: [.font: font, .foregroundColor: foreground, .paragraphStyle: style])
     }
 }

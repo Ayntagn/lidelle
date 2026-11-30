@@ -20,7 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        EditorShortcuts.install(commands: commands)
+        EditorShortcuts.install(commands: commands) { [weak self] in
+            self?.windowController?.commandEditor
+        }
         buildMenu()
         _ = ensureWindowControllerReady()
         NSApp.activate(ignoringOtherApps: true)
@@ -52,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     // MARK: - Menu bar
 
-    private func buildMenu() {
+    func buildMenu() {
         let main = NSMenu()
 
         // App menu
@@ -60,7 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About LiteEdit", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(commandItem(.settings, "Settings…", ",") { $0.showSettings() })
+        appMenu.addItem(commandItem(.settings, "Settings…", ",", category: "App",
+                                    keywords: ["preferences", "appearance", "themes"]) { $0.showSettings() })
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit LiteEdit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -69,11 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // File menu
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(commandItem(.newFile, "New File", "n") { $0.newDocument() })
-        fileMenu.addItem(commandItem(.openFile, "Open...", "o") { $0.openDocument() })
-        let openFolder = commandItem(.openFolder, "Open Folder...", "o") { $0.openFolder() }
-        openFolder.keyEquivalentModifierMask = [.command, .option]
-        fileMenu.addItem(openFolder)
+        fileMenu.addItem(commandItem(.newFile, "New File", "n", category: "File") { $0.newDocument() })
+        fileMenu.addItem(commandItem(.openFile, "Open…", "o", category: "File",
+                                     keywords: ["open document"]) { $0.openDocument() })
+        fileMenu.addItem(commandItem(.openFolder, "Open Folder…", "o", category: "File",
+                                     keywords: ["project", "workspace"], modifiers: [.command, .option]) { $0.openFolder() })
 
         recentMenu = NSMenu(title: "Open Recent")
         recentMenu.delegate = self
@@ -82,18 +85,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         fileMenu.addItem(recentItem)
 
         fileMenu.addItem(.separator())
-        fileMenu.addItem(commandItem(.save, "Save", "s") { $0.saveDocument() })
-        fileMenu.addItem(commandItem(.saveAs, "Save As...", "S") { $0.saveDocumentAs() })
+        fileMenu.addItem(commandItem(.save, "Save", "s", category: "File") { $0.saveDocument() })
+        fileMenu.addItem(commandItem(.saveAs, "Save As…", "s", category: "File",
+                                     modifiers: [.command, .shift]) { $0.saveDocumentAs() })
         fileMenu.addItem(.separator())
-        fileMenu.addItem(commandItem(.closeTab, "Close Tab", "w") { $0.closeCurrentTab() })
+        fileMenu.addItem(commandItem(.closeTab, "Close Tab", "w", category: "File") { $0.closeCurrentTab() })
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
 
         // Edit menu
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -105,37 +109,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // Find menu
         let findItem = NSMenuItem()
         let findMenu = NSMenu(title: "Find")
-        findMenu.addItem(commandItem(.find, "Find...", "f") { $0.showFind() })
-        findMenu.addItem(commandItem(.goToLine, "Go to Line...", "g") { $0.showGoToLine() })
+        findMenu.addItem(commandItem(.find, "Find…", "f", category: "Find",
+                                     keywords: ["search", "replace"]) { $0.showFind() })
+        findMenu.addItem(commandItem(.goToLine, "Go to Line…", "g", category: "Find",
+                                     keywords: ["jump"]) { $0.showGoToLine() })
         findMenu.addItem(.separator())
-        findMenu.addItem(commandItem(.quickOpen, "Quick Open...", "p") { $0.showQuickOpen() })
+        findMenu.addItem(commandItem(.quickOpen, "Quick Open…", "p", category: "Find",
+                                     keywords: ["search files", "file picker"]) { $0.showQuickOpen() })
+        findMenu.addItem(commandItem(.commandPalette, "Command Palette…", "p", category: "Find",
+                                     modifiers: [.command, .shift], recordInHistory: false) { $0.showCommandPalette() })
         findItem.submenu = findMenu
         main.addItem(findItem)
 
         // View menu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b") { $0.toggleSidebar() })
-        let inspector = commandItem(.toggleInspector, "Toggle Inspector", "i") { $0.toggleInspector() }
-        inspector.keyEquivalentModifierMask = [.command, .option]
-        viewMenu.addItem(inspector)
-        let drawer = commandItem(.toggleUtilityDrawer, "Toggle Utility Drawer", "y") { $0.toggleUtilityDrawer() }
-        drawer.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(drawer)
-        viewMenu.addItem(commandItem(.showDiagnostics, "Show Diagnostics", "") { $0.showDiagnostics() })
-        viewMenu.addItem(commandItem(.toggleMarkdownPreview, "Toggle Markdown Preview", "V") {
+        viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b", category: "View",
+                                     keywords: ["navigator"]) { $0.toggleSidebar() })
+        viewMenu.addItem(commandItem(.toggleInspector, "Toggle Inspector", "i", category: "View",
+                                     modifiers: [.command, .option]) { $0.toggleInspector() })
+        viewMenu.addItem(commandItem(.toggleUtilityDrawer, "Toggle Utility Drawer", "y", category: "View",
+                                     modifiers: [.command, .shift]) { $0.toggleUtilityDrawer() })
+        viewMenu.addItem(commandItem(.showDiagnostics, "Show Diagnostics", "", category: "View",
+                                     keywords: ["errors", "warnings"]) { $0.showDiagnostics() })
+        viewMenu.addItem(commandItem(.toggleMarkdownPreview, "Toggle Markdown Preview", "v", category: "View",
+                                     modifiers: [.command, .shift]) {
             $0.toggleMarkdownPreview()
         })
-        viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "B") { $0.toggleGitBlame() })
+        viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "b", category: "Git",
+                                     modifiers: [.command, .shift]) { $0.toggleGitBlame() })
         viewMenu.addItem(.separator())
         for command in PaneCommand.allCases {
-            let item = menuItem(command.descriptor)
-            if command.usesOption { item.keyEquivalentModifierMask = [.command, .option] }
-            viewMenu.addItem(item)
+            viewMenu.addItem(menuItem(command.descriptor, modifiers: command.modifiers))
         }
         viewMenu.addItem(.separator())
         for panel in SidebarPanel.allCases {
-            viewMenu.addItem(menuItem(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)))
+            let descriptor = CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut.lowercased())
+            viewMenu.addItem(menuItem(descriptor, modifiers: [.command, .shift]))
         }
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
@@ -143,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let gitItem = NSMenuItem()
         let gitMenu = NSMenu(title: "Git")
         for command in SourceControlModule.actions {
-            gitMenu.addItem(menuItem(command, action: #selector(runGitCommand(_:))))
+            gitMenu.addItem(menuItem(command))
         }
         gitMenu.addItem(menuItem(CommandDescriptor(id: .toggleGitBlame, title: "Git Blame")))
         gitItem.submenu = gitMenu
@@ -179,25 +189,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     private func addLanguageActions(_ actions: [LanguageSupportModule.Action], to menu: NSMenu) {
         for action in actions {
-            let item = menuItem(action.descriptor, action: #selector(runLanguageCommand(_:)))
-            item.keyEquivalentModifierMask = action.modifiers
-            menu.addItem(item)
+            menu.addItem(menuItem(action.descriptor, modifiers: action.modifiers))
         }
     }
 
     private func commandItem(_ id: CommandID, _ title: String, _ key: String,
+                             category: String, keywords: [String] = [],
+                             modifiers: NSEvent.ModifierFlags = .command, recordInHistory: Bool = true,
                              action: @escaping (WindowCoordinator) -> Void) -> NSMenuItem {
-        let descriptor = CommandDescriptor(id: id, title: title, shortcut: key)
-        commands.register(descriptor) { [weak self] in
+        let descriptor = CommandDescriptor(id: id, title: title, shortcut: key, category: category,
+                                           keywords: keywords, shortcutDisplay: shortcutDisplay(key, modifiers: modifiers),
+                                           isEnabled: { [weak self] in self?.isCoreCommandEnabled(id) ?? false })
+        commands.register(descriptor, recordInHistory: recordInHistory) { [weak self] in
             guard let self else { return }
             action(self.ensureWindowControllerReady())
         }
-        return menuItem(descriptor)
+        return menuItem(descriptor, modifiers: modifiers)
     }
 
-    private func menuItem(_ descriptor: CommandDescriptor, action: Selector = #selector(runCommand(_:))) -> NSMenuItem {
-        let item = NSMenuItem(title: descriptor.title, action: action,
+    private func menuItem(_ descriptor: CommandDescriptor, modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let item = NSMenuItem(title: descriptor.title, action: #selector(runCommand(_:)),
                               keyEquivalent: descriptor.shortcut ?? "")
+        item.keyEquivalentModifierMask = modifiers
         item.target = self
         item.representedObject = descriptor.id
         return item
@@ -208,56 +221,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         commands.execute(id)
     }
 
-    @objc private func runGitCommand(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? CommandID else { return }
-        ensureWindowControllerReady().runGitCommand(id)
-    }
-
-    @objc private func runLanguageCommand(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? CommandID else { return }
-        ensureWindowControllerReady().runLanguageCommand(id)
+    private func isCoreCommandEnabled(_ id: CommandID) -> Bool {
+        guard let controller = windowController else { return true }
+        switch id {
+        case .toggleMarkdownPreview: return controller.canToggleMarkdownPreview
+        case .toggleGitBlame: return controller.canToggleGitBlame || controller.showsGitBlame
+        case .save, .saveAs, .find, .goToLine: return controller.editorLayout.focusedDocumentID != nil
+        case .closeTab: return controller.hasSelectedTab
+        case .quickOpen, .commandPalette: return controller.window?.attachedSheet == nil
+        default: return true
+        }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let id = menuItem.representedObject as? CommandID,
               let controller = windowController else { return true }
-        if let command = PaneCommand.allCases.first(where: { $0.descriptor.id == id }) {
-            return controller.canExecutePaneCommand(command)
+        if NSApp.currentEvent?.type == .keyDown {
+            if let command = PaneCommand(rawValue: id.rawValue),
+               !controller.canExecutePaneCommand(command, fromKeyboardShortcut: true) { return false }
+            if id == .hoverDocumentation, !controller.editorHasFocus { return false }
         }
         switch id {
         case .toggleSidebar:
             menuItem.state = controller.isSidebarVisible ? .on : .off
-            return true
         case .toggleInspector:
             menuItem.state = controller.isInspectorVisible ? .on : .off
-            return true
         case .toggleUtilityDrawer:
             menuItem.state = controller.isDrawerVisible ? .on : .off
-            return true
         case .toggleMarkdownPreview:
             menuItem.state = controller.showsMarkdownPreview ? .on : .off
-            return controller.canToggleMarkdownPreview
         case .toggleGitBlame:
             menuItem.state = controller.showsGitBlame ? .on : .off
-            return controller.canToggleGitBlame || controller.showsGitBlame
-        case .showSearch:
-            return controller.settings.isEnabled(.search)
-        case .showSourceControl:
-            return controller.settings.isEnabled(.sourceControl)
+        case .toggleInlayHints:
+            menuItem.state = controller.settings.inlayHintsEnabled ? .on : .off
         default:
             break
         }
-        if menuItem.action == #selector(runGitCommand(_:)) {
-            return controller.settings.isEnabled(.sourceControl)
-        }
-        guard menuItem.action == #selector(runLanguageCommand(_:)) else { return true }
-        if id == .toggleInlayHints {
-            menuItem.state = controller.settings.inlayHintsEnabled ? .on : .off
-        }
-        guard controller.settings.isEnabled(.languageSupport) else { return false }
-        if id == .hoverDocumentation, NSApp.currentEvent?.type == .keyDown,
-           !controller.editorHasFocus { return false }
-        return !id.requiresGoSource || controller.canUseGoSourceEditor
+        return commands.isEnabled(id)
     }
 
     // MARK: - NSMenuDelegate (Open Recent)
@@ -341,6 +341,7 @@ extension CommandID {
     static let find = CommandID("find")
     static let goToLine = CommandID("goToLine")
     static let quickOpen = CommandID("quickOpen")
+    static let commandPalette = CommandID("commandPalette")
     static let toggleSidebar = CommandID("toggleSidebar")
     static let toggleInspector = CommandID("toggleInspector")
     static let toggleUtilityDrawer = CommandID("toggleUtilityDrawer")
@@ -363,13 +364,37 @@ enum PaneCommand: String, CaseIterable {
         case .copyTabToNextPane: (title, shortcut) = ("Copy Tab to Next Pane", nil)
         case .mergeAllPanes: (title, shortcut) = ("Merge All Panes", nil)
         }
-        return CommandDescriptor(id: CommandID(rawValue), title: title, shortcut: shortcut)
+        let keywords: [String]
+        switch self {
+        case .splitRight: keywords = ["side by side", "vertical split"]
+        case .splitDown: keywords = ["stacked", "horizontal split"]
+        default: keywords = []
+        }
+        return CommandDescriptor(id: CommandID(rawValue), title: title, shortcut: shortcut, category: "View",
+                                 keywords: keywords, shortcutDisplay: shortcutDisplay(shortcut, modifiers: modifiers))
     }
 
-    var usesOption: Bool {
+    var modifiers: NSEvent.ModifierFlags {
         switch self {
-        case .splitDown, .focusNextPane, .focusPreviousPane: true
-        default: false
+        case .splitDown, .focusNextPane, .focusPreviousPane: [.command, .option]
+        default: .command
         }
     }
+}
+
+func shortcutDisplay(_ key: String?, modifiers: NSEvent.ModifierFlags) -> String? {
+    guard let key, !key.isEmpty else { return nil }
+    let symbol: String
+    switch key.unicodeScalars.first.map({ Int($0.value) }) {
+    case NSLeftArrowFunctionKey: symbol = "←"
+    case NSRightArrowFunctionKey: symbol = "→"
+    case NSUpArrowFunctionKey: symbol = "↑"
+    case NSDownArrowFunctionKey: symbol = "↓"
+    case let value? where (NSF1FunctionKey...NSF35FunctionKey).contains(value):
+        symbol = "F\(value - NSF1FunctionKey + 1)"
+    case 32: symbol = "Space"
+    default: symbol = key.uppercased()
+    }
+    let glyphs: [(NSEvent.ModifierFlags, String)] = [(.command, "⌘"), (.option, "⌥"), (.shift, "⇧"), (.control, "⌃")]
+    return glyphs.filter { modifiers.contains($0.0) }.map(\.1).joined() + symbol
 }

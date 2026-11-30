@@ -24,13 +24,18 @@ package enum EditorShortcuts {
     ]
     private static var installed = false
 
-    package static func install(commands: CommandRegistry) {
+    package static func install(commands: CommandRegistry,
+                                editorForCommands: (@MainActor @Sendable () -> EditorViewController?)? = nil) {
         guard !installed else { return }
         installed = true
 
+        let resolveEditor = editorForCommands ?? { activeEditor(in: NSApp.keyWindow) }
         for binding in bindings {
-            commands.register(CommandDescriptor(id: binding.id, title: binding.title, shortcut: binding.shortcut)) {
-                guard let editor = activeEditor(in: NSApp.keyWindow) else { return }
+            let descriptor = CommandDescriptor(id: binding.id, title: binding.title, shortcut: binding.shortcut,
+                                               category: "Editor", shortcutDisplay: binding.shortcut,
+                                               isEnabled: { resolveEditor() != nil })
+            commands.register(descriptor) {
+                guard let editor = resolveEditor() else { return }
                 binding.perform(editor)
             }
         }
@@ -79,6 +84,10 @@ package enum EditorShortcuts {
 // MARK: - Option+Up / Option+Down — move line
 
 extension EditorViewController {
+
+    package var acceptsEditorCommands: Bool {
+        textView?.isEditable == true && !textView.hasMarkedText()
+    }
 
     fileprivate func moveLineUp() {
         let ns = textView.string as NSString

@@ -32,9 +32,10 @@ package final class EditorPresentationRegistry {
 
     fileprivate var liveEditors: [EditorViewController] { editors.allObjects }
 
-    func presentation(for document: Document, textSettings: EditorTextSettings = EditorTextSettings()) -> DocumentPresentation {
+    func presentation(for document: Document, textSettings: EditorTextSettings = EditorTextSettings(),
+                      palette: ThemePalette? = nil) -> DocumentPresentation {
         if let presentation = presentations[document.id] { return presentation }
-        let presentation = DocumentPresentation(document, textSettings: textSettings, registry: self)
+        let presentation = DocumentPresentation(document, textSettings: textSettings, registry: self, palette: palette)
         presentations[document.id] = presentation
         return presentation
     }
@@ -127,7 +128,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     private var applying = false
     private var closed = false
     private var painted = IndexSet()
-    private var renderer = DecorationRenderer()
+    private var renderer: DecorationRenderer
 
     private struct CapturedViewport {
         weak var editor: EditorViewController?
@@ -157,13 +158,15 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     private weak var typingUndo: UndoEntry?
     private var typingTime = TimeInterval.zero
 
-    init(_ document: Document, textSettings: EditorTextSettings, registry: EditorPresentationRegistry) {
+    init(_ document: Document, textSettings: EditorTextSettings, registry: EditorPresentationRegistry,
+         palette: ThemePalette?) {
         self.document = document
         self.tabWidth = textSettings.tabWidth
         self.paragraph = textSettings.paragraph
         self.registry = registry
+        renderer = DecorationRenderer(palette: palette)
         storage = NSTextStorage(string: document.content, attributes: [
-            .font: Theme.editorFont, .foregroundColor: Theme.foreground, .paragraphStyle: paragraph,
+            .font: Theme.editorFont, .foregroundColor: palette?.foreground ?? Theme.foreground, .paragraphStyle: paragraph,
         ])
         super.init()
         storage.delegate = self
@@ -172,6 +175,13 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     private var attachedEditors: [EditorViewController] {
         registry?.liveEditors.filter { $0.documentPresentation === self } ?? []
+    }
+
+    func applyPalette(_ palette: ThemePalette?) {
+        guard renderer.palette !== palette else { return }
+        renderer.palette = palette
+        painted.removeAll()
+        highlightVisible()
     }
 
     func setTabWidth(from settings: EditorTextSettings) {
@@ -317,7 +327,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         document = updated
         guard changedLanguage else { return }
         if storage.length > 0 {
-            storage.addAttribute(.foregroundColor, value: Theme.foreground,
+            storage.addAttribute(.foregroundColor, value: renderer.palette?.foreground ?? Theme.foreground,
                                  range: NSRange(location: 0, length: storage.length))
         }
         updateSyntax()

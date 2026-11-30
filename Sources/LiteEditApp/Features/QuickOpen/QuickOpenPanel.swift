@@ -13,25 +13,38 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     enum Source {
         case files(WorkspaceService, open: (URL) -> Void)
         case symbols(query: (String) async throws -> [Result])
+        case commands(CommandRegistry)
 
         var placeholder: String {
             switch self {
             case .files: return "Search files by name…"
             case .symbols: return "Search workspace symbols…"
+            case .commands: return "Type a command…"
             }
         }
     }
 
-    var onDismiss: (() -> Void)?
+    private enum Match {
+        case location(Result)
+        case command(CommandDescriptor)
+    }
 
+    var onDismiss: (() -> Void)?
+    var surfaceMode: GlassSurfaceMode {
+        get { surface.surfaceMode }
+        set { surface.surfaceMode = newValue }
+    }
+
+    private let surface = GlassSurfaceView(material: .popover, blendingMode: .behindWindow, cornerRadius: 14)
     private let searchField = NSTextField()
     private let tableView = NSTableView()
     private let scrollView = NSScrollView()
     private let headerLabel = NSTextField(labelWithString: "")
 
     private let source: Source
-    private var filtered: [Result] = []
+    private var filtered: [Match] = []
     private var searchTask: Task<Void, Never>?
+    private weak var previousResponder: NSResponder?
 
     init(relativeTo parent: NSWindow, source: Source) {
         self.source = source
@@ -57,8 +70,8 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     }
 
     private static func frame(relativeTo parent: NSWindow) -> NSRect {
-        let width: CGFloat = 520
-        let height: CGFloat = 340
+        let width = min(CGFloat(540), max(240, parent.frame.width - 32))
+        let height = min(CGFloat(340), max(160, parent.frame.height - 72))
         return NSRect(x: parent.frame.midX - width / 2, y: parent.frame.maxY - height - 60,
                       width: width, height: height)
     }
@@ -67,11 +80,12 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     override var canBecomeMain: Bool { false }
 
     override func cancelOperation(_ sender: Any?) {
+        guard (searchField.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
         dismiss()
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { // Escape
+        if event.keyCode == 53, (searchField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
             dismiss()
             return
         }
@@ -81,31 +95,8 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     // MARK: - UI
 
     private func buildUI() {
-        let material: NSView
-        let radius: CGFloat
-        let content = NSView()
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.style = .regular
-            glass.cornerRadius = 14
-            glass.contentView = content
-            material = glass
-            radius = 14
-        } else {
-            let effect = NSVisualEffectView()
-            effect.material = .popover
-            effect.blendingMode = .behindWindow
-            effect.state = .active
-            effect.addSubview(content)
-            material = effect
-            radius = 12
-        }
-        material.wantsLayer = true
-        material.layer?.cornerRadius = radius
-        material.layer?.masksToBounds = true
-        contentView = material
-        content.frame = material.bounds
-        content.autoresizingMask = [.width, .height]
+        contentView = surface
+        let content = surface.contentView
 
         let magnifier = NSImageView()
         magnifier.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
@@ -136,7 +127,11 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         tableView.headerView = nil
         tableView.style = .inset
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 40
+        if case .commands = source {
+            tableView.rowHeight = 32
+        } else {
+            tableView.rowHeight = 40
+        }
         tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.allowsMultipleSelection = false
         tableView.intercellSpacing = .zero
@@ -149,7 +144,11 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
-        tableView.doubleAction = #selector(rowDoubleClicked)
+        if case .commands = source {
+            tableView.action = #selector(rowClicked)
+        } else {
+            tableView.doubleAction = #selector(rowClicked)
+        }
         scrollView.documentView = tableView
 
         headerLabel.font = Theme.uiFontSmall
@@ -188,12 +187,24 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
     func present(in parent: NSWindow) {
         appearanceSource = parent
+        let responder = parent.firstResponder
+        if let fieldEditor = responder as? NSTextView, fieldEditor.isFieldEditor,
+           let control = fieldEditor.delegate as? NSControl {
+            previousResponder = control
+        } else {
+            previousResponder = responder
+        }
         setFrame(Self.frame(relativeTo: parent), display: false)
         searchField.stringValue = ""
         applyFilter("")
         parent.addChildWindow(self, ordered: .above)
         makeKeyAndOrderFront(nil)
         makeFirstResponder(searchField)
+    }
+
+    func refreshCommands() {
+        guard isVisible, case .commands = source else { return }
+        applyFilter(searchField.stringValue)
     }
 
     private func applyFilter(_ query: String) {
@@ -211,7 +222,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
             }
             let total = workspace.fileIndex.count
             let label = query.isEmpty ? "\(total) file\(total == 1 ? "" : "s")" : "\(results.count) of \(total) files"
-            show(results, message: label)
+            show(results.map(Match.location), message: label)
         case let .symbols(search):
             guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 show([], message: "Enter a symbol name to search.")
@@ -223,7 +234,8 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
                     try await Task.sleep(for: .milliseconds(150))
                     let results = try await search(query)
                     try Task.checkCancellation()
-                    self?.show(results, message: results.isEmpty ? "No matching symbols." : "\(results.count) symbols")
+                    self?.show(results.map(Match.location),
+                               message: results.isEmpty ? "No matching symbols." : "\(results.count) symbols")
                 } catch is CancellationError {
                     return
                 } catch {
@@ -231,10 +243,14 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
                     self?.show([], message: error.localizedDescription)
                 }
             }
+        case let .commands(commands):
+            let results = commands.searchCommands(query: query)
+            let message = results.isEmpty ? "No matching commands." : "\(results.count) command\(results.count == 1 ? "" : "s")"
+            show(results.map(Match.command), message: message)
         }
     }
 
-    private func show(_ results: [Result], message: String) {
+    private func show(_ results: [Match], message: String) {
         filtered = results
         headerLabel.stringValue = message
         tableView.reloadData()
@@ -246,24 +262,41 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
     // MARK: - Actions
 
-    private func confirmSelection() {
-        let row = tableView.selectedRow
-        guard row >= 0, row < filtered.count else { return }
-        let result = filtered[row]
-        dismiss()
-        result.open()
+    private func confirmSelection(at row: Int) {
+        guard filtered.indices.contains(row) else { return }
+        switch filtered[row] {
+        case let .location(result):
+            dismiss()
+            result.open()
+        case let .command(command):
+            guard case let .commands(commands) = source else { return }
+            guard commands.isEnabled(command.id) else {
+                applyFilter(searchField.stringValue)
+                return
+            }
+            if command.id != .commandPalette { dismiss() }
+            commands.execute(command.id)
+        }
     }
 
     func dismiss() {
         searchTask?.cancel()
         searchTask = nil
-        parent?.removeChildWindow(self)
+        guard let parent else {
+            if isVisible { orderOut(nil) }
+            return
+        }
+        let restoreKeyWindow = isKeyWindow
+        parent.removeChildWindow(self)
         orderOut(nil)
+        if restoreKeyWindow { parent.makeKey() }
+        if let previousResponder { parent.makeFirstResponder(previousResponder) }
+        previousResponder = nil
         onDismiss?()
     }
 
-    @objc private func rowDoubleClicked() {
-        confirmSelection()
+    @objc private func rowClicked() {
+        confirmSelection(at: tableView.clickedRow)
     }
 
     // MARK: - NSTextFieldDelegate
@@ -273,8 +306,9 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
     }
 
     func control(_ control: NSControl, textView tv: NSTextView, doCommandBy sel: Selector) -> Bool {
+        guard !tv.hasMarkedText() else { return false }
         if sel == #selector(insertNewline(_:)) {
-            confirmSelection()
+            confirmSelection(at: tableView.selectedRow)
             return true
         }
         if sel == #selector(cancelOperation(_:)) {
@@ -309,12 +343,20 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
     func tableView(_ tv: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         guard filtered.indices.contains(row) else { return nil }
-        let entry = filtered[row]
-        let identifier = NSUserInterfaceItemIdentifier("quickOpenResult")
-        let cell = (tv.makeView(withIdentifier: identifier, owner: nil) as? QuickOpenResultCell) ?? QuickOpenResultCell()
-        cell.identifier = identifier
-        cell.update(entry)
-        return cell
+        switch filtered[row] {
+        case let .location(entry):
+            let id = NSUserInterfaceItemIdentifier("quickOpenResult")
+            let cell = (tv.makeView(withIdentifier: id, owner: nil) as? QuickOpenResultCell) ?? QuickOpenResultCell()
+            cell.identifier = id
+            cell.update(entry)
+            return cell
+        case let .command(command):
+            let id = NSUserInterfaceItemIdentifier("commandPaletteResult")
+            let cell = (tv.makeView(withIdentifier: id, owner: nil) as? CommandPaletteResultCell) ?? CommandPaletteResultCell()
+            cell.identifier = id
+            cell.update(command)
+            return cell
+        }
     }
 }
 
@@ -374,4 +416,78 @@ private final class QuickOpenResultCell: NSTableCellView {
             path.textColor = name.textColor?.withAlphaComponent(0.78)
         }
     }
+}
+
+private final class CommandPaletteResultCell: NSTableCellView {
+    private let category = CommandPaletteBadge()
+    private let title = NSTextField(labelWithString: "")
+    private let shortcut = CommandPaletteBadge()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        textField = title
+        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        shortcut.label.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+
+        let row = NSStackView(views: [category, title, shortcut])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.spacing = 9
+        row.alignment = .centerY
+        row.detachesHiddenViews = true
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(_ command: CommandDescriptor) {
+        category.label.stringValue = command.category
+        title.stringValue = command.title
+        shortcut.label.stringValue = command.shortcutDisplay ?? ""
+        shortcut.isHidden = command.shortcutDisplay == nil
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            let highlighted = backgroundStyle == .emphasized
+            title.textColor = highlighted ? .alternateSelectedControlTextColor : .labelColor
+            for badge in [category, shortcut] {
+                badge.label.textColor = highlighted ? .alternateSelectedControlTextColor : .secondaryLabelColor
+                badge.fillColor = (highlighted ? NSColor.alternateSelectedControlTextColor : .labelColor)
+                    .withAlphaComponent(0.09)
+            }
+        }
+    }
+}
+
+private final class CommandPaletteBadge: AppearanceBackgroundView {
+    let label = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 4
+        fillColor = NSColor.labelColor.withAlphaComponent(0.09)
+        label.textColor = .secondaryLabelColor
+        label.font = Theme.uiFontSmall
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 }

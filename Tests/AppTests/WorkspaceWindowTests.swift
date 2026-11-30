@@ -146,18 +146,20 @@ final class WorkspaceWindowTests: XCTestCase {
     }
 
     @MainActor
-    func testFindReplaceExpandsWithinTheWorkspaceSplit() async throws {
+    func testFindReplaceExpandsWithoutResizingTheEditorPane() async throws {
         _ = NSApplication.shared
         let events = EventBus()
         let editor = EditorViewController(documents: DocumentStore(events: events), events: events)
         let workspace = WorkspaceViewController(editor: editor, drawer: BottomDrawerViewController(),
                                                 workspace: WorkspaceService(events: events))
         workspace.view.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
+        workspace.view.layoutSubtreeIfNeeded()
+        let originalPaneFrame = workspace.focusedPane.view.frame
         workspace.setFindBarVisible(true)
         workspace.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(workspace.findBar.frame.height, 34, accuracy: 0.5)
         let field = workspace.findBar.searchField
-        XCTAssertGreaterThanOrEqual(field.frame.width, 68)
+        XCTAssertGreaterThanOrEqual(field.frame.width, 46)
         for control in field.superview?.subviews.compactMap({ $0 as? NSButton }) ?? [] {
             XCTAssertTrue(workspace.findBar.bounds.contains(workspace.findBar.convert(control.bounds, from: control)))
         }
@@ -167,8 +169,10 @@ final class WorkspaceWindowTests: XCTestCase {
         expand.performClick(nil)
         workspace.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(workspace.findBar.frame.height, 66, accuracy: 0.5)
+        XCTAssertEqual(workspace.focusedPane.view.frame, originalPaneFrame)
         workspace.setFindBarVisible(false)
         workspace.view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(workspace.findBar.frame.height, 0, accuracy: 0.5)
+        XCTAssertTrue(workspace.findSurface.isHidden)
+        XCTAssertEqual(workspace.focusedPane.view.frame, originalPaneFrame)
     }
 }

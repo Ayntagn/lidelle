@@ -8,6 +8,7 @@ final class MarkdownPreviewModule: EditorModule {
     let id = MarkdownPreviewModule.moduleID
 
     private let present: (PaneID, MarkdownPreviewViewController?) -> Void
+    private let themeManager: ThemeManager?
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
     private var previews: [PaneID: Preview] = [:]
@@ -30,7 +31,8 @@ final class MarkdownPreviewModule: EditorModule {
         }
     }
 
-    init(present: @escaping (PaneID, MarkdownPreviewViewController?) -> Void) {
+    init(themeManager: ThemeManager? = nil, present: @escaping (PaneID, MarkdownPreviewViewController?) -> Void) {
+        self.themeManager = themeManager
         self.present = present
     }
 
@@ -114,11 +116,11 @@ final class MarkdownPreviewModule: EditorModule {
         if let existing = preview.controller {
             controller = existing
         } else {
-            controller = MarkdownPreviewViewController { [weak self] in self?.hidePreview(in: pane) }
+            controller = MarkdownPreviewViewController(themeManager: themeManager) { [weak self] in self?.hidePreview(in: pane) }
             preview.controller = controller
             present(pane, controller)
         }
-        if newDocument { controller.display(NSAttributedString(), resetViewport: true) }
+        if newDocument { controller.display(AttributedString(), resetViewport: true) }
 
         preview.renderTask?.cancel()
         preview.renderTask = Task { [weak controller] in
@@ -126,9 +128,9 @@ final class MarkdownPreviewModule: EditorModule {
                 do { try await Task.sleep(for: .milliseconds(150)) }
                 catch { return }
             }
-            let rendered = await MarkdownPreviewRenderer.render(document)
+            let markdown = await MarkdownPreviewRenderer.parse(document)
             guard !Task.isCancelled else { return }
-            controller?.display(rendered, resetViewport: newDocument)
+            controller?.display(markdown, resetViewport: newDocument)
         }
     }
 }

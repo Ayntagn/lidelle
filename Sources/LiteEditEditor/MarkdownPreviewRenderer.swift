@@ -5,14 +5,22 @@ import LiteEditSyntax
 @MainActor
 package enum MarkdownPreviewRenderer {
     package static func render(_ document: Document) async -> NSAttributedString {
+        let parsed = await parse(document)
+        guard !Task.isCancelled else { return NSAttributedString() }
+        return render(parsed, palette: nil)
+    }
+
+    package static func parse(_ document: Document) async -> AttributedString {
         let parsing = Task.detached(priority: .userInitiated) {
             let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full)
             return (try? AttributedString(markdown: document.content, options: options,
                                           baseURL: document.fileURL)) ?? AttributedString(document.content)
         }
-        let parsed = await parsing.value
-        guard !Task.isCancelled else { return NSAttributedString() }
-        var renderer = Renderer(markdown: parsed)
+        return await parsing.value
+    }
+
+    package static func render(_ markdown: AttributedString, palette: ThemePalette?) -> NSAttributedString {
+        var renderer = Renderer(markdown: markdown, palette: palette)
         return renderer.render()
     }
 
@@ -48,12 +56,18 @@ package enum MarkdownPreviewRenderer {
     @MainActor
     private struct Renderer {
         let markdown: AttributedString
+        let palette: ThemePalette?
         private let preview = NSMutableAttributedString()
         private let bodyFont = NSFont.systemFont(ofSize: 14)
         private var seenListItems: Set<Int> = []
 
-        init(markdown: AttributedString) {
+        private var foreground: NSColor { palette?.foreground ?? Theme.foreground }
+        private var secondaryText: NSColor { palette?.previewSecondaryText ?? Theme.gutterText }
+        private var codeBackground: NSColor { palette?.currentLine ?? Theme.previewCodeBackground }
+
+        init(markdown: AttributedString, palette: ThemePalette?) {
             self.markdown = markdown
+            self.palette = palette
         }
 
         mutating func render() -> NSAttributedString {
@@ -91,7 +105,7 @@ package enum MarkdownPreviewRenderer {
             style.lineSpacing = 3
             style.paragraphSpacing = 10
             var font = bodyFont
-            var color = Theme.foreground
+            var color = foreground
             var prefix = ""
 
             let quoteDepth = block.components.filter { $0.kind == .blockQuote }.count
@@ -99,7 +113,7 @@ package enum MarkdownPreviewRenderer {
                 let inset = CGFloat(quoteDepth) * 16
                 style.firstLineHeadIndent = inset
                 style.headIndent = inset
-                color = Theme.gutterText
+                color = secondaryText
                 prefix = "│  "
             }
 
@@ -129,7 +143,7 @@ package enum MarkdownPreviewRenderer {
                 style.paragraphSpacingBefore = 12
             case .thematicBreak:
                 style.paragraphSpacingBefore = 6
-                color = Theme.gutterText
+                color = secondaryText
             case let .codeBlock(language):
                 appendCode(String(markdown[block.range].characters), language: language, style: style)
                 return
@@ -152,8 +166,8 @@ package enum MarkdownPreviewRenderer {
             style.paragraphSpacing = 0
             style.lineSpacing = 2
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: Theme.editorFont, .foregroundColor: Theme.foreground,
-                .backgroundColor: Theme.previewCodeBackground, .paragraphStyle: style,
+                .font: Theme.editorFont, .foregroundColor: foreground,
+                .backgroundColor: codeBackground, .paragraphStyle: style,
             ]
             append(code, attributes: attributes)
             if let name = language?.split(whereSeparator: \.isWhitespace).first {
@@ -163,7 +177,7 @@ package enum MarkdownPreviewRenderer {
                 let url = URL(fileURLWithPath: "preview." + (aliases[hint] ?? hint))
                 let syntax = RegexSyntaxEngine.cached(for: DocumentLanguage.detect(for: url))
                 syntax.enumerateTokens(in: code, range: NSRange(location: 0, length: range.length)) { span in
-                    preview.addAttribute(.foregroundColor, value: Theme.color(for: span.role),
+                    preview.addAttribute(.foregroundColor, value: palette?.color(for: span.role) ?? Theme.color(for: span.role),
                                          range: NSRange(location: range.location + span.range.location,
                                                         length: span.range.length))
                 }
@@ -185,7 +199,7 @@ package enum MarkdownPreviewRenderer {
                     cell.setWidth(8, type: .absolute, for: .padding)
                     cell.setWidth(1, type: .absolute, for: .border)
                     cell.setBorderColor(Theme.border)
-                    cell.backgroundColor = row == 0 ? Theme.previewCodeBackground : Theme.background
+                    cell.backgroundColor = row == 0 ? codeBackground : palette?.background ?? Theme.background
 
                     let style = NSMutableParagraphStyle()
                     style.textBlocks = [cell]
@@ -197,7 +211,7 @@ package enum MarkdownPreviewRenderer {
                     }
                     let attributes: [NSAttributedString.Key: Any] = [
                         .font: NSFont.systemFont(ofSize: bodyFont.pointSize, weight: row == 0 ? .semibold : .regular),
-                        .foregroundColor: Theme.foreground, .paragraphStyle: style,
+                        .foregroundColor: foreground, .paragraphStyle: style,
                     ]
                     if let block = rows[row]?[column] { appendInline(block, attributes: attributes) }
                     append("\n", attributes: attributes)
@@ -214,7 +228,7 @@ package enum MarkdownPreviewRenderer {
                 var font = baseFont
                 if intent.contains(.code) {
                     font = .monospacedSystemFont(ofSize: baseFont.pointSize - 1, weight: .regular)
-                    styled[.backgroundColor] = Theme.previewCodeBackground
+                    styled[.backgroundColor] = codeBackground
                 }
                 if intent.contains(.stronglyEmphasized) {
                     font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)

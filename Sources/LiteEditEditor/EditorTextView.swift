@@ -92,6 +92,7 @@ final class EditorTextView: NSTextView {
     }
     private(set) var inlayHints = InlayHintOverlay()
     private var lastDrawnCurrentLine = NSRect.zero
+    var themePalette: ThemePalette?
 
     override func insertTab(_ sender: Any?) {
         if indentWithSpaces?() != true { super.insertTab(sender) }
@@ -99,10 +100,14 @@ final class EditorTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        if drawsBackground { drawCurrentLine(in: rect) }
+    }
+
+    private func drawCurrentLine(in rect: NSRect) {
         let band = currentLineBand()
         lastDrawnCurrentLine = band
         if band.intersects(rect) {
-            Theme.currentLineBg.setFill()
+            (themePalette?.currentLine ?? Theme.currentLineBg).setFill()
             band.intersection(rect).fill()
         }
     }
@@ -140,13 +145,14 @@ final class EditorTextView: NSTextView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        // Syntax and semantic attributes retain dynamic colors, so only the visible area needs redrawing.
         setNeedsDisplay(visibleRect)
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // AppKit can skip drawBackground(in:) when drawing into a transparent clip view.
+        if !drawsBackground { drawCurrentLine(in: dirtyRect) }
         super.draw(dirtyRect)
-        inlayHints.draw(in: dirtyRect, textView: self)
+        inlayHints.draw(in: dirtyRect, textView: self, palette: themePalette)
     }
 
     override func mouseDown(with event: NSEvent) {

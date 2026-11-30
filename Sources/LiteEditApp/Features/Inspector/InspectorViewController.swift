@@ -51,7 +51,7 @@ final class InspectorViewController: NSViewController {
     private let noOutline = NSTextField(wrappingLabelWithString: "Open a Go file to see its outline and hierarchy.")
 
     override func loadView() {
-        view = NSView()
+        view = AppearanceBackgroundView(fillColor: .clear)
         switcher.onSelect = { [weak self] index in
             guard let section = Section(rawValue: index) else { return }
             self?.show(section)

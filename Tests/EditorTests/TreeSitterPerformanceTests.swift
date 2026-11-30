@@ -19,6 +19,18 @@ final class TreeSitterPerformanceTests: XCTestCase {
         let updated = (text as NSString).replacingCharacters(in: literal, with: replacement)
         let renderer = DecorationRenderer()
         let service = SyntaxService()
+        let suite = "LiteEdit.ViewportBenchmark.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = ModuleSettingsStore(defaults: defaults)
+        let manager = ThemeManager(settings: settings, catalog: ThemeCatalog(),
+                                   reduceTransparency: { false }, increaseContrast: { false })
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let modes = GlassSurfaceMode.allCases
+        let modeRenderers = modes.map { mode in
+            settings.glassSurfaceMode = mode
+            return DecorationRenderer(palette: manager.palette(for: dark))
+        }
 
         let document = Document(content: text, language: .go)
         var initial: [Double] = []
@@ -26,6 +38,7 @@ final class TreeSitterPerformanceTests: XCTestCase {
         var queries: [Double] = []
         var highlights: [Double] = []
         var fallback: [Double] = []
+        var modePaint = Array(repeating: [Double](), count: modes.count)
         for sample in 0...9 {
             try autoreleasepool {
                 let (session, initialTime) = try timed {
@@ -45,6 +58,19 @@ final class TreeSitterPerformanceTests: XCTestCase {
                 let fallbackStorage = NSTextStorage(string: text, attributes: attributes)
                 let (_, fallbackTime) = timed {
                     renderer.render(in: fallbackStorage, highlights: service.highlights(for: document, in: viewport))
+                }
+                // Exercise the resolved palette paint path for each mode on the same
+                // snapshot. Cycle their order so each mode runs first in some trials.
+                for i in modes.indices {
+                    let index = (i + sample) % modes.count
+                    let renderer = modeRenderers[index]
+                    let themedStorage = NSTextStorage(string: text, attributes: attributes)
+                    let (_, modeTime) = timed {
+                        let batch = SyntaxHighlightBatch(range: viewport, stage: .treeSitter,
+                                                         syntax: snapshot.tokens(in: viewport), semantic: [])
+                        renderer.render(in: themedStorage, highlights: batch)
+                    }
+                    if sample > 0 { modePaint[index].append(modeTime) }
                 }
                 let (changes, incrementalTime) = try timed { try session.applyEdit(edit, content: updated, revision: 1) }
                 if sample > 0 {
@@ -72,6 +98,9 @@ final class TreeSitterPerformanceTests: XCTestCase {
         report("Buffered viewport Tree-sitter query", queries)
         report("Buffered viewport Tree-sitter query + AppKit paint", highlights)
         report("Buffered viewport regex fallback + AppKit paint", fallback)
+        for (mode, timings) in zip(modes, modePaint) {
+            report("\(mode.rawValue) cached palette viewport query + AppKit paint", timings)
+        }
     }
 
     private func timed<T>(_ operation: () throws -> T) rethrows -> (T, Double) {
@@ -82,8 +111,9 @@ final class TreeSitterPerformanceTests: XCTestCase {
 
     private func report(_ operation: String, _ timings: [Double]) {
         let sorted = timings.sorted()
-        let values = String(format: "median %.3f ms, min %.3f ms, max %.3f ms",
-                            sorted[sorted.count / 2], sorted[0], sorted[sorted.count - 1])
+        let p95 = sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1]
+        let values = String(format: "median %.3f ms, p95 %.3f ms, min %.3f ms, max %.3f ms",
+                            sorted[sorted.count / 2], p95, sorted[0], sorted[sorted.count - 1])
         print("PHASE 3 \(operation) | \(values) | n=\(sorted.count)")
     }
 }

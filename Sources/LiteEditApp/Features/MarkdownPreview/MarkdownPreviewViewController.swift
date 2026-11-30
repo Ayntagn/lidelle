@@ -7,10 +7,18 @@ final class MarkdownPreviewViewController: NSViewController {
     private let textView = PreviewTextView(usingTextLayoutManager: false)
     private let scroll = NSScrollView()
     private let onHide: () -> Void
+    private let themeManager: ThemeManager?
+    private var palette: ThemePalette?
+    private var markdown = AttributedString()
 
-    init(onHide: @escaping () -> Void) {
+    init(themeManager: ThemeManager? = nil, onHide: @escaping () -> Void) {
+        self.themeManager = themeManager
         self.onHide = onHide
         super.init(nibName: nil, bundle: nil)
+        if let themeManager {
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshTheme),
+                                                   name: ThemeManager.didChangeNotification, object: themeManager)
+        }
     }
 
     @available(*, unavailable)
@@ -74,14 +82,35 @@ final class MarkdownPreviewViewController: NSViewController {
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        textView.onAppearanceChange = { [weak self] in self?.refreshTheme() }
+        refreshTheme()
     }
 
-    func display(_ preview: NSAttributedString, resetViewport: Bool) {
+    @objc private func refreshTheme() {
+        guard isViewLoaded, let palette = themeManager?.palette(for: view.effectiveAppearance), self.palette !== palette else { return }
+        self.palette = palette
+        (view as? AppearanceBackgroundView)?.fillColor = palette.background
+        textView.linkTextAttributes = [
+            .foregroundColor: palette.color(for: .type), .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ]
+        textView.selectedTextAttributes = [.backgroundColor: palette.selection, .foregroundColor: palette.foreground]
+        updatePreview(resetViewport: false)
+    }
+
+    func display(_ markdown: AttributedString, resetViewport: Bool) {
+        self.markdown = markdown
+        updatePreview(resetViewport: resetViewport)
+    }
+
+    private func updatePreview(resetViewport: Bool) {
+        let preview = MarkdownPreviewRenderer.render(markdown, palette: palette)
         let clip = scroll.contentView
         var previous = clip.bounds
+        let selected = textView.selectedRange()
         if resetViewport { previous.origin = .zero }
         textView.textStorage?.setAttributedString(preview)
         if resetViewport { textView.setSelectedRange(NSRange(location: 0, length: 0)) }
+        else if NSMaxRange(selected) <= preview.length { textView.setSelectedRange(selected) }
         clip.scroll(to: clip.constrainBoundsRect(previous).origin)
         scroll.reflectScrolledClipView(clip)
     }
@@ -92,8 +121,11 @@ final class MarkdownPreviewViewController: NSViewController {
 }
 
 private final class PreviewTextView: NSTextView {
+    var onAppearanceChange: (() -> Void)?
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
         setNeedsDisplay(visibleRect)
     }
 }

@@ -12,7 +12,8 @@ final class LanguageSupportModule: EditorModule {
         let modifiers: NSEvent.ModifierFlags
 
         init(_ id: CommandID, _ title: String, _ key: String? = nil, modifiers: NSEvent.ModifierFlags = .command) {
-            descriptor = CommandDescriptor(id: id, title: title, shortcut: key)
+            descriptor = CommandDescriptor(id: id, title: title, shortcut: key, category: "Language",
+                                           keywords: ["LSP", "Go"], shortcutDisplay: shortcutDisplay(key, modifiers: modifiers))
             self.modifiers = modifiers
         }
     }
@@ -37,11 +38,9 @@ final class LanguageSupportModule: EditorModule {
         Action(.showSupertypes, "Supertypes"),
         Action(.showSubtypes, "Subtypes"),
     ]
+    static var allActions: [Action] { actions + callHierarchyActions + typeHierarchyActions }
 
     let id = ModuleID.languageSupport.rawValue
-    private static var descriptors: [CommandDescriptor] {
-        (actions + callHierarchyActions + typeHierarchyActions).map(\.descriptor)
-    }
 
     private struct Failure: LocalizedError {
         let message: String
@@ -126,11 +125,6 @@ final class LanguageSupportModule: EditorModule {
         controller = outline
         context.panels.register(PanelDescriptor(id: Self.panelID, placement: .auxiliary,
                                                 title: "Document Outline", icon: "list.bullet.indent") { outline })
-        for descriptor in Self.descriptors {
-            context.commands.register(descriptor) { [weak self] in
-                self?.run(descriptor.id)
-            }
-        }
         subscription = context.events.subscribe { [weak self] in self?.handle($0) }
         updateFocusedEditor(context.documents)
         scheduleContextUpdate()
@@ -139,9 +133,6 @@ final class LanguageSupportModule: EditorModule {
     func deactivate() {
         if let subscription { context?.events.unsubscribe(subscription) }
         context?.panels.unregister(Self.panelID)
-        for descriptor in Self.descriptors {
-            context?.commands.unregister(descriptor.id)
-        }
         clearEditorDecorations()
         presentedEditor?.dismissHover()
         presentedEditor = nil
@@ -171,6 +162,10 @@ final class LanguageSupportModule: EditorModule {
     func dismissPicker() {
         picker?.dismiss()
         picker = nil
+    }
+
+    func updatePickerSurface() {
+        picker?.surfaceMode = settings.glassSurfaceMode
     }
 
     func refreshOutline() {
@@ -920,7 +915,7 @@ final class LanguageSupportModule: EditorModule {
 
     private func showHierarchy(_ command: CommandID, session: LanguageServerManager, token: UUID,
                                document: Document, offset: Int) async throws {
-        let title = Self.descriptors.first { $0.id == command }?.title ?? "Hierarchy"
+        let title = Self.allActions.first { $0.descriptor.id == command }?.descriptor.title ?? "Hierarchy"
         let items: [OutlineViewController.Item]
         switch command {
         case .showIncomingCalls, .showOutgoingCalls:
@@ -992,6 +987,7 @@ final class LanguageSupportModule: EditorModule {
             if self?.isEditorVisible() == true { self?.editor?.focus() }
         }
         picker = panel
+        updatePickerSurface()
         panel.present(in: window)
     }
 

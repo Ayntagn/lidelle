@@ -10,7 +10,7 @@ protocol FindBarDelegate: AnyObject {
     func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int
 }
 
-final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
+final class FindBarView: NSView, NSSearchFieldDelegate {
     weak var delegate: FindBarDelegate?
     var onHeightChange: ((CGFloat) -> Void)?
 
@@ -34,8 +34,6 @@ final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
-        fillColor = Theme.findBarBg
         buildUI()
     }
 
@@ -67,6 +65,7 @@ final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
         searchField.controlSize = .small
         replaceField.placeholderString = "Replace"
         replaceField.setAccessibilityLabel("Replace")
+        replaceField.delegate = self
         replaceField.controlSize = .small
         replaceField.isBezeled = true
         replaceField.bezelStyle = .roundedBezel
@@ -102,34 +101,27 @@ final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
         for row in [searchRow, replacement] {
             row.translatesAutoresizingMaskIntoConstraints = false
             row.alignment = .centerY
-            row.spacing = 4
+            row.spacing = 3
             addSubview(row)
         }
         searchRow.setVisibilityPriority(.init(500), for: matchLabel)
         searchRow.setClippingResistancePriority(.defaultHigh, for: .horizontal)
         for button in [expandBtn, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn] {
-            button.widthAnchor.constraint(equalToConstant: 23).isActive = true
+            button.widthAnchor.constraint(equalToConstant: 18).isActive = true
             button.heightAnchor.constraint(equalToConstant: 23).isActive = true
         }
 
-        let separator = NSBox()
-        separator.boxType = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(separator)
         NSLayoutConstraint.activate([
             searchRow.topAnchor.constraint(equalTo: topAnchor),
             searchRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            searchRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            searchRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             searchRow.heightAnchor.constraint(equalToConstant: 34),
-            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
             matchLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 85),
             replacement.topAnchor.constraint(equalTo: searchRow.bottomAnchor),
             replacement.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
             replacement.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor),
             replacement.heightAnchor.constraint(equalToConstant: 32),
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
-            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -149,9 +141,9 @@ final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
         delegate?.findBarPrev(searchField.stringValue, caseSensitive: caseBtn.state == .on, regex: regexBtn.state == .on)
     }
     @objc private func doClose() {
-        isHidden = true
         delegate?.findBarDismissed()
     }
+    override func cancelOperation(_ sender: Any?) { doClose() }
     @objc private func toggleOption(_ sender: FindOptionButton) {
         sender.updateTint()
         refreshCount()
@@ -192,7 +184,11 @@ final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
     }
 
     func control(_ control: NSControl, textView tv: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(insertNewline(_:)) { doNext(); return true }
+        guard !tv.hasMarkedText() else { return false }
+        if sel == #selector(insertNewline(_:)) {
+            if control === replaceField { doReplace() } else { doNext() }
+            return true
+        }
         if sel == #selector(cancelOperation(_:)) { doClose(); return true }
         return false
     }

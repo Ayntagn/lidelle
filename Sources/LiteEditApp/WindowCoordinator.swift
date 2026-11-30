@@ -29,6 +29,7 @@ final class WindowCoordinator: NSWindowController,
     private var statusBar: StatusBarView!
 
     private var quickOpen: QuickOpenPanel?
+    private(set) var commandPalette: QuickOpenPanel?
     private var keyMonitor: Any?
     private var searchNavigationTask: Task<Void, Never>?
     private var languageActivationTask: Task<Void, Never>?
@@ -36,6 +37,8 @@ final class WindowCoordinator: NSWindowController,
     private weak var sourceControl: SourceControlModule?
     private weak var markdownPreview: MarkdownPreviewModule?
     private var settingsWindow: SettingsWindowController?
+    private var themeObservation: NSObjectProtocol?
+    private var startupThemeErrors: [ThemeFileError] = []
     private var blameTask: Task<Void, Never>?
     private(set) var showsGitBlame = false
     private var terminating = false
@@ -47,6 +50,8 @@ final class WindowCoordinator: NSWindowController,
     private let panels = PanelRegistry()
     let modules: ModuleRegistry
     let settings: ModuleSettingsStore
+    let themeManager: ThemeManager
+    private let themeCatalog: ThemeCatalog
     typealias CloseConfirmation = (Document, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void
     private let confirmClose: CloseConfirmation
     private var confirmingClose = false
@@ -75,8 +80,15 @@ final class WindowCoordinator: NSWindowController,
     private var traversingHistory = false
     private var languageServerActivity: String?
     var activeEditor: EditorViewController { editorVC }
+    var hasSelectedTab: Bool { selectedTab != nil }
+    var commandEditor: EditorViewController? {
+        guard !showingDiff, documents.activeDocumentID != nil, window?.attachedSheet == nil,
+              editorVC.acceptsEditorCommands else { return nil }
+        return editorVC
+    }
 
-    init(commands: CommandRegistry, defaults: UserDefaults = .standard, confirmClose: CloseConfirmation? = nil) {
+    init(commands: CommandRegistry, defaults: UserDefaults = .standard,
+         themeCatalog: ThemeCatalog = ThemeCatalog(), confirmClose: CloseConfirmation? = nil) {
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -99,6 +111,8 @@ final class WindowCoordinator: NSWindowController,
         self.confirmClose = confirmClose ?? Self.showCloseConfirmation
         let settings = ModuleSettingsStore(defaults: defaults, events: events)
         self.settings = settings
+        self.themeCatalog = themeCatalog
+        themeManager = ThemeManager(settings: settings, catalog: themeCatalog)
         modules = ModuleRegistry(context: ModuleContext(
             workspace: workspace, documents: documents, commands: commands,
             panels: panels, events: events), settings: settings)
@@ -106,6 +120,13 @@ final class WindowCoordinator: NSWindowController,
         w.delegate = self
         applyAppearance()
         buildUI(events: events)
+        themeObservation = NotificationCenter.default.addObserver(
+            forName: ThemeManager.didChangeNotification, object: themeManager, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySurfaceAppearance() }
+        }
+        applySurfaceAppearance()
+        loadCustomThemes()
         installSidebarModules()
         installPaneCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
@@ -118,6 +139,7 @@ final class WindowCoordinator: NSWindowController,
 
     deinit {
         if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
+        if let themeObservation { NotificationCenter.default.removeObserver(themeObservation) }
     }
 
     private func installKeyMonitor() {
@@ -128,17 +150,25 @@ final class WindowCoordinator: NSWindowController,
                    let hit = content.hitTest(content.convert(event.locationInWindow, from: nil)),
                    let pane = self.workspaceVC.splitContainer.panes.values.first(where: { hit.isDescendant(of: $0.view) }),
                    hit.isDescendant(of: pane.tabBar) == false {
-                    self.focusPane(pane.id, moveResponder: false)
+                    if !self.findBar.isHidden, pane.id != self.editorLayout.focusedPaneID {
+                        let id = pane.id
+                        // Let AppKit deliver the click before the relocated HUD can cover it.
+                        DispatchQueue.main.async { [weak self] in self?.focusPane(id, moveResponder: false) }
+                    } else {
+                        self.focusPane(pane.id, moveResponder: false)
+                    }
                 }
                 return event
             }
-            if let settingsWindow = self.settingsWindow?.window, event.window === settingsWindow { return event }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == .command, event.charactersIgnoringModifiers == "p" {
-                self.commands.execute(.quickOpen)
-                return nil
+            guard event.window === self.window || event.window?.parent === self.window,
+                  event.charactersIgnoringModifiers?.lowercased() == "p",
+                  (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            switch flags {
+            case .command: return self.commands.execute(.quickOpen) ? nil : event
+            case [.command, .shift]: return self.commands.execute(.commandPalette) ? nil : event
+            default: return event
             }
-            return event
         }
     }
 
@@ -154,7 +184,7 @@ final class WindowCoordinator: NSWindowController,
         updateSidebarAvailability()
 
         let presentations = EditorPresentationRegistry(documents: documents, events: events)
-        workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerVC) { [unowned self] id in
+        workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerVC, themeManager: themeManager) { [unowned self] id in
             self.makePane(id, events: events, presentations: presentations)
         }
         workspaceVC.splitContainer.onRatioChanged = { [weak self] path, ratio in
@@ -233,8 +263,10 @@ final class WindowCoordinator: NSWindowController,
 
     private func installPaneCommands() {
         for command in PaneCommand.allCases {
-            commands.register(command.descriptor) { [weak self] in
-                guard let self, self.canExecutePaneCommand(command) else { return }
+            var descriptor = command.descriptor
+            descriptor.isEnabled = { [weak self] in self?.canExecutePaneCommand(command) ?? false }
+            commands.register(descriptor) { [weak self] in
+                guard let self else { return }
                 switch command {
                 case .splitRight: self.splitPane(.sideBySide)
                 case .splitDown: self.splitPane(.stacked)
@@ -249,9 +281,9 @@ final class WindowCoordinator: NSWindowController,
         }
     }
 
-    func canExecutePaneCommand(_ command: PaneCommand) -> Bool {
+    func canExecutePaneCommand(_ command: PaneCommand, fromKeyboardShortcut: Bool = false) -> Bool {
         guard window?.attachedSheet == nil else { return false }
-        if NSApp.currentEvent?.type == .keyDown, command.descriptor.shortcut != nil {
+        if fromKeyboardShortcut, command.descriptor.shortcut != nil {
             guard let responder = window?.firstResponder as? NSView, responder.isDescendant(of: focusedPane.view),
                   (responder as? NSTextView)?.hasMarkedText() != true else { return false }
         }
@@ -279,7 +311,8 @@ final class WindowCoordinator: NSWindowController,
 
     private func makePane(_ id: PaneID, events: EventBus, presentations: EditorPresentationRegistry)
         -> EditorPaneViewController {
-        let editor = EditorViewController(documents: documents, events: events, paneID: id, presentations: presentations)
+        let editor = EditorViewController(documents: documents, events: events, paneID: id,
+                                          presentations: presentations, themeManager: themeManager)
         let pane = EditorPaneViewController(id: id, editor: editor, workspace: workspace)
         editor.delegate = self
         editor.onFocus = { [weak self] in
@@ -480,7 +513,9 @@ final class WindowCoordinator: NSWindowController,
             return module
         }
         modules.register(id: MarkdownPreviewModule.moduleID) { [weak self] in
-            let module = MarkdownPreviewModule { [weak self] id, view in self?.presentMarkdownPreview(view, in: id) }
+            let module = MarkdownPreviewModule(themeManager: self?.themeManager) { [weak self] id, view in
+                self?.presentMarkdownPreview(view, in: id)
+            }
             self?.markdownPreview = module
             return module
         }
@@ -517,14 +552,38 @@ final class WindowCoordinator: NSWindowController,
                 },
                 dismissFilePicker: { [weak self] in
                     if let picker = self?.quickOpen, picker.isVisible { picker.dismiss() }
+                    if let picker = self?.commandPalette, picker.isVisible { picker.dismiss() }
                 })
             self?.languageSupport = module
             return module
         }
         for panel in SidebarPanel.allCases {
-            commands.register(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)) { [weak self] in
+            let descriptor = CommandDescriptor(
+                id: panel.command, title: panel.title, shortcut: panel.shortcut, category: "View",
+                keywords: ["sidebar", "navigator"],
+                shortcutDisplay: shortcutDisplay(panel.shortcut, modifiers: [.command, .shift]),
+                isEnabled: { [weak self] in
+                    guard let self else { return false }
+                    return panel.module.map(self.settings.isEnabled) ?? true
+                }
+            )
+            commands.register(descriptor) { [weak self] in
                 self?.showSidebarPanel(panel)
             }
+        }
+        for var descriptor in SourceControlModule.actions {
+            let id = descriptor.id
+            descriptor.isEnabled = { [weak self] in self?.settings.isEnabled(.sourceControl) == true }
+            commands.register(descriptor) { [weak self] in self?.runGitCommand(id) }
+        }
+        for action in LanguageSupportModule.allActions {
+            var descriptor = action.descriptor
+            let id = descriptor.id
+            descriptor.isEnabled = { [weak self] in
+                guard let self, !self.terminating, self.settings.isEnabled(.languageSupport) else { return false }
+                return !id.requiresGoSource || self.canUseGoSourceEditor
+            }
+            commands.register(descriptor) { [weak self] in self?.runLanguageCommand(id) }
         }
     }
 
@@ -535,6 +594,10 @@ final class WindowCoordinator: NSWindowController,
     func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
         guard !terminating, settings.isEnabled(.languageSupport) else { return }
         let id = ModuleID.languageSupport.rawValue
+        if modules.isActive(id: id) {
+            performLanguageCommand(command, offset: offset)
+            return
+        }
         let source = documents.activeDocument
         let sourcePaneID = editorLayout.focusedPaneID
         Task { [weak self] in
@@ -542,18 +605,12 @@ final class WindowCoordinator: NSWindowController,
             do {
                 try await self.modules.activate(id: id)
                 guard !self.terminating, self.settings.isEnabled(.languageSupport) else { return }
-                if command.requiresGoSource, self.prefersGoWorkspace, self.canUseGoSourceEditor {
-                    self.prefersGoWorkspace = false
-                    self.languageSupport?.scheduleContextUpdate()
-                }
-                if let offset {
+                if offset != nil {
                     guard self.editorLayout.focusedPaneID == sourcePaneID,
                           self.documents.activeDocumentID == source?.id,
                           self.documents.activeDocument?.revision == source?.revision else { return }
-                    self.languageSupport?.run(command, offset: offset)
-                } else {
-                    self.commands.execute(command)
                 }
+                self.performLanguageCommand(command, offset: offset)
             } catch is CancellationError {
                 return
             } catch ModuleRegistry.ActivationError.disabled {
@@ -562,6 +619,14 @@ final class WindowCoordinator: NSWindowController,
                 if let window = self.window { NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil) }
             }
         }
+    }
+
+    private func performLanguageCommand(_ command: CommandID, offset: Int?) {
+        if command.requiresGoSource, prefersGoWorkspace, canUseGoSourceEditor {
+            prefersGoWorkspace = false
+            languageSupport?.scheduleContextUpdate()
+        }
+        languageSupport?.run(command, offset: offset)
     }
 
     var canUseGoSourceEditor: Bool {
@@ -719,7 +784,7 @@ final class WindowCoordinator: NSWindowController,
                 try await self.modules.activate(id: panel.id.rawValue)
                 guard panel.module.map(self.settings.isEnabled) ?? true else { return }
                 if self.requestedPanel == panel { self.showRegisteredPanel(panel) }
-                if let command { self.commands.execute(command) }
+                if let command { self.sourceControl?.runWhenReady(command) }
             } catch ModuleRegistry.ActivationError.disabled {
                 return
             } catch is CancellationError {
@@ -752,9 +817,27 @@ final class WindowCoordinator: NSWindowController,
     // MARK: - Settings and source panels
 
     func showSettings() {
-        let controller = settingsWindow ?? SettingsWindowController(settings: settings)
+        let controller = settingsWindow ?? SettingsWindowController(settings: settings, themeManager: themeManager,
+                                                                    themeCatalog: themeCatalog, workspaceWindow: window)
         settingsWindow = controller
+        controller.showStartupThemeErrors(startupThemeErrors)
+        startupThemeErrors.removeAll()
         controller.showWindow(nil)
+    }
+
+    private func loadCustomThemes() {
+        let catalog = themeCatalog
+        Task { [weak self] in
+            let errors = await Task.detached(priority: .utility) { catalog.reload() }.value
+            guard let self else { return }
+            self.themeManager.refresh()
+            if let settingsWindow = self.settingsWindow {
+                settingsWindow.refresh()
+                settingsWindow.showStartupThemeErrors(errors)
+            } else {
+                self.startupThemeErrors = errors
+            }
+        }
     }
 
     private func updateSidebarAvailability() {
@@ -764,8 +847,9 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func handleSettingsChange(_ change: ModuleSettingsStore.Change) {
-        settingsWindow?.refresh()
         if change == .appearanceMode { applyAppearance() }
+        settingsWindow?.refresh()
+        commandPalette?.refreshCommands()
         guard case let .enabled(module, enabled) = change else { return }
         updateSidebarAvailability()
         if module == .sourceControl {
@@ -795,6 +879,28 @@ final class WindowCoordinator: NSWindowController,
         NSApp.appearance = appearance
         window?.appearance = appearance
         toolbarController?.refreshAppearance()
+    }
+
+    private func applySurfaceAppearance() {
+        let opaqueChrome = settings.glassSurfaceMode == .opaqueEditor
+            || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let chrome: NSColor = opaqueChrome ? .windowBackgroundColor : .clear
+        sidebarHost.fillColor = chrome
+        if inspectorVC.isViewLoaded || opaqueChrome {
+            (inspectorVC.view as? AppearanceBackgroundView)?.fillColor = chrome
+        }
+        window?.titlebarAppearsTransparent = opaqueChrome
+        let translucent = themeManager.usesTranslucentEditor
+        if let window, window.isOpaque == translucent {
+            window.isOpaque = !translucent
+            window.backgroundColor = translucent ? .clear : .windowBackgroundColor
+            window.invalidateShadow()
+        }
+        workspaceVC.refreshAppearance()
+        quickOpen?.surfaceMode = settings.glassSurfaceMode
+        commandPalette?.surfaceMode = settings.glassSurfaceMode
+        languageSupport?.updatePickerSurface()
+        settingsWindow?.refresh()
     }
 
     private func updateToolbarTitle() {
@@ -1324,13 +1430,14 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func showQuickOpen() {
-        guard let w = window else { return }
+        guard let w = window, w.attachedSheet == nil else { return }
         if let qo = quickOpen, qo.isVisible {
             qo.dismiss()
             return
         }
 
         languageSupport?.dismissPicker()
+        commandPalette?.dismiss()
         if quickOpen == nil {
             quickOpen = QuickOpenPanel(relativeTo: w, source: .files(workspace, open: { [weak self] in self?.openFile($0) }))
             quickOpen?.onDismiss = { [weak self] in
@@ -1338,7 +1445,22 @@ final class WindowCoordinator: NSWindowController,
             }
         }
         workspace.refreshFileIndex()
+        quickOpen?.surfaceMode = settings.glassSurfaceMode
         quickOpen?.present(in: w)
+    }
+
+    func showCommandPalette() {
+        guard let w = window, w.attachedSheet == nil else { return }
+        if let commandPalette, commandPalette.isVisible {
+            commandPalette.dismiss()
+            return
+        }
+        languageSupport?.dismissPicker()
+        quickOpen?.dismiss()
+        let palette = commandPalette ?? QuickOpenPanel(relativeTo: w, source: .commands(commands))
+        commandPalette = palette
+        palette.surfaceMode = settings.glassSurfaceMode
+        palette.present(in: w)
     }
 
     // MARK: - Store events
@@ -1367,11 +1489,13 @@ final class WindowCoordinator: NSWindowController,
             rebuildTabs()
             refreshBreadcrumbs()
             refreshSplitButton()
+            commandPalette?.refreshCommands()
             activateLanguageForContext()
             scheduleSessionSave()
         case .paneFocusChanged:
             workspaceVC.updateFocus(editorLayout.focusedPaneID)
             refreshFocusedContext()
+            commandPalette?.refreshCommands()
             scheduleSessionSave()
         case .activeDocumentChanged:
             refreshFocusedContext()

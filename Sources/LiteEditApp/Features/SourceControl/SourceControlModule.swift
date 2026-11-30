@@ -8,11 +8,11 @@ final class SourceControlModule: EditorModule {
     let id = SourceControlModule.panel.id.rawValue
 
     static let actions: [CommandDescriptor] = [
-        CommandDescriptor(id: .gitRefresh, title: "Refresh Source Control"),
-        CommandDescriptor(id: .gitAllChanges, title: "Show All Uncommitted Changes"),
-        CommandDescriptor(id: .gitStageAll, title: "Stage All"),
-        CommandDescriptor(id: .gitUnstageAll, title: "Unstage All"),
-        CommandDescriptor(id: .gitCommit, title: "Commit…"),
+        CommandDescriptor(id: .gitRefresh, title: "Refresh Source Control", category: "Git"),
+        CommandDescriptor(id: .gitAllChanges, title: "Show All Uncommitted Changes", category: "Git", keywords: ["diff"]),
+        CommandDescriptor(id: .gitStageAll, title: "Stage All", category: "Git", keywords: ["add"]),
+        CommandDescriptor(id: .gitUnstageAll, title: "Unstage All", category: "Git", keywords: ["reset"]),
+        CommandDescriptor(id: .gitCommit, title: "Commit…", category: "Git"),
     ]
 
     private enum DiffSelection: Equatable, Sendable {
@@ -106,7 +106,6 @@ final class SourceControlModule: EditorModule {
     private let toggleBlame: () -> Void
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
-    private var registeredCommands: [CommandID] = []
     private var controller: SourceControlViewController?
     private var diffViewer: DiffViewerViewController?
     private var selection: DiffSelection?
@@ -173,11 +172,6 @@ final class SourceControlModule: EditorModule {
                                                title: Self.panel.title, icon: Self.panel.symbol) {
             controller
         })
-        for command in Self.actions where context.commands.register(command, action: { [weak self] in
-            self?.runWhenReady(command.id)
-        }) {
-            registeredCommands.append(command.id)
-        }
         subscription = context.events.subscribe { [weak self] event in
             switch event {
             case .workspaceOpened, .activeDocumentChanged: self?.updateRepositoryContext()
@@ -190,7 +184,7 @@ final class SourceControlModule: EditorModule {
         updateRepositoryContext()
     }
 
-    private func runWhenReady(_ id: CommandID) {
+    func runWhenReady(_ id: CommandID) {
         guard id != .gitRefresh, status == nil else {
             run(id)
             return
@@ -207,8 +201,6 @@ final class SourceControlModule: EditorModule {
     func deactivate() {
         if let subscription { context?.events.unsubscribe(subscription) }
         context?.panels.unregister(Self.panel.id)
-        for id in registeredCommands { context?.commands.unregister(id) }
-        registeredCommands.removeAll()
         stopWorkspace()
         controller = nil
         subscription = nil

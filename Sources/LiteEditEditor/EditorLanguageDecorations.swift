@@ -51,7 +51,7 @@ package struct EditorInlayHint: Equatable, Sendable {
 @MainActor
 struct DiagnosticDecorations {
     static func render(_ diagnostics: [EditorDiagnostic], in storage: NSTextStorage, layout: NSLayoutManager,
-                       replacingExisting: Bool) {
+                       replacingExisting: Bool, palette: ThemePalette?) {
         guard storage.length > 0 else { return }
         if replacingExisting {
             let range = NSRange(location: 0, length: storage.length)
@@ -62,7 +62,8 @@ struct DiagnosticDecorations {
         for diagnostic in diagnostics.sorted(by: { $0.severity.rawValue > $1.severity.rawValue }) {
             let range = underlineRange(for: diagnostic, in: source)
             let style: NSUnderlineStyle = diagnostic.severity == .error ? .single : [.single, .patternDot]
-            layout.addTemporaryAttributes([.underlineStyle: style.rawValue, .underlineColor: diagnostic.severity.color],
+            let color = palette?.diagnosticColor(for: diagnostic.severity) ?? diagnostic.severity.color
+            layout.addTemporaryAttributes([.underlineStyle: style.rawValue, .underlineColor: color],
                                           forCharacterRange: range)
         }
     }
@@ -153,23 +154,23 @@ struct InlayHintOverlay {
         return placements
     }
 
-    func draw(in dirtyRect: NSRect, textView: NSTextView) {
+    func draw(in dirtyRect: NSRect, textView: NSTextView, palette: ThemePalette?) {
         guard !hints.isEmpty else { return }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         for placement in placements(in: textView.visibleRect, textView: textView) {
             let color: NSColor
             switch placement.kind {
-            case .type: color = Theme.type.withAlphaComponent(0.82)
-            case .parameter: color = Theme.member.withAlphaComponent(0.82)
-            case .other: color = Theme.gutterActiveText
+            case .type: color = palette?.color(for: .type) ?? Theme.type
+            case .parameter: color = palette?.color(for: .parameter) ?? Theme.member
+            case .other: color = palette?.gutterActiveText ?? Theme.gutterActiveText
             }
             if let marker = placement.marker, marker.intersects(dirtyRect) {
                 color.setFill()
                 NSBezierPath(ovalIn: marker).fill()
             }
             guard placement.rect.intersects(dirtyRect) else { continue }
-            Theme.gutterBg.setFill()
+            (palette?.background ?? Theme.gutterBg).setFill()
             NSBezierPath(roundedRect: placement.rect, xRadius: 4, yRadius: 4).fill()
             placement.label.draw(in: placement.rect.insetBy(dx: 4, dy: 0), withAttributes: [
                 .font: Self.font, .foregroundColor: color, .paragraphStyle: paragraph,

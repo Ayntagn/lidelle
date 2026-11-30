@@ -4,6 +4,7 @@ import AppKit
 class AppearanceBackgroundView: NSView {
     var fillColor: NSColor = .clear { didSet { needsDisplay = true } }
     var outlineColor: NSColor = .clear { didSet { needsDisplay = true } }
+    var onAppearanceChange: (() -> Void)?
 
     convenience init(fillColor: NSColor) {
         self.init(frame: .zero)
@@ -23,5 +24,6 @@ class AppearanceBackgroundView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+        onAppearanceChange?()
     }
 }

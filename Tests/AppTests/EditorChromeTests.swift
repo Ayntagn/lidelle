@@ -188,22 +188,24 @@ final class EditorChromeTests: XCTestCase {
             panel.close()
             parent.close()
         }
-        let material = try XCTUnwrap(panel.contentView)
-        let content: NSView
-        if #available(macOS 26.0, *) {
-            let glass = try XCTUnwrap(material as? NSGlassEffectView)
-            XCTAssertEqual(glass.style, .regular)
-            XCTAssertEqual(glass.cornerRadius, 14)
-            content = try XCTUnwrap(glass.contentView)
-        } else {
-            let effect = try XCTUnwrap(material as? NSVisualEffectView)
-            XCTAssertEqual(effect.material, .popover)
-            XCTAssertEqual(effect.blendingMode, .behindWindow)
-            content = try XCTUnwrap(effect.subviews.first)
+        let surface = try XCTUnwrap(panel.contentView as? GlassSurfaceView)
+        let content = surface.contentView
+        if !surface.isOpaqueSurface {
+            if #available(macOS 26.0, *) {
+                let glass = try XCTUnwrap(surface.subviews.first as? NSGlassEffectView)
+                XCTAssertEqual(glass.style, .regular)
+                XCTAssertEqual(glass.cornerRadius, 14)
+                XCTAssertTrue(glass.contentView === content)
+            } else {
+                let effect = try XCTUnwrap(surface.subviews.first as? NSVisualEffectView)
+                XCTAssertEqual(effect.material, .popover)
+                XCTAssertEqual(effect.blendingMode, .behindWindow)
+                XCTAssertTrue(effect.subviews.contains(content))
+            }
         }
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             parent.appearance = NSAppearance(named: appearance)
-            material.layoutSubtreeIfNeeded()
+            surface.layoutSubtreeIfNeeded()
             XCTAssertEqual(content.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), appearance)
             let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
             XCTAssertEqual((scroll.documentView as? NSTableView)?.style, .inset)

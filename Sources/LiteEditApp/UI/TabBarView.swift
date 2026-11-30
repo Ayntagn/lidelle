@@ -58,6 +58,8 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     private let bottomBorder = AppearanceBackgroundView(fillColor: .separatorColor)
     private let insertionMarker = DropHighlightView()
     private var paneFocused = false
+    private var splitActive = false
+    private var palette: ThemePalette?
     private let minimumTabWidth: CGFloat = 94
     private let maximumTabWidth: CGFloat = 180
 
@@ -97,19 +99,33 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     }
 
     func updateSplit(label: String?, active: Bool) {
+        splitActive = active
         splitButton.isEnabled = label != nil
         splitButton.toolTip = label ?? "Editor split unavailable"
         splitButton.setAccessibilityLabel(splitButton.toolTip)
         splitButton.setAccessibilityValue(active ? 1 : 0)
-        splitButton.contentTintColor = active ? .controlAccentColor : .secondaryLabelColor
+        splitButton.contentTintColor = active ? palette?.accent ?? .controlAccentColor : .secondaryLabelColor
     }
 
     func setPaneFocused(_ focused: Bool) {
         guard paneFocused != focused else { return }
         paneFocused = focused
-        bottomBorder.fillColor = focused ? NSColor.controlAccentColor.withAlphaComponent(0.56) : .separatorColor
+        updateFocusBorder()
         setAccessibilityLabel(focused ? "Focused Editor Tabs" : "Editor Tabs")
         needsLayout = true
+    }
+
+    func applyPalette(_ palette: ThemePalette) {
+        self.palette = palette
+        fillColor = palette.tabBar
+        updateFocusBorder()
+        if splitActive { splitButton.contentTintColor = palette.accent }
+        for item in items { item.applyPalette(palette) }
+    }
+
+    private func updateFocusBorder() {
+        let accent = palette?.accent ?? .controlAccentColor
+        bottomBorder.fillColor = paneFocused ? accent.withAlphaComponent(0.85) : .separatorColor
     }
 
     func showSplitMenu(_ actions: [TabMenuAction]) {
@@ -147,6 +163,7 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
             indices = Dictionary(uniqueKeysWithValues: newTabs.enumerated().map { ($0.element.id, $0.offset) })
             items = newTabs.map { tab in
                 let view = TabStripItemView(item: tab)
+                if let palette { view.applyPalette(palette) }
                 view.onSelect = { [weak self] in
                     self?.onSelect?(tab.id)
                     self?.delegate?.tabBarDidSelectTab(id: tab.id)
@@ -285,6 +302,7 @@ final class TabStripItemView: AppearanceBackgroundView {
     private(set) var isSelected = false
     private var isHovered = false
     private var tracking: NSTrackingArea?
+    private var palette: ThemePalette?
     var onSelect: (() -> Void)?
     var onClose: (() -> Void)?
 
@@ -334,10 +352,15 @@ final class TabStripItemView: AppearanceBackgroundView {
     }
 
     private func updateAppearance() {
-        fillColor = isSelected ? Theme.tabActiveBg : Theme.tabBarBg
+        fillColor = isSelected ? palette?.tabActive ?? Theme.tabActiveBg : palette?.tabBar ?? Theme.tabBarBg
         label.textColor = isSelected ? .labelColor : .secondaryLabelColor
         label.font = .systemFont(ofSize: 12, weight: isSelected ? .medium : .regular)
         closeButton.isHidden = !(isSelected || isHovered)
+    }
+
+    func applyPalette(_ palette: ThemePalette) {
+        self.palette = palette
+        updateAppearance()
     }
 
     override func viewDidChangeEffectiveAppearance() {

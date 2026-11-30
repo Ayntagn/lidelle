@@ -13,15 +13,16 @@ package protocol EditorDecorationProvider {
 @MainActor
 struct DecorationRenderer {
     private var layers: [EditorDecorationLayer: any EditorDecorationProvider] = [:]
+    var palette: ThemePalette?
 
-    init() {}
+    init(palette: ThemePalette? = nil) { self.palette = palette }
 
     init(engine: any SyntaxHighlightingEngine) {
         setSyntaxEngine(engine)
     }
 
     mutating func setSyntaxEngine(_ engine: any SyntaxHighlightingEngine) {
-        setProvider(SyntaxDecorations(engine: engine), for: .syntax)
+        setProvider(SyntaxDecorations(engine: engine, palette: palette), for: .syntax)
     }
 
     mutating func setProvider(_ provider: (any EditorDecorationProvider)?, for layer: EditorDecorationLayer) {
@@ -45,7 +46,7 @@ struct DecorationRenderer {
             if let highlights {
                 switch layer {
                 case .syntax:
-                    storage.addAttribute(.foregroundColor, value: Theme.foreground, range: range)
+                    storage.addAttribute(.foregroundColor, value: palette?.foreground ?? Theme.foreground, range: range)
                     for span in highlights.syntax {
                         paint(span.role, span.range, within: range, in: storage)
                     }
@@ -63,19 +64,22 @@ struct DecorationRenderer {
     private func paint(_ role: SyntaxTokenRole, _ span: NSRange, within range: NSRange, in storage: NSTextStorage) {
         let clipped = NSIntersectionRange(span, range)
         guard clipped.length > 0 else { return }
-        storage.addAttribute(.foregroundColor, value: Theme.color(for: role), range: clipped)
+        storage.addAttribute(.foregroundColor, value: palette?.color(for: role) ?? Theme.color(for: role), range: clipped)
     }
 }
 
 private struct SyntaxDecorations: EditorDecorationProvider {
     let engine: any SyntaxHighlightingEngine
+    let palette: ThemePalette?
 
     func render(in storage: NSTextStorage, range: NSRange) {
         engine.enumerateTokens(in: storage.string, range: range) { span in
             if span.role == .plain {
-                storage.addAttributes([.foregroundColor: Theme.foreground, .font: Theme.editorFont], range: span.range)
+                storage.addAttributes([.foregroundColor: palette?.foreground ?? Theme.foreground, .font: Theme.editorFont],
+                                      range: span.range)
             } else {
-                storage.addAttribute(.foregroundColor, value: Theme.color(for: span.role), range: span.range)
+                storage.addAttribute(.foregroundColor, value: palette?.color(for: span.role) ?? Theme.color(for: span.role),
+                                     range: span.range)
             }
         }
     }

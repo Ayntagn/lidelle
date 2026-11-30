@@ -54,7 +54,7 @@ enum SidebarPanel: Int, CaseIterable {
 }
 
 @MainActor
-final class SidebarPanelHost: NSView {
+final class SidebarPanelHost: AppearanceBackgroundView {
     var onSelect: ((SidebarPanel) -> Void)?
     private let content = NSView()
     private let switcher = IconSwitcher(items: SidebarPanel.allCases.map { panel in
@@ -64,6 +64,7 @@ final class SidebarPanelHost: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
         switcher.onSelect = { [weak self] index in
             guard let panel = SidebarPanel(rawValue: index) else { return }
             self?.onSelect?(panel)

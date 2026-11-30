@@ -32,6 +32,8 @@ final class EditorPaneViewController: NSViewController {
     private let sourceSplit = NSSplitViewController()
     private let content = PaneDropView()
     private var previewItem: NSSplitViewItem?
+    private weak var findSurface: NSView?
+    private var findSurfaceHeight: CGFloat = 0
 
     init(id: PaneID, editor: EditorViewController, workspace: WorkspaceService) {
         self.id = id
@@ -51,7 +53,9 @@ final class EditorPaneViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        view = AppearanceBackgroundView(fillColor: Theme.background)
+        let background = PaneBackgroundView(fillColor: Theme.background)
+        view = background
+        background.onLayout = { [weak self] in self?.layoutFindSurface() }
         for child in [tabBar, breadcrumbs, content] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
@@ -72,6 +76,31 @@ final class EditorPaneViewController: NSViewController {
     }
 
     var hasMarkdownPreview: Bool { previewItem != nil }
+
+    func mountFindSurface(_ surface: NSView, height: CGFloat) {
+        if surface.superview !== view {
+            surface.removeFromSuperview()
+            view.addSubview(surface)
+        }
+        findSurface = surface
+        findSurfaceHeight = height
+        layoutFindSurface()
+    }
+
+    private func layoutFindSurface() {
+        guard let findSurface, findSurface.superview === view else { return }
+        let width = min(380, max(0, view.bounds.width - 16))
+        let frame = NSRect(x: view.bounds.maxX - 8 - width,
+                           y: max(view.bounds.minY + 4, content.frame.maxY - 8 - findSurfaceHeight),
+                           width: width, height: findSurfaceHeight)
+        if findSurface.frame != frame { findSurface.frame = frame }
+    }
+
+    func applyPalette(_ palette: ThemePalette, translucent: Bool) {
+        (view as? AppearanceBackgroundView)?.fillColor = translucent ? .clear : palette.background
+        breadcrumbs.fillColor = palette.background
+        tabBar.applyPalette(palette)
+    }
 
     func previewContains(_ responder: NSView?) -> Bool {
         guard let responder, let preview = previewItem?.viewController.view else { return false }
@@ -118,6 +147,15 @@ final class EditorPaneViewController: NSViewController {
             child.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             child.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         ])
+    }
+}
+
+private final class PaneBackgroundView: AppearanceBackgroundView {
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
     }
 }
 
