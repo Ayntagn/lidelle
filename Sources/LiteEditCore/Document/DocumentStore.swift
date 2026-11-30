@@ -6,7 +6,7 @@ package final class DocumentStore {
     private var indices: [DocumentID: Int] = [:]
     private var diskChanges: [UUID: URL] = [:]
     package private(set) var documents: [Document] = []
-    package private(set) var activeDocumentID: DocumentID?
+    package private(set) var paneTree = EditorPaneTree()
 
     package init(events: EventBus) {
         self.events = events
@@ -16,40 +16,65 @@ package final class DocumentStore {
         activeDocumentID.flatMap(document(id:))
     }
 
+    package var activeDocumentID: DocumentID? { paneTree.focusedDocumentID }
+
     package func document(id: DocumentID) -> Document? {
         indices[id].map { documents[$0] }
     }
 
     @discardableResult
-    package func newDocument() -> Document {
-        insert(Document())
+    package func newDocument(in paneID: PaneID? = nil) -> Document {
+        open(Document(), in: paneID, inNewTab: true)
     }
 
     @discardableResult
-    package func openFile(url: URL, inNewTab: Bool) throws -> Document {
-        if let existing = documents.first(where: { $0.fileURL?.standardizedFileURL == url.standardizedFileURL }) {
-            selectDocument(id: existing.id)
-            return existing
+    package func openFile(url: URL, inNewTab: Bool, in paneID: PaneID? = nil) throws -> Document {
+        if var existing = openDocument(at: url) {
+            let deferred = !existing.isContentLoaded
+            try existing.loadContent()
+            return open(existing, in: paneID, inNewTab: inNewTab, materialized: deferred)
         }
-
-        let document = try Document.open(url: url)
-        // Explorer can reuse a clean untitled tab. Modified buffers and other
-        // files stay open even when the request came from an ordinary click.
-        let reusable = inNewTab ? nil : activeDocument.flatMap {
-            $0.fileURL == nil && !$0.isModified ? indices[$0.id] : nil
-        }
-        return insert(document, replacing: reusable)
+        return try open(Document.open(url: url), in: paneID, inNewTab: inNewTab)
     }
 
-    package func selectDocument(id: DocumentID) {
-        guard id != activeDocumentID, indices[id] != nil else { return }
-        activeDocumentID = id
-        events.emit(.activeDocumentChanged(id))
+    /// Load a restored background tab for a consumer that needs its text
+    /// without changing the active tab or the document's revision.
+    package func loadDocumentContent(id: DocumentID) throws -> Document? {
+        guard var document = document(id: id) else { return nil }
+        guard !document.isContentLoaded else { return document }
+        try document.loadContent()
+        install(paneTree, materialized: [document])
+        return document
+    }
+
+    package func selectDocument(id: DocumentID, in paneID: PaneID? = nil) {
+        let target = paneID ?? paneTree.focusedPaneID
+        guard let tab = paneTree.pane(id: target)?.tabs.first(where: { $0.documentID == id }) else { return }
+        updatePaneTree { $0.selectTab(tab.id, in: target) }
+    }
+
+    package func updatePaneTree(_ operation: (inout EditorPaneTree) -> Void) {
+        var updated = paneTree
+        operation(&updated)
+        guard updated != paneTree, updated.referencedDocumentIDs.allSatisfy({ indices[$0] != nil }) else { return }
+        let materialized = Self.materializeActiveDocuments(in: &updated, lookup: document(id:))
+        install(updated, materialized: materialized)
     }
 
     package func updateContent(id: DocumentID, content: String) {
-        guard let index = indices[id], documents[index].updateContent(content) else { return }
-        events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
+        guard let revision = document(id: id)?.revision else { return }
+        updateContent(id: id, content: content, baseRevision: revision)
+    }
+
+    /// A matching revision also accepts a byte-identical edit without emitting a change.
+    @discardableResult
+    package func updateContent(id: DocumentID, content: String, baseRevision: Int) -> Bool {
+        guard let index = indices[id], documents[index].revision == baseRevision,
+              documents[index].isContentLoaded else { return false }
+        if documents[index].updateContent(content) {
+            events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
+        }
+        return true
     }
 
     package func setLanguage(_ language: DocumentLanguage?, for id: DocumentID) {
@@ -65,9 +90,17 @@ package final class DocumentStore {
     package func save(id: DocumentID, to url: URL) throws {
         guard let index = indices[id] else { return }
         try validateDiskWrite(to: url)
-        let previousLanguage = documents[index].language
-        try documents[index].save(to: url)
-        events.emit(.documentSaved(id: id, url: url, languageChanged: previousLanguage != documents[index].language))
+        if let existing = openDocument(at: url), existing.id != id {
+            throw FileAlreadyOpen(fileName: existing.displayName)
+        }
+        var updated = documents[index]
+        let previousLanguage = updated.language
+        let deferred = !updated.isContentLoaded
+        try updated.save(to: url)
+        documents[index] = updated
+        var changes: [EditorEvent] = deferred ? [.documentOpened(id)] : []
+        changes.append(.documentSaved(id: id, url: url, languageChanged: previousLanguage != updated.language))
+        events.emit(changes)
     }
 
     package func validateDiskWrite(to url: URL) throws {
@@ -101,7 +134,7 @@ package final class DocumentStore {
     }
 
     package func refreshFileFromDisk(id: DocumentID) async {
-        guard let original = document(id: id), let url = original.fileURL else { return }
+        guard let original = document(id: id), original.isContentLoaded, let url = original.fileURL else { return }
         let contents = await Self.readFile(url)
         guard !Task.isCancelled, let index = indices[id], documents[index].fileURL == url,
               documents[index].savedContent.utf8.elementsEqual(original.savedContent.utf8) else { return }
@@ -119,41 +152,112 @@ package final class DocumentStore {
             || url.resolvingSymlinksInPath().pathComponents.starts(with: directory.resolvingSymlinksInPath().pathComponents)
     }
 
-    // The caller resolves any save confirmation before requesting removal.
-    package func closeDocument(id: DocumentID) {
-        guard let index = indices.removeValue(forKey: id) else { return }
-        documents.remove(at: index)
-        for offset in index..<documents.count {
-            indices[documents[offset].id] = offset
-        }
-
-        var changes: [EditorEvent] = [.documentClosed(id)]
-        if activeDocumentID == id {
-            activeDocumentID = documents.isEmpty ? nil : documents[min(index, documents.count - 1)].id
-            changes.append(.activeDocumentChanged(activeDocumentID))
-        }
-        events.emit(changes)
+    // Remove this pane's reference. The caller handles save confirmation for
+    // dirty documents whose final reference would disappear.
+    package func closeDocument(id: DocumentID, in paneID: PaneID? = nil) {
+        let target = paneID ?? paneTree.focusedPaneID
+        guard let tab = paneTree.pane(id: target)?.tabs.first(where: { $0.documentID == id }) else { return }
+        updatePaneTree { $0.closeTab(tab.id, in: target) }
     }
 
-    private func insert(_ document: Document, replacing index: Int? = nil) -> Document {
-        var changes: [EditorEvent] = []
-        if let index {
-            let previousID = documents[index].id
-            indices[previousID] = nil
-            changes.append(.documentClosed(previousID))
-            documents[index] = document
-            indices[document.id] = index
-        } else {
-            indices[document.id] = documents.count
-            documents.append(document)
-        }
+    func installRestoredLayout(_ layout: EditorPaneTree, with restoredDocuments: [Document]) -> Bool {
+        guard !documents.contains(where: \.isModified) else { return false }
+        var updated = layout
+        let byID = Dictionary(uniqueKeysWithValues: restoredDocuments.map { ($0.id, $0) })
+        let materialized = Self.materializeActiveDocuments(in: &updated, lookup: { byID[$0] })
+        let loaded = Dictionary(uniqueKeysWithValues: materialized.map { ($0.id, $0) })
+        let references = updated.referencedDocumentIDs
+        guard !references.isEmpty else { return false }
+        let survivors = restoredDocuments.filter { references.contains($0.id) }.map { loaded[$0.id] ?? $0 }
+        install(updated, opening: survivors, restoring: true)
+        return true
+    }
 
-        activeDocumentID = document.id
-        changes.append(.documentOpened(document.id))
-        changes.append(.activeDocumentChanged(document.id))
-        events.emit(changes)
+    private static func materializeActiveDocuments(
+        in tree: inout EditorPaneTree, lookup: (DocumentID) -> Document?
+    ) -> [Document] {
+        var loaded: [Document] = []
+        var loadedIDs: Set<DocumentID> = []
+        for pane in tree.allPanes {
+            while let id = tree.activeDocumentID(in: pane.id), var document = lookup(id),
+                  !document.isContentLoaded, !loadedIDs.contains(id) {
+                do {
+                    try document.loadContent()
+                    loaded.append(document)
+                    loadedIDs.insert(id)
+                } catch {
+                    // Remove the unreadable file from every pane and let the
+                    // reducer select the next tab or promote a surviving branch.
+                    for referencing in tree.allPanes {
+                        if let tab = referencing.tabs.first(where: { $0.documentID == id }) {
+                            tree.closeTab(tab.id, in: referencing.id)
+                        }
+                    }
+                }
+            }
+        }
+        return loaded
+    }
+
+    private func openDocument(at url: URL) -> Document? {
+        let path = url.standardizedFileURL
+        return documents.first { $0.fileURL?.standardizedFileURL == path }
+    }
+
+    private func open(
+        _ document: Document, in paneID: PaneID?, inNewTab: Bool, materialized: Bool = false
+    ) -> Document {
+        var updated = paneTree
+        updated.openDocument(document.id, in: paneID, inNewTab: inNewTab) { id in
+            guard let previous = self.document(id: id) else { return false }
+            return previous.fileURL == nil && !previous.isModified
+        }
+        install(updated, opening: indices[document.id] == nil ? [document] : [],
+                materialized: materialized ? [document] : [])
         return document
     }
+
+    private func install(
+        _ updated: EditorPaneTree, opening added: [Document] = [], materialized: [Document] = [],
+        restoring: Bool = false
+    ) {
+        let previous = paneTree
+        guard updated != previous || !added.isEmpty || !materialized.isEmpty else { return }
+        let references = updated.referencedDocumentIDs
+        let removed = documents.map(\.id).filter { !references.contains($0) }
+        for document in materialized {
+            if let index = indices[document.id] { documents[index] = document }
+        }
+        if restoring {
+            documents = added
+        } else if added.count == 1, removed.count == 1, let index = indices[removed[0]] {
+            documents[index] = added[0]
+        } else if !removed.isEmpty || !added.isEmpty {
+            documents.removeAll { !references.contains($0.id) }
+            documents.append(contentsOf: added)
+        }
+        if restoring || !removed.isEmpty || !added.isEmpty {
+            indices = Dictionary(uniqueKeysWithValues: documents.enumerated().map { ($0.element.id, $0.offset) })
+        }
+        paneTree = updated
+
+        let opened = added.filter(\.isContentLoaded) + materialized
+        var changes = removed.map(EditorEvent.documentClosed) + opened.map { .documentOpened($0.id) }
+        if previous.root != updated.root { changes.append(.paneLayoutChanged) }
+        if previous.focusedPaneID != updated.focusedPaneID {
+            changes.append(.paneFocusChanged(paneID: updated.focusedPaneID, documentID: updated.focusedDocumentID))
+        }
+        if previous.focusedDocumentID != updated.focusedDocumentID {
+            changes.append(.activeDocumentChanged(updated.focusedDocumentID))
+        }
+        events.emit(changes)
+    }
+}
+
+private struct FileAlreadyOpen: LocalizedError {
+    let fileName: String
+
+    var errorDescription: String? { "\(fileName) is already open in another tab." }
 }
 
 private struct WorkspaceDiskChangeInProgress: LocalizedError {

@@ -128,6 +128,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         })
         viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "B") { $0.toggleGitBlame() })
         viewMenu.addItem(.separator())
+        for command in PaneCommand.allCases {
+            let item = menuItem(command.descriptor)
+            if command.usesOption { item.keyEquivalentModifierMask = [.command, .option] }
+            viewMenu.addItem(item)
+        }
+        viewMenu.addItem(.separator())
         for panel in SidebarPanel.allCases {
             viewMenu.addItem(menuItem(CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut)))
         }
@@ -215,6 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let id = menuItem.representedObject as? CommandID,
               let controller = windowController else { return true }
+        if let command = PaneCommand.allCases.first(where: { $0.descriptor.id == id }) {
+            return controller.canExecutePaneCommand(command)
+        }
         switch id {
         case .toggleSidebar:
             menuItem.state = controller.isSidebarVisible ? .on : .off
@@ -335,4 +344,32 @@ extension CommandID {
     static let toggleSidebar = CommandID("toggleSidebar")
     static let toggleInspector = CommandID("toggleInspector")
     static let toggleUtilityDrawer = CommandID("toggleUtilityDrawer")
+}
+
+enum PaneCommand: String, CaseIterable {
+    case splitRight, splitDown, focusNextPane, focusPreviousPane, closePane, mergeAllPanes
+    case moveTabToNextPane, copyTabToNextPane
+
+    var descriptor: CommandDescriptor {
+        let title: String
+        let shortcut: String?
+        switch self {
+        case .splitRight: (title, shortcut) = ("Split Right", "\\")
+        case .splitDown: (title, shortcut) = ("Split Down", "\\")
+        case .focusNextPane: (title, shortcut) = ("Focus Next Pane", "\u{F703}")
+        case .focusPreviousPane: (title, shortcut) = ("Focus Previous Pane", "\u{F702}")
+        case .closePane: (title, shortcut) = ("Close Pane", nil)
+        case .moveTabToNextPane: (title, shortcut) = ("Move Tab to Next Pane", nil)
+        case .copyTabToNextPane: (title, shortcut) = ("Copy Tab to Next Pane", nil)
+        case .mergeAllPanes: (title, shortcut) = ("Merge All Panes", nil)
+        }
+        return CommandDescriptor(id: CommandID(rawValue), title: title, shortcut: shortcut)
+    }
+
+    var usesOption: Bool {
+        switch self {
+        case .splitDown, .focusNextPane, .focusPreviousPane: true
+        default: false
+        }
+    }
 }

@@ -1,124 +1,112 @@
 import AppKit
 import LiteEditCore
 
-struct EditorViewportState {
-    var caretOffset = 0
+package struct EditorViewportState {
+    var selections: [NSRange] = [NSRange(location: 0, length: 0)]
+    var affinity: NSSelectionAffinity = .downstream
     var scrollOrigin: NSPoint = .zero
-}
+    var scrollAnchor: Int?
+    var lineFraction: CGFloat = 0
+    var followsCaret = true
 
-@MainActor
-final class EditorSurface {
-    private struct Presentation {
-        let storage: NSTextStorage
-        var revision: Int
-        var paragraph: NSParagraphStyle
-        var coordinates: TextCoordinateMap?
+    package var caretOffset: Int {
+        get { selections.first?.location ?? 0 }
+        set { selections = [NSRange(location: newValue, length: 0)] }
     }
 
-    private var presentations: [DocumentID: Presentation] = [:]
-    private var viewports: [DocumentID: EditorViewportState] = [:]
-    private var undoManagers: [DocumentID: UndoManager] = [:]
+    package init(caretOffset: Int = 0) {
+        self.caretOffset = caretOffset
+    }
 
-    func storage(for document: Document, paragraph: NSParagraphStyle) -> NSTextStorage {
-        if let cached = presentations[document.id], cached.revision == document.revision {
-            applyParagraphStyle(paragraph, to: document.id)
-            return cached.storage
+    package init(session: SessionEditorViewState) {
+        selections = session.selections
+        affinity = session.affinityUpstream ? .upstream : .downstream
+        scrollOrigin = NSPoint(x: session.horizontalOffset, y: session.verticalOffset)
+        scrollAnchor = session.scrollAnchor
+        lineFraction = session.lineFraction
+        followsCaret = session.followsCaret
+    }
+
+    package var sessionState: SessionEditorViewState {
+        SessionEditorViewState(selections: selections, affinityUpstream: affinity == .upstream,
+                               horizontalOffset: scrollOrigin.x, verticalOffset: scrollOrigin.y,
+                               scrollAnchor: scrollAnchor, lineFraction: lineFraction, followsCaret: followsCaret)
+    }
+
+    @MainActor
+    init(textView: NSTextView, scrollView: NSScrollView) {
+        selections = textView.selectedRanges.map(\.rangeValue)
+        affinity = textView.selectionAffinity
+        scrollOrigin = scrollView.contentView.bounds.origin
+        followsCaret = false
+        guard scrollOrigin.y > 0, let layout = textView.layoutManager, let container = textView.textContainer else {
+            return
         }
-
-        let storage = NSTextStorage(string: document.content, attributes: [
-            .font: Theme.editorFont,
-            .foregroundColor: Theme.foreground,
-            .paragraphStyle: paragraph,
-        ])
-        presentations[document.id] = Presentation(storage: storage, revision: document.revision, paragraph: paragraph)
-        undoManagers[document.id]?.removeAllActions()
-        return storage
+        let rect = scrollView.documentVisibleRect.offsetBy(dx: -textView.textContainerOrigin.x,
+                                                         dy: -textView.textContainerOrigin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+        guard glyphs.length > 0 else { return }
+        var lineGlyphs = NSRange()
+        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &lineGlyphs)
+        scrollAnchor = layout.characterIndexForGlyph(at: lineGlyphs.location)
+        lineFraction = line.height > 0 ? (rect.minY - line.minY) / line.height : 0
     }
 
-    func applyParagraphStyle(_ paragraph: NSParagraphStyle, to id: DocumentID) {
-        guard let presentation = presentations[id], presentation.paragraph != paragraph else { return }
-        presentations[id]?.paragraph = paragraph
-        let storage = presentation.storage
-        if storage.length > 0 {
-            storage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length))
+    mutating func rebase(through edits: [EditorTextEdit], in text: NSString) {
+        selections = selections.map { range in
+            let start = EditorTextEdit.translate(range.location, pastInsertions: true, through: edits)
+            let end = EditorTextEdit.translate(NSMaxRange(range), pastInsertions: range.length == 0, through: edits)
+            return Self.clamp(NSRange(location: start, length: max(0, end - start)), in: text)
+        }
+        if let scrollAnchor {
+            let translated = EditorTextEdit.translate(scrollAnchor, pastInsertions: true, through: edits)
+            self.scrollAnchor = TextCoordinateMap.clampToCharacterBoundary(translated, in: text)
         }
     }
 
-    func resetSyntax(for id: DocumentID) {
-        guard let storage = presentations[id]?.storage, storage.length > 0 else { return }
-        storage.addAttribute(.foregroundColor, value: Theme.foreground,
-                             range: NSRange(location: 0, length: storage.length))
-    }
-
-    func trackEdit(id: DocumentID, revision: Int) {
-        presentations[id]?.revision = revision
-    }
-
-    func coordinates(for id: DocumentID, text: String) -> TextCoordinateMap {
-        if let cached = presentations[id]?.coordinates { return cached }
-        let map = TextCoordinateMap(text)
-        presentations[id]?.coordinates = map
-        return map
-    }
-
-    func updateCoordinates(for id: DocumentID, text: String, editedRange: NSRange, delta: Int) {
-        presentations[id]?.coordinates?.update(text, editedRange: editedRange, changeInLength: delta)
-    }
-
-    func lfPosition(for id: DocumentID, at offset: Int) -> TextPosition? {
-        presentations[id]?.coordinates?.lfPosition(atUTF16Offset: offset)
-    }
-
-    func captureViewport(for id: DocumentID, textView: NSTextView, scrollView: NSScrollView) {
-        viewports[id] = EditorViewportState(caretOffset: textView.selectedRange().location,
-                                           scrollOrigin: scrollView.contentView.bounds.origin)
-    }
-
-    func caretOffset(for id: DocumentID) -> Int {
-        viewports[id]?.caretOffset ?? 0
-    }
-
-    func setCaretOffset(_ offset: Int, for id: DocumentID) {
-        viewports[id, default: EditorViewportState()].caretOffset = offset
-    }
-
-    func restoreViewport(for id: DocumentID, textView: NSTextView, scrollView: NSScrollView) {
-        let state = viewports[id] ?? EditorViewportState()
+    @MainActor
+    func restore(textView: NSTextView, scrollView: NSScrollView) {
         let text = textView.string as NSString
-        let offset = TextCoordinateMap.clampToCharacterBoundary(state.caretOffset, in: text)
-        let caret = NSRange(location: offset, length: 0)
-
-        if let manager = textView.layoutManager, let container = textView.textContainer {
-            if text.length > 0 {
-                let character = min(offset, text.length - 1)
-                manager.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
+        let ranges = selections.map { Self.clamp($0, in: text) }
+        let ordered = ranges.sorted { ($0.location, $0.length) < ($1.location, $1.length) }
+        var distinct: [NSRange] = []
+        for range in ordered {
+            if let last = distinct.last, last == range || NSMaxRange(last) > range.location {
+                distinct[distinct.count - 1] = NSUnionRange(last, range)
+            } else {
+                distinct.append(range)
             }
-            if state.scrollOrigin != .zero {
-                // Lay out through the saved viewport, which may be far from the caret.
-                let targetRect = NSRect(origin: state.scrollOrigin, size: scrollView.contentView.bounds.size)
+        }
+        let caret = distinct.first ?? NSRange(location: 0, length: 0)
+        var target = scrollOrigin
+        if let layout = textView.layoutManager, let container = textView.textContainer {
+            if let scrollAnchor, text.length > 0 {
+                let character = min(scrollAnchor, text.length - 1)
+                layout.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
+                let glyph = layout.glyphIndexForCharacter(at: character)
+                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                target.y = line.minY + textView.textContainerOrigin.y + line.height * lineFraction
+            }
+            if target != .zero {
+                let rect = NSRect(origin: target, size: scrollView.contentView.bounds.size)
                 let origin = textView.textContainerOrigin
-                manager.ensureLayout(forBoundingRect: targetRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+                layout.ensureLayout(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
             }
         }
 
-        textView.setSelectedRange(caret)
-        scrollView.contentView.scroll(to: state.scrollOrigin)
+        textView.setSelectedRanges((distinct.isEmpty ? [caret] : distinct).map { NSValue(range: $0) },
+                                   affinity: affinity, stillSelecting: false)
+        scrollView.contentView.scroll(to: target)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        if state.scrollOrigin == .zero {
-            textView.scrollRangeToVisible(caret)
-        }
+        if followsCaret { textView.scrollRangeToVisible(caret) }
     }
 
-    func undoManager(for id: DocumentID) -> UndoManager {
-        if let manager = undoManagers[id] { return manager }
-        let manager = UndoManager()
-        undoManagers[id] = manager
-        return manager
-    }
-
-    func remove(_ id: DocumentID) {
-        presentations[id] = nil
-        viewports[id] = nil
-        undoManagers[id] = nil
+    private static func clamp(_ range: NSRange, in text: NSString) -> NSRange {
+        let start = TextCoordinateMap.clampToCharacterBoundary(range.location, in: text)
+        guard range.length > 0 else { return NSRange(location: start, length: 0) }
+        let limit = min(NSMaxRange(range), text.length)
+        let end = TextCoordinateMap.clampToCharacterBoundary(limit, in: text)
+        let safeEnd = end == limit ? end : NSMaxRange(TextCoordinateMap.composedCharacterRange(at: end, in: text))
+        return NSRange(location: start, length: max(0, safeEnd - start))
     }
 }

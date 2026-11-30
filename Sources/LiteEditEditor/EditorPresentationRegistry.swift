@@ -1,0 +1,551 @@
+import AppKit
+import LiteEditCore
+import LiteEditSyntax
+
+/// Owns the TextKit and syntax state for the window's open documents. A pane
+/// joins this registry without sharing its layout, selection, or scroll view.
+@MainActor
+package final class EditorPresentationRegistry {
+    fileprivate let documents: DocumentStore
+    private let events: EventBus
+    private var subscription: EventBus.Token?
+    private var presentations: [DocumentID: DocumentPresentation] = [:]
+    private let editors = NSHashTable<EditorViewController>.weakObjects()
+    private var diagnostics: [DocumentID: (Int, [EditorDiagnostic])] = [:]
+    private var hints: [DocumentID: (Int, [EditorInlayHint])] = [:]
+
+    package init(documents: DocumentStore, events: EventBus) {
+        self.documents = documents
+        self.events = events
+        subscription = events.subscribe { [weak self] in self?.handle($0) }
+    }
+
+    deinit {
+        if let subscription {
+            Task { @MainActor [events] in events.unsubscribe(subscription) }
+        }
+    }
+
+    func register(_ editor: EditorViewController) {
+        editors.add(editor)
+    }
+
+    fileprivate var liveEditors: [EditorViewController] { editors.allObjects }
+
+    func presentation(for document: Document, textSettings: EditorTextSettings = EditorTextSettings()) -> DocumentPresentation {
+        if let presentation = presentations[document.id] { return presentation }
+        let presentation = DocumentPresentation(document, textSettings: textSettings, registry: self)
+        presentations[document.id] = presentation
+        return presentation
+    }
+
+    @discardableResult
+    package func applyTextEdits(
+        _ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String
+    ) -> Bool {
+        guard let document = documents.document(id: id), document.revision == revision else { return false }
+        return presentation(for: document).apply(edits, revision: revision, actionName: actionName)
+    }
+
+    func setDiagnostics(_ values: [EditorDiagnostic], for id: DocumentID, revision: Int) {
+        guard let document = documents.document(id: id), document.revision == revision else { return }
+        let length = document.content.utf16.count
+        diagnostics[id] = (revision, values.filter { $0.range.fitsUTF16(in: length) })
+        refreshDecorations(for: id)
+    }
+
+    func setInlayHints(_ values: [EditorInlayHint], for id: DocumentID, revision: Int) {
+        guard let document = documents.document(id: id), document.revision == revision else { return }
+        let length = document.content.utf16.count
+        hints[id] = (revision, values.filter { (0...length).contains($0.utf16Offset) && !$0.label.isEmpty })
+        refreshDecorations(for: id)
+    }
+
+    func languageDecorations(for document: Document?) -> ([EditorDiagnostic], [EditorInlayHint]) {
+        guard let document else { return ([], []) }
+        let diagnostic = diagnostics[document.id]
+        let hint = hints[document.id]
+        return (diagnostic?.0 == document.revision ? diagnostic?.1 ?? [] : [],
+                hint?.0 == document.revision ? hint?.1 ?? [] : [])
+    }
+
+    func setSemanticTokens(_ tokens: [SemanticTokenSpan], for id: DocumentID, revision: Int, language: DocumentLanguage) {
+        guard let document = documents.document(id: id), document.revision == revision, document.language == language else {
+            return
+        }
+        presentation(for: document).setSemanticTokens(tokens)
+    }
+
+    private func refreshDecorations(for id: DocumentID) {
+        for editor in liveEditors where editor.documentPresentation?.document.id == id {
+            editor.refreshLanguageDecorations()
+        }
+    }
+
+    private func handle(_ event: EditorEvent) {
+        switch event {
+        case let .documentContentChanged(id, revision):
+            guard let document = documents.document(id: id), document.revision == revision else { return }
+            if diagnostics[id]?.0 != revision { diagnostics[id] = nil }
+            if hints[id]?.0 != revision { hints[id] = nil }
+            presentations[id]?.synchronize(with: document)
+        case let .documentSaved(id, _, languageChanged):
+            if let document = documents.document(id: id) {
+                if languageChanged { invalidateDecorations(for: id) }
+                presentations[id]?.updateMetadata(document)
+            }
+        case let .documentLanguageChanged(id):
+            if let document = documents.document(id: id) {
+                invalidateDecorations(for: id)
+                presentations[id]?.updateMetadata(document)
+            }
+        case let .documentClosed(id):
+            invalidateDecorations(for: id)
+            presentations.removeValue(forKey: id)?.close()
+        default:
+            break
+        }
+    }
+
+    private func invalidateDecorations(for id: DocumentID) {
+        diagnostics[id] = nil
+        hints[id] = nil
+    }
+}
+
+@MainActor
+final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegate {
+    private(set) var document: Document
+    let storage: NSTextStorage
+    let undo = DocumentUndoManager()
+    let syntax = SyntaxService()
+    private(set) var tabWidth: Int
+    private(set) var paragraph: NSParagraphStyle
+    private weak var registry: EditorPresentationRegistry?
+    private var coordinateMap: TextCoordinateMap?
+    private var publishing = false
+    private var applying = false
+    private var closed = false
+    private var painted = IndexSet()
+    private var renderer = DecorationRenderer()
+
+    private struct CapturedViewport {
+        weak var editor: EditorViewController?
+        let state: EditorViewportState
+    }
+
+    private struct PendingEdit {
+        weak var origin: EditorViewController?
+        var viewports: [CapturedViewport] = []
+        var edits: [EditorTextEdit]?
+        var syntaxEdit: SyntaxEdit?
+        var editCount = 0
+    }
+
+    private final class UndoEntry {
+        var edits: [EditorTextEdit]
+        let actionName: String
+
+        init(edits: [EditorTextEdit], actionName: String) {
+            self.edits = edits
+            self.actionName = actionName
+        }
+    }
+
+    private var pending: PendingEdit?
+    private weak var typingEditor: EditorViewController?
+    private weak var typingUndo: UndoEntry?
+    private var typingTime = TimeInterval.zero
+
+    init(_ document: Document, textSettings: EditorTextSettings, registry: EditorPresentationRegistry) {
+        self.document = document
+        self.tabWidth = textSettings.tabWidth
+        self.paragraph = textSettings.paragraph
+        self.registry = registry
+        storage = NSTextStorage(string: document.content, attributes: [
+            .font: Theme.editorFont, .foregroundColor: Theme.foreground, .paragraphStyle: paragraph,
+        ])
+        super.init()
+        storage.delegate = self
+        updateSyntax()
+    }
+
+    private var attachedEditors: [EditorViewController] {
+        registry?.liveEditors.filter { $0.documentPresentation === self } ?? []
+    }
+
+    func setTabWidth(from settings: EditorTextSettings) {
+        guard settings.tabWidth != tabWidth else { return }
+        tabWidth = settings.tabWidth
+        paragraph = settings.paragraph
+        if storage.length > 0 {
+            storage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length))
+        }
+        for editor in attachedEditors { editor.synchronizeParagraph() }
+    }
+
+    func coordinates() -> TextCoordinateMap {
+        if let coordinateMap { return coordinateMap }
+        let map = TextCoordinateMap(storage.string)
+        coordinateMap = map
+        return map
+    }
+
+    @discardableResult
+    func prepareEdit(origin: EditorViewController?, proposed edits: [EditorTextEdit]? = nil) -> Bool {
+        guard !closed else { return false }
+        if let pending, pending.editCount > 0 { return pending.origin === origin }
+        let viewports = attachedEditors.compactMap { editor -> CapturedViewport? in
+            guard editor !== origin, let state = editor.viewportForMutation() else { return nil }
+            return CapturedViewport(editor: editor, state: state)
+        }
+        pending = PendingEdit(origin: origin, viewports: viewports, edits: edits)
+        return true
+    }
+
+    func textStorage(
+        _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+        range editedRange: NSRange, changeInLength delta: Int
+    ) {
+        guard editedMask.contains(.editedCharacters), !closed else { return }
+        let oldLength = editedRange.length - delta
+        let start = coordinateMap?.lfPosition(atUTF16Offset: editedRange.location)
+        let oldEnd = coordinateMap?.lfPosition(atUTF16Offset: NSMaxRange(editedRange) - delta)
+        coordinateMap?.update(textStorage.string, editedRange: editedRange, changeInLength: delta)
+        let newEnd = coordinateMap?.lfPosition(atUTF16Offset: NSMaxRange(editedRange))
+        let points: SyntaxEdit.Points?
+        if let start, let oldEnd, let newEnd {
+            points = SyntaxEdit.Points(start: start, oldEnd: oldEnd, newEnd: newEnd)
+        } else {
+            points = nil
+        }
+
+        if pending == nil { pending = PendingEdit(origin: nil) }
+        if pending?.editCount == 0, oldLength >= 0 {
+            pending?.syntaxEdit = SyntaxEdit(oldRange: NSRange(location: editedRange.location, length: oldLength),
+                                             newRange: editedRange, points: points)
+        } else {
+            pending?.syntaxEdit = nil
+        }
+        pending?.editCount += 1
+    }
+
+    func finishNativeEdit(from editor: EditorViewController) {
+        guard !applying, pending?.origin == nil || pending?.origin === editor else { return }
+        finishEdit(actionName: "Edit", typing: editor.isTypingInsertion ? editor : nil)
+    }
+
+    private func finishEdit(actionName: String, typing: EditorViewController? = nil) {
+        guard let pending, pending.editCount > 0, let registry, !closed else { return }
+        self.pending = nil
+        let base = document
+        let previous = base.content as NSString
+        let current = storage.string as NSString
+        let edits = editsForTransaction(pending, previous: previous, current: current)
+        guard !edits.isEmpty else {
+            pending.origin?.finishDocumentEdit()
+            painted.removeAll()
+            highlightVisible()
+            return
+        }
+        let inverse = Self.invert(edits, in: previous)
+        publishing = true
+        let committed = registry.documents.updateContent(id: base.id, content: storage.string, baseRevision: base.revision)
+        publishing = false
+        guard let updated = registry.documents.document(id: base.id) else { return }
+        // EventBus can deliver another producer's revision before returning
+        // from updateContent. Its content wins over the local transaction.
+        guard committed, updated.revision == base.revision + 1 else {
+            document = base
+            synchronize(with: updated, force: true)
+            return
+        }
+
+        document = updated
+        registerUndo(inverse, actionName: actionName, typing: typing)
+        completeChange(pending, edits: edits)
+    }
+
+    private func editsForTransaction(_ pending: PendingEdit, previous: NSString, current: NSString) -> [EditorTextEdit] {
+        if let edits = pending.edits, pending.editCount == 1,
+           let ordered = EditorTextEdit.ordered(edits, in: previous), !ordered.isEmpty {
+            // AppKit can normalize proposed input. Preserve exact disjoint edits
+            // when the resulting lengths and replacements match its proposal.
+            var delta = 0
+            let valid = ordered.allSatisfy { edit in
+                let inserted = NSRange(location: edit.range.location + delta, length: edit.newText.utf16.count)
+                delta += inserted.length - edit.range.length
+                return inserted.fitsUTF16(in: current.length)
+                    && current.substring(with: inserted).utf16.elementsEqual(edit.newText.utf16)
+            }
+            if valid, previous.length + delta == current.length { return ordered }
+        }
+        if let edit = pending.syntaxEdit, edit.oldRange.fitsUTF16(in: previous.length),
+           edit.newRange.fitsUTF16(in: current.length) {
+            let replacement = current.substring(with: edit.newRange)
+            guard !previous.substring(with: edit.oldRange).utf16.elementsEqual(replacement.utf16) else { return [] }
+            return [EditorTextEdit(range: edit.oldRange, newText: replacement)]
+        }
+        return Self.difference(from: previous, to: current).map { [$0] } ?? []
+    }
+
+    func synchronize(with updated: Document, force: Bool = false) {
+        guard !publishing, force || updated.revision != document.revision else { return }
+
+        // A disk reload or external producer invalidates incompatible inverse edits.
+        undo.removeAllActions(withTarget: self)
+        breakUndoCoalescing()
+        applying = true
+        for editor in attachedEditors { editor.finishMarkedText() }
+        defer { applying = false }
+
+        let current = updated.content as NSString
+        let committed = Self.difference(from: document.content as NSString, to: current).map { [$0] } ?? []
+        let live = Self.difference(from: storage.string as NSString, to: current)
+        pending = nil
+        prepareEdit(origin: nil)
+        if let live { storage.replaceCharacters(in: live.range, with: live.newText) }
+        document = updated
+        if let pending {
+            self.pending = nil
+            completeChange(pending, edits: live.map { [$0] } ?? [], rebasingCachedWith: committed)
+        }
+    }
+
+    func updateMetadata(_ updated: Document) {
+        let changedLanguage = document.language != updated.language
+        document = updated
+        guard changedLanguage else { return }
+        if storage.length > 0 {
+            storage.addAttribute(.foregroundColor, value: Theme.foreground,
+                                 range: NSRange(location: 0, length: storage.length))
+        }
+        updateSyntax()
+        for editor in attachedEditors { editor.refreshLanguageDecorations() }
+        highlightVisible()
+    }
+
+    func close() {
+        closed = true
+        pending = nil
+        undo.removeAllActions(withTarget: self)
+        syntax.invalidate(document.id)
+        for editor in attachedEditors { editor.detachDocument() }
+    }
+
+    private func completeChange(
+        _ pending: PendingEdit, edits: [EditorTextEdit], rebasingCachedWith committed: [EditorTextEdit]? = nil
+    ) {
+        let text = storage.string as NSString
+        let affectedID = document.id
+        for editor in registry?.liveEditors ?? [] {
+            editor.rebaseCachedViewport(for: affectedID, through: committed ?? edits, in: text)
+        }
+        for viewport in pending.viewports {
+            guard let editor = viewport.editor, editor.documentPresentation === self else { continue }
+            var state = viewport.state
+            state.rebase(through: edits, in: text)
+            editor.restoreViewportAfterMutation(state)
+        }
+        for editor in attachedEditors { editor.finishDocumentEdit() }
+
+        let semanticDamage = updateSyntax(edit: pending.syntaxEdit)
+        if let edit = pending.syntaxEdit, document.language != .markdown {
+            highlightVisible(damage: [edit.newRange] + (semanticDamage.map { [$0] } ?? []))
+        } else {
+            highlightVisible()
+        }
+    }
+
+    @discardableResult
+    func apply(_ edits: [EditorTextEdit], revision: Int, actionName: String) -> Bool {
+        guard !closed, document.revision == revision, pending?.editCount ?? 0 == 0,
+              let edits = EditorTextEdit.ordered(edits, in: storage.string as NSString) else { return false }
+        guard !edits.isEmpty else { return true }
+
+        prepareEdit(origin: nil, proposed: edits)
+        applying = true
+        storage.beginEditing()
+        for edit in edits.reversed() { storage.replaceCharacters(in: edit.range, with: edit.newText) }
+        storage.endEditing()
+        applying = false
+        finishEdit(actionName: actionName)
+        return document.revision != revision
+    }
+
+    func breakUndoCoalescing(for editor: EditorViewController? = nil) {
+        guard editor == nil || typingEditor === editor else { return }
+        typingEditor = nil
+        typingUndo = nil
+    }
+
+    private func registerUndo(_ edits: [EditorTextEdit], actionName: String, typing: EditorViewController?) {
+        let time = ProcessInfo.processInfo.systemUptime
+        let isInsertion = edits.count == 1 && edits[0].newText.isEmpty
+        if let typing, isInsertion, typingEditor === typing, let entry = typingUndo,
+           time - typingTime < 1, NSMaxRange(entry.edits[0].range) == edits[0].range.location,
+           !undo.isUndoing, !undo.isRedoing {
+            entry.edits[0] = EditorTextEdit(range: NSUnionRange(entry.edits[0].range, edits[0].range), newText: "")
+            typingTime = time
+            return
+        }
+
+        breakUndoCoalescing()
+        let entry = UndoEntry(edits: edits, actionName: actionName)
+        let isNewGroup = !undo.isUndoing && !undo.isRedoing
+        undo.withRegistration {
+            if isNewGroup { undo.beginUndoGrouping() }
+            undo.registerUndo(withTarget: self) { target in
+                MainActor.assumeIsolated {
+                    target.undo.disableUndoRegistration()
+                    defer { target.undo.enableUndoRegistration() }
+                    target.apply(entry.edits, revision: target.document.revision, actionName: entry.actionName)
+                }
+            }
+            undo.setActionName(actionName)
+            if isNewGroup { undo.endUndoGrouping() }
+        }
+        if let typing, isInsertion, isNewGroup {
+            typingEditor = typing
+            typingUndo = entry
+            typingTime = time
+        }
+    }
+
+    private static func invert(_ edits: [EditorTextEdit], in previous: NSString) -> [EditorTextEdit] {
+        var delta = 0
+        return edits.map { edit in
+            let insertedLength = edit.newText.utf16.count
+            let inverse = EditorTextEdit(range: NSRange(location: edit.range.location + delta, length: insertedLength),
+                                         newText: previous.substring(with: edit.range))
+            delta += insertedLength - edit.range.length
+            return inverse
+        }
+    }
+
+    private static func difference(from old: NSString, to new: NSString) -> EditorTextEdit? {
+        let common = min(old.length, new.length)
+        var start = 0
+        while start < common, old.character(at: start) == new.character(at: start) { start += 1 }
+        if start == old.length && start == new.length { return nil }
+        if !old.isScalarBoundary(start) || !new.isScalarBoundary(start) { start -= 1 }
+        var oldEnd = old.length
+        var newEnd = new.length
+        while oldEnd > start, newEnd > start, old.character(at: oldEnd - 1) == new.character(at: newEnd - 1) {
+            oldEnd -= 1
+            newEnd -= 1
+        }
+        if !old.isScalarBoundary(oldEnd) || !new.isScalarBoundary(newEnd) {
+            oldEnd += 1
+            newEnd += 1
+        }
+        return EditorTextEdit(range: NSRange(location: start, length: oldEnd - start),
+                              newText: new.substring(with: NSRange(location: start, length: newEnd - start)))
+    }
+
+    @discardableResult
+    private func updateSyntax(edit: SyntaxEdit? = nil) -> NSRange? {
+        painted.removeAll()
+        return syntax.update(document, edit: edit) { [weak self, document] damage in
+            self?.treeSitterReady(for: document, damage: damage)
+        }
+    }
+
+    func highlight(_ requestedRange: NSRange) {
+        guard !closed, pending?.editCount ?? 0 == 0, requestedRange.fitsUTF16(in: storage.length),
+              storage.length > 0 else { return }
+        let range = (storage.string as NSString).lineRange(for: requestedRange)
+        var requested = IndexSet(integersIn: range.location..<NSMaxRange(range))
+        requested.subtract(painted)
+        for coverage in requested.rangeView {
+            let range = NSRange(coverage)
+            let batch = syntax.highlights(for: document, in: range)
+            guard batch.range.length > 0 else { continue }
+            renderer.render(in: storage, highlights: batch)
+            painted.insert(integersIn: batch.range.location..<NSMaxRange(batch.range))
+        }
+    }
+
+    private func visibleRanges(damage: [NSRange]? = nil) -> IndexSet {
+        var visible = IndexSet()
+        for editor in attachedEditors {
+            if let range = editor.currentHighlightTarget() {
+                visible.insert(integersIn: range.location..<NSMaxRange(range))
+            }
+        }
+        guard let damage else { return visible }
+        return visible.intersection(coverage(of: damage))
+    }
+
+    private func coverage(of ranges: [NSRange]) -> IndexSet {
+        let text = storage.string as NSString
+        var coverage = IndexSet()
+        for range in ranges where range.fitsUTF16(in: text.length) {
+            let aligned = text.lineRange(for: range)
+            coverage.insert(integersIn: aligned.location..<NSMaxRange(aligned))
+        }
+        return coverage
+    }
+
+    private func highlightVisible(damage: [NSRange]? = nil) {
+        for range in visibleRanges(damage: damage).rangeView { highlight(NSRange(range)) }
+    }
+
+    private func treeSitterReady(for document: Document, damage: [NSRange]) {
+        guard !closed, pending?.editCount ?? 0 == 0,
+              self.document.revision == document.revision, self.document.language == document.language else {
+            return
+        }
+        painted.subtract(coverage(of: damage))
+        let ranges = visibleRanges(damage: damage).rangeView.map(NSRange.init)
+        guard !ranges.isEmpty else {
+            syntax.acknowledgeTreeSitterHighlights(for: document)
+            return
+        }
+        syntax.prepareTreeSitterHighlights(for: document, ranges: ranges) { [weak self] batches in
+            guard let self, !self.closed, self.pending?.editCount ?? 0 == 0 else { return }
+            let visible = self.visibleRanges()
+            for batch in batches {
+                let requested = IndexSet(integersIn: batch.range.location..<NSMaxRange(batch.range))
+                for range in requested.intersection(visible).subtracting(self.painted).rangeView {
+                    self.renderer.render(in: self.storage, highlights: batch, within: NSRange(range))
+                    self.painted.insert(integersIn: range)
+                }
+            }
+            self.syntax.acknowledgeTreeSitterHighlights(for: document)
+        }
+    }
+
+    func setSemanticTokens(_ tokens: [SemanticTokenSpan]) {
+        guard let damage = syntax.setSemanticTokens(tokens, for: document) else { return }
+        painted.subtract(coverage(of: [damage]))
+        highlightVisible(damage: [damage])
+    }
+
+    func setDecorationProvider(_ provider: (any EditorDecorationProvider)?, for layer: EditorDecorationLayer) {
+        renderer.setProvider(provider, for: layer)
+        painted.removeAll()
+        highlightVisible()
+    }
+}
+
+
+/// AppKit may register edits on the view's undo manager even with allowsUndo
+/// disabled. Open registration only for document transactions and their inverses.
+final class DocumentUndoManager: UndoManager {
+    override init() {
+        super.init()
+        groupsByEvent = false
+        disableUndoRegistration()
+    }
+
+    override func undo() { withRegistration { super.undo() } }
+    override func redo() { withRegistration { super.redo() } }
+
+    func withRegistration(_ operation: () -> Void) {
+        let enablesRegistration = !isUndoRegistrationEnabled
+        if enablesRegistration { enableUndoRegistration() }
+        defer { if enablesRegistration { disableUndoRegistration() } }
+        operation()
+    }
+}

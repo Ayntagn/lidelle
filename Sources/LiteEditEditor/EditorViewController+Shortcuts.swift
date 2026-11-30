@@ -36,7 +36,7 @@ package enum EditorShortcuts {
         }
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard let editor = activeEditor(in: event.window) else { return event }
+            guard let editor = activeEditor(in: event.window), !editor.textView.hasMarkedText() else { return event }
 
             if !editor.multiEditCursors.isEmpty {
                 return editor.handleMultiEditKey(event) ? nil : event

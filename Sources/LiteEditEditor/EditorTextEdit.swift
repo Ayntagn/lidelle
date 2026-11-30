@@ -53,7 +53,7 @@ extension NSRange {
     }
 }
 
-private extension NSString {
+extension NSString {
     func isScalarBoundary(_ offset: Int) -> Bool {
         offset == length || !(0xDC00...0xDFFF).contains(character(at: offset))
     }

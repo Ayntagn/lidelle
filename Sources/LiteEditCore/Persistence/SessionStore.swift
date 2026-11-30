@@ -1,26 +1,30 @@
 import Foundation
 
-package struct SessionSnapshot {
+package struct SessionSnapshot: Codable {
     package let folder: URL?
     package let files: [URL]
     package let activeFile: URL?
     package let cursors: [String: Int]
     package let windowZoomed: Bool
+    package let layout: SessionPaneLayout?
     fileprivate let legacyIndex: Int
 
-    package init(folder: URL?, files: [URL], activeFile: URL?, cursors: [String: Int], windowZoomed: Bool) {
+    package init(folder: URL?, files: [URL], activeFile: URL?, cursors: [String: Int],
+                 windowZoomed: Bool, layout: SessionPaneLayout? = nil) {
         self.init(folder: folder, files: files, activeFile: activeFile, cursors: cursors,
-                  windowZoomed: windowZoomed, legacyIndex: activeFile.flatMap { files.firstIndex(of: $0) } ?? -1)
+                  windowZoomed: windowZoomed, legacyIndex: activeFile.flatMap { files.firstIndex(of: $0) } ?? -1,
+                  layout: layout)
     }
 
     fileprivate init(folder: URL?, files: [URL], activeFile: URL?, cursors: [String: Int],
-                     windowZoomed: Bool, legacyIndex: Int) {
+                     windowZoomed: Bool, legacyIndex: Int, layout: SessionPaneLayout? = nil) {
         self.folder = folder
         self.files = files
         self.activeFile = activeFile
         self.cursors = cursors
         self.windowZoomed = windowZoomed
         self.legacyIndex = legacyIndex
+        self.layout = layout
     }
 
     // Resolve against the original order before skipping any files that could
@@ -37,6 +41,12 @@ package struct SessionSnapshot {
 }
 
 package struct SessionStore {
+    private struct VersionedSnapshot: Codable {
+        let version: Int
+        let snapshot: SessionSnapshot
+    }
+
+    private static let versionedKey = "SessionSnapshot"
     private let defaults: UserDefaults
 
     package init(defaults: UserDefaults = .standard) {
@@ -44,6 +54,11 @@ package struct SessionStore {
     }
 
     package func load() -> SessionSnapshot {
+        if let data = defaults.data(forKey: Self.versionedKey),
+           let stored = try? PropertyListDecoder().decode(VersionedSnapshot.self, from: data),
+           stored.version == 2, stored.snapshot.layout != nil {
+            return stored.snapshot
+        }
         let url = { (path: String) in URL(fileURLWithPath: path) }
         return SessionSnapshot(
             folder: defaults.string(forKey: "SessionFolder").map(url),
@@ -56,6 +71,15 @@ package struct SessionStore {
     }
 
     package func save(_ snapshot: SessionSnapshot) {
+        if snapshot.layout != nil {
+            let stored = VersionedSnapshot(version: 2, snapshot: snapshot)
+            if let data = try? PropertyListEncoder().encode(stored) {
+                defaults.set(data, forKey: Self.versionedKey)
+            }
+        } else {
+            defaults.removeObject(forKey: Self.versionedKey)
+        }
+        // Keep the flat snapshot readable by earlier LiteEdit builds.
         defaults.set(snapshot.folder?.path, forKey: "SessionFolder")
         defaults.set(snapshot.files.map(\.path), forKey: "SessionFiles")
         defaults.set(snapshot.legacyIndex, forKey: "SessionActiveIndex")

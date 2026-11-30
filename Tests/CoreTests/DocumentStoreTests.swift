@@ -21,9 +21,10 @@ final class DocumentStoreTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(store.documents.map(\.id), [first.id, second.id])
         XCTAssertEqual(store.activeDocumentID, first.id)
         XCTAssertEqual(observed, [
-            .documentOpened(blank.id), .activeDocumentChanged(blank.id),
-            .documentClosed(blank.id), .documentOpened(first.id), .activeDocumentChanged(first.id),
-            .documentOpened(second.id), .activeDocumentChanged(second.id), .activeDocumentChanged(first.id),
+            .documentOpened(blank.id), .paneLayoutChanged, .activeDocumentChanged(blank.id),
+            .documentClosed(blank.id), .documentOpened(first.id), .paneLayoutChanged, .activeDocumentChanged(first.id),
+            .documentOpened(second.id), .paneLayoutChanged, .activeDocumentChanged(second.id),
+            .paneLayoutChanged, .activeDocumentChanged(first.id),
         ])
     }
 
@@ -124,5 +125,64 @@ final class DocumentStoreTests: TemporaryDirectoryTestCase {
         let copy = directory.appendingPathComponent("recovered.txt")
         try store.save(id: dirty.id, to: copy)
         XCTAssertEqual(try Data(contentsOf: copy), Data("unsaved edits".utf8))
+    }
+}
+
+extension DocumentStoreTests {
+    @MainActor
+    func testSharedFileUsesOneRevisionAndRemainsOpenUntilFinalReferenceCloses() async throws {
+        let events = EventBus()
+        let store = DocumentStore(events: events)
+        let url = directory.appendingPathComponent("shared.go")
+        try "package main\n".write(to: url, atomically: true, encoding: .utf8)
+        var observed: [EditorEvent] = []
+        events.subscribe { observed.append($0) }
+
+        let originalPane = store.paneTree.focusedPaneID
+        let opened = try store.openFile(url: url, inNewTab: true)
+        store.updatePaneTree { $0.splitFocused(axis: .stacked) }
+        let sibling = store.paneTree.focusedPaneID
+        XCTAssertNotEqual(sibling, originalPane)
+        XCTAssertEqual(store.paneTree.referenceCount(for: opened.id), 2)
+        XCTAssertEqual(try store.openFile(url: url, inNewTab: true, in: sibling).id, opened.id)
+        XCTAssertTrue(store.updateContent(id: opened.id, content: "package main\n// live", baseRevision: 0))
+        XCTAssertFalse(store.updateContent(id: opened.id, content: "stale", baseRevision: 0))
+        XCTAssertEqual(store.document(id: opened.id)?.content, "package main\n// live")
+        XCTAssertEqual(store.documents.map(\.id), [opened.id])
+
+        store.closeDocument(id: opened.id, in: sibling)
+        XCTAssertEqual(store.activeDocumentID, opened.id)
+        XCTAssertEqual(store.paneTree.focusedPaneID, originalPane)
+        XCTAssertFalse(observed.contains(.documentClosed(opened.id)))
+        store.closeDocument(id: opened.id)
+        XCTAssertNil(store.document(id: opened.id))
+        XCTAssertEqual(observed.filter { $0 == .documentOpened(opened.id) }.count, 1)
+        XCTAssertEqual(observed.filter { $0 == .documentClosed(opened.id) }.count, 1)
+        XCTAssertEqual(observed.filter { $0 == .documentContentChanged(id: opened.id, revision: 1) }.count, 1)
+        XCTAssertEqual(observed.filter { $0 == .activeDocumentChanged(opened.id) }.count, 1)
+        XCTAssertTrue(observed.contains(.paneFocusChanged(paneID: sibling, documentID: opened.id)))
+        XCTAssertTrue(observed.contains(.paneFocusChanged(paneID: originalPane, documentID: opened.id)))
+    }
+
+    @MainActor
+    func testSaveAsUpdatesSharedIdentityAndRejectsAnotherOpenDestination() async throws {
+        let events = EventBus()
+        let store = DocumentStore(events: events)
+        let text = directory.appendingPathComponent("shared.txt")
+        try "original".write(to: text, atomically: true, encoding: .utf8)
+        let document = try store.openFile(url: text, inNewTab: true)
+        store.updatePaneTree { $0.splitFocused(axis: .stacked) }
+        let savedURL = directory.appendingPathComponent("shared.go")
+        try store.save(id: document.id, to: savedURL)
+        XCTAssertEqual(store.document(id: document.id)?.fileURL, savedURL)
+        XCTAssertEqual(store.document(id: document.id)?.language, .go)
+        XCTAssertEqual(store.paneTree.referenceCount(for: document.id), 2)
+
+        let distinct = try store.openFile(url: text, inNewTab: true)
+        store.updateContent(id: document.id, content: "edited")
+        XCTAssertThrowsError(try store.save(id: document.id, to: text))
+        XCTAssertEqual(store.document(id: distinct.id)?.fileURL, text)
+        XCTAssertEqual(store.document(id: document.id)?.fileURL, savedURL)
+        XCTAssertEqual(try String(contentsOf: text, encoding: .utf8), "original")
     }
 }

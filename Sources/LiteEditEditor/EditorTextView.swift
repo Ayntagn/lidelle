@@ -4,6 +4,92 @@ import AppKit
 final class EditorTextView: NSTextView {
     var definitionClick: ((Int) -> Bool)?
     var indentWithSpaces: (() -> Bool)?
+    var onFocus: (() -> Void)?
+    var onResignFocus: (() -> Void)?
+    var documentUndoManager: (() -> UndoManager?)?
+    var onCompositionChange: (() -> Void)?
+    var onBreakUndoCoalescing: (() -> Void)?
+    private var compositionDepth = 0
+    private(set) var isTypingInsertion = false
+
+    var isComposing: Bool { compositionDepth > 0 || hasMarkedText() }
+
+    override var undoManager: UndoManager? { documentUndoManager?() ?? super.undoManager }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocus?() }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { onResignFocus?() }
+        return accepted
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let commitsComposition = isComposing
+        if commitsComposition { compositionDepth += 1 }
+        if let text = string as? String, let first = text.first {
+            isTypingInsertion = !commitsComposition && text.count == 1 && !first.isNewline && first != "\t"
+        }
+        super.insertText(string, replacementRange: replacementRange)
+        isTypingInsertion = false
+        if commitsComposition {
+            compositionDepth -= 1
+            onCompositionChange?()
+        }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        compositionDepth += 1
+        onBreakUndoCoalescing?()
+        onCompositionChange?()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        compositionDepth -= 1
+        onCompositionChange?()
+    }
+
+    override func unmarkText() {
+        compositionDepth += 1
+        super.unmarkText()
+        compositionDepth -= 1
+        onCompositionChange?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) || event.characters?.unicodeScalars.allSatisfy({
+            CharacterSet.controlCharacters.contains($0) || (0xF700...0xF8FF).contains($0.value)
+        }) != false {
+            onBreakUndoCoalescing?()
+        }
+        super.keyDown(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        onBreakUndoCoalescing?()
+        super.paste(sender)
+        onBreakUndoCoalescing?()
+    }
+
+    @objc func undo(_ sender: Any?) {
+        if isComposing { unmarkText() }
+        documentUndoManager?()?.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        if isComposing { unmarkText() }
+        documentUndoManager?()?.redo()
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): return documentUndoManager?()?.canUndo == true
+        case #selector(redo(_:)): return documentUndoManager?()?.canRedo == true
+        default: return super.validateUserInterfaceItem(item)
+        }
+    }
     private(set) var inlayHints = InlayHintOverlay()
     private var lastDrawnCurrentLine = NSRect.zero
 
@@ -64,6 +150,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        onBreakUndoCoalescing?()
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if modifiers == .command, let definitionClick, let layout = layoutManager, let container = textContainer {
             let point = convert(event.locationInWindow, from: nil)

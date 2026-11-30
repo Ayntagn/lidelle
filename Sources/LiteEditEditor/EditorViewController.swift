@@ -22,24 +22,33 @@ package struct EditorTextSettings: Equatable {
         self.tabWidth = min(16, max(1, tabWidth))
         self.indentWidth = min(16, max(1, indentWidth))
     }
+
+    var paragraph: NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = " ".size(withAttributes: [.font: Theme.editorFont]).width * CGFloat(tabWidth)
+        paragraph.lineBreakMode = .byWordWrapping
+        return paragraph
+    }
 }
 
-package final class EditorViewController: NSViewController, NSTextViewDelegate, NSTextStorageDelegate {
+package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package weak var delegate: EditorViewControllerDelegate?
     package var onDefinitionClick: ((Int) -> Void)?
+    package var onFocus: (() -> Void)?
 
     private(set) var scrollView: NSScrollView!
     private(set) var textView: NSTextView!
     private var lineNumbers: LineNumberView?
-    private let syntax = SyntaxService()
-    private var renderer = DecorationRenderer()
-    private let surface = EditorSurface()
     private let documents: DocumentStore
-    private var boundDocumentID: DocumentID?
-    private var boundRevision = 0
+    private let paneID: PaneID?
+    private let presentations: EditorPresentationRegistry
+    private(set) var documentPresentation: DocumentPresentation?
+    private let emptyStorage = NSTextStorage()
+    private var viewports: [DocumentID: EditorViewportState] = [:]
     private var documentTextSettings: [DocumentID: EditorTextSettings] = [:]
     package private(set) var textSettings = EditorTextSettings()
-    package var selectedLanguage: DocumentLanguage? { documents.activeDocument?.language }
+    package var selectedLanguage: DocumentLanguage? { boundDocument?.language }
     private let events: EventBus
     private var subscription: EventBus.Token?
     private var restoreWorkItem: DispatchWorkItem?
@@ -51,24 +60,20 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     private var suppressTextChange = false
     private var suppressAutoIndent = false
-    private var pendingEditRevision: Int?
-    private var storageEdit: SyntaxEdit?
-    private var hasStorageEdit = false
-
-    private struct RevisionDecorations<Value> {
-        let revision: Int
-        let values: [Value]
-    }
-    private var diagnostics: [DocumentID: RevisionDecorations<EditorDiagnostic>] = [:]
-    private var inlayHints: [DocumentID: RevisionDecorations<EditorInlayHint>] = [:]
-    private var displaysDiagnostics = false
+    private var displayedDiagnostics: [EditorDiagnostic] = []
     private var displaysInlayHints = false
     private var hoverPopover: NSPopover?
 
-    package init(documents: DocumentStore, events: EventBus) {
+    package init(
+        documents: DocumentStore, events: EventBus, paneID: PaneID? = nil,
+        presentations: EditorPresentationRegistry? = nil
+    ) {
         self.documents = documents
         self.events = events
+        self.paneID = paneID
+        self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events)
         super.init(nibName: nil, bundle: nil)
+        self.presentations.register(self)
         subscription = events.subscribe { [weak self] event in self?.handle(event) }
     }
 
@@ -76,13 +81,24 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     package required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        guard let subscription else { return }
-        Task { @MainActor [events] in events.unsubscribe(subscription) }
+        if let subscription {
+            Task { @MainActor [events] in events.unsubscribe(subscription) }
+        }
+        if let documentPresentation, let textView {
+            Task { @MainActor in
+                if let layout = textView.layoutManager, layout.textStorage === documentPresentation.storage {
+                    documentPresentation.storage.removeLayoutManager(layout)
+                }
+            }
+        }
     }
 
     package func focus() {
+        _ = view
         textView.window?.makeFirstResponder(textView)
     }
+
+    package func refreshCursor() { emitCursor() }
 
     // MARK: - View lifecycle
 
@@ -102,7 +118,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
         textView.isEditable = false
         textView.isSelectable = true
-        textView.allowsUndo = true
+        textView.allowsUndo = false
         textView.isRichText = false
         textView.usesFindBar = false
         textView.backgroundColor = Theme.background
@@ -123,6 +139,27 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textView.smartInsertDeleteEnabled = false
         textView.textContainerInset = NSSize(width: 8, height: 8)
         textView.delegate = self
+        let input = textView as? EditorTextView
+        input?.onFocus = { [weak self] in self?.onFocus?() }
+        input?.onResignFocus = { [weak self] in
+            guard let self else { return }
+            self.finishMarkedText()
+            self.dismissHover()
+            self.documentPresentation?.breakUndoCoalescing(for: self)
+        }
+        input?.documentUndoManager = { [weak self] in self?.documentPresentation?.undo }
+        input?.onBreakUndoCoalescing = { [weak self] in
+            guard let self else { return }
+            self.documentPresentation?.breakUndoCoalescing(for: self)
+        }
+        input?.onCompositionChange = { [weak self] in
+            guard let self else { return }
+            if (self.textView as? EditorTextView)?.isComposing == true {
+                self.documentPresentation?.prepareEdit(origin: self)
+            } else {
+                self.publishTextChange()
+            }
+        }
         (textView as? EditorTextView)?.definitionClick = { [weak self] offset in
             guard let self, self.boundDocument?.language == .go, let action = self.onDefinitionClick else {
                 return false
@@ -166,6 +203,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     package override func viewDidAppear() {
         super.viewDidAppear()
+        guard paneID == nil else { return }
         DispatchQueue.main.async { [weak self] in
             self?.focus()
         }
@@ -186,11 +224,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     package func setTextSettings(_ settings: EditorTextSettings) {
-        guard let id = boundDocumentID, settings != textSettings else { return }
+        guard let presentation = documentPresentation, settings != textSettings else { return }
         textSettings = settings
-        documentTextSettings[id] = settings
+        documentTextSettings[presentation.document.id] = settings
+        presentation.setTabWidth(from: settings)
         configureTextView()
-        if let paragraph = textView.defaultParagraphStyle { surface.applyParagraphStyle(paragraph, to: id) }
         lineNumbers?.needsDisplay = true
         (textView as? EditorTextView)?.invalidateCurrentLine()
     }
@@ -199,17 +237,17 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         textSettings.usesTabs ? "\t" : String(repeating: " ", count: textSettings.indentWidth)
     }
 
-    private func configureTextView() {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.tabStops = []
-        paragraph.defaultTabInterval = " ".size(withAttributes: [.font: Theme.editorFont]).width
-            * CGFloat(textSettings.tabWidth)
-        paragraph.lineBreakMode = .byWordWrapping
+    func synchronizeParagraph() {
+        if let tabWidth = documentPresentation?.tabWidth { textSettings.tabWidth = tabWidth }
+        let paragraph = documentPresentation?.paragraph ?? textSettings.paragraph
         textView.defaultParagraphStyle = paragraph
         textView.typingAttributes = [
             .font: Theme.editorFont, .foregroundColor: Theme.foreground, .paragraphStyle: paragraph,
         ]
+    }
 
+    private func configureTextView() {
+        synchronizeParagraph()
         guard let container = textView.textContainer else { return }
         let wraps = textSettings.wrapsLines
         textView.isHorizontallyResizable = !wraps
@@ -231,249 +269,183 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     private func handle(_ event: EditorEvent) {
         switch event {
-        case .activeDocumentChanged:
+        case .activeDocumentChanged where paneID == nil, .paneLayoutChanged where paneID != nil:
             if isViewLoaded { presentActiveDocument() }
-
         case let .documentClosed(id):
-            syntax.invalidate(id)
-            surface.remove(id)
-            diagnostics[id] = nil
-            inlayHints[id] = nil
+            viewports[id] = nil
             documentTextSettings[id] = nil
-
-        case let .documentContentChanged(id, revision):
-            guard let document = documents.document(id: id), document.revision == revision else { return }
-            if diagnostics[id]?.revision != revision { diagnostics[id] = nil }
-            if inlayHints[id]?.revision != revision { inlayHints[id] = nil }
-            guard id == boundDocumentID else {
-                syntax.invalidate(id)
-                return
-            }
-            hoverPopover?.close()
-            if pendingEditRevision == revision {
-                boundRevision = revision
-                surface.trackEdit(id: id, revision: revision)
-                refreshLanguageDecorations(for: document)
-            } else if isViewLoaded {
-                presentActiveDocument()
-            }
-
-        case let .documentSaved(id, _, true), let .documentLanguageChanged(id):
-            syntax.invalidate(id)
-            surface.resetSyntax(for: id)
-            diagnostics[id] = nil
-            inlayHints[id] = nil
-            guard id == boundDocumentID, let document = documents.document(id: id) else { return }
-            refreshLanguageDecorations(for: document)
-            updateSyntax(for: document)
-            rehighlightAll()
-
         default:
             break
         }
     }
 
     private func presentActiveDocument() {
-        let document = documents.activeDocument
-        guard document?.id != boundDocumentID || document?.revision != boundRevision else { return }
+        let id = paneID.map { documents.paneTree.activeDocumentID(in: $0) } ?? documents.activeDocumentID
+        let document = id.flatMap(documents.document(id:))
+        guard document?.id != documentPresentation?.document.id else { return }
 
         captureViewport()
-        hoverPopover?.close()
-        restoreWorkItem?.cancel()
-        restoreWorkItem = nil
-        highlightWorkItem?.cancel()
-        scrollHighlightItem?.cancel()
+        detachDocument()
+        guard let document else { return }
+
         suppressTextChange = true
-        storageEdit = nil
-        hasStorageEdit = false
-        exitMultiEdit()
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
-        boundDocumentID = document?.id
-        boundRevision = document?.revision ?? 0
-        let settings = document.flatMap { documentTextSettings[$0.id] } ?? EditorTextSettings()
-        if settings != textSettings {
-            textSettings = settings
-            configureTextView()
-        }
-        let paragraph = textView.defaultParagraphStyle ?? .default
-        let storage = document.map { surface.storage(for: $0, paragraph: paragraph) } ?? NSTextStorage()
-        textView.textStorage?.delegate = nil
-        textView.layoutManager?.replaceTextStorage(storage)
-        storage.delegate = self
-        textView.isEditable = document != nil
-        refreshLanguageDecorations(for: document)
-        if let document { updateSyntax(for: document) }
+        textSettings = documentTextSettings[document.id] ?? EditorTextSettings()
+        let presentation = presentations.presentation(for: document, textSettings: textSettings)
+        documentPresentation = presentation
+        attachLayout(to: presentation.storage)
+        textView.isEditable = true
+        configureTextView()
+        refreshLanguageDecorations()
         suppressTextChange = false
         lineNumbers?.needsDisplay = true
         scheduleViewportRestore()
         deferredHighlightVisible()
     }
 
+    package func detachDocument() {
+        guard isViewLoaded, let presentation = documentPresentation else { return }
+        // Finish marked text before detaching its NSTextView from the shared document.
+        finishMarkedText()
+        dismissHover()
+        restoreWorkItem?.cancel()
+        restoreWorkItem = nil
+        highlightWorkItem?.cancel()
+        scrollHighlightItem?.cancel()
+        presentation.breakUndoCoalescing(for: self)
+        suppressTextChange = true
+        exitMultiEdit()
+        displayDiagnostics([])
+        displayInlayHints([])
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        attachLayout(to: emptyStorage)
+        textView.isEditable = false
+        documentPresentation = nil
+        suppressTextChange = false
+    }
+
+    private func attachLayout(to storage: NSTextStorage) {
+        guard let layout = textView.layoutManager, layout.textStorage !== storage else { return }
+        // replaceTextStorage would move every layout manager on the old
+        // storage. Only this pane's manager should change buffers.
+        layout.textStorage?.removeLayoutManager(layout)
+        storage.addLayoutManager(layout)
+    }
+
     package func captureViewport() {
-        guard restoreWorkItem == nil, let id = boundDocumentID, documents.document(id: id) != nil else { return }
-        surface.captureViewport(for: id, textView: textView, scrollView: scrollView)
+        guard restoreWorkItem == nil, let id = boundDocument?.id else { return }
+        viewports[id] = EditorViewportState(textView: textView, scrollView: scrollView)
+    }
+
+    package func viewportState(for id: DocumentID) -> EditorViewportState? {
+        if boundDocument?.id == id { captureViewport() }
+        return viewports[id]
+    }
+
+    package func setViewportState(_ state: EditorViewportState, for id: DocumentID) {
+        viewports[id] = state
+        if id == boundDocument?.id { scheduleViewportRestore() }
     }
 
     package func caretOffset(for id: DocumentID) -> Int {
-        surface.caretOffset(for: id)
+        viewportState(for: id)?.caretOffset ?? 0
     }
 
     package func setCaretOffset(_ offset: Int, for id: DocumentID) {
-        surface.setCaretOffset(offset, for: id)
-        if id == boundDocumentID { scheduleViewportRestore() }
+        var state = viewports[id] ?? EditorViewportState()
+        state.caretOffset = offset
+        setViewportState(state, for: id)
+    }
+
+    func viewportForMutation() -> EditorViewportState? {
+        guard let id = boundDocument?.id else { return nil }
+        if restoreWorkItem != nil, let saved = viewports[id] { return saved }
+        return EditorViewportState(textView: textView, scrollView: scrollView)
+    }
+
+    func rebaseCachedViewport(for id: DocumentID, through edits: [EditorTextEdit], in text: NSString) {
+        viewports[id]?.rebase(through: edits, in: text)
+    }
+
+    func restoreViewportAfterMutation(_ state: EditorViewportState) {
+        if let id = boundDocument?.id { viewports[id] = state }
+        restoreWorkItem?.cancel()
+        restoreWorkItem = nil
+        suppressTextChange = true
+        exitMultiEdit()
+        state.restore(textView: textView, scrollView: scrollView)
+        suppressTextChange = false
     }
 
     private func scheduleViewportRestore() {
         restoreWorkItem?.cancel()
-        guard let id = boundDocumentID else { return }
-        let revision = boundRevision
+        guard let document = boundDocument else { return }
+        let id = document.id
+        let revision = document.revision
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.restoreWorkItem = nil
-            guard self.boundDocumentID == id, self.boundRevision == revision else { return }
-            self.surface.restoreViewport(for: id, textView: self.textView, scrollView: self.scrollView)
+            guard self.boundDocument?.id == id, self.boundDocument?.revision == revision else { return }
+            (self.viewports[id] ?? EditorViewportState()).restore(textView: self.textView, scrollView: self.scrollView)
             self.emitCursor()
         }
         restoreWorkItem = item
         DispatchQueue.main.async(execute: item)
     }
 
-    package func undoManager(for view: NSTextView) -> UndoManager? {
-        boundDocumentID.map { surface.undoManager(for: $0) }
+    func finishDocumentEdit() {
+        restoreWorkItem?.cancel()
+        restoreWorkItem = nil
+        dismissHover()
+        refreshLanguageDecorations()
+        lineNumbers?.needsDisplay = true
+        emitCursor()
     }
 
-    /// Deferred to next run-loop so the scroll view geometry is settled
-    /// after replaceTextStorage.  For small files the full document is
-    /// highlighted; large files get viewport-only (scroll handles the rest).
+    /// Wait for the text container's geometry before choosing its viewport.
     private func deferredHighlightVisible() {
         let item = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            self.rehighlightAll()
+            guard let self, let range = self.currentHighlightTarget() else { return }
+            self.documentPresentation?.highlight(range)
         }
         highlightWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: item)
     }
 
-    /// Highlights the visible range plus a buffer for smooth scrolling.
     private func highlightVisible() {
-        guard let document = boundDocument, let storage = textView.textStorage,
-              let range = bufferedViewport(length: storage.length) else { return }
-        renderSyntax(for: document, in: storage, range: range)
+        guard let presentation = documentPresentation,
+              let range = bufferedViewport(length: presentation.storage.length) else { return }
+        presentation.highlight(range)
     }
 
     private func bufferedViewport(length: Int) -> NSRange? {
-        let visible = visibleCharacterRange()
+        guard let layout = textView.layoutManager, let container = textView.textContainer else { return nil }
+        let origin = textView.textContainerOrigin
+        let rect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphRange = layout.glyphRange(forBoundingRect: rect, in: container)
+        let visible = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard visible.length > 0 else { return nil }
-        let buffer = 3000
+        let buffer = 3_000
         let start = max(0, visible.location - buffer)
         let end = min(length, NSMaxRange(visible) + buffer)
         return NSRange(location: start, length: end - start)
     }
 
-    private func visibleCharacterRange() -> NSRange {
-        guard let lm = textView.layoutManager, let tc = textView.textContainer else {
-            return NSRange(location: 0, length: textView.textStorage?.length ?? 0)
-        }
-        let origin = textView.textContainerOrigin
-        let visibleRect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-        let glyphRange = lm.glyphRange(forBoundingRect: visibleRect, in: tc)
-        return lm.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-    }
+    private var boundDocument: Document? { documentPresentation?.document }
 
-    private func rehighlightAll() {
-        guard let document = boundDocument, let storage = textView.textStorage,
-              let range = highlightTarget(length: storage.length) else { return }
-        renderSyntax(for: document, in: storage, range: range)
-    }
-
-    private var boundDocument: Document? {
-        guard let id = boundDocumentID, let document = documents.document(id: id),
-              document.revision == boundRevision else { return nil }
-        return document
-    }
-
-    private func highlightTarget(length: Int) -> NSRange? {
-        guard length > 0 else { return nil }
-        return length <= Self.fullHighlightThreshold
-            ? NSRange(location: 0, length: length) : bufferedViewport(length: length)
-    }
-
-    private func renderSyntax(for document: Document, in storage: NSTextStorage, range: NSRange) {
-        let batch = syntax.highlights(for: document, in: range)
-        guard batch.range.length > 0 else { return }
-        renderer.render(in: storage, highlights: batch)
-    }
-
-    @discardableResult
-    private func updateSyntax(for document: Document, edit: SyntaxEdit? = nil) -> NSRange? {
-        syntax.update(document, edit: edit) { [weak self] damage in
-            self?.treeSitterReady(for: document, damage: damage)
-        }
-    }
-
-    private func treeSitterReady(for document: Document, damage: [NSRange]) {
-        guard isPresenting(document), let storage = textView.textStorage else {
-            syntax.acknowledgeTreeSitterHighlights(for: document)
-            return
-        }
-        let ranges = visibleDamage(damage, in: storage)
-        guard !ranges.isEmpty else {
-            syntax.acknowledgeTreeSitterHighlights(for: document)
-            return
-        }
-        syntax.prepareTreeSitterHighlights(for: document, ranges: ranges) { [weak self] batches in
-            guard let self else { return }
-            if self.isPresenting(document), let storage = self.textView.textStorage,
-               let viewport = self.lineAlignedHighlightTarget(in: storage) {
-                for batch in batches { self.renderer.render(in: storage, highlights: batch, within: viewport) }
-            }
-            self.syntax.acknowledgeTreeSitterHighlights(for: document)
-        }
-    }
-
-    private func isPresenting(_ document: Document) -> Bool {
-        boundDocumentID == document.id && boundRevision == document.revision
-            && boundDocument?.language == document.language
-    }
-
-    private func visibleDamage(_ damage: [NSRange], in storage: NSTextStorage) -> [NSRange] {
-        guard let viewport = lineAlignedHighlightTarget(in: storage) else { return [] }
-        let text = storage.string as NSString
-        let ranges = damage.filter {
-            $0.location >= 0 && $0.location <= text.length && $0.length >= 0 && $0.length <= text.length - $0.location
-        }.map { text.lineRange(for: $0) }
-            .map { NSIntersectionRange(viewport, $0) }
-            .filter { $0.length > 0 }
-            .sorted { $0.location < $1.location }
-        var merged: [NSRange] = []
-        for range in ranges {
-            if let last = merged.last, NSMaxRange(last) >= range.location {
-                merged[merged.count - 1] = NSUnionRange(last, range)
-            } else {
-                merged.append(range)
-            }
-        }
-        return merged
-    }
-
-    private func lineAlignedHighlightTarget(in storage: NSTextStorage) -> NSRange? {
-        highlightTarget(length: storage.length).map { (storage.string as NSString).lineRange(for: $0) }
+    func currentHighlightTarget() -> NSRange? {
+        guard let storage = documentPresentation?.storage, storage.length > 0 else { return nil }
+        if storage.length <= Self.fullHighlightThreshold { return NSRange(location: 0, length: storage.length) }
+        return bufferedViewport(length: storage.length).map { (storage.string as NSString).lineRange(for: $0) }
     }
 
     package func setSemanticTokens(
         _ tokens: [SemanticTokenSpan], for id: DocumentID, revision: Int, language: DocumentLanguage
     ) {
-        guard let document = documents.document(id: id), document.revision == revision, document.language == language,
-              let damage = syntax.setSemanticTokens(tokens, for: document), isPresenting(document),
-              let storage = textView.textStorage else { return }
-        for range in visibleDamage([damage], in: storage) {
-            renderSyntax(for: document, in: storage, range: range)
-        }
+        presentations.setSemanticTokens(tokens, for: id, revision: revision, language: language)
     }
 
     package func setDecorationProvider(_ provider: (any EditorDecorationProvider)?, for layer: EditorDecorationLayer) {
-        renderer.setProvider(provider, for: layer)
-        if isViewLoaded { rehighlightAll() }
+        documentPresentation?.setDecorationProvider(provider, for: layer)
     }
 
     // MARK: - Language intelligence
@@ -483,7 +455,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     package var navigationOffset: Int {
-        if restoreWorkItem != nil, let id = boundDocumentID { return surface.caretOffset(for: id) }
+        if restoreWorkItem != nil, let id = boundDocument?.id { return viewports[id]?.caretOffset ?? 0 }
         return selectedUTF16Range.location
     }
 
@@ -508,11 +480,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     package func setDiagnostics(_ diagnostics: [EditorDiagnostic], for id: DocumentID, revision: Int) {
-        guard let document = documents.document(id: id), document.revision == revision else { return }
-        let length = document.content.utf16.count
-        let values = diagnostics.filter { $0.range.fitsUTF16(in: length) }
-        self.diagnostics[id] = values.isEmpty ? nil : RevisionDecorations(revision: revision, values: values)
-        if isPresenting(document) { displayDiagnostics(values) }
+        presentations.setDiagnostics(diagnostics, for: id, revision: revision)
     }
 
     package func setBlameAnnotations(_ labels: [Int: String], visible: Bool, onSelect: ((Int) -> Void)? = nil) {
@@ -522,26 +490,24 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     package func setInlayHints(_ hints: [EditorInlayHint], for id: DocumentID, revision: Int) {
-        guard let document = documents.document(id: id), document.revision == revision else { return }
-        let length = document.content.utf16.count
-        let values = hints.filter { (0...length).contains($0.utf16Offset) && !$0.label.isEmpty }
-        inlayHints[id] = values.isEmpty ? nil : RevisionDecorations(revision: revision, values: values)
-        if isPresenting(document) { displayInlayHints(values) }
+        presentations.setInlayHints(hints, for: id, revision: revision)
     }
 
-    private func refreshLanguageDecorations(for document: Document?) {
-        let id = document?.id
-        displayDiagnostics(id.flatMap { diagnostics[$0]?.values } ?? [])
-        displayInlayHints(id.flatMap { inlayHints[$0]?.values } ?? [])
+    func refreshLanguageDecorations() {
+        let (diagnostics, inlayHints) = presentations.languageDecorations(for: boundDocument)
+        displayDiagnostics(diagnostics)
+        displayInlayHints(inlayHints)
     }
 
     private func displayDiagnostics(_ values: [EditorDiagnostic]) {
-        guard displaysDiagnostics || !values.isEmpty, let storage = textView.textStorage else { return }
-        renderer.renderDiagnostics(values, in: storage, replacingExisting: displaysDiagnostics)
-        displaysDiagnostics = !values.isEmpty
+        guard !displayedDiagnostics.isEmpty || !values.isEmpty,
+              let storage = textView.textStorage, let layout = textView.layoutManager else { return }
+        DiagnosticDecorations.render(values, in: storage, layout: layout, replacingExisting: !displayedDiagnostics.isEmpty)
+        displayedDiagnostics = values
         var severities: [Int: EditorDiagnostic.Severity] = [:]
+        let coordinates = coordinates()
         for diagnostic in values {
-            let line = coordinates().uiPosition(atUTF16Offset: diagnostic.range.location).line
+            let line = coordinates.uiPosition(atUTF16Offset: diagnostic.range.location).line
             if diagnostic.severity.rawValue < (severities[line]?.rawValue ?? Int.max) {
                 severities[line] = diagnostic.severity
             }
@@ -589,10 +555,18 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
     }
 
+    package func finishMarkedText() {
+        if textView?.hasMarkedText() == true { textView.unmarkText() }
+    }
+
+    package func dismissHover() {
+        hoverPopover?.close()
+        hoverPopover = nil
+    }
+
     @discardableResult
     package func showDiagnosticDetails(atUTF16Offset offset: Int) -> Bool {
-        guard let id = boundDocumentID, let values = diagnostics[id]?.values else { return false }
-        let matches = values.filter { diagnostic in
+        let matches = displayedDiagnostics.filter { diagnostic in
             diagnostic.range.location == offset || NSLocationInRange(offset, diagnostic.range)
         }
         guard !matches.isEmpty else { return false }
@@ -601,9 +575,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private func showDiagnostics(on line: Int) {
-        guard let id = boundDocumentID, let values = diagnostics[id]?.values else { return }
         let map = coordinates()
-        let matches = values.filter { map.uiPosition(atUTF16Offset: $0.range.location).line == line }
+        let matches = displayedDiagnostics.filter { map.uiPosition(atUTF16Offset: $0.range.location).line == line }
         guard let first = matches.first else { return }
         showHover(diagnosticDetails(matches), atUTF16Offset: first.range.location)
     }
@@ -617,47 +590,25 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
 
     @discardableResult
     package func applyTextEdits(_ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String) -> Bool {
-        guard let document = boundDocument, document.id == id, document.revision == revision,
-              let storage = textView.textStorage, let edits = EditorTextEdit.ordered(edits, in: storage.string as NSString)
-        else { return false }
-        guard !edits.isEmpty else { return true }
-
-        let selection = selectedUTF16Range
-        let newStart = EditorTextEdit.translate(selection.location, pastInsertions: true, through: edits)
-        let newEnd = EditorTextEdit.translate(NSMaxRange(selection), pastInsertions: selection.length == 0, through: edits)
-        exitMultiEdit()
-        let undo = textView.undoManager
-        textView.breakUndoCoalescing()
-        undo?.beginUndoGrouping()
-        defer {
-            undo?.endUndoGrouping()
-            textView.breakUndoCoalescing()
-        }
-        suppressAutoIndent = true
-        defer { suppressAutoIndent = false }
-        guard textView.shouldChangeText(inRanges: edits.map { NSValue(range: $0.range) },
-                                        replacementStrings: edits.map(\.newText)) else { return false }
-        storage.beginEditing()
-        for edit in edits.reversed() {
-            storage.replaceCharacters(in: edit.range, with: edit.newText)
-        }
-        storage.endEditing()
-        textView.didChangeText()
-        undo?.setActionName(actionName)
-
-        let updated = storage.string as NSString
-        let start = TextCoordinateMap.clampToCharacterBoundary(newStart, in: updated)
-        let end = TextCoordinateMap.clampToCharacterBoundary(newEnd, in: updated)
-        textView.setSelectedRange(NSRange(location: start, length: max(0, end - start)))
-        return true
+        presentations.applyTextEdits(edits, to: id, revision: revision, actionName: actionName)
     }
 
     // MARK: - NSTextViewDelegate
 
-    package func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange,
-                  replacementString text: String?) -> Bool {
-        guard !suppressAutoIndent, let text = text, text == "\n" else { return true }
+    package func textView(_ textView: NSTextView, shouldChangeTextInRanges ranges: [NSValue],
+                          replacementStrings strings: [String]?) -> Bool {
+        guard !suppressTextChange, let strings, ranges.count == strings.count,
+              let documentPresentation else { return strings == nil }
+        let edits = zip(ranges, strings).map { EditorTextEdit(range: $0.0.rangeValue, newText: $0.1) }
+        if let edit = edits.first, edits.count == 1, autoIndent(in: edit, textView: textView) { return false }
+        return documentPresentation.prepareEdit(origin: self, proposed: edits)
+    }
 
+    private func autoIndent(in edit: EditorTextEdit, textView: NSTextView) -> Bool {
+        guard !suppressAutoIndent, edit.newText == "\n", (textView as? EditorTextView)?.isComposing != true else {
+            return false
+        }
+        let range = edit.range
         let ns = textView.string as NSString
         let lineRange = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: 0))
         let line = ns.substring(with: lineRange)
@@ -667,64 +618,21 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
             if ch == " " || ch == "\t" { indent.append(ch) }
             else { break }
         }
-        guard !indent.isEmpty else { return true }
+        guard !indent.isEmpty else { return false }
 
         suppressAutoIndent = true
         textView.insertText("\n" + indent, replacementRange: range)
         suppressAutoIndent = false
-        return false
+        return true
     }
 
-    package func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
-                             range editedRange: NSRange, changeInLength delta: Int) {
-        guard editedMask.contains(.editedCharacters), let id = boundDocumentID else { return }
-        let start = surface.lfPosition(for: id, at: editedRange.location)
-        let oldEnd = surface.lfPosition(for: id, at: NSMaxRange(editedRange) - delta)
-        surface.updateCoordinates(for: id, text: textStorage.string, editedRange: editedRange, delta: delta)
-        let newEnd = surface.lfPosition(for: id, at: NSMaxRange(editedRange))
-        let points: SyntaxEdit.Points?
-        if let start, let oldEnd, let newEnd {
-            points = SyntaxEdit.Points(start: start, oldEnd: oldEnd, newEnd: newEnd)
-        } else {
-            points = nil
-        }
-        let oldLength = editedRange.length - delta
-        storageEdit = !hasStorageEdit && oldLength >= 0
-            ? SyntaxEdit(oldRange: NSRange(location: editedRange.location, length: oldLength),
-                         newRange: editedRange, points: points)
-            : nil
-        hasStorageEdit = true
-    }
+    var isTypingInsertion: Bool { (textView as? EditorTextView)?.isTypingInsertion == true }
 
-    package func textDidChange(_ n: Notification) {
-        guard !suppressTextChange else { return }
-        publishTextChange()
-    }
+    package func textDidChange(_ n: Notification) { publishTextChange() }
 
-    func publishTextChange() {
-        guard let id = boundDocumentID else { return }
-        let edit = storageEdit
-        storageEdit = nil
-        hasStorageEdit = false
-        restoreWorkItem?.cancel()
-        restoreWorkItem = nil
-        let previousRevision = boundRevision
-        pendingEditRevision = boundRevision + 1
-        documents.updateContent(id: id, content: textView.string)
-        pendingEditRevision = nil
-        if let document = boundDocument, document.id == id, document.revision != previousRevision {
-            let semanticDamage = updateSyntax(for: document, edit: edit)
-            if let edit, document.language != .markdown, let storage = textView.textStorage {
-                let damage = [edit.newRange] + (semanticDamage.map { [$0] } ?? [])
-                for range in visibleDamage(damage, in: storage) {
-                    renderSyntax(for: document, in: storage, range: range)
-                }
-            } else {
-                rehighlightAll()
-            }
-        }
-        lineNumbers?.needsDisplay = true
-        emitCursor()
+    private func publishTextChange() {
+        guard !suppressTextChange, (textView as? EditorTextView)?.isComposing != true else { return }
+        documentPresentation?.finishNativeEdit(from: self)
     }
 
     package func textViewDidChangeSelection(_ n: Notification) {
@@ -734,13 +642,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private func coordinates() -> TextCoordinateMap {
-        guard let id = boundDocumentID else { return TextCoordinateMap("") }
-        return surface.coordinates(for: id, text: textView.string)
+        documentPresentation?.coordinates() ?? TextCoordinateMap("")
     }
 
     private func emitCursor() {
-        guard !suppressTextChange, delegate != nil else { return }
-        let position = coordinates().uiPosition(atUTF16Offset: textView.selectedRange().location)
+        guard !suppressTextChange, isViewLoaded, delegate != nil else { return }
+        let position = coordinates().uiPosition(atUTF16Offset: navigationOffset)
         delegate?.editorCursorMoved(self, line: position.line, col: position.column)
     }
 
@@ -818,13 +725,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate, 
         guard !search.isEmpty else { return 0 }
         let ranges = allRanges(search, caseSensitive: caseSensitive)
         guard !ranges.isEmpty else { return 0 }
-        var result = textView.string
-        for r in ranges.reversed() {
-            guard let sr = Range(r, in: result) else { continue }
-            result.replaceSubrange(sr, with: repl)
-        }
-        textView.string = result
-        publishTextChange()
+        guard let document = boundDocument, applyTextEdits(
+            ranges.map { EditorTextEdit(range: $0, newText: repl) },
+            to: document.id, revision: document.revision, actionName: "Replace All"
+        ) else { return 0 }
         return ranges.count
     }
 

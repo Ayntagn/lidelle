@@ -6,13 +6,14 @@ import LiteEditLSP
 
 final class WindowCoordinator: NSWindowController,
     EditorViewControllerDelegate,
-    TabBarViewDelegate,
+    NSWindowDelegate,
     SidebarDelegate,
     FindBarDelegate
 {
     private let splitController = NSSplitViewController()
     private var sidebarItem: NSSplitViewItem!
     private var inspectorItem: NSSplitViewItem!
+    private var centerItem: NSSplitViewItem!
     private var workspaceVC: WorkspaceViewController!
     private let inspectorVC = InspectorViewController()
     private let drawerVC = BottomDrawerViewController()
@@ -21,10 +22,10 @@ final class WindowCoordinator: NSWindowController,
     private var hasOpenedInspector = false
     private var sidebarVC: SidebarViewController!
     private var sidebarHost: SidebarPanelHost!
-    private var markdownPreviewController: MarkdownPreviewViewController?
-    private var tabBar: TabBarView!
+    private var tabBar: TabBarView { workspaceVC.tabBar }
+    private var focusedPane: EditorPaneViewController { workspaceVC.focusedPane }
     private var findBar: FindBarView!
-    private var editorVC: EditorViewController!
+    private var editorVC: EditorViewController { focusedPane.editor }
     private var statusBar: StatusBarView!
 
     private var quickOpen: QuickOpenPanel?
@@ -46,7 +47,17 @@ final class WindowCoordinator: NSWindowController,
     private let panels = PanelRegistry()
     let modules: ModuleRegistry
     let settings: ModuleSettingsStore
-    private let sessions = SessionStore()
+    typealias CloseConfirmation = (Document, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void
+    private let confirmClose: CloseConfirmation
+    private var confirmingClose = false
+    private let sessions: SessionStore
+    private let workspaceToken = UUID()
+    private var sessionSaveTask: Task<Void, Never>?
+    private var hasRestoredSession = false
+    private var reconcilingPanes = false
+    private var displayedPaneID: PaneID?
+    private var displayedDocumentID: DocumentID?
+    var editorLayout: EditorPaneTree { documents.paneTree }
     private var fileDetailsTask: Task<Void, Never>?
     private var branchTask: Task<Void, Never>?
     private var branch: String?
@@ -55,13 +66,17 @@ final class WindowCoordinator: NSWindowController,
     private var currentPanel = SidebarPanel.explorer
     private var diffViewer: DiffViewerViewController?
     private var diffTitle = ""
-    private var showingDiff = false
-    private(set) var navigationHistory = NavigationHistory()
+    private var diffPane: EditorPaneViewController? { diffViewer?.parent as? EditorPaneViewController }
+    private var showingDiff: Bool { focusedPane.showingDiff }
+    private(set) var navigationHistory: NavigationHistory {
+        get { focusedPane.history }
+        set { focusedPane.history = newValue }
+    }
     private var traversingHistory = false
     private var languageServerActivity: String?
     var activeEditor: EditorViewController { editorVC }
 
-    init(commands: CommandRegistry, defaults: UserDefaults = .standard) {
+    init(commands: CommandRegistry, defaults: UserDefaults = .standard, confirmClose: CloseConfirmation? = nil) {
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -80,20 +95,22 @@ final class WindowCoordinator: NSWindowController,
         documents = DocumentStore(events: events)
         workspace = WorkspaceService(events: events)
         self.commands = commands
+        sessions = SessionStore(defaults: defaults)
+        self.confirmClose = confirmClose ?? Self.showCloseConfirmation
         let settings = ModuleSettingsStore(defaults: defaults, events: events)
         self.settings = settings
         modules = ModuleRegistry(context: ModuleContext(
             workspace: workspace, documents: documents, commands: commands,
             panels: panels, events: events), settings: settings)
         super.init(window: w)
+        w.delegate = self
         applyAppearance()
         buildUI(events: events)
         installSidebarModules()
+        installPaneCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
         newDocument()
         installKeyMonitor()
-        NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
-                                               name: NSWindow.didBecomeKeyNotification, object: w)
     }
 
     @available(*, unavailable)
@@ -104,8 +121,17 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             guard let self else { return event }
+            if event.type == .leftMouseDown {
+                if event.window === self.window, let content = self.window?.contentView,
+                   let hit = content.hitTest(content.convert(event.locationInWindow, from: nil)),
+                   let pane = self.workspaceVC.splitContainer.panes.values.first(where: { hit.isDescendant(of: $0.view) }),
+                   hit.isDescendant(of: pane.tabBar) == false {
+                    self.focusPane(pane.id, moveResponder: false)
+                }
+                return event
+            }
             if let settingsWindow = self.settingsWindow?.window, event.window === settingsWindow { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if flags == .command, event.charactersIgnoringModifiers == "p" {
@@ -127,18 +153,13 @@ final class WindowCoordinator: NSWindowController,
         sidebarHost.show(.explorer, view: sidebarVC.view)
         updateSidebarAvailability()
 
-        editorVC = EditorViewController(documents: documents, events: events)
-        editorVC.delegate = self
-        updateDefinitionClick()
-
-        workspaceVC = WorkspaceViewController(editor: editorVC, drawer: drawerVC, workspace: workspace)
-        workspaceVC.breadcrumbs.onOpenFile = { [weak self] in self?.openFile($0) }
-        workspaceVC.breadcrumbs.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
-        tabBar = workspaceVC.tabBar
-        tabBar.delegate = self
-        tabBar.onBack = { [weak self] in self?.navigateHistory(back: true) }
-        tabBar.onForward = { [weak self] in self?.navigateHistory(back: false) }
-        tabBar.onToggleSplit = { [weak self] in self?.toggleEditorSplit() }
+        let presentations = EditorPresentationRegistry(documents: documents, events: events)
+        workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerVC) { [unowned self] id in
+            self.makePane(id, events: events, presentations: presentations)
+        }
+        workspaceVC.splitContainer.onRatioChanged = { [weak self] path, ratio in
+            self?.documents.updatePaneTree { $0.setRatio(ratio, forSplitAt: path) }
+        }
         findBar = workspaceVC.findBar
         findBar.delegate = self
         statusBar = workspaceVC.statusBar
@@ -171,7 +192,7 @@ final class WindowCoordinator: NSWindowController,
         sidebarItem.allowsFullHeightLayout = true
         sidebarItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
 
-        let centerItem = NSSplitViewItem(viewController: workspaceVC)
+        centerItem = NSSplitViewItem(viewController: workspaceVC)
         centerItem.minimumThickness = 320
         if #available(macOS 26.0, *) { centerItem.automaticallyAdjustsSafeAreaInsets = true }
         inspectorItem = NSSplitViewItem(inspectorWithViewController: inspectorVC)
@@ -210,6 +231,232 @@ final class WindowCoordinator: NSWindowController,
         statusBar.setDrawerVisible(isDrawerVisible)
     }
 
+    private func installPaneCommands() {
+        for command in PaneCommand.allCases {
+            commands.register(command.descriptor) { [weak self] in
+                guard let self, self.canExecutePaneCommand(command) else { return }
+                switch command {
+                case .splitRight: self.splitPane(.sideBySide)
+                case .splitDown: self.splitPane(.stacked)
+                case .focusNextPane: self.focusNextPane()
+                case .focusPreviousPane: self.focusPreviousPane()
+                case .closePane: self.closePane()
+                case .mergeAllPanes: self.mergeAllPanes()
+                case .moveTabToNextPane: self.transferFocusedTab(copy: false)
+                case .copyTabToNextPane: self.transferFocusedTab(copy: true)
+                }
+            }
+        }
+    }
+
+    func canExecutePaneCommand(_ command: PaneCommand) -> Bool {
+        guard window?.attachedSheet == nil else { return false }
+        if NSApp.currentEvent?.type == .keyDown, command.descriptor.shortcut != nil {
+            guard let responder = window?.firstResponder as? NSView, responder.isDescendant(of: focusedPane.view),
+                  (responder as? NSTextView)?.hasMarkedText() != true else { return false }
+        }
+        switch command {
+        case .splitRight: return canSplit(.sideBySide)
+        case .splitDown: return canSplit(.stacked)
+        case .focusNextPane, .focusPreviousPane, .closePane, .mergeAllPanes: return editorLayout.allPanes.count > 1
+        case .moveTabToNextPane, .copyTabToNextPane:
+            return editorLayout.allPanes.count > 1 && !showingDiff && editorLayout.focusedDocumentID != nil
+        }
+    }
+
+    private func transferFocusedTab(copy: Bool) {
+        let source = editorLayout.focusedPaneID
+        guard let tab = selectedTab, let drag = dragPayload(for: tab, in: source),
+              let next = nextPane(after: source) else { return }
+        dropTab(drag, onto: next, copy: copy)
+    }
+
+    private func nextPane(after id: PaneID) -> PaneID? {
+        let panes = editorLayout.allPanes
+        guard panes.count > 1, let index = panes.firstIndex(where: { $0.id == id }) else { return nil }
+        return panes[(index + 1) % panes.count].id
+    }
+
+    private func makePane(_ id: PaneID, events: EventBus, presentations: EditorPresentationRegistry)
+        -> EditorPaneViewController {
+        let editor = EditorViewController(documents: documents, events: events, paneID: id, presentations: presentations)
+        let pane = EditorPaneViewController(id: id, editor: editor, workspace: workspace)
+        editor.delegate = self
+        editor.onFocus = { [weak self] in
+            guard let self, !self.reconcilingPanes else { return }
+            self.focusPane(id, moveResponder: false)
+        }
+        configureDefinitionClick(for: pane)
+        pane.breadcrumbs.onOpenFile = { [weak self] url in
+            self?.focusPane(id, moveResponder: false)
+            self?.openFile(url)
+        }
+        pane.breadcrumbs.onNavigate = { [weak self] location in
+            self?.focusPane(id, moveResponder: false)
+            self?.openLanguageLocation(location)
+        }
+        pane.tabBar.onSelect = { [weak self] tab in self?.selectTab(tab, in: id) }
+        pane.tabBar.onClose = { [weak self] tab in self?.closeTab(tab, in: id) }
+        pane.tabBar.onBack = { [weak self] in
+            self?.focusPane(id, moveResponder: false)
+            self?.navigateHistory(back: true)
+        }
+        pane.tabBar.onForward = { [weak self] in
+            self?.focusPane(id, moveResponder: false)
+            self?.navigateHistory(back: false)
+        }
+        pane.tabBar.onToggleSplit = { [weak self] in self?.showSplitMenu(in: id) }
+        pane.tabBar.dragPayload = { [weak self] tab in self?.dragPayload(for: tab, in: id) }
+        pane.tabBar.menuActions = { [weak self] tab in self?.tabMenuActions(for: tab, in: id) ?? [] }
+        pane.tabBar.onDrop = { [weak self] drag, index, copy, perform in
+            self?.dropTab(drag, onto: id, index: index, copy: copy, perform: perform) ?? false
+        }
+        pane.onDrop = { [weak self] drag, edge, copy, perform in
+            self?.dropTab(drag, onto: id, edge: edge, copy: copy, perform: perform) ?? false
+        }
+        return pane
+    }
+
+    func canSplit(_ axis: SplitAxis) -> Bool { canSplit(editorLayout.focusedPaneID, axis: axis) }
+
+    private func canSplit(_ id: PaneID, axis: SplitAxis) -> Bool {
+        editorLayout.activeDocumentID(in: id) != nil && workspaceVC.splitContainer.panes[id]?.showingDiff == false
+            && workspaceVC.splitContainer.canSplit(id, axis: axis)
+    }
+
+    @discardableResult
+    func splitPane(_ axis: SplitAxis) -> Bool {
+        guard canSplit(axis), let document = documents.activeDocument else { return false }
+        editorVC.finishMarkedText()
+        editorVC.captureViewport()
+        let viewport = editorVC.viewportState(for: document.id)
+        let settings = editorVC.textSettings
+        var newPane: PaneID?
+        documents.updatePaneTree { newPane = $0.splitFocused(axis: axis) }
+        guard let newPane, let pane = workspaceVC.splitContainer.panes[newPane] else { return false }
+        pane.editor.setTextSettings(settings)
+        if let viewport { pane.editor.setViewportState(viewport, for: document.id) }
+        focusPane(newPane)
+        return true
+    }
+
+    func focusNextPane() {
+        documents.updatePaneTree { $0.focusNextPane() }
+        focusEditorResponder()
+    }
+
+    func focusPreviousPane() {
+        documents.updatePaneTree { $0.focusPreviousPane() }
+        focusEditorResponder()
+    }
+
+    func focusPane(_ id: PaneID, moveResponder: Bool = true) {
+        guard editorLayout.pane(id: id) != nil else { return }
+        if id != editorLayout.focusedPaneID { documents.updatePaneTree { $0.focusPane(id) } }
+        if moveResponder { focusEditorResponder() }
+    }
+
+    private func focusEditorResponder() {
+        if showingDiff, let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
+        else { editorVC.focus() }
+    }
+
+    func closePane() {
+        guard editorLayout.allPanes.count > 1 else { return }
+        let id = editorLayout.focusedPaneID
+        requestClose { $0.closePane(id) }
+    }
+
+    func mergeAllPanes() {
+        let tree = editorLayout
+        guard tree.allPanes.count > 1 else { return }
+        var seen = Set(tree.focusedPane.tabs.map(\.documentID))
+        var adopted: [DocumentID: EditorViewportState] = [:]
+        for state in tree.allPanes where state.id != tree.focusedPaneID {
+            guard let pane = workspaceVC.splitContainer.panes[state.id] else { continue }
+            pane.editor.finishMarkedText()
+            pane.editor.captureViewport()
+            for tab in state.tabs where seen.insert(tab.documentID).inserted {
+                adopted[tab.documentID] = pane.editor.viewportState(for: tab.documentID)
+            }
+        }
+        documents.updatePaneTree { $0.mergeAllPanes() }
+        for (id, viewport) in adopted { editorVC.setViewportState(viewport, for: id) }
+        focusEditorResponder()
+    }
+
+    func dragPayload(for tab: TabID, in paneID: PaneID) -> PaneTabDrag? {
+        guard case let .document(id) = tab,
+              let tab = editorLayout.pane(id: paneID)?.tabs.first(where: { $0.documentID == id }) else { return nil }
+        return PaneTabDrag(workspaceToken: workspaceToken, sourcePaneID: paneID, tabID: tab.id, documentID: id)
+    }
+
+    @discardableResult
+    func dropTab(_ drag: PaneTabDrag, onto target: PaneID, index: Int? = nil, edge: DropEdge? = nil,
+                 copy: Bool, perform: Bool = true) -> Bool {
+        let tree = editorLayout
+        guard drag.workspaceToken == workspaceToken,
+              let source = tree.pane(id: drag.sourcePaneID),
+              source.tabs.contains(where: { $0.id == drag.tabID && $0.documentID == drag.documentID }),
+              let destination = tree.pane(id: target), window?.attachedSheet == nil, !confirmingClose else { return false }
+        if let edge {
+            guard workspaceVC.splitContainer.canSplit(target, axis: edge.axis),
+                  copy || source.id != target || source.tabs.count > 1 else { return false }
+        }
+        guard perform else { return true }
+        let from = workspaceVC.splitContainer.panes[source.id]?.editor
+        from?.finishMarkedText()
+        from?.captureViewport()
+        let viewport = from?.viewportState(for: drag.documentID)
+        let existingDestination = destination.tabs.contains { $0.documentID == drag.documentID }
+        documents.updatePaneTree {
+            if let edge {
+                $0.dropTabOnEdge(drag.tabID, from: source.id, onto: target, edge: edge, copy: copy)
+            } else {
+                $0.moveTab(drag.tabID, from: source.id, to: target, at: index, copy: copy)
+            }
+        }
+        if let viewport, edge != nil || (!existingDestination && source.id != target) {
+            editorVC.setViewportState(viewport, for: drag.documentID)
+        }
+        setDiffVisible(false)
+        focusEditorResponder()
+        return true
+    }
+
+    private func splitActions(in id: PaneID, tab: TabID?) -> [TabMenuAction] {
+        [(.sideBySide, "Split Right"), (.stacked, "Split Down")].map { (axis: SplitAxis, title: String) in
+            let enabled = tab == nil ? canSplit(id, axis: axis) : workspaceVC.splitContainer.canSplit(id, axis: axis)
+            return TabMenuAction(title: title, enabled: enabled) { [weak self] in
+                guard let self else { return }
+                if let tab { self.selectTab(tab, in: id) } else { self.focusPane(id, moveResponder: false) }
+                self.splitPane(axis)
+            }
+        }
+    }
+
+    private func tabMenuActions(for tab: TabID, in id: PaneID) -> [TabMenuAction] {
+        var actions = tab == .diff ? [] : splitActions(in: id, tab: tab)
+        if let drag = dragPayload(for: tab, in: id) {
+            let next = nextPane(after: id)
+            for (title, copy) in [("Move to Next Pane", false), ("Copy to Next Pane", true)] {
+                actions.append(TabMenuAction(title: title, enabled: next != nil) { [weak self] in
+                    if let next { self?.dropTab(drag, onto: next, copy: copy) }
+                })
+            }
+        }
+        actions.append(TabMenuAction(title: "Close Tab") { [weak self] in self?.closeTab(tab, in: id) })
+        if let drag = dragPayload(for: tab, in: id), let pane = editorLayout.pane(id: id) {
+            let others = pane.tabs.filter { $0.id != drag.tabID }.map(\.id)
+            actions.append(TabMenuAction(title: "Close Other Tabs", enabled: !others.isEmpty) { [weak self] in
+                self?.requestClose { tree in
+                    for other in others { tree.closeTab(other, in: id) }
+                }
+            })
+        }
+        return actions
+    }
+
     private func installSidebarModules() {
         let explorer = sidebarVC!
         panels.register(PanelDescriptor(id: SidebarPanel.explorer.id, placement: .sidebar,
@@ -233,15 +480,14 @@ final class WindowCoordinator: NSWindowController,
             return module
         }
         modules.register(id: MarkdownPreviewModule.moduleID) { [weak self] in
-            let module = MarkdownPreviewModule { [weak self] view in self?.presentMarkdownPreview(view) }
+            let module = MarkdownPreviewModule { [weak self] id, view in self?.presentMarkdownPreview(view, in: id) }
             self?.markdownPreview = module
             return module
         }
-        let editor = editorVC!
         let settings = self.settings
         modules.register(id: ModuleID.languageSupport.rawValue) { [weak self, weak window] in
             let module = LanguageSupportModule(
-                editor: editor, window: window, settings: settings,
+                editor: { [weak self] in self?.activeEditor }, window: window, settings: settings,
                 isEditorVisible: { [weak self] in self?.showingDiff == false },
                 prefersWorkspaceRoot: { [weak self] in self?.prefersGoWorkspace == true },
                 navigate: { [weak self] in self?.openLanguageLocation($0) },
@@ -259,7 +505,7 @@ final class WindowCoordinator: NSWindowController,
                     guard let self, !self.showingDiff else { return }
                     if let document {
                         self.workspaceVC.breadcrumbs.updateSymbols(symbols, for: document,
-                                                                    offset: editor.selectedUTF16Range.location)
+                                                                    offset: self.editorVC.selectedUTF16Range.location)
                     } else {
                         self.workspaceVC.breadcrumbs.clearSymbols()
                     }
@@ -290,6 +536,7 @@ final class WindowCoordinator: NSWindowController,
         guard !terminating, settings.isEnabled(.languageSupport) else { return }
         let id = ModuleID.languageSupport.rawValue
         let source = documents.activeDocument
+        let sourcePaneID = editorLayout.focusedPaneID
         Task { [weak self] in
             guard let self, !self.terminating else { return }
             do {
@@ -300,7 +547,8 @@ final class WindowCoordinator: NSWindowController,
                     self.languageSupport?.scheduleContextUpdate()
                 }
                 if let offset {
-                    guard self.documents.activeDocumentID == source?.id,
+                    guard self.editorLayout.focusedPaneID == sourcePaneID,
+                          self.documents.activeDocumentID == source?.id,
                           self.documents.activeDocument?.revision == source?.revision else { return }
                     self.languageSupport?.run(command, offset: offset)
                 } else {
@@ -330,11 +578,12 @@ final class WindowCoordinator: NSWindowController,
         let id = ModuleID.languageSupport.rawValue
         guard !terminating, settings.isEnabled(.languageSupport), !modules.isActive(id: id) else { return }
         languageActivationTask?.cancel()
-        let file = documents.activeDocument?.fileURL
+        let goDocument = documents.activeDocument.flatMap { LanguageServerManager.supports($0) ? $0 : nil }
+            ?? documents.documents.first(where: LanguageServerManager.supports)
+        let file = goDocument?.fileURL
         let root = workspace.rootURL
         let preferWorkspace = prefersGoWorkspace
-        let isGoDocument = documents.activeDocument.map(LanguageServerManager.supports) == true
-        guard root != nil || isGoDocument else { return }
+        guard root != nil || file != nil else { return }
         languageActivationTask = Task { [weak self] in
             let goRoot = await Task.detached(priority: .userInitiated) {
                 LanguageSupportModule.workspaceRoot(file: file, folder: root, preferWorkspace: preferWorkspace)
@@ -434,14 +683,9 @@ final class WindowCoordinator: NSWindowController,
         guard let url = LSPFileURI.decode(location.uri) else { return }
         let origin = displayedLocation
         do {
-            let document: Document
             let uri = LSPFileURI.encode(url)
-            if let open = documents.documents.first(where: { $0.fileURL.map(LSPFileURI.encode) == uri }) {
-                documents.selectDocument(id: open.id)
-                document = open
-            } else {
-                document = try documents.openFile(url: url, inNewTab: true)
-            }
+            let existing = documents.documents.first { $0.fileURL.map(LSPFileURI.encode) == uri }
+            let document = try documents.openFile(url: existing?.fileURL ?? url, inNewTab: true)
             setDiffVisible(false)
             RecentItems.addFile(url)
             if let range = location.range.utf16Range(in: document.content) {
@@ -562,7 +806,7 @@ final class WindowCoordinator: NSWindowController,
         refreshSplitButton()
     }
 
-    @objc private func windowDidBecomeKey(_ notification: Notification) {
+    func windowDidBecomeKey(_ notification: Notification) {
         refreshBranch()
     }
 
@@ -609,20 +853,29 @@ final class WindowCoordinator: NSWindowController,
     }
 
     private func refreshBreadcrumbs() {
-        let bar = workspaceVC.breadcrumbs
-        if showingDiff {
-            bar.showDiff(diffTitle)
+        for pane in workspaceVC.splitContainer.panes.values { refreshBreadcrumbs(in: pane) }
+    }
+
+    private func refreshBreadcrumbs(in pane: EditorPaneViewController) {
+        if pane.showingDiff {
+            pane.breadcrumbs.showDiff(diffTitle)
         } else {
-            let document = documents.activeDocument
-            bar.showDocument(document)
+            let document = editorLayout.activeDocumentID(in: pane.id).flatMap(documents.document(id:))
+            pane.breadcrumbs.showDocument(document)
             if let document, let symbols = languageSupport?.documentSymbols(for: document) {
-                bar.updateSymbols(symbols, for: document, offset: editorVC.selectedUTF16Range.location)
+                pane.breadcrumbs.updateSymbols(symbols, for: document, offset: pane.editor.selectedUTF16Range.location)
             }
         }
     }
 
     private func updateDefinitionClick() {
-        editorVC.onDefinitionClick = settings.isEnabled(.languageSupport) ? { [weak self] offset in
+        for pane in workspaceVC.splitContainer.panes.values { configureDefinitionClick(for: pane) }
+    }
+
+    private func configureDefinitionClick(for pane: EditorPaneViewController) {
+        let id = pane.id
+        pane.editor.onDefinitionClick = settings.isEnabled(.languageSupport) ? { [weak self] offset in
+            self?.focusPane(id)
             self?.runLanguageCommand(.goToDefinition, offset: offset)
         } : nil
     }
@@ -632,44 +885,49 @@ final class WindowCoordinator: NSWindowController,
             documents.activeDocument.map(MarkdownPreviewModule.supports) == true
     }
 
-    var showsMarkdownPreview: Bool { !showingDiff && markdownPreviewController != nil }
+    var showsMarkdownPreview: Bool { !showingDiff && focusedPane.hasMarkdownPreview }
 
     private func refreshSplitButton() {
-        if showingDiff, let diffViewer {
-            tabBar.updateSplit(label: diffViewer.isSideBySide ? "Show Unified Diff" : "Show Side-by-Side Diff",
-                               active: diffViewer.isSideBySide)
-        } else {
-            let label = showsMarkdownPreview ? "Hide Markdown Preview (⌘⇧V)" : "Show Markdown Preview (⌘⇧V)"
-            tabBar.updateSplit(label: canToggleMarkdownPreview ? label : nil, active: showsMarkdownPreview)
+        for pane in workspaceVC.splitContainer.panes.values {
+            pane.tabBar.updateSplit(label: "Editor Split and Preview", active: pane.showingDiff
+                ? diffViewer?.isSideBySide == true : pane.hasMarkdownPreview)
         }
     }
 
-    private func toggleEditorSplit() {
-        if showingDiff { diffViewer?.toggleLayout() }
-        else { toggleMarkdownPreview() }
+    private func showSplitMenu(in id: PaneID) {
+        focusPane(id, moveResponder: false)
+        var actions = splitActions(in: id, tab: nil)
+        if showingDiff, let diffViewer {
+            actions.append(TabMenuAction(title: diffViewer.isSideBySide ? "Show Unified Diff" : "Show Side-by-Side Diff") {
+                [weak diffViewer] in diffViewer?.toggleLayout()
+            })
+        } else if canToggleMarkdownPreview {
+            actions.append(TabMenuAction(title: showsMarkdownPreview ? "Hide Markdown Preview" : "Show Markdown Preview") {
+                [weak self] in self?.toggleMarkdownPreview()
+            })
+        }
+        tabBar.showSplitMenu(actions)
     }
 
     func toggleMarkdownPreview() {
         guard canToggleMarkdownPreview else { return }
+        let paneID = editorLayout.focusedPaneID
         let documentID = documents.activeDocumentID
         Task { [weak self] in
             guard let self else { return }
             try? await self.modules.activate(id: MarkdownPreviewModule.moduleID)
-            guard self.canToggleMarkdownPreview, self.documents.activeDocumentID == documentID else { return }
-            self.markdownPreview?.togglePreview()
+            guard self.canToggleMarkdownPreview, self.documents.activeDocumentID == documentID,
+                  self.editorLayout.focusedPaneID == paneID else { return }
+            self.markdownPreview?.togglePreview(in: paneID)
         }
     }
 
-    private func presentMarkdownPreview(_ preview: MarkdownPreviewViewController?) {
-        guard markdownPreviewController !== preview else { return }
-        var previewHadFocus = false
-        if let old = markdownPreviewController?.view {
-            previewHadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: old) == true
-        }
-        markdownPreviewController = preview
-        workspaceVC.setMarkdownPreview(preview)
+    private func presentMarkdownPreview(_ preview: MarkdownPreviewViewController?, in id: PaneID) {
+        guard let pane = workspaceVC.splitContainer.panes[id] else { return }
+        let previewHadFocus = pane.previewContains(window?.firstResponder as? NSView)
+        pane.setMarkdownPreview(preview)
         refreshSplitButton()
-        if previewHadFocus, !showingDiff { editorVC.focus() }
+        if previewHadFocus, !pane.showingDiff { pane.editor.focus() }
     }
 
     var canToggleGitBlame: Bool {
@@ -685,7 +943,7 @@ final class WindowCoordinator: NSWindowController,
 
     private func refreshGitBlame(after delay: Duration = .zero, reportFailure: Bool = false) {
         blameTask?.cancel()
-        guard showsGitBlame, settings.isEnabled(.sourceControl),
+        guard showsGitBlame, !showingDiff, settings.isEnabled(.sourceControl),
               let document = documents.activeDocument, let url = document.fileURL else {
             editorVC.setBlameAnnotations([:], visible: false)
             return
@@ -723,42 +981,58 @@ final class WindowCoordinator: NSWindowController,
     // MARK: - Diff tab
 
     private func presentDiff(_ title: String, viewer: DiffViewerViewController) {
-        if diffViewer !== viewer {
-            if let diffViewer { workspaceVC.removeDiff(diffViewer) }
+        if diffViewer !== viewer || diffPane !== focusedPane {
+            if let previous = diffViewer, let owner = diffPane {
+                owner.setDiffVisible(false)
+                owner.history.remove(.diff)
+                owner.removeDiff(previous)
+                refreshBreadcrumbs(in: owner)
+            }
             diffViewer = viewer
             viewer.onLayoutChange = { [weak self] in self?.refreshSplitButton() }
-            workspaceVC.addDiff(viewer)
+            focusedPane.addDiff(viewer)
         }
         diffTitle = title
-        if showingDiff { refreshBreadcrumbs() }
         setDiffVisible(true)
+        refreshBreadcrumbs(in: focusedPane)
         updateToolbarTitle()
         rebuildTabs()
     }
 
     private func dismissDiff(_ viewer: DiffViewerViewController) {
         guard diffViewer === viewer else { return }
-        workspaceVC.removeDiff(viewer)
+        if let owner = diffPane {
+            if owner === focusedPane { setDiffVisible(false) }
+            else { owner.setDiffVisible(false) }
+            owner.removeDiff(viewer)
+            owner.history.remove(.diff)
+        }
         diffViewer = nil
-        navigationHistory.remove(.diff)
-        setDiffVisible(false)
         rebuildTabs()
+        refreshBreadcrumbs()
     }
 
     private func setDiffVisible(_ visible: Bool) {
-        guard showingDiff != visible else { return }
-        showingDiff = visible
+        guard showingDiff != visible, !visible || diffPane === focusedPane else { return }
         if visible {
             if !findBar.isHidden { findBarDismissed() }
             editorVC.captureViewport()
-            if let viewer = diffViewer { window?.makeFirstResponder(viewer.view) }
         }
-        workspaceVC.setDiffVisible(visible)
-        diffViewer?.view.isHidden = !visible
-        refreshBreadcrumbs()
+        focusedPane.setDiffVisible(visible)
+        diffViewer?.view.isHidden = !(diffPane?.showingDiff ?? false)
+        refreshBreadcrumbs(in: focusedPane)
         tabBar.selectTab(id: selectedTab)
         recordTabVisit()
-        if !visible { editorVC.focus() }
+        if visible, let viewer = diffViewer {
+            window?.makeFirstResponder(viewer.view)
+            statusBar.updateCursor(line: 1, col: 1)
+            statusBar.updateLanguage(.plainText)
+        } else {
+            editorVC.focus()
+            editorVC.refreshCursor()
+            statusBar.updateLanguage(documents.activeDocument?.language ?? .plainText)
+        }
+        if showsGitBlame { refreshGitBlame() }
         updateToolbarTitle()
         refreshInspector()
     }
@@ -803,16 +1077,22 @@ final class WindowCoordinator: NSWindowController,
         if let current = displayedLocation { navigationHistory.updateCurrent(current) }
         guard let location = back ? navigationHistory.goBack() : navigationHistory.goForward() else { return }
         traversingHistory = true
-        tabBarDidSelectTab(id: location.tab)
+        selectTab(location.tab, in: editorLayout.focusedPaneID)
         if case .document = location.tab { editorVC.restoreNavigationOffset(location.offset) }
         traversingHistory = false
         refreshHistoryButtons()
     }
 
     private func rebuildTabs() {
-        var items = documents.documents.map(tabItem)
-        if diffViewer != nil { items.insert(TabItem(id: .diff, title: diffTitle, isModified: false), at: 0) }
-        tabBar.setTabs(items, selectedID: selectedTab)
+        for state in editorLayout.allPanes {
+            guard let pane = workspaceVC.splitContainer.panes[state.id] else { continue }
+            var items = state.tabs.compactMap { documents.document(id: $0.documentID).map(tabItem) }
+            if diffPane === pane { items.insert(TabItem(id: .diff, title: diffTitle, isModified: false), at: 0) }
+            let ids = Set(items.map(\.id))
+            for previous in pane.tabBar.tabs where !ids.contains(previous.id) { pane.history.remove(previous.id) }
+            let selected = pane.showingDiff ? TabID.diff : editorLayout.activeDocumentID(in: state.id).map(TabID.document)
+            pane.tabBar.setTabs(items, selectedID: selected)
+        }
     }
 
     // MARK: - Documents
@@ -820,6 +1100,7 @@ final class WindowCoordinator: NSWindowController,
     func newDocument() {
         setDiffVisible(false)
         documents.newDocument()
+        editorVC.focus()
     }
 
     func openDocument() {
@@ -857,9 +1138,11 @@ final class WindowCoordinator: NSWindowController,
                 recordJump(from: origin)
                 return
             }
+            let paneID = editorLayout.focusedPaneID
             searchNavigationTask = Task { [weak self, documents] in
                 await documents.refreshFileFromDisk(id: document.id)
-                guard !Task.isCancelled, let self, documents.activeDocumentID == document.id, !self.showingDiff else { return }
+                guard !Task.isCancelled, let self, self.editorLayout.focusedPaneID == paneID,
+                      documents.activeDocumentID == document.id, !self.showingDiff else { return }
                 if self.editorVC.selectMatch(atLine: line.lineNumber, range: range, preview: line.preview) {
                     self.recordJump(from: origin)
                     return
@@ -876,7 +1159,9 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func saveDocument() {
-        guard !showingDiff, let document = documents.activeDocument else { return }
+        guard !showingDiff else { return }
+        editorVC.finishMarkedText()
+        guard let document = documents.activeDocument else { return }
         if document.fileURL == nil {
             saveAs(id: document.id)
         } else {
@@ -885,7 +1170,9 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func saveDocumentAs() {
-        guard !showingDiff, let id = documents.activeDocumentID else { return }
+        guard !showingDiff else { return }
+        editorVC.finishMarkedText()
+        guard let id = documents.activeDocumentID else { return }
         saveAs(id: id)
     }
 
@@ -917,47 +1204,65 @@ final class WindowCoordinator: NSWindowController,
     }
 
     func closeCurrentTab() {
-        if showingDiff {
-            diffViewer?.onClose?()
-            return
-        }
-        guard let id = documents.activeDocumentID else { return }
-        requestClose(id: id)
+        guard let selectedTab else { return }
+        closeTab(selectedTab, in: editorLayout.focusedPaneID)
     }
 
-    private func requestClose(id: DocumentID) {
-        guard let window, window.attachedSheet == nil, let document = documents.document(id: id) else { return }
-        guard document.isModified else {
-            close(id: id)
+    private func closeTab(_ tab: TabID, in id: PaneID) {
+        switch tab {
+        case let .document(documentID):
+            guard let tab = editorLayout.pane(id: id)?.tabs.first(where: { $0.documentID == documentID }) else { return }
+            requestClose { $0.closeTab(tab.id, in: id) }
+        case .diff:
+            if diffPane?.id == id { diffViewer?.onClose?() }
+        }
+    }
+
+    private func requestClose(approved: [DocumentID: Int] = [:], _ change: @escaping (inout EditorPaneTree) -> Void) {
+        guard let window, window.attachedSheet == nil, !confirmingClose else { return }
+        for pane in workspaceVC.splitContainer.panes.values { pane.editor.finishMarkedText() }
+        var candidate = editorLayout
+        change(&candidate)
+        guard candidate != editorLayout else { return }
+        let remaining = candidate.referencedDocumentIDs
+        guard let dirty = documents.documents.first(where: {
+            $0.isModified && !remaining.contains($0.id) && approved[$0.id] != $0.revision
+        }) else {
+            documents.updatePaneTree(change)
+            if documents.documents.isEmpty { newDocument() }
+            focusEditorResponder()
             return
         }
 
-        let alert = NSAlert()
-        alert.messageText = "Save changes to \(document.displayName)?"
-        alert.informativeText = "Your changes will be lost if you don't save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Don't Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self, let current = self.documents.document(id: id) else { return }
+        confirmingClose = true
+        confirmClose(dirty, window) { [weak self] response in
+            guard let self else { return }
+            self.confirmingClose = false
+            guard let current = self.documents.document(id: dirty.id) else { return }
+            let proceed = { [weak self] in self?.requestClose(approved: approved, change) }
             switch response {
             case .alertFirstButtonReturn:
-                if current.fileURL == nil {
-                    self.saveAs(id: id) { [weak self] in self?.close(id: id) }
-                } else if self.save(id: id) {
-                    self.close(id: id)
-                }
+                if current.fileURL == nil { self.saveAs(id: current.id) { proceed() } }
+                else if self.save(id: current.id) { proceed() }
             case .alertSecondButtonReturn:
-                self.close(id: id)
+                var approved = approved
+                approved[dirty.id] = dirty.revision
+                self.requestClose(approved: approved, change)
             default:
                 break
             }
         }
     }
 
-    private func close(id: DocumentID) {
-        documents.closeDocument(id: id)
-        if documents.documents.isEmpty { newDocument() }
+    private static func showCloseConfirmation(_ document: Document, _ window: NSWindow,
+                                              _ completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Save changes to \(document.displayName)?"
+        alert.informativeText = "Your changes will be lost if you don't save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window, completionHandler: completion)
     }
 
     func openFolder() {
@@ -1050,39 +1355,41 @@ final class WindowCoordinator: NSWindowController,
             refreshInspectorFile()
             activateLanguageForContext()
             if showsGitBlame { refreshGitBlame() }
-        case .documentOpened:
+            scheduleSessionSave()
+        case .paneLayoutChanged:
+            let tree = editorLayout
+            let retiredDiff = diffPane.flatMap { tree.pane(id: $0.id) == nil ? diffViewer : nil }
+            reconcilingPanes = true
+            workspaceVC.reconcile(tree)
+            reconcilingPanes = false
+            updatePaneMinimumSize()
+            retiredDiff?.onClose?()
             rebuildTabs()
-        case let .documentClosed(id):
-            navigationHistory.remove(.document(id))
-            refreshHistoryButtons()
-            rebuildTabs()
-        case .activeDocumentChanged:
-            prefersGoWorkspace = false
-            let document = documents.activeDocument
-            tabBar.selectTab(id: selectedTab)
             refreshBreadcrumbs()
-            refreshBranch(force: false)
-            statusBar.updateLanguage(document?.language ?? .plainText)
-            window?.title = "LiteEdit — \(document?.displayName ?? "Untitled")"
-            updateToolbarTitle()
-            inspectorVC.setSymbol(nil)
-            refreshInspectorFile()
-            recordTabVisit()
-            if let url = document?.fileURL { sidebarVC.revealFile(url) }
+            refreshSplitButton()
             activateLanguageForContext()
-            if showsGitBlame { refreshGitBlame() }
+            scheduleSessionSave()
+        case .paneFocusChanged:
+            workspaceVC.updateFocus(editorLayout.focusedPaneID)
+            refreshFocusedContext()
+            scheduleSessionSave()
+        case .activeDocumentChanged:
+            refreshFocusedContext()
         case let .documentContentChanged(id, _):
-            if let document = documents.document(id: id) { tabBar.updateTab(tabItem(document)) }
+            if let document = documents.document(id: id) { updateTabs(for: document) }
+            for pane in workspaceVC.splitContainer.panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
+                pane.breadcrumbs.clearSymbols()
+            }
             if id == documents.activeDocumentID {
-                workspaceVC.breadcrumbs.clearSymbols()
                 refreshInspectorFile(after: .milliseconds(180))
                 if showsGitBlame { refreshGitBlame(after: .milliseconds(250)) }
             }
         case let .documentSaved(id, _, _):
             guard let document = documents.document(id: id) else { return }
-            tabBar.updateTab(tabItem(document))
+            updateTabs(for: document)
+            refreshBreadcrumbs()
+            scheduleSessionSave()
             if id == documents.activeDocumentID {
-                refreshBreadcrumbs()
                 refreshBranch(force: false)
                 statusBar.updateLanguage(document.language)
                 window?.title = "LiteEdit — \(document.displayName)"
@@ -1092,13 +1399,16 @@ final class WindowCoordinator: NSWindowController,
                 if showsGitBlame { refreshGitBlame() }
             }
         case let .documentLanguageChanged(id):
-            guard let document = documents.activeDocument, document.id == id else { return }
-            workspaceVC.breadcrumbs.clearSymbols()
-            inspectorVC.setSymbol(nil)
-            statusBar.updateLanguage(document.language)
-            refreshInspectorFile()
-            refreshSplitButton()
-            activateLanguageForContext()
+            for pane in workspaceVC.splitContainer.panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
+                pane.breadcrumbs.clearSymbols()
+            }
+            if let document = documents.activeDocument, document.id == id {
+                inspectorVC.setSymbol(nil)
+                statusBar.updateLanguage(document.language)
+                refreshInspectorFile()
+                refreshSplitButton()
+                activateLanguageForContext()
+            }
         case .moduleActivated(ModuleID.languageSupport.rawValue):
             attachOutline()
             languageSupport?.refreshSymbolInspection()
@@ -1113,6 +1423,83 @@ final class WindowCoordinator: NSWindowController,
         }
     }
 
+    private func updatePaneMinimumSize() {
+        let minimum = workspaceVC.splitContainer.minimumContentSize
+        if let window {
+            let minimumWindow = NSSize(width: max(640, minimum.width + 2),
+                                       height: max(420, minimum.height + 112))
+            window.minSize = minimumWindow
+            let size = windowWillResize(window, to: window.frame.size)
+            if window.frame.size != size {
+                var frame = window.frame
+                frame.origin.y += frame.height - size.height
+                frame.size = size
+                window.setFrame(frame, display: true)
+            }
+        }
+        centerItem.minimumThickness = max(320, minimum.width)
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard let workspaceVC, sidebarItem != nil, inspectorItem != nil,
+              editorLayout.allPanes.count > 1 else { return frameSize }
+        let minimum = workspaceVC.splitContainer.minimumContentSize
+        let editorWidth = max(320, minimum.width)
+        let sidebarWidth = max(sidebarItem.minimumThickness, sidebarHost.frame.width) + 1
+        let inspectorWidth = max(inspectorItem.minimumThickness, inspectorVC.view.frame.width) + 1
+        let rightWidth = isInspectorVisible ? inspectorWidth : 0
+        let leftWidth = isSidebarVisible ? sidebarWidth : 0
+        if isInspectorVisible && frameSize.width < editorWidth + leftWidth + rightWidth {
+            inspectorItem.isCollapsed = true
+        }
+        if isSidebarVisible && frameSize.width < editorWidth + leftWidth + (isInspectorVisible ? rightWidth : 0) {
+            sidebarItem.isCollapsed = true
+        }
+        if isDrawerVisible && frameSize.height < minimum.height + 112 + workspaceVC.drawerItem.minimumThickness {
+            workspaceVC.setDrawerVisible(false)
+        }
+        return NSSize(width: max(sender.minSize.width, frameSize.width),
+                      height: max(sender.minSize.height, frameSize.height))
+    }
+
+    private func refreshFocusedContext() {
+        let paneID = editorLayout.focusedPaneID
+        let document = documents.activeDocument
+        guard paneID != displayedPaneID || document?.id != displayedDocumentID else { return }
+        if let previous = displayedPaneID, previous != paneID,
+           let editor = workspaceVC.splitContainer.panes[previous]?.editor {
+            editor.setBlameAnnotations([:], visible: false)
+            editor.dismissHover()
+        }
+        displayedPaneID = paneID
+        displayedDocumentID = document?.id
+        prefersGoWorkspace = false
+        tabBar.selectTab(id: selectedTab)
+        refreshBreadcrumbs(in: focusedPane)
+        refreshBranch(force: false)
+        statusBar.updateLanguage(showingDiff ? .plainText : document?.language ?? .plainText)
+        window?.title = "LiteEdit — \(showingDiff ? diffTitle : document?.displayName ?? "Untitled")"
+        updateToolbarTitle()
+        inspectorVC.setSymbol(nil)
+        refreshInspectorFile()
+        recordTabVisit()
+        if let url = document?.fileURL { sidebarVC.revealFile(url) }
+        activateLanguageForContext()
+        if showsGitBlame { refreshGitBlame() }
+        if showingDiff {
+            statusBar.updateCursor(line: 1, col: 1)
+            workspaceVC.setFindBarVisible(false)
+        } else {
+            editorVC.refreshCursor()
+            if !findBar.isHidden { findBar.refreshCount() }
+        }
+    }
+
+    private func updateTabs(for document: Document) {
+        let item = tabItem(document)
+        for pane in workspaceVC.splitContainer.panes.values { pane.tabBar.updateTab(item) }
+    }
+
     private func tabItem(_ document: Document) -> TabItem {
         TabItem(id: .document(document.id), title: document.displayName, isModified: document.isModified,
                 icon: document.fileURL.map(workspaceFileIcon) ?? .document)
@@ -1121,28 +1508,31 @@ final class WindowCoordinator: NSWindowController,
     // MARK: - EditorViewControllerDelegate
 
     func editorCursorMoved(_ vc: EditorViewController, line: Int, col: Int) {
+        guard let workspaceVC, !reconcilingPanes else { return }
+        if let pane = workspaceVC.splitContainer.panes.values.first(where: { $0.editor === vc }) {
+            pane.breadcrumbs.updateCursor(offset: vc.selectedUTF16Range.location)
+            if !pane.showingDiff, let tab = editorLayout.activeDocumentID(in: pane.id).map(TabID.document),
+               !traversingHistory {
+                let location = NavigationHistory.Location(tab: tab, offset: vc.navigationOffset)
+                if pane.history.current?.tab == tab { pane.history.updateCurrent(location) }
+                else { pane.history.record(location) }
+                pane.tabBar.updateHistory(back: pane.history.canGoBack, forward: pane.history.canGoForward)
+            }
+        }
+        guard vc === editorVC, !showingDiff else { return }
         statusBar.updateCursor(line: line, col: col)
-        if !traversingHistory, let location = displayedLocation { navigationHistory.updateCurrent(location) }
-        workspaceVC.breadcrumbs.updateCursor(offset: vc.selectedUTF16Range.location)
         languageSupport?.refreshSymbolInspection()
     }
 
-    // MARK: - TabBarViewDelegate
-
-    func tabBarDidSelectTab(id: TabID) {
-        switch id {
+    private func selectTab(_ tab: TabID, in paneID: PaneID) {
+        focusPane(paneID, moveResponder: false)
+        switch tab {
         case let .document(id):
-            documents.selectDocument(id: id)
+            documents.selectDocument(id: id, in: paneID)
             setDiffVisible(false)
+            editorVC.focus()
         case .diff:
             setDiffVisible(true)
-        }
-    }
-
-    func tabBarDidCloseTab(id: TabID) {
-        switch id {
-        case let .document(id): requestClose(id: id)
-        case .diff: diffViewer?.onClose?()
         }
     }
 
@@ -1173,23 +1563,46 @@ final class WindowCoordinator: NSWindowController,
         editorVC.focus()
     }
     func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int {
-        editorVC.matchCount(text, caseSensitive: caseSensitive, regex: regex)
+        showingDiff ? 0 : editorVC.matchCount(text, caseSensitive: caseSensitive, regex: regex)
     }
 
     // MARK: - Session persistence
 
+    private func scheduleSessionSave() {
+        guard hasRestoredSession, !terminating else { return }
+        sessionSaveTask?.cancel()
+        sessionSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) }
+            catch { return }
+            self?.saveSession()
+        }
+    }
+
     func saveSession() {
-        editorVC.captureViewport()
+        sessionSaveTask?.cancel()
+        sessionSaveTask = nil
+        var carets: [PaneID: [DocumentID: Int]] = [:]
+        var views: [PaneID: [DocumentID: SessionEditorViewState]] = [:]
+        for state in editorLayout.allPanes {
+            guard let pane = workspaceVC.splitContainer.panes[state.id] else { continue }
+            for tab in state.tabs {
+                let id = tab.documentID
+                let viewport = pane.editor.viewportState(for: id)
+                carets[state.id, default: [:]][id] = viewport?.caretOffset ?? 0
+                views[state.id, default: [:]][id] = viewport?.sessionState
+            }
+        }
         let files = documents.documents.compactMap(\.fileURL)
         var cursors: [String: Int] = [:]
         for document in documents.documents {
             if let path = document.fileURL?.path {
-                cursors[path] = editorVC.caretOffset(for: document.id)
+                cursors[path] = carets[editorLayout.focusedPaneID]?[document.id]
             }
         }
         sessions.save(SessionSnapshot(
             folder: workspace.rootURL, files: files, activeFile: documents.activeDocument?.fileURL,
-            cursors: cursors, windowZoomed: window?.isZoomed ?? false))
+            cursors: cursors, windowZoomed: window?.isZoomed ?? false,
+            layout: documents.makeSessionLayout(caretOffsets: carets, viewStates: views)))
     }
 
     func restoreSession() {
@@ -1200,21 +1613,23 @@ final class WindowCoordinator: NSWindowController,
                 openFolderDirect(folder)
             }
         }
-
-        let starterID = documents.activeDocumentID
-        var openedFiles: [URL] = []
-        var openedIDs: [String: DocumentID] = [:]
-        for url in snapshot.files where FileManager.default.fileExists(atPath: url.path) {
-            guard let document = try? documents.openFile(url: url, inNewTab: true) else { continue }
-            openedFiles.append(url)
-            openedIDs[url.path] = document.id
-            RecentItems.addFile(url)
-            editorVC.setCaretOffset(snapshot.cursors[url.path] ?? 0, for: document.id)
+        var views: [PaneID: [DocumentID: SessionEditorViewState]] = [:]
+        let carets = documents.restoreSessionLayout(snapshot, viewStates: { views = $0 })
+        for (paneID, offsets) in carets {
+            guard let pane = workspaceVC.splitContainer.panes[paneID] else { continue }
+            for (documentID, offset) in offsets where views[paneID]?[documentID] == nil {
+                pane.editor.setCaretOffset(offset, for: documentID)
+            }
         }
-        if !openedFiles.isEmpty, let starterID { documents.closeDocument(id: starterID) }
-        if let active = snapshot.restoredActiveFile(among: openedFiles), let id = openedIDs[active.path] {
-            documents.selectDocument(id: id)
+        for (paneID, states) in views {
+            guard let pane = workspaceVC.splitContainer.panes[paneID] else { continue }
+            for (documentID, state) in states {
+                pane.editor.setViewportState(EditorViewportState(session: state), for: documentID)
+            }
         }
+        for url in documents.documents.compactMap(\.fileURL) { RecentItems.addFile(url) }
+        focusEditorResponder()
+        hasRestoredSession = true
         if snapshot.windowZoomed, let window, !window.isZoomed {
             DispatchQueue.main.async { [weak window] in window?.zoom(nil) }
         }

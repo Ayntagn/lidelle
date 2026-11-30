@@ -3,6 +3,8 @@ import Foundation
 package enum EditorEvent: Equatable, Sendable {
     case workspaceOpened(URL)
     case documentOpened(DocumentID)
+    case paneLayoutChanged
+    case paneFocusChanged(paneID: PaneID, documentID: DocumentID?)
     case activeDocumentChanged(DocumentID?)
     case documentContentChanged(id: DocumentID, revision: Int)
     case documentLanguageChanged(DocumentID)

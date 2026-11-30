@@ -12,7 +12,7 @@ struct WorkspaceEditApplier {
 
     private struct Change: Sendable {
         let url: URL
-        let original: Data?
+        let diskContents: Data?
         let openDocument: Document?
         let replacement: String
         let edits: [ResolvedLSPTextEdit]
@@ -44,33 +44,30 @@ struct WorkspaceEditApplier {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
 
-        let current = self.snapshot().openFiles
-        for change in plan {
-            try documents.validateDiskWrite(to: change.url)
-            let open = current[change.uri] ?? []
-            if let original = change.openDocument {
-                guard open.count == 1, let document = open.first,
-                      document.id == original.id, document.revision == original.revision else {
-                    throw Self.changed(change.url)
-                }
-            } else {
-                guard open.isEmpty, try Data(contentsOf: change.url) == change.original else {
-                    throw Self.changed(change.url)
-                }
+        let deferred = try validate(plan)
+        if !deferred.isEmpty {
+            for id in deferred { _ = try documents.loadDocumentContent(id: id) }
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            // Loading emits store events. Revalidate identities and the bytes
+            // read by the loader before publishing any edits.
+            guard try validate(plan).isEmpty else {
+                throw EditFailure(message: "A restored tab could not be loaded for the workspace edit.")
             }
         }
         // Commit on the same actor as editor/store events so the checked buffers
         // cannot change between validation and publication.
+        let activeDocumentID = documents.activeDocumentID
         var written: [(Change, Data)] = []
         do {
             for change in plan {
-                guard let original = change.original else { continue }
+                guard change.openDocument == nil, let original = change.diskContents else { continue }
                 guard try Data(contentsOf: change.url) == original else { throw Self.changed(change.url) }
                 let replacement = Data(change.replacement.utf8)
                 try replacement.write(to: change.url, options: .atomic)
                 written.append((change, replacement))
             }
-            if let active = plan.first(where: { $0.openDocument?.id == documents.activeDocumentID }),
+            if let active = plan.first(where: { $0.openDocument?.id == activeDocumentID }),
                let document = active.openDocument {
                 let edits = active.edits.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
                 guard editor.applyTextEdits(edits, to: document.id, revision: document.revision,
@@ -82,7 +79,7 @@ struct WorkspaceEditApplier {
             var failedRestores: [String] = []
             for (change, replacement) in written.reversed() {
                 do {
-                    guard try Data(contentsOf: change.url) == replacement, let original = change.original else {
+                    guard try Data(contentsOf: change.url) == replacement, let original = change.diskContents else {
                         throw Self.changed(change.url)
                     }
                     try original.write(to: change.url, options: .atomic)
@@ -97,11 +94,42 @@ struct WorkspaceEditApplier {
         }
 
         for change in plan {
-            if let document = change.openDocument, document.id != documents.activeDocumentID {
-                documents.updateContent(id: document.id, content: change.replacement)
+            guard let document = change.openDocument, document.id != activeDocumentID else { continue }
+            let edits = change.edits.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
+            if !editor.applyTextEdits(edits, to: document.id, revision: document.revision, actionName: actionName) {
+                _ = documents.updateContent(id: document.id, content: change.replacement, baseRevision: document.revision)
             }
         }
         return written.map { $0.0.url }
+    }
+
+    private func validate(_ plan: [Change]) throws -> [DocumentID] {
+        let current = snapshot().openFiles
+        var deferred: [DocumentID] = []
+        for change in plan {
+            try documents.validateDiskWrite(to: change.url)
+            if let original = change.diskContents, try Data(contentsOf: change.url) != original {
+                throw Self.changed(change.url)
+            }
+            let open = current[change.uri] ?? []
+            guard let original = change.openDocument else {
+                guard open.isEmpty else { throw Self.changed(change.url) }
+                continue
+            }
+            guard open.count == 1, let document = open.first,
+                  document.id == original.id, document.revision == original.revision else {
+                throw Self.changed(change.url)
+            }
+            if !document.isContentLoaded {
+                deferred.append(document.id)
+            } else if let bytes = change.diskContents {
+                guard let originalText = String(data: bytes, encoding: .utf8),
+                      document.content.utf8.elementsEqual(originalText.utf8) else {
+                    throw Self.changed(change.url)
+                }
+            }
+        }
+        return deferred
     }
 
     private nonisolated static func prepare(_ edit: LSPWorkspaceEdit, from snapshot: Snapshot) throws -> [Change] {
@@ -123,10 +151,10 @@ struct WorkspaceEditApplier {
                 guard version == (document?.revision ?? 0) else { throw changed(url) }
             }
 
-            let original: Data?
+            let diskContents: Data?
             let content: String
-            if let document {
-                original = nil
+            if let document, document.isContentLoaded {
+                diskContents = nil
                 content = document.content
             } else {
                 let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
@@ -136,13 +164,13 @@ struct WorkspaceEditApplier {
                 guard let text = String(data: data, encoding: .utf8) else {
                     throw EditFailure(message: "\(url.lastPathComponent) is not a UTF-8 text file.")
                 }
-                original = data
+                diskContents = data
                 content = text
             }
             let edits = try LSPTextEditApplier.resolve(textEdits: entry.edits, in: content)
             let replacement = LSPTextEditApplier.apply(resolvedEdits: edits, to: content)
             guard !content.utf8.elementsEqual(replacement.utf8) else { continue }
-            changes.append(Change(url: url, original: original, openDocument: document,
+            changes.append(Change(url: url, diskContents: diskContents, openDocument: document,
                                   replacement: replacement, edits: edits))
         }
         return changes

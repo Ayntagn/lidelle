@@ -1,0 +1,201 @@
+import AppKit
+import LiteEditCore
+import LiteEditEditor
+
+struct PaneTabDrag: Codable, Equatable {
+    static let pasteboardType = NSPasteboard.PasteboardType("app.liteedit.pane-tab")
+    let workspaceToken: UUID
+    let sourcePaneID: PaneID
+    let tabID: EditorTabID
+    let documentID: DocumentID
+
+    static func read(from pasteboard: NSPasteboard) -> Self? {
+        guard let data = pasteboard.data(forType: pasteboardType) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    @MainActor static func wantsCopy(_ sender: NSDraggingInfo) -> Bool {
+        let operations = sender.draggingSourceOperationMask
+        return operations.contains(.copy)
+            && (!operations.contains(.move) || NSEvent.modifierFlags.contains(.option))
+    }
+}
+
+final class EditorPaneViewController: NSViewController {
+    let id: PaneID
+    let editor: EditorViewController
+    let tabBar = TabBarView()
+    let breadcrumbs: BreadcrumbBarView
+    var history = NavigationHistory()
+    var showingDiff = false
+    var onDrop: ((PaneTabDrag, DropEdge?, Bool, Bool) -> Bool)?
+    private let sourceSplit = NSSplitViewController()
+    private let content = PaneDropView()
+    private var previewItem: NSSplitViewItem?
+
+    init(id: PaneID, editor: EditorViewController, workspace: WorkspaceService) {
+        self.id = id
+        self.editor = editor
+        breadcrumbs = BreadcrumbBarView(workspace: workspace)
+        super.init(nibName: nil, bundle: nil)
+        sourceSplit.splitView.isVertical = true
+        sourceSplit.splitView.dividerStyle = .thin
+        sourceSplit.addSplitViewItem(NSSplitViewItem(viewController: editor))
+        addChild(sourceSplit)
+        content.onDrop = { [weak self] drag, edge, copy, perform in
+            self?.onDrop?(drag, edge, copy, perform) ?? false
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = AppearanceBackgroundView(fillColor: Theme.background)
+        for child in [tabBar, breadcrumbs, content] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: view.topAnchor),
+            tabBar.heightAnchor.constraint(equalToConstant: 29),
+            breadcrumbs.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            breadcrumbs.heightAnchor.constraint(equalToConstant: 25),
+            content.topAnchor.constraint(equalTo: breadcrumbs.bottomAnchor),
+            content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        pin(sourceSplit.view)
+    }
+
+    var hasMarkdownPreview: Bool { previewItem != nil }
+
+    func previewContains(_ responder: NSView?) -> Bool {
+        guard let responder, let preview = previewItem?.viewController.view else { return false }
+        return responder.isDescendant(of: preview)
+    }
+
+    func setMarkdownPreview(_ preview: MarkdownPreviewViewController?) {
+        if previewItem?.viewController === preview { return }
+        if let previewItem { sourceSplit.removeSplitViewItem(previewItem) }
+        previewItem = nil
+        guard let preview else { return }
+        let item = NSSplitViewItem(viewController: preview)
+        item.preferredThicknessFraction = 0.5
+        previewItem = item
+        sourceSplit.addSplitViewItem(item)
+        let split = sourceSplit.splitView
+        split.layoutSubtreeIfNeeded()
+        if split.bounds.width > split.dividerThickness {
+            split.setPosition((split.bounds.width - split.dividerThickness) / 2, ofDividerAt: 0)
+        }
+    }
+
+    func addDiff(_ diff: DiffViewerViewController) {
+        addChild(diff)
+        pin(diff.view)
+    }
+
+    func removeDiff(_ diff: DiffViewerViewController) {
+        diff.view.removeFromSuperview()
+        diff.removeFromParent()
+    }
+
+    func setDiffVisible(_ visible: Bool) {
+        showingDiff = visible
+        sourceSplit.view.isHidden = visible
+    }
+
+    private func pin(_ child: NSView) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(child, positioned: .below, relativeTo: content.highlight)
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: content.topAnchor),
+            child.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            child.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
+    }
+}
+
+private final class PaneDropView: NSView {
+    let highlight = DropHighlightView()
+    var onDrop: ((PaneTabDrag, DropEdge?, Bool, Bool) -> Bool)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([PaneTabDrag.pasteboardType])
+        addSubview(highlight)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let (edge, rect) = zone(at: convert(sender.draggingLocation, from: nil))
+        let copy = PaneTabDrag.wantsCopy(sender)
+        guard let drag = PaneTabDrag.read(from: sender.draggingPasteboard),
+              onDrop?(drag, edge, copy, false) == true else {
+            highlight.isHidden = true
+            return []
+        }
+        highlight.frame = rect.insetBy(dx: 1, dy: 1)
+        highlight.isHidden = false
+        return copy ? .copy : .move
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { highlight.isHidden = true }
+    override func draggingEnded(_ sender: NSDraggingInfo) { highlight.isHidden = true }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        PaneTabDrag.read(from: sender.draggingPasteboard) != nil
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        highlight.isHidden = true
+        guard let drag = PaneTabDrag.read(from: sender.draggingPasteboard) else { return false }
+        let (edge, _) = zone(at: convert(sender.draggingLocation, from: nil))
+        return onDrop?(drag, edge, PaneTabDrag.wantsCopy(sender), true) == true
+    }
+
+    private func zone(at point: NSPoint) -> (DropEdge?, NSRect) {
+        let xBand = min(66, bounds.width * 0.22)
+        let yBand = min(54, bounds.height * 0.22)
+        let halfWidth = bounds.width / 2
+        let halfHeight = bounds.height / 2
+        if point.x < xBand { return (.leading, NSRect(x: 0, y: 0, width: halfWidth, height: bounds.height)) }
+        if point.x > bounds.width - xBand {
+            return (.trailing, NSRect(x: halfWidth, y: 0, width: halfWidth, height: bounds.height))
+        }
+        if point.y < yBand { return (.bottom, NSRect(x: 0, y: 0, width: bounds.width, height: halfHeight)) }
+        if point.y > bounds.height - yBand {
+            return (.top, NSRect(x: 0, y: halfHeight, width: bounds.width, height: halfHeight))
+        }
+        return (nil, bounds)
+    }
+}
+
+final class DropHighlightView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+        NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+        path.fill()
+        NSColor.controlAccentColor.withAlphaComponent(0.65).setStroke()
+        path.stroke()
+    }
+}

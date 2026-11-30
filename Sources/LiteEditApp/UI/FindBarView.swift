@@ -173,7 +173,7 @@ final class FindBarView: AppearanceBackgroundView, NSSearchFieldDelegate {
         onHeightChange?(intrinsicContentSize.height)
     }
 
-    private func refreshCount() {
+    func refreshCount() {
         let t = searchField.stringValue
         guard !t.isEmpty else {
             matchLabel.stringValue = ""

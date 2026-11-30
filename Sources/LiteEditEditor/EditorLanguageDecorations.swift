@@ -50,8 +50,9 @@ package struct EditorInlayHint: Equatable, Sendable {
 
 @MainActor
 struct DiagnosticDecorations {
-    static func render(_ diagnostics: [EditorDiagnostic], in storage: NSTextStorage, replacingExisting: Bool) {
-        guard storage.length > 0, let layout = storage.layoutManagers.first else { return }
+    static func render(_ diagnostics: [EditorDiagnostic], in storage: NSTextStorage, layout: NSLayoutManager,
+                       replacingExisting: Bool) {
+        guard storage.length > 0 else { return }
         if replacingExisting {
             let range = NSRange(location: 0, length: storage.length)
             layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)

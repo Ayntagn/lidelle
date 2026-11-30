@@ -1,9 +1,9 @@
 import Foundation
 
-package struct DocumentID: Hashable, Sendable {
-    private let value = UUID()
+package struct DocumentID: Hashable, Codable, Sendable {
+    private let value: UUID
 
-    package init() {}
+    package init() { value = UUID() }
 }
 
 package struct Document: Identifiable, Sendable {
@@ -14,6 +14,8 @@ package struct Document: Identifiable, Sendable {
     package private(set) var revision = 0
     package private(set) var language: DocumentLanguage
     package private(set) var isModified = false
+    // Restored inactive tabs may have only metadata until they are needed.
+    package private(set) var isContentLoaded = true
     private var conflictsWithDisk = false
     private var languageOverride: DocumentLanguage?
 
@@ -25,12 +27,25 @@ package struct Document: Identifiable, Sendable {
         self.languageOverride = language
     }
 
+    init(deferredFileURL: URL) {
+        self.init(fileURL: deferredFileURL)
+        isContentLoaded = false
+    }
+
+    mutating func loadContent() throws {
+        guard !isContentLoaded, let fileURL else { return }
+        let text = try Self.read(fileURL)
+        content = text
+        savedContent = text
+        isContentLoaded = true
+    }
+
     package var displayName: String { fileURL?.lastPathComponent ?? "Untitled" }
     package var title: String { isModified ? "\(displayName) •" : displayName }
 
     @discardableResult
     package mutating func updateContent(_ content: String) -> Bool {
-        guard !Self.sameBytes(self.content, content) else { return false }
+        guard isContentLoaded, !Self.sameBytes(self.content, content) else { return false }
         self.content = content
         revision += 1
         isModified = !Self.sameBytes(content, savedContent)
@@ -43,8 +58,11 @@ package struct Document: Identifiable, Sendable {
     }
 
     package static func open(url: URL) throws -> Document {
-        let content = try String(contentsOf: url, encoding: .utf8)
-        return Document(fileURL: url, content: content)
+        try Document(fileURL: url, content: read(url))
+    }
+
+    private static func read(_ url: URL) throws -> String {
+        try String(contentsOf: url, encoding: .utf8)
     }
 
     package mutating func save() throws {
@@ -53,6 +71,7 @@ package struct Document: Identifiable, Sendable {
     }
 
     package mutating func save(to url: URL) throws {
+        try loadContent()
         if conflictsWithDisk, fileURL?.standardizedFileURL == url.standardizedFileURL {
             throw DocumentDiskConflict(fileName: displayName)
         }

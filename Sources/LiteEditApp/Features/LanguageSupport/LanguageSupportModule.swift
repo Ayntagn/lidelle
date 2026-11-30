@@ -48,7 +48,8 @@ final class LanguageSupportModule: EditorModule {
         var errorDescription: String? { message }
     }
 
-    private let editor: EditorViewController
+    private let focusedEditor: () -> EditorViewController?
+    private var editor: EditorViewController? { focusedEditor() }
     private weak var window: NSWindow?
     private let settings: ModuleSettingsStore
     private let isEditorVisible: () -> Bool
@@ -84,10 +85,13 @@ final class LanguageSupportModule: EditorModule {
     private var inspectionTask: Task<Void, Never>?
     private var cachedDocumentSymbols: (id: DocumentID, revision: Int, url: URL, symbols: [LSPDocumentSymbol])?
     private var inspectionRequest: (documentID: DocumentID, revision: Int, offset: Int)?
+    private weak var presentedEditor: EditorViewController?
+    private var presentedPaneID: PaneID?
+    private var presentedDocumentID: DocumentID?
     private var commandTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
 
-    init(editor: EditorViewController, window: NSWindow?, settings: ModuleSettingsStore,
+    init(editor: @escaping () -> EditorViewController?, window: NSWindow?, settings: ModuleSettingsStore,
          isEditorVisible: @escaping () -> Bool,
          prefersWorkspaceRoot: @escaping () -> Bool,
          navigate: @escaping (LSPLocation) -> Void, revealPanel: @escaping () -> Void,
@@ -97,7 +101,7 @@ final class LanguageSupportModule: EditorModule {
          updateDocumentSymbols: @escaping (Document?, [LSPDocumentSymbol]) -> Void = { _, _ in },
          updateDiagnostics: @escaping (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void,
          dismissFilePicker: @escaping () -> Void) {
-        self.editor = editor
+        focusedEditor = editor
         self.window = window
         self.settings = settings
         self.isEditorVisible = isEditorVisible
@@ -128,6 +132,7 @@ final class LanguageSupportModule: EditorModule {
             }
         }
         subscription = context.events.subscribe { [weak self] in self?.handle($0) }
+        updateFocusedEditor(context.documents)
         scheduleContextUpdate()
     }
 
@@ -138,6 +143,10 @@ final class LanguageSupportModule: EditorModule {
             context?.commands.unregister(descriptor.id)
         }
         clearEditorDecorations()
+        presentedEditor?.dismissHover()
+        presentedEditor = nil
+        presentedPaneID = nil
+        presentedDocumentID = nil
         context = nil
         controller = nil
         subscription = nil
@@ -174,23 +183,32 @@ final class LanguageSupportModule: EditorModule {
         case .moduleSettingsChanged(.inlayHints):
             if !settings.inlayHintsEnabled {
                 for document in context.documents.documents where LanguageServerManager.supports(document) {
-                    editor.setInlayHints([], for: document.id, revision: document.revision)
+                    editor?.setInlayHints([], for: document.id, revision: document.revision)
                 }
             }
             scheduleDecorations()
         case .moduleSettingsChanged(.goplsPath):
             scheduleContextUpdate()
-        case .workspaceOpened, .documentOpened, .documentClosed:
+        case .workspaceOpened, .documentOpened:
             scheduleContextUpdate()
-        case .activeDocumentChanged, .documentLanguageChanged:
+        case .documentClosed(let id):
+            enqueueSync { module, server in
+                do { try await module.closeDocument(id, on: server) }
+                catch { module.reportBackground(error) }
+            }
+            scheduleContextUpdate()
+        case .paneFocusChanged:
+            updateFocusedEditor(context.documents)
+        case .activeDocumentChanged:
             if let document = context.documents.activeDocument, let url = document.fileURL,
                let owner = openedDocuments.first(where: { $0.value == LSPFileURI.encode(url) })?.key,
                owner != document.id, diagnostics.removeValue(forKey: LSPFileURI.encode(url)) != nil {
                 publishDiagnostics()
-            } else {
-                showActiveDiagnostics()
             }
-            controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
+            updateFocusedEditor(context.documents)
+            scheduleContextUpdate()
+        case let .documentLanguageChanged(id):
+            if id == context.documents.activeDocumentID { invalidateFocusedLanguage() }
             scheduleContextUpdate()
         case let .documentContentChanged(id, revision):
             guard let document = context.documents.document(id: id), document.revision == revision,
@@ -206,7 +224,8 @@ final class LanguageSupportModule: EditorModule {
                 }
             }
             if id == context.documents.activeDocumentID { scheduleDecorations() }
-        case let .documentSaved(id, _, _):
+        case let .documentSaved(id, _, languageChanged):
+            if languageChanged, id == context.documents.activeDocumentID { invalidateFocusedLanguage() }
             if let document = context.documents.document(id: id), let url = document.fileURL,
                let root, Self.contains(url, in: root), LanguageServerManager.supports(document) {
                 enqueueSync { module, server in
@@ -225,6 +244,38 @@ final class LanguageSupportModule: EditorModule {
         }
     }
 
+    private func updateFocusedEditor(_ documents: DocumentStore) {
+        let paneID = documents.paneTree.focusedPaneID
+        let document = documents.activeDocument
+        guard paneID != presentedPaneID || document?.id != presentedDocumentID else { return }
+        let paneChanged = paneID != presentedPaneID
+        let documentChanged = document?.id != presentedDocumentID
+        presentedPaneID = paneID
+        presentedDocumentID = document?.id
+        if paneChanged { presentedEditor?.dismissHover() }
+        presentedEditor = editor
+        commandTask?.cancel()
+        clearSymbolInspection()
+        if documentChanged {
+            controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
+        }
+        if let document, let symbols = documentSymbols(for: document) {
+            updateDocumentSymbols(document, symbols)
+        }
+        showActiveDiagnostics()
+        if documentChanged { scheduleDecorations() }
+        else { refreshSymbolInspection() }
+    }
+
+    private func invalidateFocusedLanguage() {
+        commandTask?.cancel()
+        editor?.dismissHover()
+        clearDocumentSymbols()
+        clearSymbolInspection()
+        controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
+        showActiveDiagnostics()
+    }
+
     func scheduleContextUpdate() {
         pendingContextUpdate = true
         guard sessionTask == nil else { return }
@@ -233,11 +284,18 @@ final class LanguageSupportModule: EditorModule {
             defer { self.sessionTask = nil }
             while self.pendingContextUpdate, !Task.isCancelled, let context = self.context {
                 self.pendingContextUpdate = false
-                let file = context.documents.activeDocument?.fileURL
+                let active = context.documents.activeDocument
                 let workspace = context.workspace.rootURL
                 let preferWorkspace = self.prefersWorkspaceRoot()
-                let root = await Task.detached(priority: .userInitiated) {
-                    Self.workspaceRoot(file: file, folder: workspace, preferWorkspace: preferWorkspace)
+                let previousRoot = self.root
+                let goFiles = context.documents.documents.filter(LanguageServerManager.supports).compactMap(\.fileURL)
+                let root = await Task.detached(priority: .userInitiated) { () -> URL? in
+                    if !preferWorkspace, active.map(LanguageServerManager.supports) != true,
+                       let previousRoot, goFiles.contains(where: { Self.contains($0, in: previousRoot) }) {
+                        return previousRoot
+                    }
+                    return Self.workspaceRoot(file: active?.fileURL, folder: workspace, preferWorkspace: preferWorkspace)
+                        ?? goFiles.lazy.compactMap { LanguageServerManager.workspaceRoot(for: $0) }.first
                 }.value
                 guard !Task.isCancelled, !self.pendingContextUpdate else { continue }
                 await self.reconcileSession(for: root)
@@ -259,6 +317,10 @@ final class LanguageSupportModule: EditorModule {
             scheduleDecorations()
             return
         }
+        // A final tab close can also remove the root. Deliver queued close
+        // notifications before ending the connection for that workspace.
+        await syncTask?.value
+        guard !pendingContextUpdate, !Task.isCancelled else { return }
         let previousSession = detachSession()
         await previousSession?.shutdown()
         guard let desiredRoot, context != nil, !pendingContextUpdate, !Task.isCancelled else { return }
@@ -354,9 +416,8 @@ final class LanguageSupportModule: EditorModule {
             do {
                 for id in Array(module.openedDocuments.keys) where !wantedIDs.contains(id) {
                     try Task.checkCancellation()
-                    try await server.close(id)
+                    try await module.closeDocument(id, on: server)
                     guard module.session === server, !Task.isCancelled else { return }
-                    module.openedDocuments[id] = nil
                 }
                 for (uri, document) in wanted {
                     try Task.checkCancellation()
@@ -372,6 +433,14 @@ final class LanguageSupportModule: EditorModule {
         }
     }
 
+    private func closeDocument(_ id: DocumentID, on server: LanguageServerManager) async throws {
+        guard let uri = openedDocuments[id] else { return }
+        try await server.close(id)
+        guard session === server, !Task.isCancelled else { return }
+        openedDocuments[id] = nil
+        if diagnostics.removeValue(forKey: uri) != nil { publishDiagnostics() }
+    }
+
     private func enqueueSync(_ operation: @escaping @MainActor (LanguageSupportModule, LanguageServerManager) async -> Void) {
         guard ready, let token = sessionToken, let session else { return }
         let previous = syncTask
@@ -382,7 +451,7 @@ final class LanguageSupportModule: EditorModule {
         }
     }
 
-    private static func contains(_ url: URL, in root: URL) -> Bool {
+    private nonisolated static func contains(_ url: URL, in root: URL) -> Bool {
         let filePath = LSPFileURI.canonicalURL(url).path
         let rootPath = root.path
         return filePath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
@@ -397,7 +466,9 @@ final class LanguageSupportModule: EditorModule {
             if let revision = report.version {
                 let owner = openedDocuments.first(where: { $0.value == uri })?.key
                 let original = owner.flatMap(context.documents.document(id:)) ??
-                    context.documents.documents.first(where: { $0.fileURL.map(LSPFileURI.encode) == uri })
+                    context.documents.documents.first {
+                        $0.isContentLoaded && $0.fileURL.map(LSPFileURI.encode) == uri
+                    }
                 if let original, revision != original.revision { return }
             }
             diagnostics[uri] = report.diagnostics.isEmpty ? nil : report.diagnostics
@@ -436,7 +507,7 @@ final class LanguageSupportModule: EditorModule {
 
     private func showActiveDiagnostics() {
         guard let document = context?.documents.activeDocument, let url = document.fileURL else { return }
-        let values = diagnostics[LSPFileURI.encode(url)] ?? []
+        let values = LanguageServerManager.supports(document) ? diagnostics[LSPFileURI.encode(url)] ?? [] : []
         let rendered: [EditorDiagnostic]
         if values.isEmpty {
             rendered = []
@@ -455,10 +526,11 @@ final class LanguageSupportModule: EditorModule {
                                         source: diagnostic.source)
             }
         }
-        editor.setDiagnostics(rendered, for: document.id, revision: document.revision)
+        editor?.setDiagnostics(rendered, for: document.id, revision: document.revision)
     }
 
     private func clearEditorDecorations() {
+        guard let editor else { return }
         for document in context?.documents.documents ?? [] where LanguageServerManager.supports(document) {
             editor.setDiagnostics([], for: document.id, revision: document.revision)
             editor.setInlayHints([], for: document.id, revision: document.revision)
@@ -502,17 +574,17 @@ final class LanguageSupportModule: EditorModule {
             let semanticTokens = await semantic
             guard self.isCurrent(document, token: token) else { return }
             if let semanticTokens {
-                self.editor.setSemanticTokens(semanticTokens, for: document.id, revision: document.revision,
-                                              language: document.language)
+                self.editor?.setSemanticTokens(semanticTokens, for: document.id, revision: document.revision,
+                                               language: document.language)
             }
             let inlayHints = await hints
             guard self.isCurrent(document, token: token) else { return }
-            self.editor.setInlayHints(inlayHints, for: document.id, revision: document.revision)
+            self.editor?.setInlayHints(inlayHints, for: document.id, revision: document.revision)
         }
     }
 
     func refreshSymbolInspection() {
-        guard isSymbolInspectorVisible(), isEditorVisible(), ready, let session, let token = sessionToken,
+        guard isSymbolInspectorVisible(), isEditorVisible(), let editor, ready, let session, let token = sessionToken,
               let document = context?.documents.activeDocument, let url = document.fileURL,
               let root, LanguageServerManager.supports(document), Self.contains(url, in: root) else {
             clearSymbolInspection()
@@ -657,7 +729,7 @@ final class LanguageSupportModule: EditorModule {
     private func isCurrent(_ document: Document, token: UUID? = nil) -> Bool {
         guard !Task.isCancelled, let current = context?.documents.activeDocument,
               current.id == document.id, current.revision == document.revision,
-              current.fileURL == document.fileURL else { return false }
+              current.fileURL == document.fileURL, current.language == document.language else { return false }
         return token == nil || sessionToken == token
     }
 
@@ -684,7 +756,7 @@ final class LanguageSupportModule: EditorModule {
         case .workspaceSymbols:
             showWorkspaceSymbols()
         default:
-            guard isEditorVisible(), let document = context?.documents.activeDocument,
+            guard isEditorVisible(), let editor, let document = context?.documents.activeDocument,
                   document.language == .go, document.fileURL != nil else {
                 report(Failure(message: "Open a Go source file to use this command."))
                 return
@@ -709,7 +781,7 @@ final class LanguageSupportModule: EditorModule {
                     let session = try await self.readySession()
                     guard self.isCurrent(document), let token = self.sessionToken else { return }
                     try await self.perform(command, session: session, token: token, document: document,
-                                           selection: selection)
+                                           editor: editor, selection: selection)
                 } catch is CancellationError {
                     return
                 } catch {
@@ -729,7 +801,7 @@ final class LanguageSupportModule: EditorModule {
     }
 
     private func perform(_ command: CommandID, session: LanguageServerManager, token: UUID, document: Document,
-                         selection: NSRange) async throws {
+                         editor: EditorViewController, selection: NSRange) async throws {
         let offset = selection.location
         switch command {
         case .goToDefinition:
@@ -819,7 +891,7 @@ final class LanguageSupportModule: EditorModule {
     }
 
     private func applyServerEdit(_ edit: LSPWorkspaceEdit, token: UUID) async -> LSPApplyEditResult {
-        guard sessionToken == token, let session, let context else {
+        guard sessionToken == token, let session, let context, let editor else {
             return LSPApplyEditResult(applied: false, failureReason: "The Go workspace has changed.")
         }
         let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
@@ -917,7 +989,7 @@ final class LanguageSupportModule: EditorModule {
             }
         })
         panel.onDismiss = { [weak self] in
-            if self?.isEditorVisible() == true { self?.editor.focus() }
+            if self?.isEditorVisible() == true { self?.editor?.focus() }
         }
         picker = panel
         panel.present(in: window)
@@ -926,7 +998,7 @@ final class LanguageSupportModule: EditorModule {
     private func chooseCodeAction(_ actions: [LSPCodeAction], offset: Int) -> LSPCodeAction? {
         guard let window else { return nil }
         if actions.isEmpty {
-            editor.showHover("No code actions available.", atUTF16Offset: offset)
+            editor?.showHover("No code actions available.", atUTF16Offset: offset)
             return nil
         }
         let menu = NSMenu(title: "Code Actions")

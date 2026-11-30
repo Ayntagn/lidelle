@@ -27,11 +27,22 @@ struct TabItem: Equatable {
     }
 }
 
-final class TabBarView: AppearanceBackgroundView {
+struct TabMenuAction {
+    let title: String
+    var enabled = true
+    let perform: () -> Void
+}
+
+final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     weak var delegate: TabBarViewDelegate?
     var onBack: (() -> Void)?
     var onForward: (() -> Void)?
     var onToggleSplit: (() -> Void)?
+    var onSelect: ((TabID) -> Void)?
+    var onClose: ((TabID) -> Void)?
+    var dragPayload: ((TabID) -> PaneTabDrag?)?
+    var onDrop: ((PaneTabDrag, Int, Bool, Bool) -> Bool)?
+    var menuActions: ((TabID) -> [TabMenuAction])?
     let backButton = ChromeIconButton("chevron.left", label: "Go Back", size: 11)
     let forwardButton = ChromeIconButton("chevron.right", label: "Go Forward", size: 11)
     let splitButton = ChromeIconButton("rectangle.split.2x1", label: "Toggle Editor Split")
@@ -45,6 +56,8 @@ final class TabBarView: AppearanceBackgroundView {
     private let scroll = NSScrollView()
     private let track = NSView()
     private let bottomBorder = AppearanceBackgroundView(fillColor: .separatorColor)
+    private let insertionMarker = DropHighlightView()
+    private var paneFocused = false
     private let minimumTabWidth: CGFloat = 94
     private let maximumTabWidth: CGFloat = 180
 
@@ -70,6 +83,8 @@ final class TabBarView: AppearanceBackgroundView {
         splitButton.action = #selector(toggleSplit)
         updateHistory(back: false, forward: false)
         updateSplit(label: nil, active: false)
+        addSubview(insertionMarker)
+        registerForDraggedTypes([PaneTabDrag.pasteboardType])
         setAccessibilityRole(.tabGroup)
     }
 
@@ -89,6 +104,34 @@ final class TabBarView: AppearanceBackgroundView {
         splitButton.contentTintColor = active ? .controlAccentColor : .secondaryLabelColor
     }
 
+    func setPaneFocused(_ focused: Bool) {
+        guard paneFocused != focused else { return }
+        paneFocused = focused
+        bottomBorder.fillColor = focused ? NSColor.controlAccentColor.withAlphaComponent(0.56) : .separatorColor
+        setAccessibilityLabel(focused ? "Focused Editor Tabs" : "Editor Tabs")
+        needsLayout = true
+    }
+
+    func showSplitMenu(_ actions: [TabMenuAction]) {
+        let menu = makeMenu(actions)
+        menu.popUp(positioning: nil, at: NSPoint(x: splitButton.frame.minX, y: splitButton.frame.minY), in: self)
+    }
+
+    private func makeMenu(_ actions: [TabMenuAction]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for action in actions {
+            let item = NSMenuItem(title: action.title, action: #selector(runMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.isEnabled = action.enabled
+            item.representedObject = action
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func runMenuAction(_ item: NSMenuItem) { (item.representedObject as? TabMenuAction)?.perform() }
+
     @objc private func goBack() { onBack?() }
     @objc private func goForward() { onForward?() }
     @objc private func toggleSplit() { onToggleSplit?() }
@@ -104,8 +147,22 @@ final class TabBarView: AppearanceBackgroundView {
             indices = Dictionary(uniqueKeysWithValues: newTabs.enumerated().map { ($0.element.id, $0.offset) })
             items = newTabs.map { tab in
                 let view = TabStripItemView(item: tab)
-                view.onSelect = { [weak self] in self?.delegate?.tabBarDidSelectTab(id: tab.id) }
-                view.onClose = { [weak self] in self?.delegate?.tabBarDidCloseTab(id: tab.id) }
+                view.onSelect = { [weak self] in
+                    self?.onSelect?(tab.id)
+                    self?.delegate?.tabBarDidSelectTab(id: tab.id)
+                }
+                view.onClose = { [weak self] in
+                    self?.onClose?(tab.id)
+                    self?.delegate?.tabBarDidCloseTab(id: tab.id)
+                }
+                view.selectButton.onDrag = { [weak self, weak view] event in
+                    guard let self, let view else { return false }
+                    return self.beginTabDrag(tab.id, view: view, event: event)
+                }
+                view.selectButton.contextMenu = { [weak self] in
+                    guard let self, let actions = self.menuActions?(tab.id), !actions.isEmpty else { return nil }
+                    return self.makeMenu(actions)
+                }
                 track.addSubview(view)
                 return view
             }
@@ -137,7 +194,7 @@ final class TabBarView: AppearanceBackgroundView {
         let hairline = 1 / (window?.backingScaleFactor ?? 1)
         let leading: CGFloat = 54
         let trailing: CGFloat = 32
-        bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hairline)
+        bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: paneFocused ? 2 * hairline : hairline)
         backButton.frame = NSRect(x: 3, y: 1, width: 24, height: bounds.height - 2)
         forwardButton.frame = NSRect(x: 27, y: 1, width: 24, height: bounds.height - 2)
         navigationSeparator.frame = NSRect(x: leading - hairline, y: 0, width: hairline, height: bounds.height)
@@ -152,6 +209,66 @@ final class TabBarView: AppearanceBackgroundView {
         revealSelectedTab()
     }
 
+    private func beginTabDrag(_ id: TabID, view: NSView, event: NSEvent) -> Bool {
+        guard let payload = dragPayload?(id), let data = try? JSONEncoder().encode(payload),
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        let pasteboardItem = NSPasteboardItem()
+        pasteboardItem.setData(data, forType: PaneTabDrag.pasteboardType)
+        let drag = NSDraggingItem(pasteboardWriter: pasteboardItem)
+        drag.setDraggingFrame(convert(view.bounds, from: view), contents: image)
+        let session = beginDraggingSession(with: [drag], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        return true
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext)
+        -> NSDragOperation {
+        context == .withinApplication ? [.move, .copy] : []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let (index, x) = dropSlot(at: convert(sender.draggingLocation, from: nil))
+        let copy = PaneTabDrag.wantsCopy(sender)
+        guard let payload = PaneTabDrag.read(from: sender.draggingPasteboard),
+              onDrop?(payload, index, copy, false) == true else {
+            insertionMarker.isHidden = true
+            return []
+        }
+        insertionMarker.frame = NSRect(x: x - 1.5, y: 2, width: 3, height: max(0, bounds.height - 4))
+        insertionMarker.isHidden = false
+        return copy ? .copy : .move
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { insertionMarker.isHidden = true }
+    override func draggingEnded(_ sender: NSDraggingInfo) { insertionMarker.isHidden = true }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        PaneTabDrag.read(from: sender.draggingPasteboard) != nil
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        insertionMarker.isHidden = true
+        guard let payload = PaneTabDrag.read(from: sender.draggingPasteboard) else { return false }
+        let (index, _) = dropSlot(at: convert(sender.draggingLocation, from: nil))
+        return onDrop?(payload, index, PaneTabDrag.wantsCopy(sender), true) == true
+    }
+
+    private func dropSlot(at point: NSPoint) -> (Int, CGFloat) {
+        let documentViews = zip(tabs, items).compactMap { $0.id == .diff ? nil : $1 }
+        let localX = track.convert(point, from: self).x
+        let index = documentViews.firstIndex { $0.frame.midX > localX } ?? documentViews.count
+        let trackX = index < documentViews.count
+            ? documentViews[index].frame.minX
+            : documentViews.last?.frame.maxX ?? track.bounds.maxX
+        let x = convert(NSPoint(x: trackX, y: 0), from: track).x
+        return (index, min(max(x, scroll.frame.minX + 1), scroll.frame.maxX - 1))
+    }
+
     private func revealSelectedTab() {
         guard let selectedID, let item = tabView(for: selectedID), !item.frame.isEmpty else { return }
         track.scrollToVisible(item.frame)
@@ -159,7 +276,7 @@ final class TabBarView: AppearanceBackgroundView {
 }
 
 final class TabStripItemView: AppearanceBackgroundView {
-    let selectButton = NSButton(title: "", target: nil, action: nil)
+    let selectButton = TabSelectionButton(title: "", target: nil, action: nil)
     let closeButton = ChromeIconButton("xmark", label: "Close Tab", size: 9)
     let modifiedIndicator = AppearanceBackgroundView(fillColor: .secondaryLabelColor)
     private let icon = NSImageView()
@@ -261,4 +378,27 @@ final class TabStripItemView: AppearanceBackgroundView {
 
     @objc private func selectTab() { onSelect?() }
     @objc private func closeTab() { onClose?() }
+}
+
+final class TabSelectionButton: NSButton {
+    var onDrag: ((NSEvent) -> Bool)?
+    var contextMenu: (() -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() ?? super.menu(for: event) }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let onDrag, let window else {
+            super.mouseDown(with: event)
+            return
+        }
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp {
+                if bounds.contains(convert(next.locationInWindow, from: nil)) { performClick(nil) }
+                return
+            }
+            let start = event.locationInWindow
+            let end = next.locationInWindow
+            if hypot(end.x - start.x, end.y - start.y) >= 4, onDrag(next) { return }
+        }
+    }
 }

@@ -7,13 +7,16 @@ final class MarkdownPreviewModule: EditorModule {
     static let moduleID = ModuleID.markdownPreview.rawValue
     let id = MarkdownPreviewModule.moduleID
 
-    private let present: (MarkdownPreviewViewController?) -> Void
+    private let present: (PaneID, MarkdownPreviewViewController?) -> Void
     private var context: ModuleContext?
     private var subscription: EventBus.Token?
-    private var controller: MarkdownPreviewViewController?
-    private var renderTask: Task<Void, Never>?
-    private var pending: Snapshot?
-    private(set) var isPreviewRequested = false
+    private var previews: [PaneID: Preview] = [:]
+
+    private final class Preview {
+        var controller: MarkdownPreviewViewController?
+        var renderTask: Task<Void, Never>?
+        var pending: Snapshot?
+    }
 
     private struct Snapshot: Equatable {
         let id: DocumentID
@@ -27,7 +30,7 @@ final class MarkdownPreviewModule: EditorModule {
         }
     }
 
-    init(present: @escaping (MarkdownPreviewViewController?) -> Void) {
+    init(present: @escaping (PaneID, MarkdownPreviewViewController?) -> Void) {
         self.present = present
     }
 
@@ -41,80 +44,91 @@ final class MarkdownPreviewModule: EditorModule {
     }
 
     func deactivate() {
-        hidePreview()
+        for id in Array(previews.keys) { hidePreview(in: id) }
         if let subscription { context?.events.unsubscribe(subscription) }
         subscription = nil
         context = nil
     }
 
-    func togglePreview() {
-        if isPreviewRequested {
-            hidePreview()
-        } else if let document = context?.documents.activeDocument, Self.supports(document) {
-            isPreviewRequested = true
-            refresh(debounce: false)
+    func togglePreview(in id: PaneID) {
+        if previews[id] != nil {
+            hidePreview(in: id)
+        } else if let document = document(in: id), Self.supports(document) {
+            let preview = Preview()
+            previews[id] = preview
+            refresh(preview, in: id, debounce: false)
         }
     }
 
-    private func hidePreview() {
-        isPreviewRequested = false
-        removePanel()
+    private func document(in id: PaneID) -> Document? {
+        guard let documents = context?.documents else { return nil }
+        return documents.paneTree.activeDocumentID(in: id).flatMap(documents.document(id:))
     }
 
-    private func removePanel() {
-        renderTask?.cancel()
-        renderTask = nil
-        pending = nil
-        guard controller != nil else { return }
-        controller = nil
-        present(nil)
+    private func hidePreview(in id: PaneID) {
+        guard let preview = previews.removeValue(forKey: id) else { return }
+        removePanel(preview, in: id)
+    }
+
+    private func removePanel(_ preview: Preview, in id: PaneID) {
+        preview.renderTask?.cancel()
+        preview.renderTask = nil
+        preview.pending = nil
+        guard preview.controller != nil else { return }
+        preview.controller = nil
+        present(id, nil)
     }
 
     private func handle(_ event: EditorEvent) {
-        guard isPreviewRequested else { return }
+        guard let layout = context?.documents.paneTree, !previews.isEmpty else { return }
         switch event {
-        case .activeDocumentChanged:
-            refresh(debounce: false)
-        case let .documentSaved(id, _, _) where id == context?.documents.activeDocumentID:
-            refresh(debounce: false)
-        case let .documentLanguageChanged(id) where id == context?.documents.activeDocumentID:
-            refresh(debounce: false)
-        case let .documentContentChanged(id, _) where id == context?.documents.activeDocumentID:
-            refresh(debounce: true)
+        case .paneLayoutChanged:
+            for (id, preview) in Array(previews) {
+                if layout.pane(id: id) != nil { refresh(preview, in: id, debounce: false) }
+                else { hidePreview(in: id) }
+            }
+        case let .documentSaved(id, _, _), let .documentLanguageChanged(id):
+            for (pane, preview) in previews where layout.activeDocumentID(in: pane) == id {
+                refresh(preview, in: pane, debounce: false)
+            }
+        case let .documentContentChanged(id, _):
+            for (pane, preview) in previews where layout.activeDocumentID(in: pane) == id {
+                refresh(preview, in: pane, debounce: true)
+            }
         default:
             break
         }
     }
 
-    private func refresh(debounce: Bool) {
-        guard let document = context?.documents.activeDocument, Self.supports(document) else {
-            removePanel()
+    private func refresh(_ preview: Preview, in pane: PaneID, debounce: Bool) {
+        guard let document = document(in: pane), Self.supports(document) else {
+            removePanel(preview, in: pane)
             return
         }
         let snapshot = Snapshot(document)
-        guard pending != snapshot else { return }
-        let newDocument = pending?.id != document.id
-        pending = snapshot
+        guard preview.pending != snapshot else { return }
+        let newDocument = preview.pending?.id != document.id
+        preview.pending = snapshot
 
         let controller: MarkdownPreviewViewController
-        if let existing = self.controller {
+        if let existing = preview.controller {
             controller = existing
         } else {
-            controller = MarkdownPreviewViewController { [weak self] in self?.hidePreview() }
-            self.controller = controller
-            present(controller)
+            controller = MarkdownPreviewViewController { [weak self] in self?.hidePreview(in: pane) }
+            preview.controller = controller
+            present(pane, controller)
         }
         if newDocument { controller.display(NSAttributedString(), resetViewport: true) }
 
-        renderTask?.cancel()
-        renderTask = Task { [weak controller] in
+        preview.renderTask?.cancel()
+        preview.renderTask = Task { [weak controller] in
             if debounce {
                 do { try await Task.sleep(for: .milliseconds(150)) }
                 catch { return }
             }
-            let preview = await MarkdownPreviewRenderer.render(document)
+            let rendered = await MarkdownPreviewRenderer.render(document)
             guard !Task.isCancelled else { return }
-            controller?.display(preview, resetViewport: newDocument)
+            controller?.display(rendered, resetViewport: newDocument)
         }
     }
 }

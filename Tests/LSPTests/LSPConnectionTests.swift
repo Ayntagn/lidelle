@@ -353,6 +353,95 @@ final class LSPConnectionTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSharedGoDocumentUsesOneConnectionLifecycleUntilItsFinalTabCloses() async throws {
+        let events = EventBus()
+        let store = DocumentStore(events: events)
+        let url = try XCTUnwrap(goDocument().fileURL)
+        try "package shared\n".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var pending: [EditorEvent] = []
+        let token = events.subscribe { pending.append($0) }
+        defer { events.unsubscribe(token) }
+
+        try await withMockConnection { connection, server in
+            // Mirror document lifecycle and focus-driven synchronization through
+            // the real connection, then fence each batch in its outgoing queue.
+            @MainActor func publish(barrier: Bool = true) async throws {
+                let batch = pending
+                pending.removeAll()
+                for event in batch {
+                    switch event {
+                    case .documentOpened(let id):
+                        if let document = store.document(id: id) { try await connection.open(document) }
+                    case .activeDocumentChanged, .paneFocusChanged:
+                        if let document = store.activeDocument { try await connection.open(document) }
+                    case .documentContentChanged(let id, let revision):
+                        if let document = store.document(id: id), document.revision == revision {
+                            await connection.change(document)
+                        }
+                    case .documentClosed(let id):
+                        try await connection.close(id)
+                    default:
+                        break
+                    }
+                }
+                if barrier { try await connection.notify("test/barrier") }
+            }
+
+            var messages = server.outgoing.makeAsyncIterator()
+            let document = try store.openFile(url: url, inNewTab: true)
+            let first = store.paneTree.focusedPaneID
+            store.updatePaneTree { $0.splitFocused(axis: .sideBySide) }
+            let second = store.paneTree.focusedPaneID
+            XCTAssertNotEqual(first, second)
+            XCTAssertEqual(store.paneTree.referenceCount(for: document.id), 2)
+            try await publish()
+            let opened = try await messages.next()
+            XCTAssertEqual(opened?.method, "textDocument/didOpen")
+            XCTAssertEqual(opened?.params?["textDocument"]?["version"], .integer(0))
+            let openBarrier = try await messages.next()
+            XCTAssertEqual(openBarrier?.method, "test/barrier")
+
+            for (index, pane) in [first, second].enumerated() {
+                store.updatePaneTree { $0.focusPane(pane) }
+                try await publish()
+                let focusBarrier = try await messages.next()
+                XCTAssertEqual(focusBarrier?.method, "test/barrier")
+
+                let content = "package shared\n// pane \(index + 1) 🙂\n"
+                store.updateContent(id: document.id, content: content)
+                try await publish(barrier: false)
+                let change = try await messages.next()
+                XCTAssertEqual(change?.method, "textDocument/didChange")
+                XCTAssertEqual(change?.params?["textDocument"], .object([
+                    "uri": .string(LSPFileURI.encode(url)), "version": .integer(index + 1),
+                ]))
+                XCTAssertEqual(change?.params?["contentChanges"], .array([.object(["text": .string(content)])]))
+                try await connection.notify("test/barrier")
+                let editBarrier = try await messages.next()
+                XCTAssertEqual(editBarrier?.method, "test/barrier")
+            }
+
+            let secondTab = try XCTUnwrap(store.paneTree.pane(id: second)?.activeTabID)
+            store.updatePaneTree { $0.closeTab(secondTab, in: second) }
+            XCTAssertNotNil(store.document(id: document.id))
+            try await publish()
+            let firstCloseBarrier = try await messages.next()
+            XCTAssertEqual(firstCloseBarrier?.method, "test/barrier")
+
+            let firstTab = try XCTUnwrap(store.paneTree.pane(id: first)?.activeTabID)
+            store.updatePaneTree { $0.closeTab(firstTab, in: first) }
+            XCTAssertNil(store.document(id: document.id))
+            try await publish()
+            let closed = try await messages.next()
+            XCTAssertEqual(closed?.method, "textDocument/didClose")
+            XCTAssertEqual(closed?.params?["textDocument"]?["uri"], .string(LSPFileURI.encode(url)))
+            let finalCloseBarrier = try await messages.next()
+            XCTAssertEqual(finalCloseBarrier?.method, "test/barrier")
+        }
+    }
+
     func testDocumentRequestFlushesStagedChangeBeforeSendingQuery() async throws {
         try await withMockConnection { connection, server in
             var document = goDocument()

@@ -35,7 +35,12 @@ final class SymbolInspectorTests: XCTestCase {
         settings.goplsPath = try isolatedLauncher(for: gopls, in: folder).path
         let documents = DocumentStore(events: events)
         let workspace = WorkspaceService(events: events)
-        let editor = EditorViewController(documents: documents, events: events)
+        let firstPaneID = documents.paneTree.focusedPaneID
+        let presentations = EditorPresentationRegistry(documents: documents, events: events)
+        let editor = EditorViewController(documents: documents, events: events, paneID: firstPaneID,
+                                          presentations: presentations)
+        var peer: EditorViewController?
+        let focusedEditor = { documents.paneTree.focusedPaneID == firstPaneID ? editor : peer }
         _ = editor.view
         workspace.openFolder(folder)
         _ = try documents.openFile(url: url, inNewTab: true)
@@ -43,23 +48,30 @@ final class SymbolInspectorTests: XCTestCase {
         XCTAssertTrue(editor.selectUTF16Range(NSRange(location: callSite.location + 1, length: 0)))
 
         let ready = expectation(description: "Go symbol details with reference count")
+        let peerReady = expectation(description: "Go symbol details follow the focused pane's caret")
         let symbolsReady = expectation(description: "The breadcrumb publishes symbols while the inspector is closed")
         let breadcrumb = BreadcrumbBarView(workspace: workspace)
         breadcrumb.showDocument(documents.activeDocument)
         var inspectorVisible = false
         var result: InspectorViewController.Symbol?
+        var peerResult: InspectorViewController.Symbol?
         let module = LanguageSupportModule(
-            editor: editor, window: nil, settings: settings, isEditorVisible: { true },
+            editor: focusedEditor, window: nil, settings: settings, isEditorVisible: { true },
             prefersWorkspaceRoot: { false }, navigate: { _ in }, revealPanel: {},
             isPanelVisible: { false }, isSymbolInspectorVisible: { inspectorVisible },
             updateSymbol: { symbol in
-                guard let symbol, symbol.referenceCount != nil, result == nil else { return }
-                result = symbol
-                ready.fulfill()
+                guard let symbol, symbol.referenceCount != nil else { return }
+                if result == nil, documents.paneTree.focusedPaneID == firstPaneID {
+                    result = symbol
+                    ready.fulfill()
+                } else if peerResult == nil, documents.paneTree.focusedPaneID != firstPaneID {
+                    peerResult = symbol
+                    peerReady.fulfill()
+                }
             }, updateDocumentSymbols: { document, symbols in
                 guard let document else { return }
-                breadcrumb.updateSymbols(symbols, for: document, offset: editor.selectedUTF16Range.location)
-                if breadcrumb.segmentTitles.last == "call" { symbolsReady.fulfill() }
+                breadcrumb.updateSymbols(symbols, for: document, offset: focusedEditor()?.selectedUTF16Range.location ?? 0)
+                if !inspectorVisible, breadcrumb.segmentTitles.last == "call" { symbolsReady.fulfill() }
             }, updateDiagnostics: { _, _, _, _ in }, dismissFilePicker: {})
         try await module.activate(context: ModuleContext(
             workspace: workspace, documents: documents, commands: CommandRegistry(),
@@ -69,6 +81,24 @@ final class SymbolInspectorTests: XCTestCase {
         inspectorVisible = true
         module.refreshSymbolInspection()
         await fulfillment(of: [ready], timeout: 10)
+
+        var secondPaneID: PaneID?
+        documents.updatePaneTree { tree in
+            secondPaneID = tree.splitFocused(axis: .sideBySide)
+            tree.focusPane(firstPaneID)
+        }
+        let paneID = try XCTUnwrap(secondPaneID)
+        let secondEditor = EditorViewController(documents: documents, events: events, paneID: paneID,
+                                                presentations: presentations)
+        peer = secondEditor
+        _ = secondEditor.view
+        let declaration = (source as NSString).range(of: "call")
+        let secondCaret = NSRange(location: declaration.location + 1, length: 0)
+        XCTAssertTrue(secondEditor.selectUTF16Range(secondCaret))
+        let sharedDocumentID = documents.activeDocumentID
+        documents.updatePaneTree { $0.focusPane(paneID) }
+        XCTAssertEqual(documents.activeDocumentID, sharedDocumentID)
+        await fulfillment(of: [peerReady], timeout: 10)
         module.deactivate()
         await module.waitForShutdown()
 
@@ -78,6 +108,12 @@ final class SymbolInspectorTests: XCTestCase {
         XCTAssertTrue(symbol.signature.contains("func greet() string"))
         XCTAssertEqual(symbol.referenceCount, 2)
         XCTAssertEqual(symbol.offset, callSite.location + 1)
+        let peerSymbol = try XCTUnwrap(peerResult)
+        XCTAssertEqual(peerSymbol.name, "call")
+        XCTAssertEqual(peerSymbol.kind, "Function")
+        XCTAssertTrue(peerSymbol.signature.contains("func call() string"))
+        XCTAssertEqual(secondEditor.selectedUTF16Range, secondCaret)
+        XCTAssertEqual(editor.selectedUTF16Range.location, callSite.location + 1)
     }
 
     private func isolatedLauncher(for gopls: URL, in workspace: URL) throws -> URL {
