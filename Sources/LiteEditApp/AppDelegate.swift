@@ -1,0 +1,214 @@
+import AppKit
+import LiteEditCore
+import LiteEditEditor
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var windowController: WindowCoordinator?
+    private let commands = CommandRegistry()
+    private var recentMenu: NSMenu!
+
+    @discardableResult
+    private func ensureWindowControllerReady() -> WindowCoordinator {
+        if let wc = windowController { return wc }
+        let wc = WindowCoordinator(commands: commands)
+        windowController = wc
+        wc.showWindow(nil)
+        wc.restoreSession()
+        return wc
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        EditorShortcuts.install(commands: commands)
+        buildMenu()
+        _ = ensureWindowControllerReady()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        windowController?.saveSession()
+    }
+
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
+        ensureWindowControllerReady().openFile(URL(fileURLWithPath: filename))
+        return true
+    }
+
+    // MARK: - Menu bar
+
+    private func buildMenu() {
+        let main = NSMenu()
+
+        // App menu
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About LiteEdit", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit LiteEdit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        // File menu
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(commandItem(.newFile, "New File", "n") { $0.newDocument() })
+        fileMenu.addItem(commandItem(.openFile, "Open...", "o") { $0.openDocument() })
+        fileMenu.addItem(commandItem(.openFolder, "Open Folder...", "O") { $0.openFolder() })
+
+        recentMenu = NSMenu(title: "Open Recent")
+        recentMenu.delegate = self
+        let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        recentItem.submenu = recentMenu
+        fileMenu.addItem(recentItem)
+
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(commandItem(.save, "Save", "s") { $0.saveDocument() })
+        fileMenu.addItem(commandItem(.saveAs, "Save As...", "S") { $0.saveDocumentAs() })
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(commandItem(.closeTab, "Close Tab", "w") { $0.closeCurrentTab() })
+        fileItem.submenu = fileMenu
+        main.addItem(fileItem)
+
+        // Edit menu
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
+
+        // Find menu
+        let findItem = NSMenuItem()
+        let findMenu = NSMenu(title: "Find")
+        findMenu.addItem(commandItem(.find, "Find...", "f") { $0.showFind() })
+        findMenu.addItem(commandItem(.goToLine, "Go to Line...", "g") { $0.showGoToLine() })
+        findMenu.addItem(.separator())
+        findMenu.addItem(commandItem(.quickOpen, "Quick Open...", "p") { $0.showQuickOpen() })
+        findItem.submenu = findMenu
+        main.addItem(findItem)
+
+        // View menu
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b") { $0.toggleSidebar() })
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
+
+        // Window menu
+        let winItem = NSMenuItem()
+        let winMenu = NSMenu(title: "Window")
+        winMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
+        winItem.submenu = winMenu
+        main.addItem(winItem)
+
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = winMenu
+    }
+
+    private func commandItem(_ id: CommandID, _ title: String, _ key: String,
+                             action: @escaping (WindowCoordinator) -> Void) -> NSMenuItem {
+        let descriptor = CommandDescriptor(id: id, title: title, shortcut: key)
+        commands.register(descriptor) { [weak self] in
+            guard let self else { return }
+            action(self.ensureWindowControllerReady())
+        }
+        let item = NSMenuItem(title: descriptor.title, action: #selector(runCommand(_:)),
+                              keyEquivalent: descriptor.shortcut ?? "")
+        item.target = self
+        item.representedObject = id
+        return item
+    }
+
+    @objc private func runCommand(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? CommandID else { return }
+        commands.execute(id)
+    }
+
+    // MARK: - NSMenuDelegate (Open Recent)
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recentMenu else { return }
+        menu.removeAllItems()
+
+        let recentFiles = RecentItems.files
+        let recentFolders = RecentItems.folders
+
+        if recentFolders.isEmpty && recentFiles.isEmpty {
+            let empty = NSMenuItem(title: "No Recent Items", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+            return
+        }
+
+        if !recentFolders.isEmpty {
+            let header = NSMenuItem(title: "Folders", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for url in recentFolders {
+                let mi = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecentFolder(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.toolTip = url.path
+                mi.representedObject = url
+                mi.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+                mi.image?.size = NSSize(width: 14, height: 14)
+                menu.addItem(mi)
+            }
+        }
+
+        if !recentFiles.isEmpty {
+            if !recentFolders.isEmpty { menu.addItem(.separator()) }
+            let header = NSMenuItem(title: "Files", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for url in recentFiles {
+                let mi = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecentFile(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.toolTip = url.path
+                mi.representedObject = url
+                mi.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+                mi.image?.size = NSSize(width: 14, height: 14)
+                menu.addItem(mi)
+            }
+        }
+
+        menu.addItem(.separator())
+        let clear = NSMenuItem(title: "Clear Recent", action: #selector(doClearRecent), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
+    }
+
+    @objc private func openRecentFile(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        ensureWindowControllerReady().openFile(url)
+    }
+
+    @objc private func openRecentFolder(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        ensureWindowControllerReady().openFolderDirect(url)
+    }
+
+    @objc private func doClearRecent() {
+        RecentItems.clearAll()
+    }
+}
+
+extension CommandID {
+    static let newFile = CommandID("newFile")
+    static let openFile = CommandID("openFile")
+    static let openFolder = CommandID("openFolder")
+    static let save = CommandID("save")
+    static let saveAs = CommandID("saveAs")
+    static let closeTab = CommandID("closeTab")
+    static let find = CommandID("find")
+    static let goToLine = CommandID("goToLine")
+    static let quickOpen = CommandID("quickOpen")
+    static let toggleSidebar = CommandID("toggleSidebar")
+}

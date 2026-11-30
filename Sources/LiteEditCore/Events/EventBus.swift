@@ -1,0 +1,57 @@
+import Foundation
+
+package enum EditorEvent: Equatable, Sendable {
+    case workspaceOpened(URL)
+    case documentOpened(DocumentID)
+    case activeDocumentChanged(DocumentID?)
+    case documentContentChanged(id: DocumentID, revision: Int)
+    case documentSaved(id: DocumentID, url: URL, languageChanged: Bool)
+    case documentClosed(DocumentID)
+    case moduleActivated(String)
+    case moduleDeactivated(String)
+}
+
+@MainActor
+package final class EventBus {
+    package struct Token: Hashable, Sendable {
+        fileprivate let value = UUID()
+    }
+
+    private var subscriptions: [(token: Token, handler: (EditorEvent) -> Void)] = []
+    private var pending: [EditorEvent] = []
+    private var isDelivering = false
+
+    package init() {}
+
+    @discardableResult
+    package func subscribe(_ handler: @escaping (EditorEvent) -> Void) -> Token {
+        let token = Token()
+        subscriptions.append((token, handler))
+        return token
+    }
+
+    package func unsubscribe(_ token: Token) {
+        subscriptions.removeAll { $0.token == token }
+    }
+
+    package func emit(_ event: EditorEvent) {
+        emit([event])
+    }
+
+    // Queue nested emissions behind the current operation for every subscriber.
+    func emit(_ events: [EditorEvent]) {
+        pending.append(contentsOf: events)
+        guard !isDelivering else { return }
+        isDelivering = true
+        var index = 0
+        while index < pending.count {
+            let event = pending[index]
+            index += 1
+            for subscription in subscriptions {
+                subscription.handler(event)
+            }
+        }
+        pending.removeAll(keepingCapacity: true)
+        isDelivering = false
+    }
+}

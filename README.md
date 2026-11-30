@@ -143,24 +143,18 @@ bash create-dmg.sh
 lite-edit/
 ├── Package.swift
 ├── build.sh
-├── Sources/LiteEdit/
-│   ├── main.swift                          # App entry point
-│   ├── AppDelegate.swift                   # Menu bar, app lifecycle
-│   ├── MainWindowController.swift          # Window, tabs, session persistence
-│   ├── EditorViewController.swift          # Text view, find/replace, cursor
-│   ├── EditorViewController+Shortcuts.swift # Line move, delete, multi-edit
-│   ├── SidebarViewController.swift         # File tree explorer
-│   ├── SyntaxHighlighter.swift             # Regex-based highlighting
-│   ├── Document.swift                      # File model
-│   ├── TabBarView.swift                    # Tab strip
-│   ├── FindBarView.swift                   # Find/replace bar
-│   ├── StatusBarView.swift                 # Bottom status bar
-│   ├── LineNumberView.swift                # Gutter with line numbers
-│   ├── QuickOpenPanel.swift                # Cmd+P fuzzy file picker
-│   ├── RecentItems.swift                   # Recent files/folders
-│   └── Theme.swift                         # Colors and fonts
-└── .gitignore
+├── Sources/
+│   ├── LiteEditCore/    # Foundation document, workspace, commands, events, and persistence
+│   ├── LiteEditSyntax/  # Foundation regex rules and UTF-16 token spans
+│   ├── LiteEditEditor/  # AppKit/TextKit editor, shortcuts, gutter, and decorations
+│   └── LiteEditApp/     # App entry point, window coordinator, UI, Explorer, and Quick Open
+└── Tests/
+    ├── CoreTests/
+    ├── SyntaxTests/
+    └── EditorTests/
 ```
+
+SwiftPM links all four targets into the `LiteEdit` executable. The package has no external dependencies.
 
 ## Contributing
 

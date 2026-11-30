@@ -1,0 +1,141 @@
+import Foundation
+
+package struct TextPosition: Equatable, Sendable {
+    package let line: Int
+    package let utf16Column: Int
+
+    package init(line: Int, utf16Column: Int) {
+        self.line = line
+        self.utf16Column = utf16Column
+    }
+}
+
+package struct TextCoordinateMap {
+    private struct Line {
+        var start: Int
+        var contentEnd: Int
+    }
+
+    private var text: NSString
+    private var lines: [Line]
+
+    package init(_ text: String) {
+        self.init(text as NSString)
+    }
+
+    private init(_ text: NSString) {
+        self.text = text
+        self.lines = Self.scan(text, from: 0, until: nil).lines
+    }
+
+    // NSTextStorage reports a range in the new text and a signed change in length.
+    // Include the surrounding lines because an edit can join or split a CRLF pair.
+    package mutating func update(_ content: String, editedRange: NSRange, changeInLength delta: Int) {
+        let updated = content as NSString
+        guard updated.length - text.length == delta, editedRange.location >= 0,
+              editedRange.location <= updated.length, editedRange.length >= 0,
+              editedRange.length <= updated.length - editedRange.location else {
+            self = Self(updated)
+            return
+        }
+        let oldEnd = NSMaxRange(editedRange) - delta
+        guard oldEnd >= editedRange.location, oldEnd <= text.length else {
+            self = Self(updated)
+            return
+        }
+
+        let first = max(0, lineIndex(at: editedRange.location) - 1)
+        let suffix = min(lines.count, lineIndex(at: oldEnd) + 2)
+        let resumeAt = suffix < lines.count ? lines[suffix].start + delta : nil
+        let scanned = Self.scan(updated, from: lines[first].start, until: resumeAt)
+        if let resumeAt, scanned.end != resumeAt {
+            self = Self(updated)
+            return
+        }
+
+        if delta != 0 {
+            for index in suffix..<lines.count {
+                lines[index].start += delta
+                lines[index].contentEnd += delta
+            }
+        }
+        lines.replaceSubrange(first..<suffix, with: scanned.lines)
+        text = updated
+    }
+
+    private static func scan(_ text: NSString, from start: Int, until end: Int?) -> (lines: [Line], end: Int) {
+        var cursor = start
+        var lines: [Line] = []
+        while cursor < (end ?? text.length) {
+            var next = 0
+            var contentEnd = 0
+            text.getLineStart(nil, end: &next, contentsEnd: &contentEnd,
+                              for: NSRange(location: cursor, length: 0))
+            lines.append(Line(start: cursor, contentEnd: contentEnd))
+            cursor = next
+        }
+        if end == nil, lines.last?.contentEnd != text.length {
+            lines.append(Line(start: text.length, contentEnd: text.length))
+        }
+        return (lines, cursor)
+    }
+
+    package func position(atUTF16Offset offset: Int) -> TextPosition {
+        let offset = clampToCharacterBoundary(offset)
+        let line = lineIndex(at: offset)
+        return TextPosition(line: line, utf16Column: offset - lines[line].start)
+    }
+
+    private func lineIndex(at offset: Int) -> Int {
+        var lower = 0
+        var upper = lines.count
+        while lower + 1 < upper {
+            let middle = lower + (upper - lower) / 2
+            if lines[middle].start <= offset { lower = middle } else { upper = middle }
+        }
+        return lower
+    }
+
+    package func utf16Offset(for position: TextPosition) -> Int {
+        let line = max(0, min(position.line, lines.count - 1))
+        let start = lines[line].start
+        let column = max(0, min(position.utf16Column, lines[line].contentEnd - start))
+        return clampToCharacterBoundary(start + column)
+    }
+
+    package func uiPosition(atUTF16Offset offset: Int) -> (line: Int, column: Int) {
+        let position = position(atUTF16Offset: offset)
+        return (position.line + 1, position.utf16Column + 1)
+    }
+
+    package func utf16Offset(forOneBasedLine line: Int, column: Int) -> Int {
+        utf16Offset(for: TextPosition(line: max(line, 1) - 1, utf16Column: max(column, 1) - 1))
+    }
+
+    package func lineRange(forOneBasedLine line: Int) -> NSRange? {
+        guard line > 0, line <= lines.count else { return nil }
+        let start = lines[line - 1].start
+        let end = line < lines.count ? lines[line].start : text.length
+        return NSRange(location: start, length: end - start)
+    }
+
+    package func clampToCharacterBoundary(_ offset: Int) -> Int {
+        Self.clampToCharacterBoundary(offset, in: text)
+    }
+
+    package static func clampToCharacterBoundary(_ offset: Int, in text: NSString) -> Int {
+        let offset = max(0, min(offset, text.length))
+        guard offset > 0, offset < text.length else { return offset }
+        return composedCharacterRange(at: offset, in: text).location
+    }
+
+    package static func composedCharacterRange(at offset: Int, in text: NSString) -> NSRange {
+        if text.character(at: offset) == 0x0D, offset + 1 < text.length, text.character(at: offset + 1) == 0x0A {
+            return NSRange(location: offset, length: 2)
+        }
+        if text.character(at: offset) == 0x0A, offset > 0, text.character(at: offset - 1) == 0x0D {
+            return NSRange(location: offset - 1, length: 2)
+        }
+        return text.rangeOfComposedCharacterSequence(at: offset)
+    }
+}
