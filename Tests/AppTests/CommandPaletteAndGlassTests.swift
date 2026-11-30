@@ -141,14 +141,14 @@ final class CommandPaletteAndGlassTests: XCTestCase {
         let controller = SettingsWindowController(settings: settings, themeManager: manager, themeCatalog: catalog)
         let content = try XCTUnwrap(controller.window?.contentView)
         let controls = descendants(of: content).compactMap { $0 as? NSControl }
-        let surface = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Surface Mode" } as? NSPopUpButton)
-        let slider = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Editor Backdrop Opacity" } as? NSSlider)
-        let light = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Light Theme" } as? NSPopUpButton)
-        let dark = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Dark Theme" } as? NSPopUpButton)
-        XCTAssertEqual(surface.titleOfSelectedItem, "Chrome Glass")
+        let surface = try XCTUnwrap(controls.first { $0.accessibilityLabel() == L10n.text("Surface Mode") } as? NSPopUpButton)
+        let slider = try XCTUnwrap(controls.first { $0.accessibilityLabel() == L10n.text("Editor Backdrop Opacity") } as? NSSlider)
+        let light = try XCTUnwrap(controls.first { $0.accessibilityLabel() == L10n.text("Light Theme") } as? NSPopUpButton)
+        let dark = try XCTUnwrap(controls.first { $0.accessibilityLabel() == L10n.text("Dark Theme") } as? NSPopUpButton)
+        XCTAssertEqual(surface.titleOfSelectedItem, L10n.text("Chrome Glass"))
         XCTAssertFalse(slider.isEnabled)
         XCTAssertEqual(light.numberOfItems + dark.numberOfItems, 12)
-        surface.selectItem(withTitle: "Translucent Glass")
+        surface.selectItem(withTitle: L10n.text("Translucent Glass"))
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(surface.action), to: surface.target, from: surface))
         XCTAssertTrue(slider.isEnabled)
         slider.doubleValue = 0.60
@@ -158,8 +158,8 @@ final class CommandPaletteAndGlassTests: XCTestCase {
         light.selectItem(withTitle: "Solarized Light")
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(light.action), to: light.target, from: light))
         XCTAssertEqual(settings.lightThemeID, "solarized-light")
-        XCTAssertTrue(controls.compactMap { $0 as? NSButton }.contains { $0.title == "Import Theme…" })
-        XCTAssertTrue(controls.compactMap { $0 as? NSButton }.contains { $0.title == "Reload Themes" })
+        XCTAssertTrue(controls.compactMap { $0 as? NSButton }.contains { $0.title == L10n.text("Import Theme…") })
+        XCTAssertTrue(controls.compactMap { $0 as? NSButton }.contains { $0.title == L10n.text("Reload Themes") })
     }
 
     @MainActor
@@ -179,7 +179,7 @@ final class CommandPaletteAndGlassTests: XCTestCase {
         let controller = SettingsWindowController(settings: settings, themeManager: manager, themeCatalog: catalog)
         let views = descendants(of: try XCTUnwrap(controller.window?.contentView))
         let dark = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }
-            .first { $0.accessibilityLabel() == "Dark Theme" })
+            .first { $0.accessibilityLabel() == L10n.text("Dark Theme") })
         let source = folder.appendingPathComponent("evening.json")
         try Data(#"{"version":1,"id":"evening","name":"Evening","appearance":"dark","base":"tokyo-night","colors":{}}"#.utf8)
             .write(to: source)

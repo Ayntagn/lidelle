@@ -44,7 +44,8 @@ package final class EditorPresentationRegistry {
     package func applyTextEdits(
         _ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String
     ) -> Bool {
-        guard let document = documents.document(id: id), document.revision == revision else { return false }
+        guard let document = documents.document(id: id), document.revision == revision,
+              !document.isStreaming, !document.isAssetPlaceholder else { return false }
         return presentation(for: document).apply(edits, revision: revision, actionName: actionName)
     }
 

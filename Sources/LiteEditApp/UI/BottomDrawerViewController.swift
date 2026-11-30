@@ -20,10 +20,10 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
 
         var indicator: (symbol: String, label: String, color: NSColor) {
             switch severity {
-            case .error: return ("xmark.circle.fill", "Error", .systemRed)
-            case .warning: return ("exclamationmark.triangle.fill", "Warning", .systemOrange)
-            case .hint: return ("lightbulb", "Hint", .secondaryLabelColor)
-            case .information, nil: return ("info.circle", "Information", .secondaryLabelColor)
+            case .error: return ("xmark.circle.fill", L10n.text("Error"), .systemRed)
+            case .warning: return ("exclamationmark.triangle.fill", L10n.text("Warning"), .systemOrange)
+            case .hint: return ("lightbulb", L10n.text("Hint"), .secondaryLabelColor)
+            case .information, nil: return ("info.circle", L10n.text("Information"), .secondaryLabelColor)
             }
         }
     }
@@ -42,11 +42,11 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
     private let titleLabel = NSTextField(labelWithString: "")
     private let empty = NSTextField(labelWithString: "")
     private let filter = NSSearchField()
-    private let clear = ChromeIconButton("trash", label: "Clear Activity Log", size: 11)
+    private let clear = ChromeIconButton("trash", label: L10n.text("Clear Activity Log"), size: 11)
     private let rail = IconSwitcher(items: [
-        .init(title: "Diagnostics", symbol: "ladybug", selectedSymbol: "exclamationmark.triangle"),
-        .init(title: "Activity Log", symbol: "list.bullet.rectangle", selectedSymbol: "list.bullet.rectangle.fill"),
-    ], label: "Utility Drawer", vertical: true)
+        .init(title: L10n.text("Diagnostics"), symbol: "ladybug", selectedSymbol: "exclamationmark.triangle"),
+        .init(title: L10n.text("Activity Log"), symbol: "list.bullet.rectangle", selectedSymbol: "list.bullet.rectangle.fill"),
+    ], label: L10n.text("Utility Drawer"), vertical: true)
 
     override func loadView() {
         view = NSView()
@@ -62,13 +62,13 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
         railDivider.boxType = .separator
         let footerDivider = NSBox()
         footerDivider.boxType = .separator
-        let close = ChromeIconButton("chevron.down", label: "Collapse Utility Drawer (⌘⇧Y)", size: 11)
+        let close = ChromeIconButton("chevron.down", label: L10n.text("Collapse Utility Drawer (⌘⇧Y)"), size: 11)
         close.target = self
         close.action = #selector(closeDrawer)
         clear.target = self
         clear.action = #selector(clearActivity)
-        filter.placeholderString = "Filter"
-        filter.setAccessibilityLabel("Filter utility results")
+        filter.placeholderString = L10n.text("Filter")
+        filter.setAccessibilityLabel(L10n.text("Filter utility results"))
         filter.controlSize = .small
         filter.font = Theme.uiFontSmall
         filter.delegate = self
@@ -93,7 +93,7 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
             guard let self else { return }
             self.openDiagnostic(at: self.table.selectedRow)
         }
-        table.setAccessibilityLabel("Workspace diagnostics")
+        table.setAccessibilityLabel(L10n.text("Workspace diagnostics"))
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -170,18 +170,16 @@ final class BottomDrawerViewController: NSViewController, NSTableViewDataSource,
         clear.isEnabled = !activity.isEmpty
         switch section {
         case .diagnostics:
-            let errorLabel = errors == 1 ? "error" : "errors"
-            let warningLabel = warnings == 1 ? "warning" : "warnings"
-            titleLabel.stringValue = "Diagnostics (\(errors) \(errorLabel), \(warnings) \(warningLabel))"
+            titleLabel.stringValue = L10n.format("Diagnostics (%@, %@)", L10n.errorCount(errors), L10n.warningCount(warnings))
             visibleDiagnostics = diagnostics.filter {
                 query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) || $0.position.localizedCaseInsensitiveContains(query)
             }
-            empty.stringValue = query.isEmpty ? "No workspace diagnostics." : "No matching diagnostics."
+            empty.stringValue = query.isEmpty ? L10n.text("No workspace diagnostics.") : L10n.text("No matching diagnostics.")
             empty.isHidden = !visibleDiagnostics.isEmpty
         case .activity:
-            titleLabel.stringValue = "Activity Log"
+            titleLabel.stringValue = L10n.text("Activity Log")
             visibleActivity = activity.filter { query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) }
-            empty.stringValue = query.isEmpty ? "No recent activity." : "No matching events."
+            empty.stringValue = query.isEmpty ? L10n.text("No recent activity.") : L10n.text("No matching events.")
             empty.isHidden = !visibleActivity.isEmpty
         }
         table.setAccessibilityLabel(titleLabel.stringValue)

@@ -5,8 +5,9 @@ import LiteEditEditor
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private var windowController: WindowCoordinator?
-    private let commands = CommandRegistry()
+    private let commands = CommandRegistry(present: L10n.command)
     private var recentMenu: NSMenu!
+    private var cliHandoff: CLIHandoff?
     private var waitingForTermination = false
 
     @discardableResult
@@ -34,9 +35,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         guard let windowController else { return .terminateNow }
         if !waitingForTermination {
             waitingForTermination = true
-            Task {
-                await windowController.prepareForTermination()
-                sender.reply(toApplicationShouldTerminate: true)
+            Task { [weak self] in
+                windowController.confirmWindowClose { approved in
+                    if approved {
+                        Task {
+                            await windowController.prepareForTermination()
+                            sender.reply(toApplicationShouldTerminate: true)
+                        }
+                    } else {
+                        self?.waitingForTermination = false
+                        sender.reply(toApplicationShouldTerminate: false)
+                    }
+                }
             }
         }
         return .terminateLater
@@ -48,8 +58,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        ensureWindowControllerReady().openFile(URL(fileURLWithPath: filename))
+        let url = URL(fileURLWithPath: filename)
+        let coordinator = ensureWindowControllerReady()
+        if url.pathExtension == CLIRendezvous.fileExtension {
+            if cliHandoff == nil { cliHandoff = CLIHandoff() }
+            cliHandoff?.accept(url, in: coordinator)
+        } else {
+            coordinator.openFile(url)
+        }
         return true
+    }
+
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        for filename in filenames { _ = application(sender, openFile: filename) }
+        sender.reply(toOpenOrPrint: .success)
     }
 
     // MARK: - Menu bar
@@ -60,27 +82,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // App menu
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About LiteEdit", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.text("About LiteEdit"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(commandItem(.settings, "Settings…", ",", category: "App",
                                     keywords: ["preferences", "appearance", "themes"]) { $0.showSettings() })
+        appMenu.addItem(commandItem(.installCLI, "Install 'lite' Command…", "", category: "App",
+                                    keywords: ["shell", "terminal", "PATH"]) { $0.installCLI() })
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit LiteEdit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.text("Quit LiteEdit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 
         // File menu
         let fileItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "File")
+        let fileMenu = NSMenu(title: L10n.text("File"))
         fileMenu.addItem(commandItem(.newFile, "New File", "n", category: "File") { $0.newDocument() })
         fileMenu.addItem(commandItem(.openFile, "Open…", "o", category: "File",
                                      keywords: ["open document"]) { $0.openDocument() })
         fileMenu.addItem(commandItem(.openFolder, "Open Folder…", "o", category: "File",
                                      keywords: ["project", "workspace"], modifiers: [.command, .option]) { $0.openFolder() })
 
-        recentMenu = NSMenu(title: "Open Recent")
+        recentMenu = NSMenu(title: L10n.text("Open Recent"))
         recentMenu.delegate = self
-        let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        let recentItem = NSMenuItem(title: L10n.text("Open Recent"), action: nil, keyEquivalent: "")
         recentItem.submenu = recentMenu
         fileMenu.addItem(recentItem)
 
@@ -95,20 +119,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         // Edit menu
         let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L10n.text("Edit"))
+        editMenu.addItem(withTitle: L10n.text("Undo"), action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.text("Redo"), action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.text("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.text("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.text("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.text("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         main.addItem(editItem)
 
         // Find menu
         let findItem = NSMenuItem()
-        let findMenu = NSMenu(title: "Find")
+        let findMenu = NSMenu(title: L10n.text("Find"))
         findMenu.addItem(commandItem(.find, "Find…", "f", category: "Find",
                                      keywords: ["search", "replace"]) { $0.showFind() })
         findMenu.addItem(commandItem(.goToLine, "Go to Line…", "g", category: "Find",
@@ -123,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         // View menu
         let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "View")
+        let viewMenu = NSMenu(title: L10n.text("View"))
         viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b", category: "View",
                                      keywords: ["navigator"]) { $0.toggleSidebar() })
         viewMenu.addItem(commandItem(.toggleInspector, "Toggle Inspector", "i", category: "View",
@@ -135,6 +159,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         viewMenu.addItem(commandItem(.toggleMarkdownPreview, "Toggle Markdown Preview", "v", category: "View",
                                      modifiers: [.command, .shift]) {
             $0.toggleMarkdownPreview()
+        })
+        viewMenu.addItem(commandItem(.openSVGSource, "Open Source", "", category: "View",
+                                     keywords: ["SVG", "XML"]) { $0.toggleSVGSource(showSource: true) })
+        viewMenu.addItem(commandItem(.openSVGPreview, "Open SVG Preview", "", category: "View") {
+            $0.toggleSVGSource(showSource: false)
+        })
+        viewMenu.addItem(commandItem(.mediaZoomIn, "Zoom In", "=", category: "View") {
+            $0.activeMediaPreview?.zoom(.inwards)
+        })
+        viewMenu.addItem(commandItem(.mediaZoomOut, "Zoom Out", "-", category: "View") {
+            $0.activeMediaPreview?.zoom(.outwards)
+        })
+        viewMenu.addItem(commandItem(.mediaZoomFit, "Zoom to Fit", "0", category: "View") {
+            $0.activeMediaPreview?.zoom(.fit)
         })
         viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "b", category: "Git",
                                      modifiers: [.command, .shift]) { $0.toggleGitBlame() })
@@ -160,15 +198,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         main.addItem(gitItem)
 
         let languageItem = NSMenuItem()
-        let languageMenu = NSMenu(title: "Language")
+        let languageMenu = NSMenu(title: L10n.text("Language"))
         addLanguageActions(LanguageSupportModule.actions, to: languageMenu)
         for (title, actions) in [
-            ("Show Call Hierarchy", LanguageSupportModule.callHierarchyActions),
-            ("Show Type Hierarchy", LanguageSupportModule.typeHierarchyActions),
+            (L10n.text("Show Call Hierarchy"), LanguageSupportModule.callHierarchyActions),
+            (L10n.text("Show Type Hierarchy"), LanguageSupportModule.typeHierarchyActions),
         ] {
-            let submenu = NSMenu(title: title)
+            let submenu = NSMenu(title: L10n.text(title))
             addLanguageActions(actions, to: submenu)
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let item = NSMenuItem(title: L10n.text(title), action: nil, keyEquivalent: "")
             item.submenu = submenu
             languageMenu.addItem(item)
         }
@@ -177,9 +215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         // Window menu
         let winItem = NSMenuItem()
-        let winMenu = NSMenu(title: "Window")
-        winMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
-        winMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
+        let winMenu = NSMenu(title: L10n.text("Window"))
+        winMenu.addItem(withTitle: L10n.text("Minimize"), action: #selector(NSWindow.miniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: L10n.text("Zoom"), action: #selector(NSWindow.zoom(_:)), keyEquivalent: "")
         winItem.submenu = winMenu
         main.addItem(winItem)
 
@@ -208,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     private func menuItem(_ descriptor: CommandDescriptor, modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
-        let item = NSMenuItem(title: descriptor.title, action: #selector(runCommand(_:)),
+        let item = NSMenuItem(title: L10n.text(descriptor.title), action: #selector(runCommand(_:)),
                               keyEquivalent: descriptor.shortcut ?? "")
         item.keyEquivalentModifierMask = modifiers
         item.target = self
@@ -226,7 +264,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         switch id {
         case .toggleMarkdownPreview: return controller.canToggleMarkdownPreview
         case .toggleGitBlame: return controller.canToggleGitBlame || controller.showsGitBlame
-        case .save, .saveAs, .find, .goToLine: return controller.editorLayout.focusedDocumentID != nil
+        case .installCLI: return controller.window?.attachedSheet == nil
+        case .openSVGSource: return controller.canToggleSVGSource && controller.showsMediaPreview
+        case .openSVGPreview: return controller.canToggleSVGSource && !controller.showsMediaPreview
+        case .mediaZoomIn, .mediaZoomOut, .mediaZoomFit: return controller.activeMediaPreview != nil && controller.showsMediaPreview
+        case .save, .saveAs: return controller.canSaveCurrentDocument
+        case .find:
+            return controller.showsMediaPreview ? controller.activeMediaPreview?.asset.kind == .pdf
+                : controller.editorLayout.focusedDocumentID != nil
+        case .goToLine: return !controller.showsMediaPreview && controller.editorLayout.focusedDocumentID != nil
         case .closeTab: return controller.hasSelectedTab
         case .quickOpen, .commandPalette: return controller.window?.attachedSheet == nil
         default: return true
@@ -270,14 +316,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let recentFolders = RecentItems.folders
 
         if recentFolders.isEmpty && recentFiles.isEmpty {
-            let empty = NSMenuItem(title: "No Recent Items", action: nil, keyEquivalent: "")
+            let empty = NSMenuItem(title: L10n.text("No Recent Items"), action: nil, keyEquivalent: "")
             empty.isEnabled = false
             menu.addItem(empty)
             return
         }
 
         if !recentFolders.isEmpty {
-            let header = NSMenuItem(title: "Folders", action: nil, keyEquivalent: "")
+            let header = NSMenuItem(title: L10n.text("Folders"), action: nil, keyEquivalent: "")
             header.isEnabled = false
             menu.addItem(header)
             for url in recentFolders {
@@ -293,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         if !recentFiles.isEmpty {
             if !recentFolders.isEmpty { menu.addItem(.separator()) }
-            let header = NSMenuItem(title: "Files", action: nil, keyEquivalent: "")
+            let header = NSMenuItem(title: L10n.text("Files"), action: nil, keyEquivalent: "")
             header.isEnabled = false
             menu.addItem(header)
             for url in recentFiles {
@@ -308,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
 
         menu.addItem(.separator())
-        let clear = NSMenuItem(title: "Clear Recent", action: #selector(doClearRecent), keyEquivalent: "")
+        let clear = NSMenuItem(title: L10n.text("Clear Recent"), action: #selector(doClearRecent), keyEquivalent: "")
         clear.target = self
         menu.addItem(clear)
     }
@@ -329,6 +375,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 }
 
 extension CommandID {
+    static let installCLI = CommandID("installCLI")
+    static let openSVGSource = CommandID("openSVGSource")
+    static let openSVGPreview = CommandID("openSVGPreview")
+    static let mediaZoomIn = CommandID("mediaZoomIn")
+    static let mediaZoomOut = CommandID("mediaZoomOut")
+    static let mediaZoomFit = CommandID("mediaZoomFit")
     static let settings = CommandID("settings")
     static let toggleMarkdownPreview = CommandID("toggleMarkdownPreview")
     static let toggleGitBlame = CommandID("toggleGitBlame")

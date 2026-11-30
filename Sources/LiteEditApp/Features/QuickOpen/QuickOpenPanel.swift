@@ -17,9 +17,9 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
 
         var placeholder: String {
             switch self {
-            case .files: return "Search files by name…"
-            case .symbols: return "Search workspace symbols…"
-            case .commands: return "Type a command…"
+            case .files: return L10n.text("Search files by name…")
+            case .symbols: return L10n.text("Search workspace symbols…")
+            case .commands: return L10n.text("Type a command…")
             }
         }
     }
@@ -135,7 +135,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.allowsMultipleSelection = false
         tableView.intercellSpacing = .zero
-        tableView.setAccessibilityLabel("Search results")
+        tableView.setAccessibilityLabel(L10n.text("Search results"))
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Result"))
         column.isEditable = false
@@ -212,7 +212,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
         switch source {
         case let .files(workspace, open):
             guard workspace.rootURL != nil else {
-                show([], message: "Open a folder (⌘⌥O) to search its files.")
+                show([], message: L10n.text("Open a folder (⌘⌥O) to search its files."))
                 return
             }
             let entries = workspace.rankedFiles(matching: query)
@@ -221,21 +221,22 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
                        icon: workspaceFileIcon(entry.url), open: { open(entry.url) })
             }
             let total = workspace.fileIndex.count
-            let label = query.isEmpty ? "\(total) file\(total == 1 ? "" : "s")" : "\(results.count) of \(total) files"
+            let label = query.isEmpty ? L10n.count(total, singular: "%ld file", plural: "%ld files")
+                : L10n.format("%ld of %ld files", results.count, total)
             show(results.map(Match.location), message: label)
         case let .symbols(search):
             guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                show([], message: "Enter a symbol name to search.")
+                show([], message: L10n.text("Enter a symbol name to search."))
                 return
             }
-            show([], message: "Searching workspace…")
+            show([], message: L10n.text("Searching workspace…"))
             searchTask = Task { [weak self] in
                 do {
                     try await Task.sleep(for: .milliseconds(150))
                     let results = try await search(query)
                     try Task.checkCancellation()
                     self?.show(results.map(Match.location),
-                               message: results.isEmpty ? "No matching symbols." : "\(results.count) symbols")
+                               message: results.isEmpty ? "No matching symbols." : L10n.count(results.count, singular: "%ld symbol", plural: "%ld symbols"))
                 } catch is CancellationError {
                     return
                 } catch {
@@ -245,7 +246,7 @@ final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource,
             }
         case let .commands(commands):
             let results = commands.searchCommands(query: query)
-            let message = results.isEmpty ? "No matching commands." : "\(results.count) command\(results.count == 1 ? "" : "s")"
+            let message = results.isEmpty ? "No matching commands." : L10n.count(results.count, singular: "%ld command", plural: "%ld commands")
             show(results.map(Match.command), message: message)
         }
     }

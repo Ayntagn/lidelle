@@ -43,9 +43,9 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     var dragPayload: ((TabID) -> PaneTabDrag?)?
     var onDrop: ((PaneTabDrag, Int, Bool, Bool) -> Bool)?
     var menuActions: ((TabID) -> [TabMenuAction])?
-    let backButton = ChromeIconButton("chevron.left", label: "Go Back", size: 11)
-    let forwardButton = ChromeIconButton("chevron.right", label: "Go Forward", size: 11)
-    let splitButton = ChromeIconButton("rectangle.split.2x1", label: "Toggle Editor Split")
+    let backButton = ChromeIconButton("chevron.left", label: L10n.text("Go Back"), size: 11)
+    let forwardButton = ChromeIconButton("chevron.right", label: L10n.text("Go Forward"), size: 11)
+    let splitButton = ChromeIconButton("rectangle.split.2x1", label: L10n.text("Toggle Editor Split"))
     private let navigationSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
     private let splitSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
 
@@ -101,7 +101,7 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     func updateSplit(label: String?, active: Bool) {
         splitActive = active
         splitButton.isEnabled = label != nil
-        splitButton.toolTip = label ?? "Editor split unavailable"
+        splitButton.toolTip = label ?? L10n.text("Editor split unavailable")
         splitButton.setAccessibilityLabel(splitButton.toolTip)
         splitButton.setAccessibilityValue(active ? 1 : 0)
         splitButton.contentTintColor = active ? palette?.accent ?? .controlAccentColor : .secondaryLabelColor
@@ -111,7 +111,7 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         guard paneFocused != focused else { return }
         paneFocused = focused
         updateFocusBorder()
-        setAccessibilityLabel(focused ? "Focused Editor Tabs" : "Editor Tabs")
+        setAccessibilityLabel(focused ? L10n.text("Focused Editor Tabs") : L10n.text("Editor Tabs"))
         needsLayout = true
     }
 
@@ -294,7 +294,7 @@ final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
 
 final class TabStripItemView: AppearanceBackgroundView {
     let selectButton = TabSelectionButton(title: "", target: nil, action: nil)
-    let closeButton = ChromeIconButton("xmark", label: "Close Tab", size: 9)
+    let closeButton = ChromeIconButton("xmark", label: L10n.text("Close Tab"), size: 9)
     let modifiedIndicator = AppearanceBackgroundView(fillColor: .secondaryLabelColor)
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
@@ -339,8 +339,8 @@ final class TabStripItemView: AppearanceBackgroundView {
         let badge = item.id == .diff ? WorkspaceIconBadge(symbol: "arrow.left.arrow.right") : item.icon
         badge.apply(to: icon, size: 11)
         toolTip = item.title
-        selectButton.setAccessibilityLabel(item.isModified ? "\(item.title), modified" : item.title)
-        closeButton.setAccessibilityLabel("Close \(item.title)")
+        selectButton.setAccessibilityLabel(item.isModified ? L10n.format("%@, modified", item.title) : item.title)
+        closeButton.setAccessibilityLabel(L10n.format("Close %@", item.title))
         modifiedIndicator.isHidden = !item.isModified
     }
 

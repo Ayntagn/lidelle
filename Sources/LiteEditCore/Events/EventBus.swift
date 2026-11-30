@@ -6,6 +6,7 @@ package enum EditorEvent: Equatable, Sendable {
     case paneLayoutChanged
     case paneFocusChanged(paneID: PaneID, documentID: DocumentID?)
     case activeDocumentChanged(DocumentID?)
+    case documentEditabilityChanged(DocumentID)
     case documentContentChanged(id: DocumentID, revision: Int)
     case documentLanguageChanged(DocumentID)
     case documentSaved(id: DocumentID, url: URL, languageChanged: Bool)

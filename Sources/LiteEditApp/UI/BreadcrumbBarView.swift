@@ -118,7 +118,7 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
         documentID = nil
         fileURL = nil
         clearSymbols()
-        setPath([.context("Source Control", "arrow.triangle.branch"), .context(title, "arrow.left.arrow.right")])
+        setPath([.context(L10n.text("Source Control"), "arrow.triangle.branch"), .context(title, "arrow.left.arrow.right")])
     }
 
     func updateSymbols(_ symbols: [LSPDocumentSymbol], for document: Document, offset: Int) {
@@ -251,7 +251,7 @@ final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
             item.image = badge.image(size: 11, colored: true)
             if entry.isDirectory {
                 let submenu = DirectoryMenu(directory: entry.url)
-                let placeholder = NSMenuItem(title: "Loading…", action: nil, keyEquivalent: "")
+                let placeholder = NSMenuItem(title: L10n.text("Loading…"), action: nil, keyEquivalent: "")
                 placeholder.isEnabled = false
                 submenu.addItem(placeholder)
                 submenu.delegate = self

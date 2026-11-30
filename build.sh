@@ -7,16 +7,26 @@ APP="LiteEdit"
 BUILD=".build/release"
 BUNDLE="${APP}.app"
 
-echo "▸ Building ${APP} (release)…"
+echo "▸ Building ${APP} and lite (release)…"
 swift build -c release "$@" 2>&1
 
 echo "▸ Packaging ${BUNDLE}…"
 rm -rf "${BUNDLE}"
 mkdir -p "${BUNDLE}/Contents/MacOS"
-mkdir -p "${BUNDLE}/Contents/Resources"
+mkdir -p "${BUNDLE}/Contents/Resources" "${BUNDLE}/Contents/Helpers"
 
 cp "${BUILD}/${APP}" "${BUNDLE}/Contents/MacOS/"
+cp "${BUILD}/lite" "${BUNDLE}/Contents/Helpers/lite"
+chmod +x "${BUNDLE}/Contents/Helpers/lite"
 cp -R "${BUILD}/LiteEdit_LiteEditSyntax.bundle" "${BUNDLE}/Contents/Resources/"
+
+APP_RESOURCES="${BUILD}/LiteEdit_LiteEditApp.bundle"
+if [ -d "${APP_RESOURCES}" ]; then
+  cp -R "${APP_RESOURCES}" "${BUNDLE}/Contents/Resources/"
+fi
+for language in en zh-Hans; do
+  cp -R "Sources/LiteEditApp/Resources/${language}.lproj" "${BUNDLE}/Contents/Resources/"
+done
 
 mkdir -p "${BUNDLE}/Contents/Resources/Licenses"
 for project in tree-sitter tree-sitter-{go,swift,rust,typescript,javascript,python}; do
@@ -57,6 +67,26 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
   <string>13.0</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array><string>en</string><string>zh-Hans</string></array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.liteedit.app.handoff</string>
+      <key>UTTypeDescription</key>
+      <string>LiteEdit CLI handoff</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>litehandoff</string></array>
+      </dict>
+    </dict>
+  </array>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -71,11 +101,38 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
         <string>public.source-code</string>
       </array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Image, SVG or PDF</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.image</string>
+        <string>public.svg-image</string>
+        <string>com.adobe.pdf</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>LiteEdit CLI handoff</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.liteedit.app.handoff</string></array>
+    </dict>
   </array>
 </dict>
 </plist>
 PLIST
 
+# The SwiftPM products retain debug and symbol data for development.
+# Strip only the packaged copies before applying their final signatures.
+xcrun strip -S "${BUNDLE}/Contents/MacOS/${APP}"
+xcrun strip -S -x "${BUNDLE}/Contents/Helpers/lite"
+codesign --force --sign - "${BUNDLE}/Contents/Helpers/lite"
 codesign --force --sign - "${BUNDLE}"
 
 echo ""

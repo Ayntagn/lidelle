@@ -58,9 +58,9 @@ final class SidebarPanelHost: AppearanceBackgroundView {
     var onSelect: ((SidebarPanel) -> Void)?
     private let content = NSView()
     private let switcher = IconSwitcher(items: SidebarPanel.allCases.map { panel in
-        .init(title: "\(panel.title) (⌘⇧\(panel.shortcut))", symbol: panel.symbol,
+        .init(title: "\(L10n.text(panel.title)) (⌘⇧\(panel.shortcut))", symbol: panel.symbol,
               selectedSymbol: panel == .explorer ? "folder.fill" : nil)
-    }, label: "Navigator")
+    }, label: L10n.text("Navigator"))
 
     override init(frame: NSRect) {
         super.init(frame: frame)

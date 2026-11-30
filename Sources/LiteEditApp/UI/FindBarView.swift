@@ -59,12 +59,12 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
             button.action = action
         }
 
-        searchField.placeholderString = "Find"
-        searchField.setAccessibilityLabel("Find")
+        searchField.placeholderString = L10n.text("Find")
+        searchField.setAccessibilityLabel(L10n.text("Find"))
         searchField.delegate = self
         searchField.controlSize = .small
-        replaceField.placeholderString = "Replace"
-        replaceField.setAccessibilityLabel("Replace")
+        replaceField.placeholderString = L10n.text("Replace")
+        replaceField.setAccessibilityLabel(L10n.text("Replace"))
         replaceField.delegate = self
         replaceField.controlSize = .small
         replaceField.isBezeled = true
@@ -80,19 +80,19 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
         matchLabel.alignment = .right
         matchLabel.lineBreakMode = .byTruncatingTail
 
-        configure(expandBtn, symbol: "chevron.right", tip: "Toggle Replace", action: #selector(toggleReplace))
-        configure(caseBtn, title: "Aa", tip: "Case Sensitive", action: #selector(toggleOption(_:)))
-        configure(regexBtn, title: ".*", tip: "Regular Expression", action: #selector(toggleOption(_:)))
+        configure(expandBtn, symbol: "chevron.right", tip: L10n.text("Toggle Replace"), action: #selector(toggleReplace))
+        configure(caseBtn, title: "Aa", tip: L10n.text("Case Sensitive"), action: #selector(toggleOption(_:)))
+        configure(regexBtn, title: ".*", tip: L10n.text("Regular Expression"), action: #selector(toggleOption(_:)))
         for option in [caseBtn, regexBtn] {
             option.isBordered = false
             option.setButtonType(.pushOnPushOff)
             option.updateTint()
         }
-        configure(prevBtn, symbol: "chevron.up", tip: "Previous Match", action: #selector(doPrev))
-        configure(nextBtn, symbol: "chevron.down", tip: "Next Match", action: #selector(doNext))
-        configure(closeBtn, symbol: "xmark", tip: "Close Find", action: #selector(doClose))
-        configure(replBtn, title: "Replace", tip: "Replace", action: #selector(doReplace))
-        configure(replAllBtn, title: "All", tip: "Replace All", action: #selector(doReplaceAll))
+        configure(prevBtn, symbol: "chevron.up", tip: L10n.text("Previous Match"), action: #selector(doPrev))
+        configure(nextBtn, symbol: "chevron.down", tip: L10n.text("Next Match"), action: #selector(doNext))
+        configure(closeBtn, symbol: "xmark", tip: L10n.text("Close Find"), action: #selector(doClose))
+        configure(replBtn, title: L10n.text("Replace"), tip: L10n.text("Replace"), action: #selector(doReplace))
+        configure(replAllBtn, title: L10n.text("All"), tip: L10n.text("Replace All"), action: #selector(doReplaceAll))
 
         let searchRow = NSStackView(views: [expandBtn, searchField, matchLabel, caseBtn, regexBtn, prevBtn, nextBtn, closeBtn])
         let replacement = NSStackView(views: [replaceField, replBtn, replAllBtn])
@@ -174,7 +174,7 @@ final class FindBarView: NSView, NSSearchFieldDelegate {
             return
         }
         let n = delegate?.findBarMatchCount(t, caseSensitive: caseBtn.state == .on, regex: regexBtn.state == .on) ?? 0
-        matchLabel.stringValue = "\(n) match\(n == 1 ? "" : "es")"
+        matchLabel.stringValue = L10n.count(n, singular: "%ld match", plural: "%ld matches")
         matchLabel.toolTip = matchLabel.stringValue
     }
 

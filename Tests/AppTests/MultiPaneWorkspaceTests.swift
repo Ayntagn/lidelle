@@ -192,7 +192,7 @@ final class MultiPaneWorkspaceTests: XCTestCase {
         XCTAssertTrue(labels(in: inspector.view).contains(second.path))
         coordinator.focusPane(left)
         XCTAssertTrue(workspace.breadcrumbs.segmentTitles.contains(first.lastPathComponent))
-        XCTAssertTrue(labels(in: workspace.statusBar).contains("Plain Text"))
+        XCTAssertTrue(labels(in: workspace.statusBar).contains(L10n.text("Plain Text")))
         XCTAssertTrue(labels(in: inspector.view).contains(first.path))
     }
 
@@ -242,9 +242,9 @@ final class MultiPaneWorkspaceTests: XCTestCase {
         coordinator.showFind()
         workspace.findBar.searchField.stringValue = "unique"
         workspace.findBar.refreshCount()
-        XCTAssertTrue(labels(in: workspace.findBar).contains("0 matches"))
+        XCTAssertTrue(labels(in: workspace.findBar).contains(L10n.format("%ld matches", 0)))
         coordinator.focusPane(right)
-        XCTAssertTrue(labels(in: workspace.findBar).contains("1 match"))
+        XCTAssertTrue(labels(in: workspace.findBar).contains(L10n.format("%ld match", 1)))
         XCTAssertTrue(coordinator.showsMarkdownPreview)
     }
 

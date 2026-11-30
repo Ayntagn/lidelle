@@ -124,7 +124,7 @@ final class LanguageSupportModule: EditorModule {
         }
         controller = outline
         context.panels.register(PanelDescriptor(id: Self.panelID, placement: .auxiliary,
-                                                title: "Document Outline", icon: "list.bullet.indent") { outline })
+                                                title: L10n.text("Document Outline"), icon: "list.bullet.indent") { outline })
         subscription = context.events.subscribe { [weak self] in self?.handle($0) }
         updateFocusedEditor(context.documents)
         scheduleContextUpdate()
@@ -252,7 +252,7 @@ final class LanguageSupportModule: EditorModule {
         commandTask?.cancel()
         clearSymbolInspection()
         if documentChanged {
-            controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
+            controller?.setItems([], for: .outline, emptyMessage: L10n.text("Open a Go file to see its symbols."))
         }
         if let document, let symbols = documentSymbols(for: document) {
             updateDocumentSymbols(document, symbols)
@@ -267,7 +267,7 @@ final class LanguageSupportModule: EditorModule {
         editor?.dismissHover()
         clearDocumentSymbols()
         clearSymbolInspection()
-        controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
+        controller?.setItems([], for: .outline, emptyMessage: L10n.text("Open a Go file to see its symbols."))
         showActiveDiagnostics()
     }
 
@@ -337,13 +337,13 @@ final class LanguageSupportModule: EditorModule {
         let manager = LanguageServerManager(onEvent: { event in
             continuation.yield(event)
         }, applyEdit: { [weak self] edit in
-            guard let self else { return LSPApplyEditResult(applied: false, failureReason: "The editor has closed.") }
+            guard let self else { return LSPApplyEditResult(applied: false, failureReason: L10n.text("The editor has closed.")) }
             return await self.applyServerEdit(edit, token: token)
         })
         session = manager
         do {
             guard let executable = await LanguageServerManager.discover(configuredPath: path) else {
-                let message = path.map { "The configured gopls path is unavailable or not executable: \($0)" }
+                let message = path.map { L10n.format("The configured gopls path is unavailable or not executable: %@", $0) }
                     ?? "gopls could not be found."
                 throw Failure(message: message + " Update the Go Language Server path in Settings.")
             }
@@ -358,9 +358,9 @@ final class LanguageSupportModule: EditorModule {
         } catch {
             guard sessionToken == token, !Task.isCancelled else { return }
             ready = false
-            startupFailure = error.localizedDescription
+            startupFailure = LocalizedIssue.message(error)
             status = "gopls unavailable"
-            controller?.setItems([], for: .outline, emptyMessage: error.localizedDescription)
+            controller?.setItems([], for: .outline, emptyMessage: LocalizedIssue.message(error))
             publishDiagnostics()
         }
     }
@@ -385,8 +385,8 @@ final class LanguageSupportModule: EditorModule {
         clearSymbolInspection()
         if hadScope {
             clearEditorDecorations()
-            controller?.setItems([], for: .outline, emptyMessage: "Open a Go file to see its symbols.")
-            controller?.setItems([], for: .references, emptyMessage: "Use Find References to look up a Go symbol.")
+            controller?.setItems([], for: .outline, emptyMessage: L10n.text("Open a Go file to see its symbols."))
+            controller?.setItems([], for: .references, emptyMessage: L10n.text("Use Find References to look up a Go symbol."))
             controller?.setHierarchy([], title: "", emptyMessage: "Choose a call or type hierarchy from the Language menu.")
         }
         publishDiagnostics()
@@ -564,7 +564,7 @@ final class LanguageSupportModule: EditorModule {
             if self.isPanelVisible(), self.controller?.mode == .outline {
                 let uri = LSPFileURI.encode(url)
                 self.controller?.setItems((outline ?? []).map { self.outlineItem($0, uri: uri) },
-                                          for: .outline, emptyMessage: "No document symbols.")
+                                          for: .outline, emptyMessage: L10n.text("No document symbols."))
             }
             let semanticTokens = await semantic
             guard self.isCurrent(document, token: token) else { return }
@@ -658,33 +658,33 @@ final class LanguageSupportModule: EditorModule {
     }
 
     private nonisolated static func hoverKind(_ signature: String) -> String {
-        if signature.hasPrefix("func (") { return "Method" }
+        if signature.hasPrefix("func (") { return L10n.text("Method") }
         switch signature.split(whereSeparator: \.isWhitespace).first {
-        case "func": return "Function"
-        case "type": return "Type"
-        case "var": return "Variable"
-        case "const": return "Constant"
-        case "field": return "Field"
-        case "package": return "Package"
-        default: return "Symbol"
+        case "func": return L10n.text("Function")
+        case "type": return L10n.text("Type")
+        case "var": return L10n.text("Variable")
+        case "const": return L10n.text("Constant")
+        case "field": return L10n.text("Field")
+        case "package": return L10n.text("Package")
+        default: return L10n.text("Symbol")
         }
     }
 
     private nonisolated static func symbolKind(_ kind: Int) -> String {
         switch kind {
-        case 2, 4: return "Package"
-        case 5: return "Class"
-        case 6: return "Method"
-        case 7: return "Property"
-        case 8: return "Field"
-        case 9: return "Constructor"
-        case 11: return "Interface"
-        case 12: return "Function"
-        case 13: return "Variable"
-        case 14: return "Constant"
-        case 23: return "Struct"
-        case 26: return "Type Parameter"
-        default: return "Symbol"
+        case 2, 4: return L10n.text("Package")
+        case 5: return L10n.text("Class")
+        case 6: return L10n.text("Method")
+        case 7: return L10n.text("Property")
+        case 8: return L10n.text("Field")
+        case 9: return L10n.text("Constructor")
+        case 11: return L10n.text("Interface")
+        case 12: return L10n.text("Function")
+        case 13: return L10n.text("Variable")
+        case 14: return L10n.text("Constant")
+        case 23: return L10n.text("Struct")
+        case 26: return L10n.text("Type Parameter")
+        default: return L10n.text("Symbol")
         }
     }
 
@@ -734,7 +734,7 @@ final class LanguageSupportModule: EditorModule {
         await syncTask?.value
         try Task.checkCancellation()
         guard ready, let session else {
-            throw Failure(message: startupFailure ?? "Open a Go file or a folder containing go.mod or go.work first.")
+            throw Failure(message: startupFailure ?? L10n.text("Open a Go file or a folder containing go.mod or go.work first."))
         }
         return session
     }
@@ -768,13 +768,13 @@ final class LanguageSupportModule: EditorModule {
         default:
             guard isEditorVisible(), let editor, let document = context?.documents.activeDocument,
                   document.language == .go, document.fileURL != nil else {
-                report(Failure(message: "Open a Go source file to use this command."))
+                report(Failure(message: L10n.text("Open a Go source file to use this command.")))
                 return
             }
             switch command {
             case .findReferences:
                 revealPanel()
-                controller?.setItems([], for: .references, emptyMessage: "Finding references…")
+                controller?.setItems([], for: .references, emptyMessage: L10n.text("Finding references…"))
                 controller?.show(.references)
             case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
                 revealPanel()
@@ -798,9 +798,9 @@ final class LanguageSupportModule: EditorModule {
                     guard self.isCurrent(document) else { return }
                     switch command {
                     case .findReferences:
-                        self.controller?.setItems([], for: .references, emptyMessage: error.localizedDescription)
+                        self.controller?.setItems([], for: .references, emptyMessage: LocalizedIssue.message(error))
                     case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
-                        self.controller?.setHierarchy([], title: "", emptyMessage: error.localizedDescription)
+                        self.controller?.setHierarchy([], title: "", emptyMessage: LocalizedIssue.message(error))
                     default:
                         break
                     }
@@ -818,7 +818,7 @@ final class LanguageSupportModule: EditorModule {
             let locations = try await session.definition(document: document, offset: offset)
             guard isCurrent(document, token: token) else { return }
             if let location = locations.first { navigate(location) }
-            else { editor.showHover("No definition found.", atUTF16Offset: offset) }
+            else { editor.showHover(L10n.text("No definition found."), atUTF16Offset: offset) }
         case .findReferences:
             let locations = try await session.references(document: document, offset: offset, includeDeclaration: true)
             guard isCurrent(document, token: token) else { return }
@@ -829,7 +829,7 @@ final class LanguageSupportModule: EditorModule {
                 }
                 return OutlineViewController.Item(fileLabel(uri), icon: "doc", children: items)
             }
-            controller?.setItems(rows, for: .references, emptyMessage: "No references found.")
+            controller?.setItems(rows, for: .references, emptyMessage: L10n.text("No references found."))
         case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
             try await showHierarchy(command, session: session, token: token, document: document, offset: offset)
         case .hoverDocumentation:
@@ -837,15 +837,15 @@ final class LanguageSupportModule: EditorModule {
             guard isCurrent(document, token: token) else { return }
             let diagnostics = diagnosticsAt(selection, in: document)
             let text = ([hover?.text].compactMap { $0 } + diagnostics.map(\.message)).joined(separator: "\n\n")
-            editor.showHover(text.isEmpty ? "No documentation available." : text, atUTF16Offset: offset)
+            editor.showHover(text.isEmpty ? L10n.text("No documentation available.") : text, atUTF16Offset: offset)
         case .renameSymbol:
-            let name = await prompt(title: "Rename Symbol", button: "Rename", placeholder: "New name")
+            let name = await prompt(title: L10n.text("Rename Symbol"), button: L10n.text("Rename"), placeholder: L10n.text("New name"))
             guard let name, !name.isEmpty, isCurrent(document, token: token), let context else { return }
             let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
             let snapshot = applier.snapshot()
             let edit = try await session.rename(document: document, offset: offset, newName: name)
             guard let edit, isCurrent(document, token: token) else { return }
-            let changed = try await applier.apply(edit, to: snapshot, actionName: "Rename Symbol") {
+            let changed = try await applier.apply(edit, to: snapshot, actionName: L10n.text("Rename Symbol")) {
                 self.isCurrent(document, token: token)
             }
             await notifyDiskChanges(changed, session: session)
@@ -891,17 +891,17 @@ final class LanguageSupportModule: EditorModule {
 
     private func applyServerEdit(_ edit: LSPWorkspaceEdit, token: UUID) async -> LSPApplyEditResult {
         guard sessionToken == token, let session, let context, let editor else {
-            return LSPApplyEditResult(applied: false, failureReason: "The Go workspace has changed.")
+            return LSPApplyEditResult(applied: false, failureReason: L10n.text("The Go workspace has changed."))
         }
         let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
         do {
-            let changed = try await applier.apply(edit, to: applier.snapshot(), actionName: "Code Action") {
+            let changed = try await applier.apply(edit, to: applier.snapshot(), actionName: L10n.text("Code Action")) {
                 self.sessionToken == token
             }
             await notifyDiskChanges(changed, session: session)
             return LSPApplyEditResult(applied: true)
         } catch {
-            return LSPApplyEditResult(applied: false, failureReason: error.localizedDescription)
+            return LSPApplyEditResult(applied: false, failureReason: LocalizedIssue.message(error))
         }
     }
 
@@ -919,7 +919,7 @@ final class LanguageSupportModule: EditorModule {
 
     private func showHierarchy(_ command: CommandID, session: LanguageServerManager, token: UUID,
                                document: Document, offset: Int) async throws {
-        let title = Self.allActions.first { $0.descriptor.id == command }?.descriptor.title ?? "Hierarchy"
+        let title = L10n.text(Self.allActions.first { $0.descriptor.id == command }?.descriptor.title ?? "Hierarchy")
         let items: [OutlineViewController.Item]
         switch command {
         case .showIncomingCalls, .showOutgoingCalls:
@@ -942,7 +942,7 @@ final class LanguageSupportModule: EditorModule {
             }
         }
         guard isCurrent(document, token: token) else { return }
-        controller?.setHierarchy(items, title: title, emptyMessage: "No hierarchy at the selected position.")
+        controller?.setHierarchy(items, title: title, emptyMessage: L10n.text("No hierarchy at the selected position."))
     }
 
     private func hierarchyItem<Symbol: HierarchySymbol>(
@@ -951,12 +951,12 @@ final class LanguageSupportModule: EditorModule {
     ) -> OutlineViewController.Item {
         let location = LSPLocation(uri: symbol.uri, range: symbol.selectionRange)
         if ancestors.contains(location) {
-            return .init(symbol.name, detail: "Already in this branch", icon: "arrow.uturn.backward", location: location)
+            return .init(symbol.name, detail: L10n.text("Already in this branch"), icon: "arrow.uturn.backward", location: location)
         }
         return .init(symbol.name, detail: symbol.detail ?? fileLabel(symbol.uri),
                      icon: Self.symbolIcon(symbol.kind), location: location) { [weak self] in
             guard let self, self.ready, self.sessionToken == token, let session = self.session else {
-                throw Failure(message: "Run the hierarchy command again to refresh these results.")
+                throw Failure(message: L10n.text("Run the hierarchy command again to refresh these results."))
             }
             await self.syncTask?.value
             try Task.checkCancellation()
@@ -998,10 +998,10 @@ final class LanguageSupportModule: EditorModule {
     private func chooseCodeAction(_ actions: [LSPCodeAction], offset: Int) -> LSPCodeAction? {
         guard let window else { return nil }
         if actions.isEmpty {
-            editor?.showHover("No code actions available.", atUTF16Offset: offset)
+            editor?.showHover(L10n.text("No code actions available."), atUTF16Offset: offset)
             return nil
         }
-        let menu = NSMenu(title: "Code Actions")
+        let menu = NSMenu(title: L10n.text("Code Actions"))
         menu.autoenablesItems = false
         var chosen: LSPCodeAction?
         for action in actions {
@@ -1022,8 +1022,8 @@ final class LanguageSupportModule: EditorModule {
     private func configurePath() {
         let value = settings.goplsPath ?? ""
         Task { [weak self] in
-            guard let self, let path = await self.prompt(title: "Configure gopls Path", button: "Save",
-                                                         placeholder: "Discover automatically", value: value) else { return }
+            guard let self, let path = await self.prompt(title: L10n.text("Configure gopls Path"), button: L10n.text("Save"),
+                                                         placeholder: L10n.text("Discover automatically"), value: value) else { return }
             guard self.context != nil else { return }
             self.settings.goplsPath = path
         }
@@ -1034,7 +1034,7 @@ final class LanguageSupportModule: EditorModule {
         let alert = NSAlert()
         alert.messageText = title
         alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.text("Cancel"))
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         field.placeholderString = placeholder
         field.stringValue = value
@@ -1076,12 +1076,12 @@ final class LanguageSupportModule: EditorModule {
 
     private func report(_ error: Error) {
         guard let window, window.attachedSheet == nil else { return }
-        NSAlert(error: error).beginSheetModal(for: window)
+        LocalizedIssue.alert(error).beginSheetModal(for: window)
     }
 
     private func reportBackground(_ error: Error) {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
-        NSLog("gopls: %@", error.localizedDescription)
+        NSLog("gopls: %@", LocalizedIssue.message(error))
     }
 }
 

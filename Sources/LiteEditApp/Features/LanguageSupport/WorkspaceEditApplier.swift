@@ -52,7 +52,7 @@ struct WorkspaceEditApplier {
             // Loading emits store events. Revalidate identities and the bytes
             // read by the loader before publishing any edits.
             guard try validate(plan).isEmpty else {
-                throw EditFailure(message: "A restored tab could not be loaded for the workspace edit.")
+                throw EditFailure(message: L10n.text("A restored tab could not be loaded for the workspace edit."))
             }
         }
         // Commit on the same actor as editor/store events so the checked buffers
@@ -88,7 +88,7 @@ struct WorkspaceEditApplier {
                 }
             }
             guard failedRestores.isEmpty else {
-                throw EditFailure(message: "\(error.localizedDescription) Could not restore \(failedRestores.joined(separator: ", ")).")
+                throw EditFailure(message: L10n.format("%@ Could not restore %@.", error.localizedDescription, failedRestores.joined(separator: ", ")))
             }
             throw error
         }
@@ -143,7 +143,7 @@ struct WorkspaceEditApplier {
             if entry.edits.isEmpty { continue }
             let open = snapshot.openFiles[LSPFileURI.encode(url)] ?? []
             guard open.count < 2 else {
-                throw EditFailure(message: "Close the duplicate tabs for \(url.lastPathComponent) and retry the edit.")
+                throw EditFailure(message: L10n.format("Close the duplicate tabs for %@ and retry the edit.", url.lastPathComponent))
             }
             let document = open.first
             if let version = entry.textDocument.version {
@@ -162,7 +162,7 @@ struct WorkspaceEditApplier {
                       modifiedAt <= snapshot.capturedAt else { throw changed(url) }
                 let data = try Data(contentsOf: url)
                 guard let text = String(data: data, encoding: .utf8) else {
-                    throw EditFailure(message: "\(url.lastPathComponent) is not a UTF-8 text file.")
+                    throw EditFailure(message: L10n.format("%@ is not a UTF-8 text file.", url.lastPathComponent))
                 }
                 diskContents = data
                 content = text
@@ -177,6 +177,6 @@ struct WorkspaceEditApplier {
     }
 
     private nonisolated static func changed(_ url: URL) -> EditFailure {
-        EditFailure(message: "\(url.lastPathComponent) changed while gopls was preparing the edit. Try again.")
+        EditFailure(message: L10n.format("%@ changed while gopls was preparing the edit. Try again.", url.lastPathComponent))
     }
 }

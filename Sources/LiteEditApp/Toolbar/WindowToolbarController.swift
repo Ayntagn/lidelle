@@ -27,10 +27,10 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
 
     func updateTitle(_ title: String, branch: String?) {
         projectTitle.stringValue = title
-        projectButton.toolTip = "\(title) · Quick Open (⌘P)"
+        projectButton.toolTip = L10n.format("%1$@ · Quick Open (⌘P)", title)
         projectButton.setAccessibilityLabel(projectButton.toolTip)
         branchTitle.stringValue = branch ?? ""
-        branchButton.toolTip = branch.map { "\($0) · Show Source Control" }
+        branchButton.toolTip = branch.map { L10n.format("%@ · Show Source Control", $0) }
         branchButton.setAccessibilityLabel(branchButton.toolTip)
         branchRow.isHidden = branch == nil
         headerIcon.image = WorkspaceIconBadge(symbol: branch == nil ? "folder" : "arrow.triangle.branch")
@@ -42,9 +42,9 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
         for item in toolbar.items {
             switch item.itemIdentifier {
             case .sidebar:
-                item.toolTip = coordinator.isSidebarVisible ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)"
+                item.toolTip = coordinator.isSidebarVisible ? L10n.text("Hide Sidebar (⌘B)") : L10n.text("Show Sidebar (⌘B)")
             case .inspector:
-                item.toolTip = coordinator.isInspectorVisible ? "Hide Inspector (⌘⌥I)" : "Show Inspector (⌘⌥I)"
+                item.toolTip = coordinator.isInspectorVisible ? L10n.text("Hide Inspector (⌘⌥I)") : L10n.text("Show Inspector (⌘⌥I)")
             default:
                 break
             }
@@ -74,9 +74,9 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
         case .workspaceTitle:
             return titleItem()
         case .sidebar:
-            return button(identifier, "Toggle Sidebar", "sidebar.leading", #selector(toggleSidebar))
+            return button(identifier, L10n.text("Toggle Sidebar"), "sidebar.leading", #selector(toggleSidebar))
         case .inspector:
-            return button(identifier, "Toggle Inspector", "sidebar.trailing", #selector(toggleInspector))
+            return button(identifier, L10n.text("Toggle Inspector"), "sidebar.trailing", #selector(toggleInspector))
         default:
             return nil
         }
@@ -106,7 +106,7 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
         header.alignment = .centerY
         header.spacing = 5
         let item = NSToolbarItem(itemIdentifier: .workspaceTitle)
-        item.label = "Project or Document"
+        item.label = L10n.text("Project or Document")
         item.isBordered = false
         item.view = header
         item.target = self

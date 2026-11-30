@@ -20,7 +20,7 @@ final class CommandPaletteTests: XCTestCase {
         }
         let delegate = AppDelegate()
         delegate.buildMenu()
-        let find = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "Find" })
+        let find = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == L10n.text("Find") })
         let quickOpen = try XCTUnwrap(find.items.first { ($0.representedObject as? CommandID) == .quickOpen })
         let palette = try XCTUnwrap(find.items.first { ($0.representedObject as? CommandID) == .commandPalette })
         XCTAssertEqual(quickOpen.keyEquivalent, "p")
@@ -50,7 +50,7 @@ final class CommandPaletteTests: XCTestCase {
         window.orderFront(nil)
         panel.present(in: window)
         let search = try XCTUnwrap(descendant(NSTextField.self, in: panel.contentView) {
-            $0.placeholderString == "Type a command…"
+            $0.placeholderString == L10n.text("Type a command…")
         })
         let scroll = try XCTUnwrap(descendant(NSScrollView.self, in: panel.contentView))
         let table = try XCTUnwrap(scroll.documentView as? NSTableView)

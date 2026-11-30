@@ -43,7 +43,7 @@ final class WorkspaceWindowTests: XCTestCase {
         XCTAssertTrue(items.allSatisfy { $0.splitView === split.splitView })
 
         func press(_ label: String) throws {
-            let item = try XCTUnwrap(toolbar.items.first { $0.label == label })
+            let item = try XCTUnwrap(toolbar.items.first { $0.label == L10n.text(label) })
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         }
         try press("Toggle Sidebar")
@@ -57,7 +57,8 @@ final class WorkspaceWindowTests: XCTestCase {
         try press("Toggle Inspector")
         XCTAssertFalse(coordinator.isInspectorVisible)
         let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
-        XCTAssertEqual(toolbar.items.map(\.label).filter { $0.hasPrefix("Toggle") }, ["Toggle Sidebar", "Toggle Inspector"])
+        let toggleLabels = ["Toggle Sidebar", "Toggle Inspector"].map(L10n.text)
+        XCTAssertEqual(toolbar.items.map(\.label).filter(toggleLabels.contains), toggleLabels)
         workspace.statusBar.drawerButton.performClick(nil)
         XCTAssertTrue(coordinator.isDrawerVisible)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -165,7 +166,7 @@ final class WorkspaceWindowTests: XCTestCase {
         }
 
         let expand = try XCTUnwrap(workspace.findBar.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
-            .first { $0.toolTip == "Toggle Replace" })
+            .first { $0.toolTip == L10n.text("Toggle Replace") })
         expand.performClick(nil)
         workspace.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(workspace.findBar.frame.height, 66, accuracy: 0.5)

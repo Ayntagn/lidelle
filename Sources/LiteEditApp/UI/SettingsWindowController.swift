@@ -14,10 +14,11 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     private let formatterPath = NSTextField()
     private var formatterIndex = 0
     private var moduleButtons: [ModuleID: NSButton] = [:]
-    private let inlayHints = NSButton(checkboxWithTitle: "Show Inlay Hints", target: nil, action: nil)
+    private let inlayHints = NSButton(checkboxWithTitle: L10n.text("Show Inlay Hints"), target: nil, action: nil)
     private let goplsPath = NSTextField()
-    private let appearance = NSSegmentedControl(labels: AppAppearanceMode.allCases.map { $0.rawValue.capitalized },
+    private let appearance = NSSegmentedControl(labels: AppAppearanceMode.allCases.map { L10n.text($0.rawValue.capitalized) },
                                                 trackingMode: .selectOne, target: nil, action: nil)
+    private let language = NSPopUpButton()
     private let surfaceMode = NSPopUpButton()
     private let backdropOpacity = NSSlider(value: 0.92, minValue: 0.60, maxValue: 1, target: nil, action: nil)
     private let opacityValue = NSTextField(labelWithString: "")
@@ -34,9 +35,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         self.themeManager = themeManager
         self.themeCatalog = themeCatalog
         self.workspaceWindow = workspaceWindow
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 750),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 790),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "LiteEdit Settings"
+        window.title = L10n.text("LiteEdit Settings")
         window.isReleasedWhenClosed = false
         super.init(window: window)
         buildContent(in: window)
@@ -54,6 +55,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     func refresh() {
+        language.selectItem(at: AppLanguageMode.allCases.firstIndex(of: settings.languageMode) ?? 0)
         appearance.selectedSegment = AppAppearanceMode.allCases.firstIndex(of: settings.appearanceMode) ?? 0
         window?.appearance = settings.appearanceMode.appKitAppearance
         surfaceMode.selectItem(at: GlassSurfaceMode.allCases.firstIndex(of: settings.glassSurfaceMode) ?? 0)
@@ -64,11 +66,11 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             let requested = percent(settings.editorBackdropOpacity)
             let effective = percent(themeManager.effectiveScrimOpacity(for: appearance), rounding: .up)
             let value = backdropOpacity.isEnabled
-                ? "\(effective)% · \(floor)% minimum"
+                ? L10n.format("%ld%% · %ld%% minimum", effective, floor)
                 : "\(requested)%"
             opacityValue.stringValue = value
             backdropOpacity.setAccessibilityValue(value)
-            opacityValue.toolTip = backdropOpacity.isEnabled ? "Requested opacity: \(requested)%" : nil
+            opacityValue.toolTip = backdropOpacity.isEnabled ? L10n.format("Requested opacity: %ld%%", requested) : nil
         }
         let themes = themeCatalog.themes
         populate(lightTheme, with: themes.filter { $0.appearance == .light }, selected: settings.lightThemeID)
@@ -101,38 +103,46 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         if let item = button.itemArray.first(where: { $0.representedObject as? String == id }) {
             button.select(item)
         } else {
-            button.addItem(withTitle: "\(id) (Unavailable)")
+            button.addItem(withTitle: L10n.format("%@ (Unavailable)", id))
             button.select(button.lastItem)
         }
     }
 
     private func buildContent(in window: NSWindow) {
         guard let content = window.contentView else { return }
+        language.addItems(withTitles: [L10n.text("System"), "English", "简体中文"])
+        language.target = self
+        language.action = #selector(changeLanguage)
+        language.setAccessibilityLabel(L10n.text("Language"))
+        let languageNote = NSTextField(wrappingLabelWithString:
+            L10n.text("The language changes the next time you open LiteEdit."))
+        languageNote.textColor = .secondaryLabelColor
+        languageNote.font = Theme.uiFontSmall
         appearance.target = self
         appearance.action = #selector(changeAppearance)
-        appearance.setAccessibilityLabel("Appearance")
-        surfaceMode.addItems(withTitles: ["Opaque Editor", "Chrome Glass", "Translucent Glass"])
+        appearance.setAccessibilityLabel(L10n.text("Appearance"))
+        surfaceMode.addItems(withTitles: [L10n.text("Opaque Editor"), L10n.text("Chrome Glass"), L10n.text("Translucent Glass")])
         surfaceMode.target = self
         surfaceMode.action = #selector(changeSurfaceMode)
-        surfaceMode.setAccessibilityLabel("Surface Mode")
+        surfaceMode.setAccessibilityLabel(L10n.text("Surface Mode"))
         backdropOpacity.target = self
         backdropOpacity.action = #selector(changeBackdropOpacity)
         backdropOpacity.isContinuous = true
-        backdropOpacity.setAccessibilityLabel("Editor Backdrop Opacity")
+        backdropOpacity.setAccessibilityLabel(L10n.text("Editor Backdrop Opacity"))
         backdropOpacity.widthAnchor.constraint(equalToConstant: 144).isActive = true
         opacityValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         opacityValue.alignment = .right
         opacityValue.textColor = .secondaryLabelColor
         opacityValue.widthAnchor.constraint(equalToConstant: 134).isActive = true
-        for (popup, title) in [(lightTheme, "Light Theme"), (darkTheme, "Dark Theme")] {
+        for (popup, title) in [(lightTheme, L10n.text("Light Theme")), (darkTheme, L10n.text("Dark Theme"))] {
             popup.target = self
             popup.action = #selector(changeTheme(_:))
             popup.setAccessibilityLabel(title)
         }
-        importButton.title = "Import Theme…"
+        importButton.title = L10n.text("Import Theme…")
         importButton.target = self
         importButton.action = #selector(chooseTheme)
-        reloadButton.title = "Reload Themes"
+        reloadButton.title = L10n.text("Reload Themes")
         reloadButton.target = self
         reloadButton.action = #selector(reloadThemes)
         themeStatus.font = Theme.uiFontSmall
@@ -141,18 +151,20 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         themeStatus.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
         let appearanceRows = [
-            row("Appearance", controls: [appearance]),
-            row("Surface Mode", controls: [surfaceMode]),
-            row("Editor Backdrop Opacity", controls: [backdropOpacity, opacityValue]),
-            row("Light Theme", controls: [lightTheme]),
-            row("Dark Theme", controls: [darkTheme]),
+            row(L10n.text("Language"), controls: [language]),
+            languageNote,
+            row(L10n.text("Appearance"), controls: [appearance]),
+            row(L10n.text("Surface Mode"), controls: [surfaceMode]),
+            row(L10n.text("Editor Backdrop Opacity"), controls: [backdropOpacity, opacityValue]),
+            row(L10n.text("Light Theme"), controls: [lightTheme]),
+            row(L10n.text("Dark Theme"), controls: [darkTheme]),
             NSStackView(views: [NSView(), importButton, reloadButton]),
             themeStatus,
         ]
 
         let modules: [(ModuleID, String)] = [
-            (.sourceControl, "Source Control"), (.search, "Project Search"),
-            (.languageSupport, "Go Language Support"), (.markdownPreview, "Markdown Preview"),
+            (.sourceControl, L10n.text("Source Control")), (.search, L10n.text("Project Search")),
+            (.languageSupport, L10n.text("Go Language Support")), (.markdownPreview, L10n.text("Markdown Preview")),
         ]
         let optionalModules = modules.map { module, title in
             let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(toggleModule(_:)))
@@ -163,43 +175,43 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         inlayHints.target = self
         inlayHints.action = #selector(toggleHints)
 
-        let pathLabel = NSTextField(labelWithString: "gopls Path")
-        goplsPath.placeholderString = "Automatic discovery"
-        goplsPath.setAccessibilityLabel("gopls executable path")
+        let pathLabel = NSTextField(labelWithString: L10n.text("gopls Path"))
+        goplsPath.placeholderString = L10n.text("Automatic discovery")
+        goplsPath.setAccessibilityLabel(L10n.text("gopls executable path"))
         goplsPath.delegate = self
         goplsPath.target = self
         goplsPath.action = #selector(savePath)
         goplsPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let choose = NSButton(title: "Choose…", target: self, action: #selector(chooseExecutable))
+        let choose = NSButton(title: L10n.text("Choose…"), target: self, action: #selector(chooseExecutable))
         let pathRow = NSStackView(views: [pathLabel, goplsPath, choose])
         pathRow.spacing = 8
-        let general = section("Appearance & Themes", views: appearanceRows)
+        let general = section(L10n.text("Appearance & Themes"), views: appearanceRows)
         for row in appearanceRows { row.widthAnchor.constraint(equalTo: general.widthAnchor).isActive = true }
-        let optional = section("Optional Modules", views: optionalModules)
-        let go = section("Go Language Server", views: [inlayHints, pathRow])
+        let optional = section(L10n.text("Optional Modules"), views: optionalModules)
+        let go = section(L10n.text("Go Language Server"), views: [inlayHints, pathRow])
         let aids = ViewportAid.allCases.map { aid in
-            let button = NSButton(checkboxWithTitle: aid.title, target: self, action: #selector(toggleViewportAid(_:)))
+            let button = NSButton(checkboxWithTitle: L10n.text(aid.title), target: self, action: #selector(toggleViewportAid(_:)))
             viewportButtons[aid] = button
             return button
         }
         let aidRows = stride(from: 0, to: aids.count, by: 2).map { index in
             NSStackView(views: Array(aids[index..<min(aids.count, index + 2)]))
         }
-        let editor = section("Editor", views: aidRows)
+        let editor = section(L10n.text("Editor"), views: aidRows)
         formatterTool.addItems(withTitles: ExternalFormatterService.Tool.allCases.map(\.rawValue))
         formatterTool.target = self
         formatterTool.action = #selector(changeFormatterTool)
-        formatterTool.setAccessibilityLabel("Formatter Tool")
-        formatterPath.placeholderString = "Automatic discovery"
-        formatterPath.setAccessibilityLabel("Formatter executable path")
-        formatterPath.toolTip = "An explicit executable can use the project’s formatter configuration."
+        formatterTool.setAccessibilityLabel(L10n.text("Formatter Tool"))
+        formatterPath.placeholderString = L10n.text("Automatic discovery")
+        formatterPath.setAccessibilityLabel(L10n.text("Formatter executable path"))
+        formatterPath.toolTip = L10n.text("An explicit executable can use the project’s formatter configuration.")
         formatterPath.delegate = self
         formatterPath.target = self
         formatterPath.action = #selector(saveFormatterPath)
         formatterPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let formatRow = NSStackView(views: [formatterTool, formatterPath])
         formatRow.spacing = 8
-        let formatters = section("External Formatters", views: [formatRow])
+        let formatters = section(L10n.text("External Formatters"), views: [formatRow])
         formatRow.widthAnchor.constraint(equalTo: formatters.widthAnchor).isActive = true
         let stack = NSStackView(views: [general, separator(), editor, separator(), optional, separator(), go, separator(), formatters])
         stack.orientation = .vertical
@@ -243,6 +255,11 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         let separator = NSBox()
         separator.boxType = .separator
         return separator
+    }
+
+    @objc private func changeLanguage() {
+        guard AppLanguageMode.allCases.indices.contains(language.indexOfSelectedItem) else { return }
+        settings.languageMode = AppLanguageMode.allCases[language.indexOfSelectedItem]
     }
 
     @objc private func changeAppearance() {
@@ -294,7 +311,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [.json]
         picker.canChooseDirectories = false
-        picker.prompt = "Import"
+        picker.prompt = L10n.text("Import")
         picker.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = picker.url else { return }
             self?.importTheme(from: url)
@@ -304,7 +321,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     func importTheme(from url: URL) {
         guard !catalogBusy else { return }
         setCatalogBusy(true)
-        showThemeStatus("Importing theme…")
+        showThemeStatus(L10n.text("Importing theme…"))
         let catalog = themeCatalog
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
@@ -316,7 +333,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             case let .success(theme):
                 self.themeManager.refresh()
                 self.refresh()
-                self.showThemeStatus("Imported \(theme.name).")
+                self.showThemeStatus(L10n.format("Imported %@.", theme.name))
             case let .failure(error):
                 self.showThemeStatus("", errors: [error.localizedDescription])
             }
@@ -326,7 +343,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
     @objc private func reloadThemes() {
         guard !catalogBusy else { return }
         setCatalogBusy(true)
-        showThemeStatus("Reloading themes…")
+        showThemeStatus(L10n.text("Reloading themes…"))
         let catalog = themeCatalog
         Task { [weak self] in
             let errors = await Task.detached(priority: .utility) { catalog.reload() }.value
@@ -334,7 +351,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             self.setCatalogBusy(false)
             self.themeManager.refresh()
             self.refresh()
-            self.showThemeStatus("Themes reloaded.", errors: errors.map(\.localizedDescription))
+            self.showThemeStatus(L10n.text("Themes reloaded."), errors: errors.map(\.localizedDescription))
         }
     }
 
@@ -384,7 +401,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
         guard let window else { return }
         let picker = NSOpenPanel()
         picker.canChooseDirectories = false
-        picker.prompt = "Choose"
+        picker.prompt = L10n.text("Choose")
         picker.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = picker.url else { return }
             self?.goplsPath.stringValue = url.path

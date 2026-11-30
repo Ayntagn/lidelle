@@ -28,6 +28,7 @@ final class EditorPaneViewController: NSViewController {
     let breadcrumbs: BreadcrumbBarView
     var history = NavigationHistory()
     var showingDiff = false
+    private(set) var mediaPreview: MediaPreviewController?
     var onDrop: ((PaneTabDrag, DropEdge?, Bool, Bool) -> Bool)?
     private let sourceSplit = NSSplitViewController()
     private let content = PaneDropView()
@@ -123,6 +124,20 @@ final class EditorPaneViewController: NSViewController {
         }
     }
 
+    func setMediaPreview(_ preview: MediaPreviewController?) {
+        guard preview !== mediaPreview else { return }
+        if let previous = mediaPreview {
+            previous.view.removeFromSuperview()
+            previous.removeFromParent()
+        }
+        mediaPreview = preview
+        sourceSplit.view.isHidden = showingDiff || preview != nil
+        guard let preview else { return }
+        addChild(preview)
+        pin(preview.view)
+        preview.view.isHidden = showingDiff
+    }
+
     func addDiff(_ diff: DiffViewerViewController) {
         addChild(diff)
         pin(diff.view)
@@ -135,7 +150,8 @@ final class EditorPaneViewController: NSViewController {
 
     func setDiffVisible(_ visible: Bool) {
         showingDiff = visible
-        sourceSplit.view.isHidden = visible
+        sourceSplit.view.isHidden = visible || mediaPreview != nil
+        mediaPreview?.view.isHidden = visible
     }
 
     private func pin(_ child: NSView) {

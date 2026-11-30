@@ -7,7 +7,7 @@ struct DiffSection: Sendable {
     let staged: Bool
     let canApplyHunks: Bool
 
-    var path: String { file.newPath ?? file.oldPath ?? "File" }
+    var path: String { file.newPath ?? file.oldPath ?? L10n.text("File") }
 }
 
 @MainActor
@@ -31,7 +31,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
                 try Task.checkCancellation()
                 rows.append(.file(section))
                 if section.file.hunks.isEmpty {
-                    rows.append(.note(section.file.isBinary ? "Binary file" : "File metadata changed"))
+                    rows.append(.note(section.file.isBinary ? L10n.text("Binary file") : L10n.text("File metadata changed")))
                 }
                 for (hunkIndex, hunk) in section.file.hunks.enumerated() {
                     try Task.checkCancellation()
@@ -66,7 +66,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
     private let titleLabel = NSTextField(labelWithString: "")
     private let scopeLabel = NSTextField(labelWithString: "")
     private let message = NSTextField(wrappingLabelWithString: "")
-    private let layoutControl = NSSegmentedControl(labels: ["Side-by-Side", "Unified"], trackingMode: .selectOne,
+    private let layoutControl = NSSegmentedControl(labels: [L10n.text("Side-by-Side"), L10n.text("Unified")], trackingMode: .selectOne,
                                                    target: nil, action: nil)
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
@@ -94,16 +94,16 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         layoutControl.selectedSegment = 0
         layoutControl.target = self
         layoutControl.action = #selector(layoutChanged)
-        layoutControl.setAccessibilityLabel("Diff layout")
+        layoutControl.setAccessibilityLabel(L10n.text("Diff layout"))
         for (index, symbol) in ["rectangle.split.2x1", "rectangle"].enumerated() {
             layoutControl.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
             layoutControl.setToolTip(layoutControl.label(forSegment: index), forSegment: index)
         }
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Diff") ?? NSImage(),
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("Close Diff")) ?? NSImage(),
                              target: self, action: #selector(closeDiff))
         close.bezelStyle = .inline
-        close.toolTip = "Close Diff (⌘W)"
-        close.setAccessibilityLabel("Close Diff")
+        close.toolTip = L10n.text("Close Diff (⌘W)")
+        close.setAccessibilityLabel(L10n.text("Close Diff"))
 
         let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl, close])
         header.spacing = 8
@@ -128,7 +128,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         table.backgroundColor = Theme.background
         table.selectionHighlightStyle = .none
         table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.setAccessibilityLabel("File changes")
+        table.setAccessibilityLabel(L10n.text("File changes"))
         column.maxWidth = CGFloat.greatestFiniteMagnitude
         table.addTableColumn(column)
 
@@ -187,17 +187,17 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         table.reloadData()
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
-        setMessage("Loading diff…")
+        setMessage(L10n.text("Loading diff…"))
     }
 
     func show(sections: [DiffSection]) {
         self.sections = sections
-        setMessage(sections.isEmpty ? "No changes in this diff." : nil)
+        setMessage(sections.isEmpty ? L10n.text("No changes in this diff.") : nil)
         render()
     }
 
     func showError(_ error: Error) {
-        if isViewLoaded { setMessage(error.localizedDescription, error: true) }
+        if isViewLoaded { setMessage(LocalizedIssue.message(error), error: true) }
     }
 
     func setBusy(_ busy: Bool) {
@@ -315,7 +315,7 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
         switch rows[row] {
         case let .file(section):
             let cell: DiffHunkCell = reuse("file", make: { DiffHunkCell(background: Theme.findBarBg) })
-            cell.setLabel(readOnly ? section.path : "\(section.staged ? "Staged" : "Unstaged")  ·  \(section.path)")
+            cell.setLabel(readOnly ? section.path : "\(L10n.text(section.staged ? "Staged" : "Unstaged"))  ·  \(section.path)")
             cell.button.isHidden = true
             cell.selectedButton.isHidden = true
             return cell
@@ -323,11 +323,11 @@ final class DiffViewerViewController: NSViewController, NSTableViewDataSource, N
             let cell: DiffHunkCell = reuse("hunk", make: { DiffHunkCell(background: Theme.gutterBg) })
             let coordinates = "@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@"
             cell.setLabel(coordinates + (hunk.heading.map { "  " + $0 } ?? ""))
-            cell.button.title = section.staged ? "Unstage Hunk" : "Stage Hunk"
+            cell.button.title = section.staged ? L10n.text("Unstage Hunk") : L10n.text("Stage Hunk")
             cell.button.isEnabled = hunksReady && !busy
             cell.button.isHidden = !section.canApplyHunks
             cell.onClick = { [weak self] in self?.onHunkAction?(section, hunk) }
-            cell.selectedButton.title = section.staged ? "Unstage Selected Lines" : "Stage Selected Lines"
+            cell.selectedButton.title = section.staged ? L10n.text("Unstage Selected Lines") : L10n.text("Stage Selected Lines")
             cell.selectedButton.isHidden = !section.canApplyHunks
             cell.selectedButton.isEnabled = canApplySelection(id)
             cell.onSelectedClick = { [weak self] in
@@ -446,7 +446,7 @@ private final class DiffCodeCell: NSView {
             button.controlSize = .small
             button.target = self
             button.action = #selector(selectionChanged(_:))
-            button.toolTip = "Select this line for staging or unstaging"
+            button.toolTip = L10n.text("Select this line for staging or unstaging")
             addSubview(button)
         }
     }
@@ -470,7 +470,7 @@ private final class DiffCodeCell: NSView {
                     lineDescription = "\(line.newLineNumber ?? line.oldLineNumber ?? 0) \(line.text)"
                 case nil: lineDescription = ""
                 }
-                button.setAccessibilityLabel("Select diff line \(lineDescription)")
+                button.setAccessibilityLabel(L10n.format("Select diff line %@", lineDescription))
             }
         }
         setAccessibilityElement(left == nil && right == nil)

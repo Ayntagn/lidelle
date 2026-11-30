@@ -8,7 +8,7 @@ package enum LSPServerEvent: Sendable {
     case disconnected
 }
 
-enum LSPConnectionError: LocalizedError {
+package enum LSPConnectionError: LocalizedError {
     case invalidFrame
     case disconnected(String?)
     case timedOut(String)
@@ -19,7 +19,7 @@ enum LSPConnectionError: LocalizedError {
     case positionEncoding(String)
     case response(code: Int, message: String)
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .invalidFrame: return "The language server sent an invalid JSON-RPC frame."
         case .disconnected(let detail):

@@ -23,18 +23,31 @@ package final class DocumentStore {
     }
 
     @discardableResult
-    package func newDocument(in paneID: PaneID? = nil) -> Document {
-        open(Document(), in: paneID, inNewTab: true)
+    package func newDocument(in paneID: PaneID? = nil, streaming: Bool = false) -> Document {
+        open(Document(streaming: streaming), in: paneID, inNewTab: true)
     }
 
     @discardableResult
-    package func openFile(url: URL, inNewTab: Bool, in paneID: PaneID? = nil) throws -> Document {
+    package func openFile(url: URL, inNewTab: Bool, in paneID: PaneID? = nil, asAsset: Bool = false) throws -> Document {
         if var existing = openDocument(at: url) {
             let deferred = !existing.isContentLoaded
             try existing.loadContent()
             return open(existing, in: paneID, inNewTab: inNewTab, materialized: deferred)
         }
-        return try open(Document.open(url: url), in: paneID, inNewTab: inNewTab)
+        let document = try asAsset ? Document(assetURL: url) : Document.open(url: url)
+        return open(document, in: paneID, inNewTab: inNewTab)
+    }
+
+    package func openAssetSource(id: DocumentID) throws {
+        guard let index = indices[id], documents[index].isAssetPlaceholder else { return }
+        try documents[index].openAssetSource()
+        events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
+    }
+
+    package func finishStreaming(id: DocumentID, truncated: Bool) {
+        guard let index = indices[id], documents[index].isStreaming else { return }
+        documents[index].finishStreaming(truncated: truncated)
+        events.emit(.documentEditabilityChanged(id))
     }
 
     /// Load a restored background tab for a consumer that needs its text
@@ -70,11 +83,21 @@ package final class DocumentStore {
     @discardableResult
     package func updateContent(id: DocumentID, content: String, baseRevision: Int) -> Bool {
         guard let index = indices[id], documents[index].revision == baseRevision,
-              documents[index].isContentLoaded else { return false }
-        if documents[index].updateContent(content) {
-            events.emit(.documentContentChanged(id: id, revision: documents[index].revision))
-        }
+              documents[index].isContentLoaded, !documents[index].isStreaming,
+              !documents[index].isAssetPlaceholder else { return false }
+        replaceContent(at: index, with: content)
         return true
+    }
+
+    package func updateStreamingContent(id: DocumentID, content: String) {
+        guard let index = indices[id], documents[index].isStreaming else { return }
+        replaceContent(at: index, with: content)
+    }
+
+    private func replaceContent(at index: Int, with content: String) {
+        if documents[index].updateContent(content) {
+            events.emit(.documentContentChanged(id: documents[index].id, revision: documents[index].revision))
+        }
     }
 
     package func setLanguage(_ language: DocumentLanguage?, for id: DocumentID) {
@@ -134,7 +157,7 @@ package final class DocumentStore {
     }
 
     package func refreshFileFromDisk(id: DocumentID) async {
-        guard let original = document(id: id), original.isContentLoaded, let url = original.fileURL else { return }
+        guard let original = document(id: id), original.isContentLoaded, !original.isAssetPlaceholder, let url = original.fileURL else { return }
         let contents = await Self.readFile(url)
         guard !Task.isCancelled, let index = indices[id], documents[index].fileURL == url,
               documents[index].savedContent.utf8.elementsEqual(original.savedContent.utf8) else { return }
@@ -210,7 +233,7 @@ package final class DocumentStore {
         var updated = paneTree
         updated.openDocument(document.id, in: paneID, inNewTab: inNewTab) { id in
             guard let previous = self.document(id: id) else { return false }
-            return previous.fileURL == nil && !previous.isModified
+            return previous.fileURL == nil && !previous.isModified && !previous.isStreaming
         }
         install(updated, opening: indices[document.id] == nil ? [document] : [],
                 materialized: materialized ? [document] : [])

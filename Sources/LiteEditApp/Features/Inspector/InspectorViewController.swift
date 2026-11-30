@@ -35,20 +35,20 @@ final class InspectorViewController: NSViewController {
     private let name = NSTextField(labelWithString: "")
     private let path = NSTextField(wrappingLabelWithString: "")
     private let endings = NSTextField(labelWithString: "")
-    private let reveal = NSButton(title: "Reveal…", target: nil, action: nil)
-    private let revealIcon = ChromeIconButton("arrow.up.right", label: "Reveal in Finder", size: 10)
+    private let reveal = NSButton(title: L10n.text("Reveal…"), target: nil, action: nil)
+    private let revealIcon = ChromeIconButton("arrow.up.right", label: L10n.text("Reveal in Finder"), size: 10)
 
     private let switcher = IconSwitcher(items: [
-        .init(title: "File & Text Settings", symbol: "doc", selectedSymbol: "doc.fill"),
-        .init(title: "Outline & Hierarchy (⌘⇧O)", symbol: "list.bullet.indent"),
-        .init(title: "Quick Help", symbol: "questionmark.circle", selectedSymbol: "questionmark.circle.fill"),
-    ], label: "Inspector")
+        .init(title: L10n.text("File & Text Settings"), symbol: "doc", selectedSymbol: "doc.fill"),
+        .init(title: L10n.text("Outline & Hierarchy (⌘⇧O)"), symbol: "list.bullet.indent"),
+        .init(title: L10n.text("Quick Help"), symbol: "questionmark.circle", selectedSymbol: "questionmark.circle.fill"),
+    ], label: L10n.text("Inspector"))
     private let info = NSScrollView()
     private let navigation = NSView()
     private let help = NSScrollView()
     private let details = NSStackView()
     private let helpDetails = NSStackView()
-    private let noOutline = NSTextField(wrappingLabelWithString: "Open a Go file to see its outline and hierarchy.")
+    private let noOutline = NSTextField(wrappingLabelWithString: L10n.text("Open a Go file to see its outline and hierarchy."))
 
     override func loadView() {
         view = AppearanceBackgroundView(fillColor: .clear)
@@ -162,7 +162,7 @@ final class InspectorViewController: NSViewController {
         case (_, false, false): return "macOS / Unix (LF)"
         case (false, true, false): return "Windows (CRLF)"
         case (false, false, true): return "Classic Mac (CR)"
-        default: return "Mixed"
+        default: return L10n.text("Mixed")
         }
     }
 
@@ -195,21 +195,21 @@ final class InspectorViewController: NSViewController {
     }
 
     private func buildForm() {
-        add(heading("Identity and Type"), to: details)
+        add(heading(L10n.text("Identity and Type")), to: details)
         name.font = Theme.uiFontSmall
         name.alignment = .right
         name.lineBreakMode = .byTruncatingMiddle
-        add(row("Name", name), to: details)
+        add(row(L10n.text("Name"), name), to: details)
 
         languagePopup.addItems(withTitles: DocumentLanguage.allCases.map { language in
             switch language {
-            case .swift, .go, .rust, .c, .cpp, .java: return "\(language.displayName) Source"
-            default: return language.displayName
+            case .swift, .go, .rust, .c, .cpp, .java: return L10n.format("%@ Source", language.displayName)
+            default: return L10n.text(language.displayName)
             }
         })
-        configure(languagePopup, label: "Type", action: #selector(changeLanguage))
+        configure(languagePopup, label: L10n.text("Type"), action: #selector(changeLanguage))
         languagePopup.widthAnchor.constraint(lessThanOrEqualToConstant: 136).isActive = true
-        add(row("Type", languagePopup), to: details)
+        add(row(L10n.text("Type"), languagePopup), to: details)
 
         reveal.bezelStyle = .rounded
         reveal.controlSize = .small
@@ -220,7 +220,7 @@ final class InspectorViewController: NSViewController {
         revealIcon.widthAnchor.constraint(equalToConstant: 20).isActive = true
         let revealRow = NSStackView(views: [reveal, revealIcon])
         revealRow.spacing = 3
-        add(row("Location", revealRow), to: details)
+        add(row(L10n.text("Location"), revealRow), to: details)
         path.font = Theme.uiFontSmall
         path.textColor = .secondaryLabelColor
         path.lineBreakMode = .byCharWrapping
@@ -230,23 +230,23 @@ final class InspectorViewController: NSViewController {
         let divider = NSBox()
         divider.boxType = .separator
         add(divider, to: details)
-        add(heading("Text Settings"), to: details)
-        add(row("Text Encoding", value("Unicode (UTF-8)")), to: details)
+        add(heading(L10n.text("Text Settings")), to: details)
+        add(row(L10n.text("Text Encoding"), value("Unicode (UTF-8)")), to: details)
         endings.font = Theme.uiFontSmall
-        add(row("Line Endings", endings), to: details)
+        add(row(L10n.text("Line Endings"), endings), to: details)
 
-        indentPopup.addItems(withTitles: ["Spaces", "Tabs"])
-        configure(indentPopup, label: "Indent Using", action: #selector(changeTextSettings))
-        add(row("Indent Using", indentPopup), to: details)
+        indentPopup.addItems(withTitles: [L10n.text("Spaces"), L10n.text("Tabs")])
+        configure(indentPopup, label: L10n.text("Indent Using"), action: #selector(changeTextSettings))
+        add(row(L10n.text("Indent Using"), indentPopup), to: details)
         let widths = NSStackView(views: [
-            widthControl("Tab", field: tabWidth, stepper: tabWidthStepper),
-            widthControl("Indent", field: indentWidth, stepper: indentWidthStepper),
+            widthControl(L10n.text("Tab"), field: tabWidth, stepper: tabWidthStepper),
+            widthControl(L10n.text("Indent"), field: indentWidth, stepper: indentWidthStepper),
         ])
         widths.spacing = 8
-        add(row("Widths", widths, alignment: .top), to: details)
+        add(row(L10n.text("Widths"), widths, alignment: .top), to: details)
 
-        configure(wrapSwitch, label: "Wrap lines", action: #selector(changeTextSettings))
-        add(row("Wrap lines", wrapSwitch), to: details)
+        configure(wrapSwitch, label: L10n.text("Wrap lines"), action: #selector(changeTextSettings))
+        add(row(L10n.text("Wrap lines"), wrapSwitch), to: details)
         setDocument(nil, settings: EditorTextSettings())
     }
 
@@ -263,7 +263,7 @@ final class InspectorViewController: NSViewController {
         field.alignment = .right
         field.widthAnchor.constraint(equalToConstant: 26).isActive = true
         field.cell?.sendsActionOnEndEditing = true
-        configure(stepper, label: "Adjust \(title.lowercased()) width", action: #selector(changeTextSettings))
+        configure(stepper, label: L10n.format("Adjust %@ width", title.lowercased()), action: #selector(changeTextSettings))
         stepper.minValue = 1
         stepper.maxValue = 16
         stepper.increment = 1
@@ -332,26 +332,26 @@ final class InspectorViewController: NSViewController {
     private func renderHelp() {
         helpDetails.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard let symbol else {
-            let message = NSTextField(wrappingLabelWithString: "Place the cursor on a Go symbol to see its details.")
+            let message = NSTextField(wrappingLabelWithString: L10n.text("Place the cursor on a Go symbol to see its details."))
             message.font = Theme.uiFont
             message.textColor = .secondaryLabelColor
             add(message, to: helpDetails)
             return
         }
-        add(heading("Symbol"), to: helpDetails)
+        add(heading(L10n.text("Symbol")), to: helpDetails)
         let symbolName = value(symbol.name)
         symbolName.lineBreakMode = .byTruncatingMiddle
         symbolName.toolTip = symbol.name
-        add(row("Name", symbolName), to: helpDetails)
-        add(row("Kind", value(symbol.kind)), to: helpDetails)
+        add(row(L10n.text("Name"), symbolName), to: helpDetails)
+        add(row(L10n.text("Kind"), value(symbol.kind)), to: helpDetails)
         if !symbol.signature.isEmpty {
             let signature = NSTextField(wrappingLabelWithString: symbol.signature)
             signature.font = Theme.lineNumFont
             signature.isSelectable = true
             add(signature, to: helpDetails)
         }
-        add(row("References", value(symbol.referenceCount.map(String.init) ?? "Unavailable")), to: helpDetails)
-        let references = NSButton(title: "Show References", target: self, action: #selector(showReferences))
+        add(row(L10n.text("References"), value(symbol.referenceCount.map(String.init) ?? L10n.text("Unavailable"))), to: helpDetails)
+        let references = NSButton(title: L10n.text("Show References"), target: self, action: #selector(showReferences))
         references.controlSize = .small
         references.bezelStyle = .rounded
         add(NSStackView(views: [references, NSView()]), to: helpDetails)

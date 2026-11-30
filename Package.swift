@@ -13,9 +13,11 @@ func grammar(
 
 let package = Package(
     name: "LiteEdit",
+    defaultLocalization: "en",
     platforms: [.macOS(.v13)],
     products: [
         .executable(name: "LiteEdit", targets: ["LiteEditApp"]),
+        .executable(name: "lite", targets: ["LiteEditCLI"]),
         .library(name: "LiteEditGit", targets: ["LiteEditGit"]),
     ],
     targets: [
@@ -37,7 +39,13 @@ let package = Package(
         .target(name: "LiteEditEditor", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditGit"]),
         .target(name: "LiteEditGit", dependencies: ["LiteEditCore"]),
         .target(name: "LiteEditLSP", dependencies: ["LiteEditCore", "LiteEditSyntax"]),
-        .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
+        .executableTarget(name: "LiteEditCLI", dependencies: ["LiteEditCore"], linkerSettings: [
+            // The helper is an executable: only its entry point needs exporting.
+            .unsafeFlags(["-Xlinker", "-dead_strip", "-Xlinker", "-exported_symbol", "-Xlinker", "_main"],
+                         .when(configuration: .release)),
+        ]),
+        .executableTarget(name: "LiteEditApp", dependencies: ["LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"],
+                          resources: [.process("Resources")]),
         .testTarget(name: "AppTests", dependencies: ["LiteEditApp", "LiteEditCore", "LiteEditEditor", "LiteEditGit", "LiteEditLSP"]),
         .testTarget(name: "CoreTests", dependencies: ["LiteEditCore"]),
         .testTarget(name: "GitTests", dependencies: ["LiteEditCore", "LiteEditGit"]),

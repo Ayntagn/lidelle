@@ -25,25 +25,25 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
 
     var historyVisible: Bool { mode.selectedSegment == 1 }
 
-    private let mode = NSSegmentedControl(labels: ["Changes", "History"], trackingMode: .selectOne, target: nil, action: nil)
+    private let mode = NSSegmentedControl(labels: [L10n.text("Changes"), "History"], trackingMode: .selectOne, target: nil, action: nil)
     private let blame = NSButton(title: "Blame", target: nil, action: nil)
     private let changes = NSView()
     private var graphController: CommitGraphViewController?
-    private let branch = NSButton(title: "Branch", target: nil, action: nil)
+    private let branch = NSButton(title: L10n.text("Branch"), target: nil, action: nil)
     private let comparison = NSTextField(labelWithString: "")
     private let refresh = NSButton()
     private let message = NSTextView()
-    private let placeholder = NSTextField(labelWithString: "Commit message")
-    private let commit = NSButton(title: "Commit", target: nil, action: nil)
-    private let stageAll = NSButton(title: "Stage All", target: nil, action: nil)
-    private let unstageAll = NSButton(title: "Unstage All", target: nil, action: nil)
-    private let allChanges = NSButton(title: "All Changes", target: nil, action: nil)
+    private let placeholder = NSTextField(labelWithString: L10n.text("Commit message"))
+    private let commit = NSButton(title: L10n.text("Commit"), target: nil, action: nil)
+    private let stageAll = NSButton(title: L10n.text("Stage All"), target: nil, action: nil)
+    private let unstageAll = NSButton(title: L10n.text("Unstage All"), target: nil, action: nil)
+    private let allChanges = NSButton(title: L10n.text("All Changes"), target: nil, action: nil)
     private let banner = NSTextField(wrappingLabelWithString: "")
     private let table = NSTableView()
     private var rows: [Row] = []
     private var status: GitStatus?
     private var busy = false
-    private var workspaceHint = "Open a folder or a file to use Source Control."
+    private var workspaceHint = L10n.text("Open a folder or a file to use Source Control.")
 
     override func loadView() {
         let container = NSView()
@@ -52,13 +52,13 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         mode.selectedSegment = 0
         mode.target = self
         mode.action = #selector(modeChanged)
-        mode.setAccessibilityLabel("Source Control mode")
+        mode.setAccessibilityLabel(L10n.text("Source Control mode"))
         blame.controlSize = .small
         blame.bezelStyle = .rounded
         blame.target = self
         blame.action = #selector(blameClicked)
-        blame.toolTip = "Toggle Git Blame (⌘⇧B)"
-        blame.setAccessibilityLabel("Toggle Git Blame")
+        blame.toolTip = L10n.text("Toggle Git Blame (⌘⇧B)")
+        blame.setAccessibilityLabel(L10n.text("Toggle Git Blame"))
         let modeBar = NSStackView(views: [mode, NSView(), blame])
         modeBar.spacing = 4
         branch.target = self
@@ -69,17 +69,17 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         branch.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
         branch.imagePosition = .imageLeading
         branch.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        branch.setAccessibilityLabel("Switch or create branch")
+        branch.setAccessibilityLabel(L10n.text("Switch or create branch"))
 
         comparison.font = Theme.uiFontSmall
         comparison.textColor = .secondaryLabelColor
-        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh Git status")
+        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: L10n.text("Refresh Git status"))
         refresh.target = self
         refresh.action = #selector(refreshClicked)
         refresh.bezelStyle = .inline
         refresh.controlSize = .small
-        refresh.toolTip = "Refresh Git status"
-        refresh.setAccessibilityLabel("Refresh Git status")
+        refresh.toolTip = L10n.text("Refresh Git status")
+        refresh.setAccessibilityLabel(L10n.text("Refresh Git status"))
         let branchBar = NSStackView(views: [branch, NSView(), comparison, refresh])
         branchBar.spacing = 6
 
@@ -107,7 +107,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         message.delegate = self
         message.isAutomaticQuoteSubstitutionEnabled = false
         message.isAutomaticDashSubstitutionEnabled = false
-        message.setAccessibilityLabel("Commit message")
+        message.setAccessibilityLabel(L10n.text("Commit message"))
         commitEditor.documentView = message
         placeholder.font = Theme.uiFont
         placeholder.textColor = Theme.gutterText
@@ -152,7 +152,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         table.delegate = self
         table.target = self
         table.action = #selector(fileClicked)
-        table.setAccessibilityLabel("Working tree changes")
+        table.setAccessibilityLabel(L10n.text("Working tree changes"))
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("file"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -219,7 +219,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     func showError(_ error: Error) {
         _ = view
         banner.isHidden = false
-        banner.stringValue = error.localizedDescription
+        banner.stringValue = LocalizedIssue.message(error)
         banner.toolTip = banner.stringValue
         banner.textColor = .secondaryLabelColor
     }
@@ -251,7 +251,7 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
             menu.addItem(item)
         }
         if !branches.isEmpty { menu.addItem(.separator()) }
-        let create = NSMenuItem(title: "Create and Switch Branch…", action: #selector(createClicked), keyEquivalent: "")
+        let create = NSMenuItem(title: L10n.text("Create and Switch Branch…"), action: #selector(createClicked), keyEquivalent: "")
         create.target = self
         menu.addItem(create)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: branch.bounds.minY), in: branch)
@@ -261,11 +261,11 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
         let groups: [(String, [GitStatusEntry], Bool)]
         if let status {
             groups = [
-                ("Merge Conflicts", status.entries.filter { $0.kind == .unmerged }, false),
-                ("Staged Changes", status.entries.filter { $0.kind != .unmerged && $0.isStaged }, true),
-                ("Changes", status.entries.filter { $0.kind != .unmerged && $0.isUnstaged }, false),
+                (L10n.text("Merge Conflicts"), status.entries.filter { $0.kind == .unmerged }, false),
+                (L10n.text("Staged Changes"), status.entries.filter { $0.kind != .unmerged && $0.isStaged }, true),
+                (L10n.text("Changes"), status.entries.filter { $0.kind != .unmerged && $0.isUnstaged }, false),
             ]
-            let head = status.branch.isDetached ? "Detached HEAD" : (status.branch.head ?? "HEAD")
+            let head = status.branch.isDetached ? L10n.text("Detached HEAD") : (status.branch.head ?? "HEAD")
             branch.title = head
             branch.toolTip = head
             if status.branch.upstream != nil {
@@ -275,10 +275,10 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
                 comparison.stringValue = ""
                 comparison.toolTip = nil
             }
-            banner.stringValue = status.entries.isEmpty ? "Working tree clean." : ""
+            banner.stringValue = status.entries.isEmpty ? L10n.text("Working tree clean.") : ""
         } else {
             groups = []
-            branch.title = "Branch"
+            branch.title = L10n.text("Branch")
             comparison.stringValue = ""
             banner.stringValue = workspaceHint
         }
@@ -357,11 +357,11 @@ final class SourceControlViewController: NSViewController, NSTableViewDataSource
     @objc private func createClicked() {
         guard let window = view.window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "Create and Switch Branch"
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.text("Create and Switch Branch")
+        alert.addButton(withTitle: L10n.text("Create"))
+        alert.addButton(withTitle: L10n.text("Cancel"))
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 24))
-        input.placeholderString = "Branch name"
+        input.placeholderString = L10n.text("Branch name")
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -462,7 +462,7 @@ private final class SourceControlFileCell: NSView {
         label.toolTip = entry.originalPath.map { "\($0) → \(entry.path)" } ?? entry.path
         button.image = NSImage(systemSymbolName: staged ? "minus" : "plus", accessibilityDescription: nil)
         button.imagePosition = .imageOnly
-        button.toolTip = staged ? "Unstage \(entry.path)" : "Stage \(entry.path)"
+        button.toolTip = L10n.format(staged ? "Unstage %@" : "Stage %@", entry.path)
         button.setAccessibilityLabel(button.toolTip)
         button.isEnabled = !busy
     }

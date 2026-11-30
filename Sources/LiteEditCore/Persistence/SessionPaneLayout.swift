@@ -44,6 +44,31 @@ package struct SessionEditorViewState: Codable, Equatable, Sendable {
     }
 }
 
+package struct SessionMediaViewState: Codable, Equatable, Sendable {
+    package let zoom: Double
+    package let x: Double
+    package let y: Double
+    package let page: Int
+    package let fit: Bool
+    package var source: Bool
+
+    package init(zoom: Double = 1, x: Double = 0, y: Double = 0, page: Int = 0,
+                 fit: Bool = true, source: Bool = false) {
+        self.zoom = zoom
+        self.x = x
+        self.y = y
+        self.page = page
+        self.fit = fit
+        self.source = source
+    }
+
+    fileprivate var clamped: Self {
+        .init(zoom: zoom.isFinite ? min(24, max(0.001, zoom)) : 1,
+              x: x.isFinite ? max(0, x) : 0, y: y.isFinite ? max(0, y) : 0,
+              page: max(0, page), fit: fit, source: source)
+    }
+}
+
 package struct SessionPaneLayout: Codable, Sendable {
     private static let eagerFileLimit = 15
     private static let eagerByteLimit = 8 * 1024 * 1024
@@ -53,6 +78,7 @@ package struct SessionPaneLayout: Codable, Sendable {
         let fileIndex: Int
         let caretOffset: Int?
         let viewState: SessionEditorViewState?
+        let mediaState: SessionMediaViewState?
     }
 
     private struct Pane: Codable, Sendable {
@@ -74,6 +100,7 @@ package struct SessionPaneLayout: Codable, Sendable {
         let documents: [Document]
         let offsets: CaretOffsets
         let viewStates: ViewStates
+        let mediaStates: [EditorTabID: SessionMediaViewState]
     }
 
     private let files: [String]
@@ -83,7 +110,8 @@ package struct SessionPaneLayout: Codable, Sendable {
     private let focusedPaneID: PaneID
 
     fileprivate init(
-        tree: EditorPaneTree, documents: [Document], caretOffsets: CaretOffsets, viewStates: ViewStates
+        tree: EditorPaneTree, documents: [Document], caretOffsets: CaretOffsets, viewStates: ViewStates,
+        mediaStates: [EditorTabID: SessionMediaViewState]
     ) {
         var fileIndices: [URL: Int] = [:]
         var files: [String] = []
@@ -103,7 +131,7 @@ package struct SessionPaneLayout: Codable, Sendable {
                         files.append(url.path)
                     }
                     return Tab(id: tab.id, fileIndex: fileIndex, caretOffset: caretOffsets[pane.id]?[tab.documentID],
-                               viewState: viewStates[pane.id]?[tab.documentID])
+                               viewState: viewStates[pane.id]?[tab.documentID], mediaState: mediaStates[tab.id])
                 }
                 nodes.append(.leaf(Pane(id: pane.id, tabs: tabs, activeTabID: pane.activeTabID)))
             case let .split(axis, ratio, children):
@@ -119,15 +147,16 @@ package struct SessionPaneLayout: Codable, Sendable {
         self.focusedPaneID = tree.focusedPaneID
     }
 
-    fileprivate func restore() -> Restoration? {
+    fileprivate func restore(asset: (URL) -> Document?) -> Restoration? {
         guard let panes = validatedPanes() else { return nil }
         let rootIndex = nodes.count - 1
         let activeFileIndices = panes.compactMap { pane in pane.tabs.first { $0.id == pane.activeTabID }?.fileIndex }
         let fileIndices = activeFileIndices + panes.flatMap { $0.tabs.map(\.fileIndex) }
-        let byIndex = restoreFiles(from: fileIndices)
+        let byIndex = restoreFiles(from: fileIndices, asset: asset)
 
         var offsets: CaretOffsets = [:]
         var viewStates: ViewStates = [:]
+        var mediaStates: [EditorTabID: SessionMediaViewState] = [:]
         func restoreNode(_ index: Int) -> EditorLayoutNode? {
             switch nodes[index] {
             case let .leaf(saved):
@@ -140,6 +169,7 @@ package struct SessionPaneLayout: Codable, Sendable {
                     if let state = tab.viewState {
                         viewStates[saved.id, default: [:]][document.id] = state
                     }
+                    if let state = tab.mediaState { mediaStates[tab.id] = state.clamped }
                     return (index, EditorTab(id: tab.id, documentID: document.id))
                 }
                 guard let first = restored.first else { return nil }
@@ -169,10 +199,10 @@ package struct SessionPaneLayout: Codable, Sendable {
                   included.insert(document.id).inserted else { return nil }
             return document
         }
-        return Restoration(tree: tree, documents: documents, offsets: offsets, viewStates: viewStates)
+        return Restoration(tree: tree, documents: documents, offsets: offsets, viewStates: viewStates, mediaStates: mediaStates)
     }
 
-    private func restoreFiles(from fileIndices: [Int]) -> [Int: Document] {
+    private func restoreFiles(from fileIndices: [Int], asset: (URL) -> Document?) -> [Int: Document] {
         var urls: [Int: URL] = [:]
         var attempted: Set<URL> = []
         var eligible: [URL] = []
@@ -193,7 +223,7 @@ package struct SessionPaneLayout: Codable, Sendable {
         let deferInactive = eligible.count > Self.eagerFileLimit || remainingBudget < 0
         var opened: [URL: Document] = [:]
         for url in eligible {
-            opened[url] = deferInactive ? Document(deferredFileURL: url) : try? Document.open(url: url)
+            opened[url] = asset(url) ?? (deferInactive ? Document(deferredFileURL: url) : try? Document.open(url: url))
         }
         return urls.compactMapValues { opened[$0] }
     }
@@ -224,9 +254,10 @@ package struct SessionPaneLayout: Codable, Sendable {
 extension DocumentStore {
     package func makeSessionLayout(
         caretOffsets: [PaneID: [DocumentID: Int]],
-        viewStates: [PaneID: [DocumentID: SessionEditorViewState]] = [:]
+        viewStates: [PaneID: [DocumentID: SessionEditorViewState]] = [:],
+        mediaStates: [EditorTabID: SessionMediaViewState] = [:]
     ) -> SessionPaneLayout {
-        SessionPaneLayout(tree: paneTree, documents: documents, caretOffsets: caretOffsets, viewStates: viewStates)
+        SessionPaneLayout(tree: paneTree, documents: documents, caretOffsets: caretOffsets, viewStates: viewStates, mediaStates: mediaStates)
     }
 
     /// Restores readable files in one workspace transaction and returns carets
@@ -234,16 +265,18 @@ extension DocumentStore {
     @discardableResult
     package func restoreSessionLayout(
         _ snapshot: SessionSnapshot,
-        viewStates applyViewStates: (([PaneID: [DocumentID: SessionEditorViewState]]) -> Void)? = nil
+        viewStates applyViewStates: (([PaneID: [DocumentID: SessionEditorViewState]]) -> Void)? = nil,
+        asset: (URL) -> Document? = { _ in nil },
+        mediaStates applyMediaStates: (([EditorTabID: SessionMediaViewState]) -> Void)? = nil
     ) -> [PaneID: [DocumentID: Int]] {
-        if let restored = snapshot.layout?.restore() {
+        if let restored = snapshot.layout?.restore(asset: asset) {
             guard installRestoredLayout(restored.tree, with: restored.documents) else { return [:] }
             var offsets: SessionPaneLayout.CaretOffsets = [:]
             var viewStates: SessionPaneLayout.ViewStates = [:]
             for pane in paneTree.allPanes {
                 for tab in pane.tabs {
                     guard let document = document(id: tab.documentID) else { continue }
-                    let text = document.isContentLoaded ? document.content as NSString : nil
+                    let text = document.isContentLoaded && !document.isAssetPlaceholder ? document.content as NSString : nil
                     if let offset = restored.offsets[pane.id]?[document.id] {
                         offsets[pane.id, default: [:]][document.id] = text.map {
                             TextCoordinateMap.clampToCharacterBoundary(offset, in: $0)
@@ -255,13 +288,14 @@ extension DocumentStore {
                 }
             }
             applyViewStates?(viewStates)
+            applyMediaStates?(restored.mediaStates)
             return offsets
         }
 
         var seen: Set<URL> = []
         let restored = snapshot.files.compactMap { file -> Document? in
             guard seen.insert(file.standardizedFileURL).inserted else { return nil }
-            return try? Document.open(url: file)
+            return asset(file) ?? (try? Document.open(url: file))
         }
         guard !restored.isEmpty else { return [:] }
         let activeFile = snapshot.restoredActiveFile(among: restored.compactMap(\.fileURL))

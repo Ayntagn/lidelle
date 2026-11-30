@@ -74,7 +74,7 @@ final class EditorChromeTests: XCTestCase {
         bar.showDocument(renamed)
         XCTAssertEqual(bar.segmentTitles, [root.lastPathComponent, "renamed.go"])
         bar.showDiff("Working Tree")
-        XCTAssertEqual(bar.segmentTitles, ["Source Control", "Working Tree"])
+        XCTAssertEqual(bar.segmentTitles, [L10n.text("Source Control"), "Working Tree"])
     }
 
     @MainActor
@@ -126,7 +126,9 @@ final class EditorChromeTests: XCTestCase {
         bar.updateLanguageServer("gopls", errors: 2, warnings: 3)
         XCTAssertEqual(bar.branchButton.title, "feature/native")
         XCTAssertFalse(bar.branchButton.isHidden)
-        XCTAssertTrue(bar.diagnosticsButton.accessibilityLabel()?.contains("2 errors, 3 warnings") == true)
+        let diagnostics = bar.diagnosticsButton.accessibilityLabel()
+        XCTAssertTrue(diagnostics?.contains(L10n.errorCount(2)) == true)
+        XCTAssertTrue(diagnostics?.contains(L10n.warningCount(3)) == true)
         bar.branchButton.performClick(nil)
         bar.diagnosticsButton.performClick(nil)
         XCTAssertEqual(sourceControlClicks, 1)

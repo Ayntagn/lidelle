@@ -132,6 +132,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         textView.window?.makeFirstResponder(textView)
     }
 
+    package var isDocumentEditable: Bool { textView?.isEditable == true }
+    package var displayedText: String { textView?.string ?? "" }
+
     package func refreshCursor() { emitCursor() }
 
     // MARK: - View lifecycle
@@ -347,6 +350,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             if isViewLoaded { presentActiveDocument() }
         case .moduleSettingsChanged(.viewportAid):
             if isViewLoaded { configureViewportAids() }
+        case let .documentEditabilityChanged(id), let .documentContentChanged(id, _):
+            if isViewLoaded, documentPresentation?.document.id == id,
+               let document = documents.document(id: id) {
+                textView.isEditable = !document.isStreaming && !document.isAssetPlaceholder
+            }
         case let .documentClosed(id):
             viewports[id] = nil
             documentTextSettings[id] = nil
@@ -369,7 +377,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         let presentation = presentations.presentation(for: document, textSettings: textSettings, palette: themePalette)
         documentPresentation = presentation
         attachLayout(to: presentation.storage)
-        textView.isEditable = true
+        textView.isEditable = !document.isStreaming && !document.isAssetPlaceholder
         configureTextView()
         presentation.applyPalette(themePalette)
         refreshLanguageDecorations()
@@ -815,6 +823,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     package func replaceCurrent(_ search: String, with repl: String, caseSensitive: Bool = false) -> Bool {
+        guard textView.isEditable else { return false }
         let sel = textView.selectedRange()
         let selected = (textView.string as NSString).substring(with: sel)
         let match = caseSensitive ? selected == search : selected.caseInsensitiveCompare(search) == .orderedSame
@@ -823,7 +832,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     package func replaceAll(_ search: String, with repl: String, caseSensitive: Bool = false) -> Int {
-        guard !search.isEmpty else { return 0 }
+        guard textView.isEditable, !search.isEmpty else { return 0 }
         let ranges = allRanges(search, caseSensitive: caseSensitive)
         guard !ranges.isEmpty else { return 0 }
         guard let document = boundDocument, applyTextEdits(

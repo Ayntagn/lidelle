@@ -27,18 +27,18 @@ final class MarkdownPreviewViewController: NSViewController {
     override func loadView() {
         view = AppearanceBackgroundView(fillColor: Theme.background)
 
-        let title = NSTextField(labelWithString: "Markdown Preview")
+        let title = NSTextField(labelWithString: L10n.text("Markdown Preview"))
         title.font = .systemFont(ofSize: 12, weight: .semibold)
         title.textColor = Theme.sidebarText
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let hide = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Hide Preview") ?? NSImage(),
+        let hide = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("Hide Preview")) ?? NSImage(),
                             target: self, action: #selector(closePreview))
         hide.bezelStyle = .inline
         hide.controlSize = .small
-        hide.setAccessibilityLabel("Hide Preview")
-        hide.toolTip = "Hide Preview and return to the Markdown source"
+        hide.setAccessibilityLabel(L10n.text("Hide Preview"))
+        hide.toolTip = L10n.text("Hide Preview and return to the Markdown source")
         hide.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         scroll.hasVerticalScroller = true
@@ -60,7 +60,7 @@ final class MarkdownPreviewViewController: NSViewController {
         textView.linkTextAttributes = [
             .foregroundColor: Theme.type, .underlineStyle: NSUnderlineStyle.single.rawValue,
         ]
-        textView.setAccessibilityLabel("Rendered Markdown")
+        textView.setAccessibilityLabel(L10n.text("Rendered Markdown"))
 
         let separator = NSBox()
         separator.boxType = .separator

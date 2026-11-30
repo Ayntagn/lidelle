@@ -14,6 +14,9 @@ package struct Document: Identifiable, Sendable {
     package private(set) var revision = 0
     package private(set) var language: DocumentLanguage
     package private(set) var isModified = false
+    package private(set) var isStreaming = false
+    package private(set) var inputWasTruncated = false
+    package private(set) var isAssetPlaceholder = false
     // Restored inactive tabs may have only metadata until they are needed.
     package private(set) var isContentLoaded = true
     private var conflictsWithDisk = false
@@ -25,6 +28,30 @@ package struct Document: Identifiable, Sendable {
         self.savedContent = content
         self.language = language ?? fileURL.map(DocumentLanguage.detect) ?? .plainText
         self.languageOverride = language
+    }
+
+    init(streaming: Bool) {
+        self.init()
+        isStreaming = streaming
+    }
+
+    package init(assetURL: URL) {
+        self.init(fileURL: assetURL)
+        isAssetPlaceholder = true
+    }
+
+    mutating func openAssetSource() throws {
+        guard isAssetPlaceholder, let fileURL else { return }
+        let source = try Self.read(fileURL)
+        isAssetPlaceholder = false
+        content = source
+        savedContent = source
+        revision += 1
+    }
+
+    mutating func finishStreaming(truncated: Bool) {
+        isStreaming = false
+        inputWasTruncated = truncated
     }
 
     init(deferredFileURL: URL) {
@@ -71,6 +98,7 @@ package struct Document: Identifiable, Sendable {
     }
 
     package mutating func save(to url: URL) throws {
+        guard !isStreaming, !isAssetPlaceholder else { throw CocoaError(.fileWriteNoPermission) }
         try loadContent()
         if conflictsWithDisk, fileURL?.standardizedFileURL == url.standardizedFileURL {
             throw DocumentDiskConflict(fileName: displayName)

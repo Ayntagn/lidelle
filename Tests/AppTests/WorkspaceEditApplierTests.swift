@@ -46,7 +46,8 @@ final class WorkspaceEditApplierTests: XCTestCase {
             _ = try await applier.apply(replacement(in: url), to: snapshot, actionName: "Rename") { true }
             XCTFail("Applied an edit after the deferred tab's file changed on disk")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("changed"))
+            XCTAssertEqual(error.localizedDescription,
+                           L10n.format("%@ changed while gopls was preparing the edit. Try again.", url.lastPathComponent))
         }
 
         let document = try XCTUnwrap(applier.documents.document(id: deferred.id))

@@ -76,7 +76,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
 
     private let query = NSSearchField()
     private let options = NSSegmentedControl(labels: ["Aa", ".*"], trackingMode: .selectAny, target: nil, action: nil)
-    private let presentation = NSSegmentedControl(labels: ["Tree", "List"], trackingMode: .selectOne, target: nil, action: nil)
+    private let presentation = NSSegmentedControl(labels: [L10n.text("Tree"), L10n.text("List")], trackingMode: .selectOne, target: nil, action: nil)
     private let summary = NSTextField(wrappingLabelWithString: "")
     private let outline = SearchResultsOutlineView()
     private let service = WorkspaceSearchService()
@@ -98,8 +98,8 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
     override func loadView() {
         let container = NSView()
         view = container
-        query.placeholderString = "Search project"
-        query.setAccessibilityLabel("Search project")
+        query.placeholderString = L10n.text("Search project")
+        query.setAccessibilityLabel(L10n.text("Search project"))
         query.sendsSearchStringImmediately = false
         query.sendsWholeSearchString = true
         query.delegate = self
@@ -109,16 +109,16 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         options.controlSize = .small
         options.target = self
         options.action = #selector(searchNow)
-        options.setAccessibilityLabel("Search options")
-        options.setToolTip("Match case", forSegment: 0)
-        options.setToolTip("Regular expression", forSegment: 1)
+        options.setAccessibilityLabel(L10n.text("Search options"))
+        options.setToolTip(L10n.text("Match case"), forSegment: 0)
+        options.setToolTip(L10n.text("Regular expression"), forSegment: 1)
         options.setWidth(25, forSegment: 0)
         options.setWidth(25, forSegment: 1)
         presentation.controlSize = .small
         presentation.selectedSegment = 0
         presentation.target = self
         presentation.action = #selector(changePresentation)
-        presentation.setAccessibilityLabel("Result layout")
+        presentation.setAccessibilityLabel(L10n.text("Result layout"))
         for (index, symbol) in ["list.bullet.indent", "list.bullet"].enumerated() {
             let label = presentation.label(forSegment: index)
             presentation.setToolTip(label, forSegment: index)
@@ -150,7 +150,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         outline.action = #selector(openSelected)
         outline.doubleAction = #selector(expandSelected)
         outline.onActivate = { [weak self] in self?.openSelected() }
-        outline.setAccessibilityLabel("Project search results")
+        outline.setAccessibilityLabel(L10n.text("Project search results"))
 
         let scroll = NSScrollView()
         scroll.documentView = outline
@@ -228,7 +228,7 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
         let useRegex = options.isSelected(forSegment: 1)
         let service = self.service
         summary.textColor = .secondaryLabelColor
-        summary.stringValue = "Searching…"
+        summary.stringValue = L10n.text("Searching…")
         searchTask = Task { [weak self] in
             do {
                 if debounced { try await Task.sleep(nanoseconds: 250_000_000) }
@@ -249,11 +249,12 @@ final class ProjectSearchViewController: NSViewController, NSSearchFieldDelegate
     private func updateSummary(matches: Int = 0) {
         summary.textColor = .secondaryLabelColor
         if root == nil {
-            summary.stringValue = "Open a folder to search."
+            summary.stringValue = L10n.text("Open a folder to search.")
         } else if query.stringValue.isEmpty {
             summary.stringValue = ""
         } else {
-            summary.stringValue = "\(matches) \(matches == 1 ? "match" : "matches") in \(results.count) \(results.count == 1 ? "file" : "files")"
+            summary.stringValue = L10n.format("%@ in %@", L10n.count(matches, singular: "%ld match", plural: "%ld matches"),
+                                         L10n.count(results.count, singular: "%ld file", plural: "%ld files"))
         }
     }
 

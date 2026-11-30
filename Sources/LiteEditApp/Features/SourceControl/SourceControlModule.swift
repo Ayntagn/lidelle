@@ -33,19 +33,19 @@ final class SourceControlModule: EditorModule {
 
         var title: String {
             switch self {
-            case .all: return "All Uncommitted Changes"
+            case .all: return L10n.text("All Uncommitted Changes")
             case let .worktree(url): return url.lastPathComponent
             case let .file(path, _): return path
-            case let .commit(hash, _): return "Commit \(hash.prefix(8))"
+            case let .commit(hash, _): return L10n.format("Commit %@", String(hash.prefix(8)))
             }
         }
 
         var scope: String {
             switch self {
-            case .all: return "Staged / Unstaged"
-            case .worktree: return "Unstaged"
-            case let .file(_, staged): return staged ? "Staged" : "Unstaged"
-            case .commit: return "Commit"
+            case .all: return L10n.text("Staged / Unstaged")
+            case .worktree: return L10n.text("Unstaged")
+            case let .file(_, staged): return staged ? L10n.text("Staged") : L10n.text("Unstaged")
+            case .commit: return L10n.text("Commit")
             }
         }
 
@@ -227,7 +227,7 @@ final class SourceControlModule: EditorModule {
     func blame(fileURL: URL, contents: String? = nil) async throws -> [GitBlameLine] {
         let repository = try await Self.repository(containing: fileURL)
         guard let path = repository.relativePath(for: fileURL) else {
-            throw GitError.malformedOutput("The file is outside this Git repository.")
+            throw GitError.malformedOutput(L10n.text("The file is outside this Git repository."))
         }
         return try await repository.blame(path: path, contents: contents)
     }
@@ -248,7 +248,7 @@ final class SourceControlModule: EditorModule {
     private nonisolated static func repository(containing fileURL: URL) async throws -> GitRepository {
         let directory = fileURL.deletingLastPathComponent()
         guard let repository = try await GitRepository.discover(at: directory) else {
-            throw GitError.malformedOutput("The file is outside a Git repository.")
+            throw GitError.malformedOutput(L10n.text("The file is outside a Git repository."))
         }
         return repository
     }
@@ -299,11 +299,11 @@ final class SourceControlModule: EditorModule {
         stopWorkspace()
         repositoryDirectory = url
         guard let url else {
-            controller?.reset(hint: "Open a folder or a file to use Source Control.")
+            controller?.reset(hint: L10n.text("Open a folder or a file to use Source Control."))
             return
         }
         controller?.clearMessage()
-        controller?.reset(hint: "Detecting Git repository…")
+        controller?.reset(hint: L10n.text("Detecting Git repository…"))
         let generation = workspaceGeneration
         discoveryTask = Task { [weak self] in
             do {
@@ -313,7 +313,7 @@ final class SourceControlModule: EditorModule {
                 guard let repository else {
                     self.discoveryTask = nil
                     self.updateBranch(url, nil)
-                    self.controller?.reset(hint: "This folder is outside a Git repository.")
+                    self.controller?.reset(hint: L10n.text("This folder is outside a Git repository."))
                     return
                 }
                 do {
@@ -339,7 +339,7 @@ final class SourceControlModule: EditorModule {
                 guard !Task.isCancelled, let self, self.workspaceGeneration == generation else { return }
                 self.discoveryTask = nil
                 self.controller?.showError(error)
-                self.controller?.showHistoryMessage(error.localizedDescription)
+                self.controller?.showHistoryMessage(LocalizedIssue.message(error))
             }
         }
     }
@@ -374,7 +374,7 @@ final class SourceControlModule: EditorModule {
                 try Task.checkCancellation()
                 guard let self, self.workspaceGeneration == generation else { return }
                 self.status = status
-                self.updateBranch(directory, status.branch.isDetached ? "Detached HEAD" : (status.branch.head ?? "HEAD"))
+                self.updateBranch(directory, status.branch.isDetached ? L10n.text("Detached HEAD") : (status.branch.head ?? "HEAD"))
                 self.controller?.show(status)
                 if let failure = self.failure { self.controller?.showError(failure) }
                 if self.selection?.isCommit == false { self.refreshDiff() }
@@ -467,7 +467,7 @@ final class SourceControlModule: EditorModule {
                 self.controller?.showHistory(graph)
             } catch {
                 guard !Task.isCancelled, self?.workspaceGeneration == generation else { return }
-                self?.controller?.showHistoryMessage(error.localizedDescription)
+                self?.controller?.showHistoryMessage(LocalizedIssue.message(error))
             }
         }
     }

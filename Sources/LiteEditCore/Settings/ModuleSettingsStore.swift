@@ -7,6 +7,10 @@ package enum ModuleID: String, CaseIterable, Sendable {
     case markdownPreview
 }
 
+package enum AppLanguageMode: String, Codable, CaseIterable, Sendable {
+    case system, english, simplifiedChinese
+}
+
 package enum AppAppearanceMode: String, CaseIterable, Sendable {
     case system, light, dark
 }
@@ -34,6 +38,7 @@ package final class ModuleSettingsStore {
         case enabled(ModuleID, Bool)
         case inlayHints
         case goplsPath
+        case languageMode
         case appearanceMode
         case glassSurfaceMode
         case editorBackdropOpacity
@@ -59,6 +64,15 @@ package final class ModuleSettingsStore {
 
     package func isEnabled(_ module: ModuleID) -> Bool {
         defaults.object(forKey: key(for: module)) as? Bool ?? true
+    }
+
+    package var languageMode: AppLanguageMode {
+        get { defaults.string(forKey: "LiteEdit.LanguageMode").flatMap(AppLanguageMode.init(rawValue:)) ?? .system }
+        set {
+            guard newValue != languageMode else { return }
+            defaults.set(newValue.rawValue, forKey: "LiteEdit.LanguageMode")
+            events.emit(.moduleSettingsChanged(.languageMode))
+        }
     }
 
     package var appearanceMode: AppAppearanceMode {

@@ -103,7 +103,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     override func loadView() {
         let wrapper = NSView()
 
-        headerLabel = NSTextField(labelWithString: "Files")
+        headerLabel = NSTextField(labelWithString: L10n.text("Files"))
         headerLabel.font = Theme.uiTitleFont
         headerLabel.textColor = .secondaryLabelColor
         headerLabel.lineBreakMode = .byTruncatingMiddle
@@ -147,13 +147,13 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         sv.documentView = outlineView
         wrapper.addSubview(sv)
 
-        let add = ChromeIconButton("plus", label: "New File")
+        let add = ChromeIconButton("plus", label: L10n.text("New File"))
         add.target = self
         add.action = #selector(newFile)
         filter.controlSize = .small
         filter.font = Theme.uiFontSmall
-        filter.placeholderString = "Filter"
-        filter.setAccessibilityLabel("Filter files")
+        filter.placeholderString = L10n.text("Filter")
+        filter.setAccessibilityLabel(L10n.text("Filter files"))
         filter.delegate = self
         filter.target = self
         filter.action = #selector(filterChanged)
@@ -383,18 +383,18 @@ extension SidebarViewController: NSMenuDelegate {
         guard row >= 0, let fi = outlineView.item(atRow: row) as? FileItem else { return }
 
         if !fi.isDirectory {
-            let openItem = NSMenuItem(title: "Open", action: #selector(contextOpen(_:)), keyEquivalent: "")
+            let openItem = NSMenuItem(title: L10n.text("Open"), action: #selector(contextOpen(_:)), keyEquivalent: "")
             openItem.target = self
             menu.addItem(openItem)
 
-            let newTabItem = NSMenuItem(title: "Open in New Tab", action: #selector(contextOpenInNewTab(_:)), keyEquivalent: "")
+            let newTabItem = NSMenuItem(title: L10n.text("Open in New Tab"), action: #selector(contextOpenInNewTab(_:)), keyEquivalent: "")
             newTabItem.target = self
             menu.addItem(newTabItem)
 
             menu.addItem(.separator())
         }
 
-        let revealItem = NSMenuItem(title: "Reveal in Finder", action: #selector(contextRevealInFinder(_:)), keyEquivalent: "")
+        let revealItem = NSMenuItem(title: L10n.text("Reveal in Finder"), action: #selector(contextRevealInFinder(_:)), keyEquivalent: "")
         revealItem.target = self
         menu.addItem(revealItem)
     }

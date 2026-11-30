@@ -57,7 +57,7 @@ final class ExternalFormatterTests: XCTestCase {
         await failed.value
         XCTAssertEqual(editor.textView.string, changed)
         XCTAssertTrue(coordinator.drawerVC.activityMessages.contains {
-            $0.contains("source.go") && $0.contains("status 7") && $0.contains("fixture formatter error")
+            $0.contains("source.go") && $0.contains(L10n.format("Formatter exited with status %d.", Int32(7))) && $0.contains("fixture formatter error")
         })
     }
 

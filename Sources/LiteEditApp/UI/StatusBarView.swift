@@ -2,8 +2,8 @@ import AppKit
 import LiteEditCore
 
 final class StatusBarView: AppearanceBackgroundView {
-    private let lineColLabel = NSTextField(labelWithString: "Line: 1  Col: 1")
-    private let langLabel = NSTextField(labelWithString: "Plain Text")
+    private let lineColLabel = NSTextField(labelWithString: L10n.format("Line: %ld  Col: %ld", 1, 1))
+    private let langLabel = NSTextField(labelWithString: L10n.text("Plain Text"))
     private let errorCount = NSTextField(labelWithString: "0")
     private let warningCount = NSTextField(labelWithString: "0")
     private let lspLabel = NSTextField(labelWithString: "")
@@ -12,7 +12,7 @@ final class StatusBarView: AppearanceBackgroundView {
     private let diagnostics = NSView()
     let branchButton = NSButton(title: "", target: nil, action: nil)
     let diagnosticsButton = NSButton(title: "", target: nil, action: nil)
-    let drawerButton = ChromeIconButton("rectangle.bottomthird.inset.filled", label: "Toggle Utility Drawer (⌘⇧Y)")
+    let drawerButton = ChromeIconButton("rectangle.bottomthird.inset.filled", label: L10n.text("Toggle Utility Drawer (⌘⇧Y)"))
     var onShowSourceControl: (() -> Void)?
     var onShowDiagnostics: (() -> Void)?
     var onToggleDrawer: (() -> Void)?
@@ -124,16 +124,26 @@ final class StatusBarView: AppearanceBackgroundView {
     func updateBranch(_ branch: String?) {
         branchButton.title = branch ?? ""
         branchButton.isHidden = branch == nil
-        branchButton.toolTip = branch.map { "\($0) · Show Source Control" }
-        branchButton.setAccessibilityLabel(branch.map { "Git branch \($0). Show Source Control." })
+        branchButton.toolTip = branch.map { L10n.format("%@ · Show Source Control", $0) }
+        branchButton.setAccessibilityLabel(branch.map { L10n.format("Git branch %@. Show Source Control.", $0) })
     }
 
     func updateCursor(line: Int, col: Int) {
-        lineColLabel.stringValue = "Line: \(line)  Col: \(col)"
+        lineColLabel.stringValue = L10n.format("Line: %ld  Col: %ld", line, col)
+    }
+
+    func updateMedia(_ kind: MediaKind) {
+        lineColLabel.isHidden = true
+        switch kind {
+        case .raster: langLabel.stringValue = L10n.text("Image")
+        case .svg: langLabel.stringValue = "SVG"
+        case .pdf: langLabel.stringValue = "PDF"
+        }
     }
 
     func updateLanguage(_ lang: DocumentLanguage) {
-        langLabel.stringValue = lang.displayName
+        lineColLabel.isHidden = false
+        langLabel.stringValue = L10n.text(lang.displayName)
     }
 
     func updateLanguageServer(_ status: String?, errors: Int, warnings: Int) {
@@ -145,9 +155,7 @@ final class StatusBarView: AppearanceBackgroundView {
         warningCount.stringValue = String(warnings)
         errorIcon.contentTintColor = errors > 0 ? .systemRed : .secondaryLabelColor
         warningIcon.contentTintColor = warnings > 0 ? .systemOrange : .secondaryLabelColor
-        let errorLabel = errors == 1 ? "error" : "errors"
-        let warningLabel = warnings == 1 ? "warning" : "warnings"
-        let counts = "\(errors) \(errorLabel), \(warnings) \(warningLabel). Show diagnostics."
+        let counts = L10n.format("%@, %@. Show diagnostics.", L10n.errorCount(errors), L10n.warningCount(warnings))
         let description = status.map { "\($0). \(counts)" } ?? counts
         diagnosticsButton.toolTip = description
         diagnosticsButton.setAccessibilityLabel(description)
@@ -159,7 +167,7 @@ final class StatusBarView: AppearanceBackgroundView {
 
     func setDrawerVisible(_ visible: Bool) {
         drawerButton.contentTintColor = visible ? .controlAccentColor : .secondaryLabelColor
-        let label = visible ? "Hide Utility Drawer (⌘⇧Y)" : "Show Utility Drawer (⌘⇧Y)"
+        let label = visible ? L10n.text("Hide Utility Drawer (⌘⇧Y)") : L10n.text("Show Utility Drawer (⌘⇧Y)")
         drawerButton.toolTip = label
         drawerButton.setAccessibilityLabel(label)
         drawerButton.setAccessibilityValue(visible ? 1 : 0)

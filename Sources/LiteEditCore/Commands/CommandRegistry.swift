@@ -14,17 +14,19 @@ package struct CommandDescriptor: Sendable {
     package let shortcut: String?
     package let category: String
     package let keywords: [String]
+    package let aliases: [String]
     package let shortcutDisplay: String?
     package var isEnabled: (@MainActor @Sendable () -> Bool)?
 
     package init(id: CommandID, title: String, shortcut: String? = nil, category: String = "General",
-                 keywords: [String] = [], shortcutDisplay: String? = nil,
+                 keywords: [String] = [], aliases: [String] = [], shortcutDisplay: String? = nil,
                  isEnabled: (@MainActor @Sendable () -> Bool)? = nil) {
         self.id = id
         self.title = title
         self.shortcut = shortcut
         self.category = category
         self.keywords = keywords
+        self.aliases = aliases
         self.shortcutDisplay = shortcutDisplay
         self.isEnabled = isEnabled
     }
@@ -39,16 +41,20 @@ package final class CommandRegistry {
         let action: () -> Void
     }
 
+    private let present: (CommandDescriptor) -> CommandDescriptor
     private var entries: [CommandID: Entry] = [:]
     private var recent: [CommandID] = []
 
-    package init() {}
+    package init(present: @escaping (CommandDescriptor) -> CommandDescriptor = { $0 }) {
+        self.present = present
+    }
 
     @discardableResult
     package func register(_ descriptor: CommandDescriptor, recordInHistory: Bool = true,
                           action: @escaping () -> Void) -> Bool {
         guard entries[descriptor.id] == nil else { return false }
-        let fields = [descriptor.title, descriptor.category] + descriptor.keywords
+        let descriptor = present(descriptor)
+        let fields = [descriptor.title] + descriptor.aliases + [descriptor.category] + descriptor.keywords
         entries[descriptor.id] = Entry(descriptor: descriptor, searchableFields: fields.map(Self.folded),
                                        recordInHistory: recordInHistory, action: action)
         return true
@@ -91,7 +97,7 @@ package final class CommandRegistry {
             var score = 0
             for term in terms {
                 let best = entry.searchableFields.enumerated().compactMap { index, field in
-                    Self.match(term, in: field).map { $0 + (index == 0 ? 12 : 0) }
+                    Self.match(term, in: field).map { $0 + (index <= descriptor.aliases.count ? 12 : 0) }
                 }.max()
                 guard let best else { return nil }
                 score += best

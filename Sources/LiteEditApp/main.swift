@@ -1,4 +1,5 @@
 import AppKit
+import LiteEditCore
 import LiteEditSyntax
 
 if CommandLine.arguments.dropFirst().elementsEqual(["--check-syntax-queries"]) {
@@ -10,6 +11,18 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--check-syntax-queries"]) {
         FileHandle.standardError.write(Data("LiteEdit: \(error.localizedDescription)\n".utf8))
         exit(EXIT_FAILURE)
     }
+}
+
+if CommandLine.arguments.dropFirst().elementsEqual(["--check-localizations"]) {
+    let english = L10n.Catalog(mode: .english)
+    let chinese = L10n.Catalog(mode: .simplifiedChinese)
+    guard !english.keys.isEmpty, english.keys == chinese.keys,
+          chinese.text("Open Source") == "打开源代码" else {
+        FileHandle.standardError.write(Data("LiteEdit: localizations are missing or have different keys.\n".utf8))
+        exit(EXIT_FAILURE)
+    }
+    print("English and 简体中文 localizations loaded (\(english.keys.count) keys each).")
+    exit(EXIT_SUCCESS)
 }
 
 MainActor.assumeIsolated {

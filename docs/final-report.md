@@ -1,4 +1,4 @@
-# LiteEdit Modular IDE · Phase 0–5
+# LiteEdit Modular IDE Delivery Report
 
 LiteEdit uses AppKit and TextKit for editing, local Tree-sitter grammars for incremental highlighting, system Git for source control, and `gopls` over stdio for Go language services. Source Control, Project Search, Go Language Support and Markdown Preview are built in and start on demand. Settings can disable each feature at runtime.
 
@@ -13,12 +13,13 @@ LiteEdit uses AppKit and TextKit for editing, local Tree-sitter grammars for inc
 | 4 · `aafe815` | Added `LiteEditLSP` with JSON-RPC transport, `gopls` discovery and shutdown, document synchronization, symbol and edit commands, diagnostics, semantic tokens, and virtual inlay hints. |
 | 5 | Added line staging and unstaging, commit graph and read-only commit diffs, a blame gutter, Go hierarchy trees, a native Markdown split, and persistent module settings. |
 
-Arrows point from consumers to their dependencies. The dotted arrows show subprocess communication.
+Arrows point from consumers to their dependencies. The dotted arrows show communication between processes.
 
 ```mermaid
 flowchart TD
   App["LiteEditApp · AppKit menus, modules, panels, windows"]
   Editor["LiteEditEditor · AppKit / TextKit and native rendering"]
+  CLI["LiteEditCLI · standalone lite command"]
   Core["LiteEditCore · documents, coordinates, workspace, settings, registries"]
   Syntax["LiteEditSyntax · highlights, incremental parsing, queries"]
   Git["LiteEditGit · status, diff/patch, history, graph, blame"]
@@ -28,6 +29,8 @@ flowchart TD
   Gopls["External gopls"]
   App --> Editor & Core & Syntax & Git & LSP
   Editor --> Core & Syntax
+  CLI --> Core
+  CLI -.-> App
   Syntax --> Core & Tree
   Git --> Core
   LSP --> Core & Syntax
@@ -97,17 +100,18 @@ The acceptance scope comes from the [LiteEdit master plan](../../plan.md), inclu
 | Syntax | Incremental Go, Swift, Rust, TypeScript and Python parsing with regex highlighting for additional supported file types | Covers the five-language Tree-sitter scope. Go is the integrated language server. |
 | Markdown preview | Native split, debounced rendering, Hide Preview, headings, emphasis, inline code, syntax-colored fences, quotes, lists, links, rules and tables | Covers the planned Markdown workflow and Winc's quick return to source. |
 | Settings and extensions | Four optional feature toggles, inlay hints and custom `gopls` path, documented internal module interfaces | Covers runtime enable/disable. The plan defers separately installed/XPC extensions. |
-| Other Winc workflows | Terminal, SSH/WSL, Vim mode, rich preview formats, and signed in-app updates remain outside this LiteEdit scope | The plan prioritizes native editing, local Git, Go and Markdown. |
+| Other Winc workflows | Terminal, SSH/WSL, Vim mode, and signed in-app updates remain outside this LiteEdit scope | The plan prioritizes native editing, local Git, Go and Markdown. |
 
 ## Menus and shortcuts
 
 | Menu | Commands |
 | --- | --- |
-| LiteEdit | About LiteEdit · Settings… `⌘,` · Quit LiteEdit `⌘Q` |
+| LiteEdit | About LiteEdit · Settings… `⌘,` · Install 'lite' Command… · Quit LiteEdit `⌘Q` |
 | File | New File `⌘N` · Open… `⌘O` · Open Folder… `⌘⌥O` · Open Recent with Clear Recent · Save `⌘S` · Save As… `⌘⇧S` · Close Tab `⌘W` |
 | Edit | Undo `⌘Z` · Redo `⌘⇧Z` · Cut `⌘X` · Copy `⌘C` · Paste `⌘V` · Select All `⌘A` |
-| Find | Find… `⌘F` · Go to Line… `⌘G` · Quick Open… `⌘P` |
+| Find | Find… `⌘F` · Go to Line… `⌘G` · Quick Open… `⌘P` · Command Palette… `⌘⇧P` |
 | View | Toggle Sidebar `⌘B` · Toggle Inspector `⌘⌥I` · Toggle Utility Drawer `⌘⇧Y` · Toggle Markdown Preview `⌘⇧V` · Git Blame `⌘⇧B` · Explorer `⌘⇧E` · Project Search `⌘⇧F` · Source Control `⌘⇧G` |
+| View › Media preview | Open Source · Open SVG Preview · Zoom In `⌘+` · Zoom Out `⌘−` · Zoom to Fit `⌘0` |
 | Git | Refresh Source Control · Show All Uncommitted Changes · Stage All · Unstage All · Commit… · Git Blame |
 | Language | Go to Definition `F12` · Find References `⇧F12` · Hover Documentation `⌥Space` · Document Outline `⌘⇧O` · Workspace Symbols… `⌘T` · Rename Symbol… `F2` · Format Document `⌥⇧F` · Code Actions… `⌘.` · Toggle Inlay Hints · Configure gopls Path… |
 | Language › Show Call Hierarchy | Incoming Calls · Outgoing Calls |
@@ -120,7 +124,9 @@ The acceptance scope comes from the [LiteEdit master plan](../../plan.md), inclu
 | Find bar, Quick Open and search | `Return` advances the find match or opens the selected Quick Open/Project Search result. `↑` / `↓` move through Quick Open results. `Esc` dismisses Find or Quick Open. |
 | Go sidebar | Outline, References, Diagnostics and Hierarchy modes. Disclosure controls expand nodes. Click or `Return` navigates to the source location. |
 | Git sidebar | Switch Changes / History. Changes offers branch and commit controls. History opens the commit under selection. In a writable diff, check changed lines within a hunk, then choose Stage Selected Lines or Unstage Selected Lines. |
-| Blame and preview | Click a committed blame label to open its diff. Hide Preview returns the editor to source-only mode. |
+| Blame and Markdown | Click a committed blame label to open its diff. Hide Preview returns the editor to source-only mode. |
+| Image and SVG | Pinch or use `⌘` with the scroll wheel to zoom around the pointer. Drag or scroll to pan. Double-click to fit. Open Source switches an SVG tab to editable XML. |
+| PDF | `⌘F` focuses PDF search. Use the previous and next page controls, native text selection and copy, and the same zoom shortcuts. |
 
 ## Test and bundle progression
 
@@ -148,6 +154,25 @@ Phase 5 included the real `gopls v0.24.0` integration tests and the mock LSP tra
 Four additional AppKit smoke cases ran in a temporary checkout. They exercised Markdown resizing and live edits, blame gutter navigation without source changes, line selection through index update and History diff opening, and Settings controls. A separate Outline harness checked lazy hierarchy expansion and Return-key navigation.
 
 Phase 5 verification used arm64 macOS 27.0.1, Xcode 27.2 and Apple Swift 6.4.2. The release build and `bash build.sh` succeeded. `otool -L` reported system and Swift runtime libraries. The app bundle passed strict deep signature verification and its plist passed linting. A copy launched from a temporary directory compiled all five packaged syntax queries with `--check-syntax-queries`.
+
+## Next-Generation Roadmap (N1–N4) Completion Summary
+
+The signed bundle sizes sum regular file lengths in the arm64 release apps. The viewport benchmark reports the median of nine release samples for Tree-sitter query and AppKit paint on the 100,000-line Go fixture. [Next-generation roadmap](next-gen-roadmap.md)
+
+| Phase | Tests (passed / skipped / failed) | Signed app bytes | Viewport median | Delivered features | Commands and shortcuts |
+| --- | ---: | ---: | ---: | --- | --- |
+| N1 · `b7da7f4` | 185 (183 / 2 / 0) | 13,203,064 | 0.625 ms | Nested panes, shared TextKit storage, tab moves and copies, v2 session restoration | Split right `⌘\`, split down `⌘⌥\`, focus next/previous `⌘⌥→` / `⌘⌥←` |
+| N2 · `34f85c8` | 208 (206 / 2 / 0) | 13,560,296 | 0.629 ms | Glass surfaces, 12 themes and JSON import, Command Palette, per-pane Find HUD | Command Palette `⌘⇧P`, Quick Open `⌘P`, Find `⌘F` |
+| N3 · `754af18` | 227 (226 / 1 / 0) | 13,950,792 | 0.612 ms, 0.646 ms with N3 decorations | Sticky Scroll, Git gutter bars, bracket colorization, overview bar, external formatters | Format Document `⌥⇧F` |
+| N4 | 247 (245 / 2 / 0) | 14,464,446 | 0.619 ms, 0.651 ms with N3 decorations | Native raster, SVG and PDF tabs, pane-specific preview state, signed `lite` helper, English and 简体中文 | `lite .`, `lite file:line:col`, `lite --wait file`, `producer \| lite -`, `lite --literal`, `--help`, `--version`. Media zoom `⌘+` / `⌘−` / `⌘0`, PDF search `⌘F` |
+
+N4 measured **0.669 ms p95** for query and paint and **0.699 ms p95** with N3 decorations in the final run. Earlier N4 runs measured 0.625 and 0.691 ms median for query and paint, with 0.656 and 0.722 ms respectively when decorations were enabled. Both real `gopls` integration tests passed. The test environment skipped the FSEvents and pasteboard cases.
+
+The signed N4 helper is **733,200 bytes** and depends only on `LiteEditCore`. Packaging strips debug symbols from the app executable and strips debug and local symbols from the helper before signing. Both the packaged and relocated bundles passed strict deep signature verification. The relocated app compiled its syntax queries and loaded 447 matching localization keys per language. The relocated helper passed `--help` and `--version`. Source, package manifest and dynamic linkage checks passed.
+
+The Language setting takes effect on the next launch. The app restores the pane layout, file navigation and preview state, and the Command Palette searches English and Simplified Chinese titles in either language. Stdin tabs stay read-only until EOF, remain outside Recents and session persistence until Save As, and report truncation at 16 MiB with exit status 3.
+
+Sandbox restrictions blocked binding the named Unix socket, so the full LaunchServices and `GIT_EDITOR` workflow could not be verified here. The framed transport, concurrent requests, tab wait lifecycle and stdin streaming passed over connected local sockets. The sandbox also denied IOSurface allocation. The PDF fixtures verified rotation, cropping, locked and corrupt files, document release, and the graphics-unavailable state. Mounted PDF rendering, the SVG compatibility matrix on older macOS versions, and cold-first-frame and idle-memory measurements remain unverified. [Disposable Git integration fixture](../Tests/CLIIntegration/git-editor.sh)
 
 ## 100,000-line Go release benchmarks
 

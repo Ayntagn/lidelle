@@ -9,9 +9,9 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
 
         var title: String {
             switch self {
-            case .outline: return "Outline"
-            case .references: return "References"
-            case .hierarchy: return "Hierarchy"
+            case .outline: return L10n.text("Outline")
+            case .references: return L10n.text("References")
+            case .hierarchy: return L10n.text("Hierarchy")
             }
         }
     }
@@ -31,7 +31,7 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
             self.detail = detail
             self.icon = icon
             self.location = location
-            self.children = loadChildren == nil ? children : [Item("Loading…")]
+            self.children = loadChildren == nil ? children : [Item(L10n.text("Loading…"))]
             self.loadChildren = loadChildren
         }
 
@@ -45,9 +45,9 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
     private let message = NSTextField(wrappingLabelWithString: "")
     private var sections: [Mode: [Item]] = [:]
     private var messages: [Mode: String] = [
-        .outline: "Open a Go file to see its symbols.",
-        .references: "Use Find References to look up a Go symbol.",
-        .hierarchy: "Choose a call or type hierarchy from the Language menu.",
+        .outline: L10n.text("Open a Go file to see its symbols."),
+        .references: L10n.text("Use Find References to look up a Go symbol."),
+        .hierarchy: L10n.text("Choose a call or type hierarchy from the Language menu."),
     ]
 
     private(set) var mode: Mode = .outline
@@ -64,7 +64,7 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
         modes.controlSize = .small
         modes.target = self
         modes.action = #selector(selectLanguageSection)
-        modes.setAccessibilityLabel("Language panel")
+        modes.setAccessibilityLabel(L10n.text("Language panel"))
 
         hierarchyHeading.font = Theme.uiFontSmall
         hierarchyHeading.textColor = Theme.statusText
@@ -198,7 +198,7 @@ final class OutlineViewController: NSViewController, NSOutlineViewDataSource, NS
             let children: [Item]
             do {
                 let results = try await load()
-                children = results.isEmpty ? [Item("No related symbols")] : results
+                children = results.isEmpty ? [Item(L10n.text("No related symbols"))] : results
             } catch is CancellationError {
                 return
             } catch {
