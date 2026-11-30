@@ -184,6 +184,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate {
             (.sourceControl, L10n.text("Source Control")), (.search, L10n.text("Project Search")),
             (.languageSupport, L10n.text("Language Support")), (.markdownPreview, L10n.text("Markdown Preview")),
             (.explorer, L10n.text("Explorer")), (.mediaPreview, L10n.text("Media Preview")), (.shell, L10n.text("Shell Integration")),
+            (.reviewWindow, L10n.text("Review Window")),
         ]
         let optionalModules = modules.filter { pluginModules.contains($0.0) }.map { module, title in
             let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(toggleModule(_:)))

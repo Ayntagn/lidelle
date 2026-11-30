@@ -24,6 +24,7 @@ package final class LanguageSupportModule: EditorModule {
 
     package static let actions = [
         Action(.goToDefinition, "Go to Definition", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: []),
+        Action(.peekDefinition, "Peek Definition", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .option),
         Action(.findReferences, "Find References", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .shift),
         Action(.hoverDocumentation, "Hover Documentation", " ", modifiers: .option),
         Action(.showOutline, "Document Outline"),
@@ -69,6 +70,8 @@ package final class LanguageSupportModule: EditorModule {
     private let updateDiagnostics: (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void
     private let dismissFilePicker: () -> Void
     private let log: (String) -> Void
+    private let canReview: () -> Bool
+    private let showReview: (ReviewRequest, NSView?) -> Void
 
     private struct Route: Equatable {
         let key: LanguageServerSessionKey
@@ -126,6 +129,7 @@ package final class LanguageSupportModule: EditorModule {
     private var presentedPaneID: PaneID?
     private var presentedDocumentID: DocumentID?
     private var commandTask: Task<Void, Never>?
+    private var peekTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var pickerTask: Task<Void, Never>?
     private var signatureTask: Task<Void, Never>?
@@ -159,7 +163,9 @@ package final class LanguageSupportModule: EditorModule {
          updateSymbol: @escaping (InspectorViewController.Symbol?) -> Void,
          updateDocumentSymbols: @escaping (Document?, [LSPDocumentSymbol]) -> Void = { _, _ in },
          updateDiagnostics: @escaping (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void,
-         dismissFilePicker: @escaping () -> Void, log: @escaping (String) -> Void = { _ in }) {
+         dismissFilePicker: @escaping () -> Void, log: @escaping (String) -> Void = { _ in },
+         canReview: @escaping () -> Bool = { false },
+         showReview: @escaping (ReviewRequest, NSView?) -> Void = { _, _ in }) {
         focusedEditor = editor
         self.window = window
         self.settings = settings
@@ -174,6 +180,8 @@ package final class LanguageSupportModule: EditorModule {
         self.updateDiagnostics = updateDiagnostics
         self.dismissFilePicker = dismissFilePicker
         self.log = log
+        self.canReview = canReview
+        self.showReview = showReview
     }
 
     package func activate(context: ModuleContext) async throws {
@@ -189,6 +197,10 @@ package final class LanguageSupportModule: EditorModule {
         self.pluginHost = pluginHost
         let outline = OutlineViewController()
         outline.onNavigate = navigate
+        outline.canReview = canReview
+        outline.onReview = { [weak self] locations, selected, source in
+            self?.showReview(.source(locations, selected: selected), source)
+        }
         outline.onModeChange = { [weak self] mode in
             if mode == .outline { self?.scheduleDecorations() }
         }
@@ -234,6 +246,7 @@ package final class LanguageSupportModule: EditorModule {
         subscription = nil
         dismissPicker()
         commandTask?.cancel()
+        peekTask?.cancel()
         decorationsTask?.cancel()
         syncTask?.cancel()
         sessionTask?.cancel()
@@ -859,13 +872,22 @@ package final class LanguageSupportModule: EditorModule {
         return session
     }
 
-    package func formattingProvider(for document: Document) -> DocumentFormatter.ServerProvider? {
+    package func formattingProvider(for document: Document, allowsBackground: Bool = false) -> DocumentFormatter.ServerProvider? {
         guard settings.isEnabled(.languageSupport),
               LanguageServerManager.supports(document, configuration: configuration(for: LanguageServerManager.effectiveLanguage(for: document))) else { return nil }
         return { [weak self] in
-            guard let self, let session = try? await self.readySession() else { return nil }
+            guard let self else { return nil }
+            let session: LanguageServerManager?
+            if allowsBackground {
+                session = try? await self.reviewServer(for: document)
+                guard let current = self.context?.documents.document(id: document.id),
+                      current.revision == document.revision, current.fileURL == document.fileURL else { return nil }
+            } else {
+                session = try? await self.readySession()
+                guard self.isCurrent(document), self.ready else { return nil }
+            }
             try Task.checkCancellation()
-            guard self.isCurrent(document), self.ready else { return nil }
+            guard let session else { return nil }
             guard let edits = try await session.formatIfAvailable(document: document) else { return nil }
             return try await Task.detached(priority: .userInitiated) {
                 let validated = try LSPTextEditApplier.resolve(textEdits: edits, in: document.content)
@@ -942,6 +964,76 @@ package final class LanguageSupportModule: EditorModule {
         }
     }
 
+    func peekDefinition(in editor: EditorViewController, offset: Int) {
+        guard canReview(), let document = editor.reviewDocument, let source = editor.view.window else { return }
+        let anchor = editor.caretScreenRect(at: offset)
+        peekTask?.cancel()
+        peekTask = Task { [weak self, weak editor, weak source] in
+            guard let self else { return }
+            var locations: [ReviewLocation] = []
+            if let server = try? await self.reviewServer(for: document) {
+                locations = (try? await server.definition(document: document, offset: offset))?
+                    .compactMap { ReviewLocation($0) } ?? []
+            }
+            guard let editor, let source, editor.view.window === source,
+                  self.isReviewSourceCurrent(editor, document) else { return }
+            if locations.isEmpty {
+                locations = await Self.localDefinitions(in: editor, document: document, offset: offset)
+            }
+            guard editor.view.window === source, self.isReviewSourceCurrent(editor, document),
+                  NSApp.keyWindow == nil || NSApp.keyWindow === source else { return }
+            if locations.isEmpty {
+                editor.showHover(L10n.text("No definition found."), atUTF16Offset: offset)
+            } else {
+                self.showReview(.source(locations, selected: 0, anchor: anchor), editor.view)
+            }
+        }
+    }
+
+    private func isReviewSourceCurrent(_ editor: EditorViewController, _ original: Document) -> Bool {
+        guard !Task.isCancelled, pluginHost?.isValid != false, canReview(), let current = editor.reviewDocument else { return false }
+        return current.id == original.id && current.revision == original.revision
+            && current.fileURL == original.fileURL && current.language == original.language
+    }
+
+    private func reviewServer(for document: Document) async throws -> LanguageServerManager {
+        guard context?.documents.document(id: document.id) != nil,
+              LanguageServerManager.supports(document, configuration: configuration(for: LanguageServerManager.effectiveLanguage(for: document)))
+        else { throw CancellationError() }
+        if openedRoutes[document.id] == nil {
+            if sessionTask == nil { scheduleContextUpdate() }
+            await sessionTask?.value
+            await opening[document.id]?.task.value
+        }
+        await syncTask?.value
+        try Task.checkCancellation()
+        guard let route = openedRoutes[document.id], route == wantedRoutes[document.id],
+              case .ready = statuses[route.key], let session else { throw CancellationError() }
+        return session
+    }
+
+    private static func localDefinitions(in editor: EditorViewController, document: Document,
+                                         offset: Int) async -> [ReviewLocation] {
+        let text = document.content as NSString
+        guard (0...text.length).contains(offset), text.length > 0,
+              let identifier = try? NSRegularExpression(pattern: #"[$_\p{L}][$_\p{L}\p{M}\p{N}]*"#) else { return [] }
+        let line = text.lineRange(for: NSRange(location: offset, length: 0))
+        guard let match = identifier.matches(in: document.content, range: line).first(where: {
+            NSLocationInRange(offset, $0.range) || NSMaxRange($0.range) == offset
+        }) else { return [] }
+        let name = text.substring(with: match.range)
+        let firstLine = editor.reviewFirstLine
+        let symbols = await editor.localDocumentSymbols(for: document).filter { $0.name == name }
+        let map = TextCoordinateMap(lspText: document.content)
+        return symbols.sorted { abs($0.range.location - offset) < abs($1.range.location - offset) }.compactMap { symbol in
+            guard let start = map.exactPosition(atUTF16Offset: symbol.range.location),
+                  let end = map.exactPosition(atUTF16Offset: NSMaxRange(symbol.range)) else { return nil }
+            return ReviewLocation(documentID: document.id, url: document.fileURL, range: NavigationRange(
+                start: .init(line: start.line + firstLine - 1, character: start.utf16Column),
+                end: .init(line: end.line + firstLine - 1, character: end.utf16Column)), subtitle: symbol.name)
+        }
+    }
+
     private func perform(_ command: CommandID, session: LanguageServerManager, token: UUID, document: Document,
                          editor: EditorViewController, selection: NSRange) async throws {
         let offset = selection.location
@@ -988,14 +1080,14 @@ package final class LanguageSupportModule: EditorModule {
             let actions = try await session.codeActions(document: document, range: range,
                                                         diagnostics: diagnosticsAt(selection, in: document))
             guard isCurrent(document, token: token) else { return }
-            guard let action = chooseCodeAction(actions, offset: offset) else { return }
+            guard let (action, preview) = chooseCodeAction(actions, offset: offset, previewOnly: false) else { return }
             guard isCurrent(document, token: token) else { return }
-            let resolved: LSPCodeAction
-            if action.edit == nil, action.data != nil {
-                resolved = try await session.resolve(action, document: document)
-            } else {
-                resolved = action
+            if preview {
+                previewCodeAction(action, applier: applier, snapshot: snapshot, session: session,
+                                  document: document, source: editor.view)
+                return
             }
+            let resolved = try await resolveCodeAction(action, for: document, session: session)
             guard isCurrent(document, token: token) else { return }
             if let reason = resolved.disabled?.reason { throw Failure(message: reason) }
             if let edit = resolved.edit {
@@ -1010,6 +1102,68 @@ package final class LanguageSupportModule: EditorModule {
         default:
             break
         }
+    }
+
+    func previewDiagnostic(_ location: DocumentLocation, from source: NSView) {
+        guard canReview(), let context,
+              let document = context.documents.documents.first(where: { $0.fileURL.map(FileDocumentURI.encode) == location.uri }),
+              let editor, let selection = location.range.utf16Range(in: document.content),
+              !document.isAssetPlaceholder else { return }
+        commandTask?.cancel()
+        commandTask = Task { [weak self, weak source] in
+            guard let self else { return }
+            do {
+                let server = try await self.reviewServer(for: document)
+                let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
+                let snapshot = applier.snapshot()
+                let actions = try await server.codeActions(document: document, range: location.range,
+                                                           diagnostics: self.diagnosticsAt(selection, in: document))
+                guard !Task.isCancelled, self.canReview(), let source, source.window === self.window,
+                      self.context?.documents.document(id: document.id)?.revision == document.revision,
+                      let (action, _) = self.chooseCodeAction(actions, offset: selection.location, previewOnly: true) else { return }
+                self.previewCodeAction(action, applier: applier, snapshot: snapshot, session: server, document: document, source: source)
+            } catch {
+                if !Task.isCancelled { self.report(error) }
+            }
+        }
+    }
+
+    private func resolveCodeAction(_ action: LSPCodeAction, for document: Document,
+                                   session: LanguageServerManager) async throws -> LSPCodeAction {
+        if action.edit == nil, action.data != nil { return try await session.resolve(action, document: document) }
+        return action
+    }
+
+    private func previewCodeAction(_ action: LSPCodeAction, applier: WorkspaceEditApplier,
+                                   snapshot: WorkspaceEditApplier.Snapshot, session: LanguageServerManager,
+                                   document: Document, source: NSView) {
+        let root = context?.workspace.rootURL
+        let key = openedRoutes[document.id]?.key
+        let token = key.flatMap { sessionTokens[$0] }
+        let isCurrent = { [weak self] in
+            guard let self, self.canReview(), self.pluginHost?.isValid != false,
+                  let context = self.context, context.workspace.rootURL == root,
+                  let current = context.documents.document(id: document.id),
+                  current.revision == document.revision, current.fileURL == document.fileURL,
+                  key.flatMap({ self.sessionTokens[$0] }) == token else { return false }
+            return true
+        }
+        showReview(.diff(title: L10n.text("Preview Changes…"), subtitle: action.title) { [weak self] in
+            guard let self, isCurrent() else { throw CancellationError() }
+            let resolved = try await self.resolveCodeAction(action, for: document, session: session)
+            if let reason = resolved.disabled?.reason { throw Failure(message: reason) }
+            guard let edit = resolved.edit else {
+                throw Failure(message: L10n.text("This code action has no text changes to preview."))
+            }
+            return try await applier.preview(edit, to: snapshot, actionName: resolved.title, isCurrent: isCurrent) { [weak self] urls in
+                guard let self else { return }
+                await self.notifyDiskChanges(urls, session: session)
+                if let command = resolved.command {
+                    do { try await session.execute(command, document: document) }
+                    catch { self.reportBackground(error) }
+                }
+            }
+        }, source)
     }
 
     private func diagnosticsAt(_ selection: NSRange, in document: Document) -> [LSPDiagnostic] {
@@ -1331,20 +1485,37 @@ package final class LanguageSupportModule: EditorModule {
         }
     }
 
-    private func chooseCodeAction(_ actions: [LSPCodeAction], offset: Int) -> LSPCodeAction? {
+    private func chooseCodeAction(_ actions: [LSPCodeAction], offset: Int, previewOnly: Bool) -> (LSPCodeAction, Bool)? {
         guard let window else { return nil }
         if actions.isEmpty {
-            editor?.showHover(L10n.text("No code actions available."), atUTF16Offset: offset)
+            if previewOnly { report(Failure(message: L10n.text("No code actions available."))) }
+            else { editor?.showHover(L10n.text("No code actions available."), atUTF16Offset: offset) }
             return nil
         }
         let menu = NSMenu(title: L10n.text("Code Actions"))
         menu.autoenablesItems = false
-        var chosen: LSPCodeAction?
+        var chosen: (LSPCodeAction, Bool)?
         for action in actions {
-            let item = CodeActionMenuItem(title: action.title) { chosen = action }
-            item.isEnabled = action.disabled == nil
-            item.toolTip = action.disabled?.reason
-            menu.addItem(item)
+            let canPreview = action.disabled == nil && (action.edit != nil || action.data != nil)
+            if canReview(), !previewOnly {
+                let group = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
+                let submenu = NSMenu()
+                submenu.autoenablesItems = false
+                let apply = WorkspaceMenuItem(title: L10n.text("Apply")) { chosen = (action, false) }
+                apply.isEnabled = action.disabled == nil
+                let preview = WorkspaceMenuItem(title: L10n.text("Preview Changes…")) { chosen = (action, true) }
+                preview.isEnabled = canPreview
+                preview.toolTip = action.disabled?.reason ?? (canPreview ? nil : L10n.text("This code action has no text changes to preview."))
+                submenu.addItem(apply)
+                submenu.addItem(preview)
+                group.submenu = submenu
+                menu.addItem(group)
+            } else {
+                let item = WorkspaceMenuItem(title: action.title) { chosen = (action, previewOnly) }
+                item.isEnabled = previewOnly ? canPreview : action.disabled == nil
+                item.toolTip = action.disabled?.reason
+                menu.addItem(item)
+            }
         }
         var point = NSEvent.mouseLocation
         if let textView = window.firstResponder as? NSTextView {
@@ -1427,18 +1598,3 @@ private protocol HierarchySymbol {
 
 extension LSPCallHierarchyItem: HierarchySymbol {}
 extension LSPTypeHierarchyItem: HierarchySymbol {}
-
-private final class CodeActionMenuItem: NSMenuItem {
-    private let choose: () -> Void
-
-    init(title: String, choose: @escaping () -> Void) {
-        self.choose = choose
-        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
-        target = self
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError() }
-
-    @objc private func invoke() { choose() }
-}

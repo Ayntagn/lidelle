@@ -41,16 +41,21 @@ package struct EditorTextSettings: Equatable {
 package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package weak var delegate: EditorViewControllerDelegate?
     package var onDefinitionClick: ((Int) -> Bool)?
+    package var onPeekDefinitionClick: ((Int) -> Bool)?
     package var onTypeLanguageCharacter: ((String) -> Void)?
     package var onCancelLanguageHelp: (() -> Bool)?
     package var onResignEditorFocus: (() -> Void)?
     package var onFocus: (() -> Void)?
+    package var onExplicitDocumentEdit: ((Document, Int, [EditorTextEdit]) -> Void)?
 
     private(set) var scrollView: NSScrollView!
     private(set) var textView: NSTextView!
     var lineNumbers: LineNumberView?
     private let documents: DocumentStore
     private let paneID: PaneID?
+    private let usesExplicitBinding: Bool
+    private var isReadOnly = false
+    private var snapshotPresentation = false
     private let presentations: EditorPresentationRegistry
     package let themeManager: ThemeManager?
     var themePalette: ThemePalette?
@@ -83,7 +88,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     let settings: ModuleSettingsStore?
     var enabledViewportAids = Set(ViewportAid.allCases)
     package var onScopeJump: ((Int) -> Void)?
-    package var onLineChangeClick: (() -> Void)?
+    package var onLineChangeClick: ((Int) -> Void)?
+    package var lineChangeMenu: ((Int) -> NSMenu?)?
     var stickyOverlay: StickyScrollOverlayView?
     var stickyHeight: NSLayoutConstraint?
     var overviewBar: EditorOverviewBarView?
@@ -110,11 +116,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package init(
         documents: DocumentStore, events: EventBus, paneID: PaneID? = nil,
         presentations: EditorPresentationRegistry? = nil, themeManager: ThemeManager? = nil,
-        settings: ModuleSettingsStore? = nil
+        settings: ModuleSettingsStore? = nil, usesExplicitBinding: Bool = false
     ) {
         self.documents = documents
         self.events = events
         self.paneID = paneID
+        self.usesExplicitBinding = usesExplicitBinding
         self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events)
         self.themeManager = themeManager
         self.settings = settings
@@ -209,7 +216,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         input?.foldState = paneFolds
         input?.onUnfold = { [weak self] line in self?.toggleFold(at: line, unfoldingOnly: true) }
         textView.layoutManager?.delegate = paneFolds
-        input?.documentUndoManager = { [weak self] in self?.documentPresentation?.undo }
+        input?.documentUndoManager = { [weak self] in self?.isDocumentEditable == true ? self?.documentPresentation?.undo : nil }
         input?.onBreakUndoCoalescing = { [weak self] in
             guard let self else { return }
             self.documentPresentation?.breakUndoCoalescing(for: self)
@@ -222,6 +229,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
                 self.publishTextChange()
             }
         }
+        input?.peekDefinitionClick = { [weak self] offset in self?.onPeekDefinitionClick?(offset) == true }
         (textView as? EditorTextView)?.definitionClick = { [weak self] offset in
             self?.onDefinitionClick?(offset) == true
         }
@@ -239,7 +247,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         }
         lineNumbers?.foldState = paneFolds
         lineNumbers?.onFoldClick = { [weak self] line in self?.toggleFold(at: line) }
-        lineNumbers?.onLineChangeClick = { [weak self] in self?.onLineChangeClick?() }
+        lineNumbers?.onLineChangeClick = { [weak self] line in self?.onLineChangeClick?(line) }
+        lineNumbers?.lineChangeMenu = { [weak self] line in self?.lineChangeMenu?(line) }
         scrollTrailing = scrollView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
         lineNumbers?.onDiagnosticClick = { [weak self] line in self?.showDiagnostics(on: line) }
 
@@ -306,7 +315,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package override func viewDidAppear() {
         super.viewDidAppear()
-        guard paneID == nil else { return }
+        guard paneID == nil, !usesExplicitBinding else { return }
         DispatchQueue.main.async { [weak self] in
             self?.focus()
         }
@@ -341,7 +350,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         let updated = effectiveSettings(for: document)
         guard updated != textSettings else { return }
         textSettings = updated
-        documentPresentation?.setTabWidth(from: updated)
+        if !usesExplicitBinding || snapshotPresentation { documentPresentation?.setTabWidth(from: updated) }
         configureTextView()
         configureWhitespace()
         refreshFolds()
@@ -402,7 +411,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private func handle(_ event: EditorEvent) {
         switch event {
         case .activeDocumentChanged where paneID == nil, .paneLayoutChanged where paneID != nil:
-            if isViewLoaded { presentActiveDocument() }
+            if isViewLoaded, !usesExplicitBinding { presentActiveDocument() }
         case .moduleSettingsChanged(.viewportAid), .moduleSettingsChanged(.invisibleCharacters):
             if isViewLoaded { configureViewportAids() }
         case .moduleSettingsChanged(.inlineBlame):
@@ -410,7 +419,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         case let .documentEditabilityChanged(id), let .documentContentChanged(id, _):
             if isViewLoaded, documentPresentation?.document.id == id,
                let document = documents.document(id: id) {
-                textView.isEditable = !document.isStreaming && !document.isAssetPlaceholder
+                textView.isEditable = !isReadOnly && !document.isStreaming && !document.isAssetPlaceholder
             }
         case let .documentClosed(id):
             savedFolds[id] = nil
@@ -421,9 +430,57 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         }
     }
 
+    package func makeBoundEditor() -> EditorViewController {
+        EditorViewController(documents: documents, events: events, presentations: presentations,
+                             themeManager: themeManager, settings: settings, usesExplicitBinding: true)
+    }
+
+    package func bindReviewDocument(_ document: Document?, snapshot: Bool = false, firstLine: Int = 1) {
+        precondition(usesExplicitBinding)
+        _ = view
+        setReviewReadOnly(true)
+        present(document, snapshot: snapshot, firstLine: firstLine)
+    }
+
+    /// Final disposal after the floating editor is unmounted. Detaching a
+    /// document normally keeps an empty TextKit stack ready for the next bind.
+    package func disposeBoundEditor() {
+        precondition(usesExplicitBinding)
+        if let subscription {
+            events.unsubscribe(subscription)
+            self.subscription = nil
+        }
+        NotificationCenter.default.removeObserver(self)
+        guard isViewLoaded else { return }
+        (view as? FlippedView)?.onAppearanceChange = nil
+        detachDocument()
+        let layout = textView.layoutManager
+        textView.delegate = nil
+        scrollView.documentView = nil
+        if let layout, layout.textStorage === emptyStorage { emptyStorage.removeLayoutManager(layout) }
+    }
+
+    package func setReviewReadOnly(_ readOnly: Bool) {
+        precondition(usesExplicitBinding)
+        if readOnly { finishMarkedText() }
+        isReadOnly = readOnly || snapshotPresentation
+        if let document = boundDocument {
+            textView.isEditable = !isReadOnly && !document.isStreaming && !document.isAssetPlaceholder
+        }
+    }
+
+    package var reviewDocument: Document? { boundDocument }
+    package var hasExplicitDocumentBinding: Bool { usesExplicitBinding }
+    package var reviewFirstLine: Int { (lineNumbers?.lineNumberOffset ?? 0) + 1 }
+
     private func presentActiveDocument() {
+        guard !usesExplicitBinding else { return }
         let id = paneID.map { documents.paneTree.activeDocumentID(in: $0) } ?? documents.activeDocumentID
         let document = id.flatMap(documents.document(id:))
+        present(document)
+    }
+
+    private func present(_ document: Document?, snapshot: Bool = false, firstLine: Int = 1) {
         guard document?.id != documentPresentation?.document.id else { return }
 
         captureViewport()
@@ -435,11 +492,15 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         let folds = savedFolds[document.id] ?? PaneFoldState()
         savedFolds[document.id] = folds
         selectFoldState(folds)
-        let presentation = presentations.presentation(for: document, textSettings: textSettings, palette: themePalette)
+        snapshotPresentation = snapshot
+        lineNumbers?.lineNumberOffset = firstLine - 1
+        let presentation = snapshot
+            ? DocumentPresentation(document, textSettings: textSettings, registry: presentations, palette: themePalette)
+            : presentations.presentation(for: document, textSettings: textSettings, palette: themePalette)
         documentPresentation = presentation
         attachLayout(to: presentation.storage)
-        presentation.setTabWidth(from: textSettings)
-        textView.isEditable = !document.isStreaming && !document.isAssetPlaceholder
+        if !usesExplicitBinding || snapshot { presentation.setTabWidth(from: textSettings) }
+        textView.isEditable = !isReadOnly && !document.isStreaming && !document.isAssetPlaceholder
         configureTextView()
         presentation.applyPalette(themePalette)
         refreshLanguageDecorations()
@@ -475,6 +536,13 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         selectFoldState(PaneFoldState())
         textView.isEditable = false
         documentPresentation = nil
+        if snapshotPresentation {
+            snapshotPresentation = false
+            savedFolds[presentation.document.id] = nil
+            viewports[presentation.document.id] = nil
+            documentTextSettings[presentation.document.id] = nil
+            presentation.close()
+        }
         configureViewportAids()
         suppressTextChange = false
     }
@@ -802,17 +870,20 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     @discardableResult
     package func applyTextEdits(_ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String) -> Bool {
-        presentations.applyTextEdits(edits, to: id, revision: revision, actionName: actionName)
+        guard !usesExplicitBinding || (!isReadOnly && boundDocument?.id == id) else { return false }
+        return presentations.applyTextEdits(edits, to: id, revision: revision, actionName: actionName)
     }
 
     package func applyTextEditGroups(_ groups: [EditorTextEditGroup], actionName: String) -> Bool {
-        presentations.applyTextEditGroups(groups, actionName: actionName)
+        guard !usesExplicitBinding || (!isReadOnly && groups.allSatisfy { $0.documentID == boundDocument?.id }) else { return false }
+        return presentations.applyTextEditGroups(groups, actionName: actionName)
     }
 
     // MARK: - NSTextViewDelegate
 
     package func textView(_ textView: NSTextView, shouldChangeTextInRanges ranges: [NSValue],
                           replacementStrings strings: [String]?) -> Bool {
+        if isReadOnly { return strings == nil }
         guard !suppressTextChange, let strings, ranges.count == strings.count,
               let documentPresentation else { return strings == nil }
         let edits = zip(ranges, strings).map { EditorTextEdit(range: $0.0.rangeValue, newText: $0.1) }

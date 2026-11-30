@@ -54,6 +54,8 @@ package final class SourceControlViewController: NSViewController, NSTableViewDa
     }
     package var onHistory: ((Bool) -> Void)?
     package var onCommitSelected: ((GitCommit) -> Void)?
+    var canReviewCommit: () -> Bool = { false }
+    var onReviewCommit: ((GitCommit, NSView) -> Void)?
     package var onBlame: (() -> Void)?
 
     package var historyVisible: Bool { mode.selectedSegment == 1 }
@@ -388,6 +390,8 @@ package final class SourceControlViewController: NSViewController, NSTableViewDa
             if graphController == nil {
                 let controller = CommitGraphViewController()
                 controller.onCommit = { [weak self] commit in self?.onCommitSelected?(commit) }
+                controller.canReviewCommit = { [weak self] in self?.canReviewCommit() == true }
+                controller.onReviewCommit = { [weak self] commit, source in self?.onReviewCommit?(commit, source) }
                 graphController = controller
                 addChild(controller)
                 let graphView = controller.view

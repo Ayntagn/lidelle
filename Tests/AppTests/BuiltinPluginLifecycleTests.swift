@@ -13,7 +13,7 @@ final class BuiltinPluginLifecycleTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: key) }
         let window = WindowCoordinator(commands: CommandRegistry(), defaults: defaults, startsWithWelcome: true)
         defer { window.window?.close() }
-        let ids: Set<ModuleID> = [.explorer, .sourceControl, .search, .languageSupport, .mediaPreview, .shell]
+        let ids: Set<ModuleID> = [.explorer, .sourceControl, .search, .languageSupport, .mediaPreview, .shell, .reviewWindow]
         XCTAssertEqual(Set(window.modules.descriptors.map(\.id)), Set(ids.map(\.rawValue)))
         XCTAssertTrue(ids.allSatisfy { !window.modules.isActive(id: $0.rawValue) })
 

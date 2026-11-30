@@ -27,6 +27,15 @@ package protocol WorkspacePluginHost: AnyObject {
     var isInspectorVisible: Bool { get }
     var drawerVC: BottomDrawerViewController { get }
 
+    var canShowReviewWindow: Bool { get }
+    func showReview(_ request: ReviewRequest, from source: NSView?)
+    func reviewActiveDocument()
+    func peekReviewDefinition(in editor: EditorViewController, at offset: Int)
+    func promoteReviewLocation(_ location: ReviewLocation) throws -> Bool
+    func saveReviewDocument(in editor: EditorViewController, chooseLocation: Bool)
+    func canFormatReviewDocument(in editor: EditorViewController) -> Bool
+    func formatReviewDocument(in editor: EditorViewController)
+
     func openFileInPane(_ url: URL, inNewTab: Bool) throws -> Document
     func openLanguageLocation(_ location: DocumentLocation)
     func openFolderDirect(_ url: URL)

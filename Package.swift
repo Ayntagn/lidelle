@@ -19,6 +19,7 @@ func grammar(
 let builtins = [
     "LiteEditPluginProjectSearch", "LiteEditPluginExplorer", "LiteEditPluginMediaPreview",
     "LiteEditPluginShell", "LiteEditPluginSourceControl", "LiteEditPluginLanguageSupport",
+    "LiteEditPluginReviewWindow",
 ]
 let builtinDependencies: [Target.Dependency] = builtins.map { .target(name: $0) }
 let coldRelease: [SwiftSetting] = [.unsafeFlags(["-Osize"], .when(configuration: .release))]
@@ -73,7 +74,8 @@ let package = Package(
         .target(name: "LiteEditPluginShell", dependencies: ["LiteEditCore", "LiteEditCLIProtocol", "LiteEditPluginAPI", "LiteEditWorkspaceUI"], swiftSettings: coldRelease),
         .target(name: "LiteEditPluginSourceControl", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditGit", "LiteEditPluginAPI", "LiteEditWorkspaceUI"], swiftSettings: coldRelease),
         .target(name: "LiteEditPluginLanguageSupport", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditLSP", "LiteEditSyntax", "LiteEditPluginAPI", "LiteEditWorkspaceUI"], swiftSettings: coldRelease),
-        .target(name: "LiteEditBuiltins", dependencies: ["LiteEditCore", "LiteEditPluginAPI", "LiteEditWorkspaceUI"] + builtinDependencies, swiftSettings: builtinDefines + coldRelease),
+        .target(name: "LiteEditPluginReviewWindow", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditPluginAPI", "LiteEditWorkspaceUI"], swiftSettings: coldRelease),
+        .target(name: "LiteEditBuiltins", dependencies: ["LiteEditCore", "LiteEditEditor", "LiteEditPluginAPI", "LiteEditWorkspaceUI"] + builtinDependencies, swiftSettings: builtinDefines + coldRelease),
         .executableTarget(name: "LiteEditApp", dependencies: [
             "LiteEditCore", "LiteEditSyntax", "LiteEditEditor", "LiteEditPluginAPI", "LiteEditWorkspaceUI", "LiteEditBuiltins",
         ], swiftSettings: coldRelease, linkerSettings: [

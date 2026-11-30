@@ -45,9 +45,60 @@ package struct WorkspaceEditApplier {
 
     package func apply(_ edit: LSPWorkspaceEdit, to snapshot: Snapshot, actionName: String,
                isCurrent: () -> Bool) async throws -> [URL] {
-        let plan = try await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
             try Self.prepare(edit, from: snapshot)
-        }.value
+        }
+        let plan = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+        return try commit(plan, actionName: actionName, isCurrent: isCurrent)
+    }
+
+    package func preview(_ edit: LSPWorkspaceEdit, to snapshot: Snapshot, actionName: String,
+                         isCurrent: @escaping () -> Bool,
+                         didApply: @escaping ([URL]) async -> Void) async throws -> ReviewDiffContent {
+        let worker = Task.detached(priority: .userInitiated) {
+            let plan = try Self.prepare(edit, from: snapshot)
+            var files: [FileDiff] = []
+            var jumps: [String: ReviewLocation] = [:]
+            var diskBytes: [URL: Data] = [:]
+            for change in plan {
+                try Task.checkCancellation()
+                let original: String
+                if let bytes = change.diskContents, let text = String(data: bytes, encoding: .utf8) {
+                    original = text
+                } else if let document = change.openDocument {
+                    original = document.content
+                    diskBytes[change.url] = try Data(contentsOf: change.url)
+                } else {
+                    throw Self.changed(change.url)
+                }
+                let diffs = try await DiskComparison.diff(disk: original, local: change.replacement)
+                guard let diff = diffs.first else { continue }
+                let path = change.url.path
+                files.append(FileDiff(oldPath: path, newPath: path, hunks: diff.hunks))
+                let selection = change.edits.first.flatMap { NavigationRange(utf16Range: $0.range, in: original) }
+                jumps[path] = ReviewLocation(documentID: change.openDocument?.id, url: change.url, range: selection)
+            }
+            return (plan, files, jumps, diskBytes)
+        }
+        let (plan, files, jumps, diskBytes) = try await withTaskCancellationHandler(
+            operation: { try await worker.value }, onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        _ = try validate(plan)
+        guard !files.isEmpty else {
+            throw EditFailure(message: L10n.text("This code action has no text changes to preview."))
+        }
+        return ReviewDiffContent(sections: files.map { DiffSection(file: $0) }, jumpLocations: jumps) {
+            guard isCurrent() else { throw EditFailure(message: L10n.text("The code action is out of date. Request it again.")) }
+            for (url, bytes) in diskBytes where try Data(contentsOf: url) != bytes {
+                throw Self.changed(url)
+            }
+            let changed = try commit(plan, actionName: actionName, isCurrent: isCurrent)
+            await didApply(changed)
+        }
+    }
+
+    private func commit(_ plan: [Change], actionName: String, isCurrent: () -> Bool) throws -> [URL] {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
 
@@ -64,7 +115,6 @@ package struct WorkspaceEditApplier {
         }
         // Commit on the same actor as editor/store events so the checked buffers
         // cannot change between validation and publication.
-        let activeDocumentID = documents.activeDocumentID
         var written: [(Change, Data)] = []
         do {
             for change in plan {
@@ -74,13 +124,14 @@ package struct WorkspaceEditApplier {
                 try replacement.write(to: change.url, options: .atomic)
                 written.append((change, replacement))
             }
-            if let active = plan.first(where: { $0.openDocument?.id == activeDocumentID }),
-               let document = active.openDocument {
-                let edits = active.edits.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
-                guard editor.applyTextEdits(edits, to: document.id, revision: document.revision,
-                                            actionName: actionName) else {
-                    throw Self.changed(active.url)
-                }
+            let groups = plan.compactMap { change -> EditorTextEditGroup? in
+                guard let document = change.openDocument else { return nil }
+                let edits = change.edits.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
+                return EditorTextEditGroup(documentID: document.id, revision: document.revision, edits: edits)
+            }
+            if !groups.isEmpty, !editor.applyTextEditGroups(groups, actionName: actionName),
+               let open = plan.first(where: { $0.openDocument != nil }) {
+                throw Self.changed(open.url)
             }
         } catch {
             var failedRestores: [String] = []
@@ -99,14 +150,6 @@ package struct WorkspaceEditApplier {
             }
             throw error
         }
-
-        for change in plan {
-            guard let document = change.openDocument, document.id != activeDocumentID else { continue }
-            let edits = change.edits.map { EditorTextEdit(range: $0.range, newText: $0.newText) }
-            if !editor.applyTextEdits(edits, to: document.id, revision: document.revision, actionName: actionName) {
-                _ = documents.updateContent(id: document.id, content: change.replacement, baseRevision: document.revision)
-            }
-        }
         return written.map { $0.0.url }
     }
 
@@ -124,7 +167,8 @@ package struct WorkspaceEditApplier {
                 continue
             }
             guard open.count == 1, let document = open.first,
-                  document.id == original.id, document.revision == original.revision else {
+                  document.id == original.id, document.revision == original.revision,
+                  documents.hasUncommittedInput?(document.id) != true else {
                 throw Self.changed(change.url)
             }
             if !document.isContentLoaded {
@@ -143,6 +187,7 @@ package struct WorkspaceEditApplier {
         var changes: [Change] = []
         var seen: Set<String> = []
         for entry in try edit.textDocumentEdits() {
+            try Task.checkCancellation()
             guard let url = LSPFileURI.decode(entry.textDocument.uri),
                   seen.insert(LSPFileURI.encode(url)).inserted else {
                 throw EditFailure(message: L10n.text("The language server returned an invalid or duplicate file in its workspace edit."))

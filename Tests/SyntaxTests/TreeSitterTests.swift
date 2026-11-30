@@ -4,6 +4,15 @@ import LiteEditCore
 @testable import LiteEditSyntax
 
 final class TreeSitterTests: XCTestCase {
+    func testNestedInterpolationKeepsPaintPrecedence() throws {
+        let text = "const value = `outer ${`inner ${format(7)}`}`;"
+        let snapshot = try TreeSitterDocumentSession(language: .typescript, content: text, revision: 0, registry: .shared).snapshot()
+        let tokens = snapshot.tokens(in: NSRange(location: 0, length: snapshot.length))
+        for (lexeme, role) in [("outer", SyntaxTokenRole.string), ("inner", .string), ("format", .function), ("7", .number)] {
+            let offset = (text as NSString).range(of: lexeme).location
+            XCTAssertEqual(tokens.last(where: { NSLocationInRange(offset, $0.range) })?.role, role, lexeme)
+        }
+    }
     func testVendoredQueriesCompileLazilyAndAreCached() throws {
         let registry = LanguageRegistry()
         XCTAssertTrue(registry.loadedLanguages.isEmpty)

@@ -24,7 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         EditorShortcuts.install(commands: commands, localize: { L10n.text($0) }) { [weak self] in
-            self?.windowController?.commandEditor
+            guard let controller = self?.windowController else { return nil }
+            if let key = NSApp.keyWindow, key !== controller.window { return controller.reviewWindow?.editor(in: key) }
+            return controller.commandEditor
         }
         buildMenu()
         _ = ensureWindowControllerReady()
@@ -152,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // View menu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: L10n.text("View"))
+        if let action = Builtins.reviewAction { viewMenu.addItem(menuItem(action.descriptor, modifiers: action.modifiers)) }
         viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b", category: "View",
                                      keywords: ["navigator"]) { $0.toggleSidebar() })
         viewMenu.addItem(commandItem(.toggleInspector, "Toggle Inspector", "i", category: "View",
@@ -265,6 +268,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func runCommand(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? CommandID else { return }
+        if let key = NSApp.keyWindow, let review = windowController?.reviewWindow,
+           let allowed = review.validate(id, in: key) {
+            guard allowed, !review.run(id, in: key) else { return }
+        }
         commands.execute(id)
     }
 
@@ -292,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let id = menuItem.representedObject as? CommandID,
               let controller = windowController else { return true }
+        if let key = NSApp.keyWindow, let allowed = controller.reviewWindow?.validate(id, in: key) { return allowed }
         if NSApp.currentEvent?.type == .keyDown {
             if let command = PaneCommand(rawValue: id.rawValue),
                !controller.canExecutePaneCommand(command, fromKeyboardShortcut: true) { return false }
@@ -393,9 +401,6 @@ extension CommandID {
     static let newFile = CommandID("newFile")
     static let openFile = CommandID("openFile")
     static let openFolder = CommandID("openFolder")
-    static let save = CommandID("save")
-    static let saveAs = CommandID("saveAs")
-    static let closeTab = CommandID("closeTab")
     static let find = CommandID("find")
     static let goToLine = CommandID("goToLine")
     static let quickOpen = CommandID("quickOpen")

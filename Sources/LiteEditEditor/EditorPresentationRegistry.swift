@@ -307,7 +307,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
         document = updated
         registerUndo(inverse, actionName: actionName, typing: typing)
-        completeChange(pending, edits: edits)
+        completeChange(pending, edits: edits, baseRevision: base.revision)
     }
 
     private func editsForTransaction(_ pending: PendingEdit, previous: NSString, current: NSString) -> [EditorTextEdit] {
@@ -344,6 +344,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         for editor in attachedEditors { editor.finishMarkedText() }
         defer { applying = false }
 
+        let baseRevision = document.revision
         let current = updated.content as NSString
         let committed = EditorTextEdit.difference(from: document.content as NSString, to: current).map { [$0] } ?? []
         let live = EditorTextEdit.difference(from: storage.string as NSString, to: current)
@@ -355,7 +356,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         if var pending {
             self.pending = nil
             if changedLanguage || !canRebasePaint { pending.syntaxEdit = nil }
-            completeChange(pending, edits: live.map { [$0] } ?? [], rebasingCachedWith: committed)
+            completeChange(pending, edits: live.map { [$0] } ?? [], baseRevision: baseRevision, rebasingCachedWith: committed)
         }
     }
 
@@ -385,12 +386,14 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     }
 
     private func completeChange(
-        _ pending: PendingEdit, edits: [EditorTextEdit], rebasingCachedWith committed: [EditorTextEdit]? = nil
+        _ pending: PendingEdit, edits: [EditorTextEdit], baseRevision: Int,
+        rebasingCachedWith committed: [EditorTextEdit]? = nil
     ) {
         let text = storage.string as NSString
         let affectedID = document.id
         for editor in registry?.liveEditors ?? [] {
             editor.rebaseCachedViewport(for: affectedID, through: committed ?? edits, in: text)
+            editor.onExplicitDocumentEdit?(document, baseRevision, committed ?? edits)
         }
         for viewport in pending.viewports {
             guard let editor = viewport.editor, editor.documentPresentation === self else { continue }

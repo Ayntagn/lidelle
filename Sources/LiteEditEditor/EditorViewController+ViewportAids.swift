@@ -10,7 +10,7 @@ struct OverviewFind {
 }
 
 extension EditorViewController {
-    func aidEnabled(_ aid: ViewportAid) -> Bool {
+    package func aidEnabled(_ aid: ViewportAid) -> Bool {
         enabledViewportAids.contains(aid)
     }
 

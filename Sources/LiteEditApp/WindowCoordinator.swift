@@ -137,7 +137,9 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         applyAppearance()
         buildUI(events: events)
         documents.hasUncommittedInput = { [weak self] id in
-            guard let self, let responder = self.window?.firstResponder as? NSTextView,
+            guard let self else { return false }
+            if self.reviewWindow?.hasMarkedText(for: id) == true { return true }
+            guard let responder = self.window?.firstResponder as? NSTextView,
                   responder.hasMarkedText() else { return false }
             return self.workspaceVC.splitContainer.panes.values.contains {
                 $0.editor.presentedDocumentID == id && responder.isDescendant(of: $0.editor.view)
@@ -358,7 +360,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             editor.jumpToScope(at: offset)
             self.recordJump(from: origin)
         }
-        editor.onLineChangeClick = { [weak self] in self?.openGutterDiff(in: id) }
+        configureReviewCallbacks(for: pane)
         configureLanguageCallbacks(for: pane)
         pane.breadcrumbs.onOpenFile = { [weak self] url in
             self?.focusPane(id, moveResponder: false)
@@ -537,6 +539,11 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
 
     private func tabMenuActions(for tab: TabID, in id: PaneID) -> [TabMenuAction] {
         var actions = tab == .diff ? [] : splitActions(in: id, tab: tab)
+        if case let .document(document) = tab, canShowReviewWindow, documents.document(id: document)?.isAssetPlaceholder == false {
+            actions.append(TabMenuAction(title: L10n.text("Pop Out to Review Window")) { [weak self] in
+                self?.reviewTab(document, in: id)
+            })
+        }
         if let drag = dragPayload(for: tab, in: id) {
             let next = nextPane(after: id)
             for (title, copy) in [(L10n.text("Move to Next Pane"), false), (L10n.text("Copy to Next Pane"), true)] {

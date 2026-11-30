@@ -60,6 +60,43 @@ final class WorkspaceEditApplierTests: XCTestCase {
     }
 
     @MainActor
+    func testQuickFixApplyRejectsAnOpenBufferRevisionChange() async throws {
+        let (applier, deferred) = try fixture()
+        let url = try XCTUnwrap(deferred.fileURL)
+        _ = try applier.documents.loadDocumentContent(id: deferred.id)
+        let preview = try await applier.preview(replacement(in: url), to: applier.snapshot(), actionName: "Quick Fix",
+                                                isCurrent: { true }, didApply: { _ in XCTFail("Applied a stale fix") })
+        applier.documents.updateContent(id: deferred.id, content: source + "// typed\n")
+        let apply = try XCTUnwrap(preview.apply)
+        do {
+            try await apply()
+            XCTFail("Applied over a newer open revision")
+        } catch {
+            XCTAssertEqual(applier.documents.document(id: deferred.id)?.content, source + "// typed\n")
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+        }
+    }
+
+    @MainActor
+    func testQuickFixApplyRejectsDiskByteChangesToAnOpenBuffer() async throws {
+        let (applier, deferred) = try fixture()
+        let url = try XCTUnwrap(deferred.fileURL)
+        _ = try applier.documents.loadDocumentContent(id: deferred.id)
+        let preview = try await applier.preview(replacement(in: url), to: applier.snapshot(), actionName: "Quick Fix",
+                                                isCurrent: { true }, didApply: { _ in XCTFail("Applied a stale fix") })
+        let changed = source + "// changed externally\n"
+        try changed.write(to: url, atomically: true, encoding: .utf8)
+        let apply = try XCTUnwrap(preview.apply)
+        do {
+            try await apply()
+            XCTFail("Applied after the file changed outside the editor")
+        } catch {
+            XCTAssertEqual(applier.documents.document(id: deferred.id)?.content, source)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), changed)
+        }
+    }
+
+    @MainActor
     private func fixture() throws -> (WorkspaceEditApplier, Document) {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -52,7 +52,7 @@ package struct EditorViewportState {
         lineFraction = line.height > 0 ? (rect.minY - line.minY) / line.height : 0
     }
 
-    mutating func rebase(through edits: [EditorTextEdit], in text: NSString) {
+    package mutating func rebase(through edits: [EditorTextEdit], in text: NSString) {
         selections = selections.map { range in
             let start = EditorTextEdit.translate(range.location, pastInsertions: true, through: edits)
             let end = EditorTextEdit.translate(NSMaxRange(range), pastInsertions: range.length == 0, through: edits)

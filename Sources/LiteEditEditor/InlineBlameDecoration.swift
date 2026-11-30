@@ -59,10 +59,11 @@ extension EditorViewController {
     package func clearInlineBlame() {
         (textView as? EditorTextView)?.inlineBlame = nil
         (textView as? EditorTextView)?.onInlineBlameClick = nil
+        (textView as? EditorTextView)?.inlineBlameMenu = nil
     }
 
     package func setInlineBlame(_ text: String, for id: DocumentID, revision: Int, line: Int,
-                                onClick: @escaping () -> Void) {
+                                menu: (() -> NSMenu?)? = nil, onClick: @escaping () -> Void) {
         guard settings?.inlineBlameEnabled == true, let document = boundDocument,
               document.id == id, document.revision == revision, !document.isAssetPlaceholder,
               let view = textView as? EditorTextView, let range = inlineBlameRange(line: line),
@@ -71,5 +72,6 @@ extension EditorViewController {
         (storage.string as NSString).getLineStart(nil, end: nil, contentsEnd: &contentEnd, for: range)
         view.inlineBlame = InlineBlameDecoration(text: text, range: range, contentEnd: contentEnd)
         view.onInlineBlameClick = onClick
+        view.inlineBlameMenu = menu
     }
 }

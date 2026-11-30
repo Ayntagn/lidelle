@@ -1,6 +1,9 @@
 import LiteEditCore
 
 extension CommandID {
+    package static let closeTab = CommandID("closeTab")
+    package static let save = CommandID("save")
+    package static let saveAs = CommandID("saveAs")
     package static let commandPalette = CommandID("commandPalette")
     package static let installCLI = CommandID("installCLI")
     package static let toggleMarkdownPreview = CommandID("toggleMarkdownPreview")

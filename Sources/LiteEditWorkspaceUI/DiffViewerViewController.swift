@@ -4,11 +4,11 @@ import LiteEditEditor
 import LiteEditPluginAPI
 
 package struct DiffSection: Sendable {
-    let file: FileDiff
+    package let file: FileDiff
     let staged: Bool
     let apply: (@MainActor @Sendable (_ hunk: Int, _ lines: IndexSet?) -> Void)?
 
-    var path: String { file.newPath ?? file.oldPath ?? L10n.text("File") }
+    package var path: String { file.newPath ?? file.oldPath ?? L10n.text("File") }
     var canApplyHunks: Bool { apply != nil }
 
     package init(file: FileDiff, staged: Bool = false,
@@ -123,7 +123,13 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
     private var currentFile: String?
     private var pendingNavigation: Bool?
     package var changedFilePaths: [String] { files.map(\.path) }
+    package var visibleFilePath: String? {
+        let row = table.rows(in: table.visibleRect).location
+        if row == NSNotFound { return currentFile ?? files.first?.path }
+        return files.last(where: { $0.row <= row })?.path ?? files.first?.path
+    }
     private var selectedLines: [HunkID: IndexSet] = [:]
+    package var embeddedInReviewWindow = false
 
     package override func loadView() {
         let container = AppearanceBackgroundView(fillColor: Theme.background)
@@ -149,6 +155,8 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         close.bezelStyle = .inline
         close.toolTip = L10n.text("Close Diff (⌘W)")
         close.setAccessibilityLabel(L10n.text("Close Diff"))
+        close.isHidden = embeddedInReviewWindow
+        titleLabel.isHidden = embeddedInReviewWindow
 
         filterControl.controlSize = .small
         filterControl.selectedSegment = 0

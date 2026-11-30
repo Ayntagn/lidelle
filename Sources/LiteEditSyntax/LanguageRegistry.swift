@@ -113,6 +113,7 @@ final class TreeSitterGrammar: @unchecked Sendable {
     let query: OpaquePointer
     let captures: [TreeSitterCapture?]
     let predicates: [[TreeSitterPredicate]]
+    let paintOrder: TreeSitterPaintOrder?
     let foldImportSymbols: Set<TSSymbol>
 
     init(language: OpaquePointer, name: DocumentLanguage, source: String) throws {
@@ -129,6 +130,8 @@ final class TreeSitterGrammar: @unchecked Sendable {
                 return TreeSitterCapture(name: String(decoding: bytes, as: UTF8.self))
             }
             predicates = try (0..<ts_query_pattern_count(query)).map { try TreeSitterPredicate.compile(query, pattern: $0) }
+            paintOrder = captures.contains { $0?.role == .plain }
+                ? nil : TreeSitterPaintOrder(query: query, captures: captures, patternCount: predicates.count)
         } catch {
             ts_query_delete(query)
             throw error
@@ -143,4 +146,33 @@ final class TreeSitterGrammar: @unchecked Sendable {
     }
 
     deinit { ts_query_delete(query) }
+}
+
+/// Captures without interpolation have fixed paint precedence. Index those
+/// groups once when compiling the query, then order coordinates within a group.
+struct TreeSitterPaintOrder {
+    let ranks: [Int]
+    let groupCount: Int
+
+    init(query: OpaquePointer, captures: [TreeSitterCapture?], patternCount: Int) {
+        var entries: [(priority: Int, pattern: Int, slot: Int)] = []
+        for pattern in 0..<patternCount {
+            for capture in captures.indices {
+                guard let style = captures[capture],
+                      ts_query_capture_quantifier_for_id(query, UInt32(pattern), UInt32(capture)) != TSQuantifierZero else { continue }
+                entries.append((style.priority, pattern, pattern * captures.count + capture))
+            }
+        }
+        entries.sort { ($0.priority, $0.pattern) < ($1.priority, $1.pattern) }
+        var ranks = Array(repeating: -1, count: patternCount * captures.count)
+        var last: (Int, Int)?
+        var count = 0
+        for entry in entries {
+            let key = (entry.priority, entry.pattern)
+            if last.map({ $0 != key }) ?? true { count += 1; last = key }
+            ranks[entry.slot] = count - 1
+        }
+        self.ranks = ranks
+        groupCount = count
+    }
 }

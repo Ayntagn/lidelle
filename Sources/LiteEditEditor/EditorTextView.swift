@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class EditorTextView: NSTextView {
     var definitionClick: ((Int) -> Bool)?
+    var peekDefinitionClick: ((Int) -> Bool)?
     var onInsertIndent: (() -> Bool)?
     var onMultiInsert: ((String) -> Bool)?
     var onBeginComposition: (() -> Void)?
@@ -28,6 +29,7 @@ final class EditorTextView: NSTextView {
         didSet { if inlineBlame != oldValue { setNeedsDisplay(visibleRect) } }
     }
     var onInlineBlameClick: (() -> Void)?
+    var inlineBlameMenu: (() -> NSMenu?)?
     private var compositionDepth = 0
     private(set) var isTypingInsertion = false
 
@@ -48,6 +50,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard isEditable else { return }
         let commitsComposition = isComposing
         let previousRange = selectedRange()
         if !commitsComposition, replacementRange.location == NSNotFound,
@@ -68,6 +71,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard isEditable else { return }
         if !isComposing { onBeginComposition?() }
         compositionDepth += 1
         onBreakUndoCoalescing?()
@@ -103,19 +107,21 @@ final class EditorTextView: NSTextView {
     }
 
     @objc func undo(_ sender: Any?) {
+        guard isEditable else { return }
         if isComposing { unmarkText() }
         documentUndoManager?()?.undo()
     }
 
     @objc func redo(_ sender: Any?) {
+        guard isEditable else { return }
         if isComposing { unmarkText() }
         documentUndoManager?()?.redo()
     }
 
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
-        case #selector(undo(_:)): return documentUndoManager?()?.canUndo == true
-        case #selector(redo(_:)): return documentUndoManager?()?.canRedo == true
+        case #selector(undo(_:)): return isEditable && documentUndoManager?()?.canUndo == true
+        case #selector(redo(_:)): return isEditable && documentUndoManager?()?.canRedo == true
         default: return super.validateUserInterfaceItem(item)
         }
     }
@@ -229,7 +235,8 @@ final class EditorTextView: NSTextView {
             onSelectColumn?(anchor, anchor)
             return
         }
-        if modifiers == .command, let definitionClick, let layout = layoutManager, let container = textContainer {
+        let click = modifiers == [.option, .command] ? peekDefinitionClick : (modifiers == .command ? definitionClick : nil)
+        if !isComposing, let click, let layout = layoutManager, let container = textContainer {
             let origin = textContainerOrigin
             let textPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
             let glyphs = layout.glyphRange(forBoundingRect: NSRect(origin: textPoint, size: NSSize(width: 1, height: 1)),
@@ -238,11 +245,17 @@ final class EditorTextView: NSTextView {
                 let glyph = layout.glyphIndex(for: textPoint, in: container)
                 if NSLocationInRange(glyph, glyphs) {
                     let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-                    if glyphRect.contains(textPoint), definitionClick(layout.characterIndexForGlyph(at: glyph)) { return }
+                    if glyphRect.contains(textPoint), click(layout.characterIndexForGlyph(at: glyph)) { return }
                 }
             }
         }
         super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        if inlineBlameDrawing()?.rect.contains(point) == true, let menu = inlineBlameMenu?() { return menu }
+        return super.menu(for: event)
     }
 
     override func mouseDragged(with event: NSEvent) {

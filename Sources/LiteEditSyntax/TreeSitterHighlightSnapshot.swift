@@ -35,23 +35,14 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     private func query(in range: NSRange) -> [SyntaxTokenSpan] {
         if queryCursor == nil { queryCursor = ts_query_cursor_new() }
         guard let queryCursor else { return [] }
+        if let order = grammar.paintOrder { return groupedTokens(in: range, cursor: queryCursor, order: order) }
+
         var candidates: [Candidate] = []
         candidates.reserveCapacity(min(2048, range.length / 8))
-        let rangeEnd = NSMaxRange(range)
-        let styles = grammar.captures
-        let queryPredicates = grammar.predicates
         var hasInterpolation = false
-        treeSitterMatches(in: range, tree: tree, query: grammar.query, using: queryCursor) { pattern, captures in
-            let predicates = queryPredicates[Int(pattern)]
-            guard predicates.isEmpty || predicates.allSatisfy({ $0.matches(captures, in: text) }) else { return }
-            for capture in captures {
-                guard let style = styles[Int(capture.index)] else { continue }
-                let captured = utf16Range(of: capture.node)
-                guard captured.location < rangeEnd, NSMaxRange(captured) > range.location,
-                      captured.length > 0 else { continue }
-                if style.role == .plain { hasInterpolation = true }
-                candidates.append(Candidate(range: captured, style: style, pattern: pattern))
-            }
+        forEachCapture(in: range, cursor: queryCursor) { pattern, _, style, captured in
+            if style.role == .plain { hasInterpolation = true }
+            candidates.append(Candidate(range: captured, style: style, pattern: pattern))
         }
 
         // The enclosing template is painted first, then its expression, then
@@ -86,6 +77,57 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
             if spans.last != span { spans.append(span) }
         }
         return spans
+    }
+
+    private func forEachCapture(in range: NSRange, cursor: OpaquePointer,
+                                _ visit: (UInt16, Int, TreeSitterCapture, NSRange) -> Void) {
+        let rangeEnd = NSMaxRange(range)
+        let styles = grammar.captures
+        let queryPredicates = grammar.predicates
+        treeSitterMatches(in: range, tree: tree, query: grammar.query, using: cursor) { pattern, captures in
+            let predicates = queryPredicates[Int(pattern)]
+            guard predicates.isEmpty || predicates.allSatisfy({ $0.matches(captures, in: text) }) else { return }
+            for capture in captures {
+                let index = Int(capture.index)
+                guard let style = styles[index] else { continue }
+                let captured = utf16Range(of: capture.node)
+                guard captured.location < rangeEnd, NSMaxRange(captured) > range.location,
+                      captured.length > 0 else { continue }
+                visit(pattern, index, style, captured)
+            }
+        }
+    }
+
+    private func groupedTokens(in range: NSRange, cursor: OpaquePointer, order: TreeSitterPaintOrder) -> [SyntaxTokenSpan] {
+        var groups = Array(repeating: PaintGroup(), count: order.groupCount)
+        let styleCount = grammar.captures.count
+        var count = 0
+        forEachCapture(in: range, cursor: cursor) { pattern, index, style, captured in
+            let rank = order.ranks[Int(pattern) * styleCount + index]
+            groups[rank].append(SyntaxTokenSpan(range: captured, role: style.role))
+            count += 1
+        }
+        var spans: [SyntaxTokenSpan] = []
+        spans.reserveCapacity(count)
+        for index in groups.indices {
+            if groups[index].needsSort { groups[index].spans.sort(by: PaintGroup.precedes) }
+            for span in groups[index].spans where spans.last != span { spans.append(span) }
+        }
+        return spans
+    }
+
+    private struct PaintGroup {
+        var spans: [SyntaxTokenSpan] = []
+        var needsSort = false
+
+        mutating func append(_ span: SyntaxTokenSpan) {
+            if !needsSort, let last = spans.last, Self.precedes(span, last) { needsSort = true }
+            spans.append(span)
+        }
+
+        static func precedes(_ lhs: SyntaxTokenSpan, _ rhs: SyntaxTokenSpan) -> Bool {
+            (lhs.range.location, lhs.range.length) < (rhs.range.location, rhs.range.length)
+        }
     }
 
     private struct Candidate {

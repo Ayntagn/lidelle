@@ -38,6 +38,7 @@ extension WindowCoordinator {
         for plugin in descriptors {
             modules.register(plugin)
             for var command in plugin.menuCommands {
+                if command.id == .peekDefinition && Builtins.reviewAction == nil { continue }
                 let commandID = command.id
                 let defaultEnabled = command.isEnabled
                 command.isEnabled = { [weak self] in
@@ -63,6 +64,7 @@ extension WindowCoordinator {
         if id == .formatDocument { return Builtins.canRunLanguageCommand(id, in: self) }
         guard modules.isEnabled(id: plugin) else { return false }
         switch id {
+        case .openReviewWindow: return canShowReviewWindow && !showingDiff && !showsMediaPreview && editorVC.presentedDocumentID != nil
         case .gitSwitchBranch: return workspace.rootURL != nil || documents.activeDocument?.fileURL != nil
         case .inspectInlineBlame: return sourceControl?.canInspectInlineBlame == true
         case .prettyPrintJSON, .minifyJSON: return canSaveCurrentDocument && documents.activeDocument?.language == .json
@@ -187,8 +189,13 @@ extension WindowCoordinator {
 
     func toggleGitBlame() { runGitCommand(.toggleGitBlame) }
 
-    func openGutterDiff(in id: PaneID) {
-        requestPlugin(.sourceControl) { [weak self] in self?.sourceControl?.openGutterDiff(in: id) }
+    func openGutterDiff(in id: PaneID, line: Int) {
+        let source = editorLayout.activeDocumentID(in: id).flatMap(documents.document(id:)).map(PluginDocumentRevision.init)
+        requestPlugin(.sourceControl) { [weak self] in
+            guard let self, let source, self.editorLayout.activeDocumentID(in: id) == source.documentID,
+                  self.documents.document(id: source.documentID)?.revision == source.revision else { return }
+            self.sourceControl?.openGutterDiff(in: id, line: line)
+        }
     }
 
     func refreshInlineBlame(line: Int? = nil, force: Bool = false) {

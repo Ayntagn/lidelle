@@ -7,7 +7,9 @@ import LiteEditGit
 @MainActor
 package final class CommitGraphViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     package var onCommit: ((GitCommit) -> Void)?
-    private let table = NSTableView()
+    var canReviewCommit: () -> Bool = { false }
+    var onReviewCommit: ((GitCommit, NSView) -> Void)?
+    private let table = CommitGraphTable()
     private let scroll = NSScrollView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("commit"))
     private let message = NSTextField(wrappingLabelWithString: "Loading commit history…")
@@ -27,6 +29,15 @@ package final class CommitGraphViewController: NSViewController, NSTableViewData
         table.delegate = self
         table.target = self
         table.action = #selector(commitClicked)
+        table.contextMenu = { [weak self] row in
+            guard let self, self.canReviewCommit(), let commit = self.graphRow(at: row)?.commit else { return nil }
+            let menu = NSMenu()
+            menu.addItem(WorkspaceMenuItem(title: L10n.text("Review Commit")) { [weak self] in
+                guard let self else { return }
+                self.onReviewCommit?(commit, self.table)
+            })
+            return menu
+        }
         table.setAccessibilityLabel("Commit graph")
         column.resizingMask = .autoresizingMask
         column.maxWidth = CGFloat.greatestFiniteMagnitude
@@ -100,6 +111,14 @@ package final class CommitGraphViewController: NSViewController, NSTableViewData
         cell.identifier = id
         cell.show(node, graphWidth: graphWidth)
         return cell
+    }
+}
+
+private final class CommitGraphTable: NSTableView {
+    var contextMenu: ((Int) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenu?(row(at: convert(event.locationInWindow, from: nil))) ?? super.menu(for: event)
     }
 }
 

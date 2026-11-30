@@ -279,6 +279,10 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
             }
         }
         controller.onCommitSelected = { [weak self] commit in self?.showCommitDiff(hash: commit.hash) }
+        controller.canReviewCommit = { [weak self] in self?.windowHost?.canShowReviewWindow == true }
+        controller.onReviewCommit = { [weak self] commit, source in
+            self?.reviewCommit(hash: commit.hash, subtitle: commit.subject, from: source)
+        }
         controller.onBlame = { [weak self] in
             guard let self else { return }
             if self.windowHost != nil { self.toggleGitBlame() }
@@ -378,12 +382,61 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         }
     }
 
-    package func openGutterDiff(in paneID: PaneID) {
+    package func openGutterDiff(in paneID: PaneID, line: Int) {
         guard let window = windowHost, !window.isClosing,
               let id = window.editorLayout.activeDocumentID(in: paneID),
               let url = window.documents.document(id: id)?.fileURL else { return }
-        window.focusPane(paneID, moveResponder: false)
-        showWorktreeDiff(for: url)
+        guard window.canShowReviewWindow else {
+            window.focusPane(paneID, moveResponder: false)
+            showWorktreeDiff(for: url)
+            return
+        }
+        window.showReview(.diff(title: L10n.text("Review Hunk"), subtitle: url.lastPathComponent) {
+            let repository = try await Self.repository(containing: url)
+            guard let path = repository.relativePath(for: url) else { throw GitDiffError.missingFilePath }
+            let files = try await repository.worktreeDiff(for: path)
+            let sections = files.compactMap { file -> DiffSection? in
+                guard file.newPath == path else { return nil }
+                let hunks = file.presentation.hunks.filter { hunk in
+                    let start = max(1, hunk.newStart)
+                    return line >= start && line - start < max(1, hunk.newCount)
+                }
+                guard !hunks.isEmpty else { return nil }
+                return DiffSection(file: FileDiff(oldPath: file.oldPath, newPath: file.newPath, hunks: hunks))
+            }
+            guard !sections.isEmpty else { throw GitDiffError.invalidHunk }
+            return ReviewDiffContent(sections: sections, jumpLocations: [path: Self.reviewLocation(url, line: line)])
+        }, from: window.panes[paneID]?.view)
+    }
+
+    private func reviewCommit(hash: String, subtitle: String?, fileURL: URL? = nil, line: Int? = nil, from source: NSView?) {
+        guard let window = windowHost, window.canShowReviewWindow else { return }
+        let repository = self.repository
+        let detail = [String(hash.prefix(8)), subtitle].compactMap { $0 }.joined(separator: " · ")
+        window.showReview(.diff(title: L10n.text("Review Commit"), subtitle: detail) {
+            let repo: GitRepository
+            if let fileURL { repo = try await Self.repository(containing: fileURL) }
+            else if let repository { repo = repository }
+            else { throw GitDiffError.missingFilePath }
+            let files = try await repo.commitDiff(hash: hash)
+            let preferred = fileURL.flatMap(repo.relativePath(for:))
+            let ordered = files.filter { $0.newPath == preferred && preferred != nil }
+                + files.filter { $0.newPath != preferred || preferred == nil }
+            var jumps: [String: ReviewLocation] = [:]
+            for file in ordered {
+                guard let path = file.newPath ?? file.oldPath else { continue }
+                let url = repo.root.appendingPathComponent(path)
+                let target = path == preferred ? line : nil
+                let firstChange = file.hunks.first?.lines.first(where: { $0.kind == .addition })?.newLineNumber
+                jumps[path] = Self.reviewLocation(url, line: target ?? firstChange ?? file.hunks.first?.newStart ?? 1)
+            }
+            return ReviewDiffContent(sections: ordered.map { DiffSection(file: $0.presentation) }, jumpLocations: jumps)
+        }, from: source)
+    }
+
+    private static func reviewLocation(_ url: URL, line: Int) -> ReviewLocation {
+        let position = NavigationPosition(line: max(1, line) - 1, character: 0)
+        return ReviewLocation(url: url, range: NavigationRange(start: position, end: position))
     }
 
     package func updateContext(force: Bool) {
@@ -493,8 +546,14 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         let name = String(attribution.author.prefix(120))
         let author = date.map { L10n.format("%@, %@", name, $0) } ?? name
         let summary = attribution.summary.prefix(240)
-        editor.setInlineBlame("\(author) · \(summary)", for: document.id, revision: document.revision, line: request.line) {
-            [weak self] in self?.inspectInlineBlame()
+        editor.setInlineBlame("\(author) · \(summary)", for: document.id, revision: document.revision, line: request.line,
+                              menu: { [weak self] in
+            guard self?.windowHost?.canShowReviewWindow == true else { return nil }
+            let menu = NSMenu()
+            menu.addItem(WorkspaceMenuItem(title: L10n.text("Review Commit")) { [weak self] in self?.reviewInlineBlame() })
+            return menu
+        }) {
+            [weak self] in self?.reviewInlineBlame()
         }
     }
 
@@ -502,6 +561,17 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         guard let attribution = inlineBlame.attribution,
               let url = windowHost?.documents.activeDocument?.fileURL else { return }
         showCommitDiff(hash: attribution.commitHash, fileURL: url)
+    }
+
+    func reviewInlineBlame() {
+        guard let attribution = inlineBlame.attribution,
+              let window = windowHost, let url = window.documents.activeDocument?.fileURL else { return }
+        if window.canShowReviewWindow {
+            reviewCommit(hash: attribution.commitHash, subtitle: attribution.summary, fileURL: url,
+                         line: window.activeEditor.inlineBlameCurrentLine, from: window.activeEditor.view)
+        } else {
+            inspectInlineBlame()
+        }
     }
 
     private func toggleGitBlame() {

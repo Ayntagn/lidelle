@@ -10,7 +10,7 @@ package protocol SourceControlPlugin: EditorPlugin {
 
     func dismissPicker()
     func run(_ command: CommandID)
-    func openGutterDiff(in paneID: PaneID)
+    func openGutterDiff(in paneID: PaneID, line: Int)
     func refreshInlineBlame(line: Int?, force: Bool)
     func updateContext(force: Bool)
 }

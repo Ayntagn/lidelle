@@ -55,6 +55,8 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
     package private(set) var mode: Mode = .outline
     package var onModeChange: ((Mode) -> Void)?
     package var onNavigate: ((LSPLocation) -> Void)?
+    var canReview: () -> Bool = { false }
+    var onReview: (([ReviewLocation], Int, NSView) -> Void)?
 
     package override func loadView() {
         view = NSView()
@@ -94,6 +96,8 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
         outline.target = self
         outline.action = #selector(openClickedItem)
         outline.onReturn = { [weak self] in self?.openItem(at: self?.outline.selectedRow ?? -1) }
+        outline.onReview = { [weak self] in self?.reviewItem(at: self?.outline.selectedRow ?? -1) }
+        outline.contextMenu = { [weak self] row in self?.reviewMenu(at: row) }
 
         let scroll = NSScrollView()
         scroll.clipsToBounds = true
@@ -184,6 +188,32 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
         onNavigate?(location)
     }
 
+    func reviewItem(at row: Int) {
+        guard canReview(), mode != .outline, row >= 0, let item = outline.item(atRow: row) as? Item else { return }
+        var locations: [ReviewLocation] = []
+        var selected: Int?
+        func collect(_ items: [Item]) {
+            for candidate in items {
+                if let location = candidate.location.flatMap({ ReviewLocation($0, subtitle: mode == .hierarchy ? candidate.title : nil) }) {
+                    if candidate === item { selected = locations.count }
+                    locations.append(location)
+                }
+                collect(candidate.children)
+            }
+        }
+        collect(items)
+        if let selected { onReview?(locations, selected, outline) }
+    }
+
+    private func reviewMenu(at row: Int) -> NSMenu? {
+        guard canReview(), mode != .outline, row >= 0, (outline.item(atRow: row) as? Item)?.location != nil else { return nil }
+        let menu = NSMenu()
+        menu.addItem(WorkspaceMenuItem(title: L10n.text("Peek in Review Window")) { [weak self] in
+            self?.reviewItem(at: row)
+        })
+        return menu
+    }
+
     package func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
         (item as? Item)?.children.count ?? items.count
     }
@@ -252,6 +282,8 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
 
 private final class LanguageOutlineView: NSOutlineView {
     var onReturn: (() -> Void)?
+    var onReview: (() -> Void)?
+    var contextMenu: ((Int) -> NSMenu?)?
     private(set) var isClickingDisclosure = false
 
     override func mouseDown(with event: NSEvent) {
@@ -263,10 +295,16 @@ private final class LanguageOutlineView: NSOutlineView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == "\r" {
+        if event.charactersIgnoringModifiers == "\r", event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .option {
+            onReview?()
+        } else if event.charactersIgnoringModifiers == "\r" {
             onReturn?()
         } else {
             super.keyDown(with: event)
         }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenu?(row(at: convert(event.locationInWindow, from: nil))) ?? super.menu(for: event)
     }
 }

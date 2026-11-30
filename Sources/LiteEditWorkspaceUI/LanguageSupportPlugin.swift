@@ -1,11 +1,14 @@
 import LiteEditCore
+import LiteEditEditor
 import LiteEditPluginAPI
 
 @MainActor
 package protocol LanguageSupportPlugin: EditorPlugin {
     func run(_ command: CommandID, offset: Int?)
     func formatCurrentDocument() -> Task<Void, Never>?
+    func formatReviewDocument(in editor: EditorViewController)
     func configureDefinitionClick(for pane: EditorPaneViewController)
+    func peekDefinition(in editor: EditorViewController, offset: Int)
     func refreshInspector()
     func documentSymbols(for document: Document) -> [DocumentSymbol]?
     func cursorMoved()

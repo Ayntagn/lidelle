@@ -33,6 +33,10 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
         guard !window.isClosing else { return false }
         if command == .formatDocument { return canFormatCurrentDocument(in: window) }
         guard window.settings.isEnabled(.languageSupport) else { return false }
+        if command == .peekDefinition {
+            return window.canShowReviewWindow && !window.showingDiff && !window.showsMediaPreview
+                && window.activeEditor.presentedDocumentID != nil
+        }
         if command == .documentSymbolPicker {
             return window.documents.activeDocument != nil && !window.showingDiff && !window.showsMediaPreview
         }
@@ -44,9 +48,35 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
 
     package static func canFormatCurrentDocument(in window: any WorkspacePluginHost) -> Bool {
         guard !window.isClosing, window.canSaveCurrentDocument, window.window?.attachedSheet == nil,
-              let document = window.documents.activeDocument, document.allowsLanguageAutomation else { return false }
+              let document = window.documents.activeDocument else { return false }
+        return canFormat(document, in: window)
+    }
+
+    private static func canFormat(_ document: Document, in window: any WorkspacePluginHost) -> Bool {
+        guard document.allowsLanguageAutomation else { return false }
         return !ExternalFormatterService.tools(for: document.language).isEmpty ||
             (window.settings.isEnabled(.languageSupport) && shouldActivate(for: document, settings: window.settings))
+    }
+
+    package static func canFormatReviewDocument(in editor: EditorViewController, workspace: any WorkspacePluginHost) -> Bool {
+        guard !workspace.isClosing, editor.acceptsEditorCommands, let document = editor.reviewDocument else { return false }
+        return canFormat(document, in: workspace)
+    }
+
+    package static func formatReviewDocument(in editor: EditorViewController, workspace: any WorkspacePluginHost) {
+        formatReviewDocument(in: editor, workspace: workspace, module: nil)
+    }
+
+    package func formatReviewDocument(in editor: EditorViewController) {
+        guard let window, host?.isValid == true else { return }
+        Self.formatReviewDocument(in: editor, workspace: window, module: module)
+    }
+
+    private static func formatReviewDocument(in editor: EditorViewController, workspace: any WorkspacePluginHost,
+                                              module: LanguageSupportModule?) {
+        guard canFormatReviewDocument(in: editor, workspace: workspace), let document = editor.reviewDocument else { return }
+        let provider = module?.formattingProvider(for: document, allowsBackground: true)
+        _ = applyFormatting(document, with: editor, in: workspace, provider: provider)
     }
 
     package static func formatCurrentDocument(in window: any WorkspacePluginHost) -> Task<Void, Never>? {
@@ -87,14 +117,31 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
                 window?.updateLanguageServer(status, rows: rows, errors: errors, warnings: warnings)
             },
             dismissFilePicker: { [weak window] in window?.dismissFloatingPickers() },
-            log: { [weak window] in window?.drawerVC.log($0) }
+            log: { [weak window] in window?.drawerVC.log($0) },
+            canReview: { [weak window] in window?.canShowReviewWindow == true },
+            showReview: { [weak window] request, source in window?.showReview(request, from: source) }
         )
         self.module = module
         module.activate(in: host)
+        window.drawerVC.diagnosticMenu = { [weak window, weak module] diagnostic, source in
+            guard let window, window.canShowReviewWindow,
+                  let target = ReviewLocation(diagnostic.location, subtitle: diagnostic.message) else { return nil }
+            let menu = NSMenu()
+            menu.addItem(WorkspaceMenuItem(title: L10n.text("Peek in Review Window")) { [weak window, weak source] in
+                window?.showReview(.source([target], selected: 0), from: source)
+            })
+            if window.documents.documents.contains(where: { $0.fileURL.map(FileDocumentURI.encode) == diagnostic.location.uri }) {
+                menu.addItem(WorkspaceMenuItem(title: L10n.text("Preview Changes…")) { [weak module, weak source] in
+                    if let source { module?.previewDiagnostic(diagnostic.location, from: source) }
+                })
+            }
+            return menu
+        }
         host.onTeardown { [weak self, weak window, weak module] in
             self?.formattingTask?.cancel()
             module?.deactivate()
             guard let window else { return }
+            window.drawerVC.diagnosticMenu = nil
             window.inspectorVC.setOutline(nil)
             window.inspectorVC.setSymbol(nil)
             for pane in window.panes.values { pane.breadcrumbs.clearSymbols() }
@@ -114,7 +161,15 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
     package func run(_ command: CommandID, offset: Int?) {
         guard host?.isValid == true else { return }
         if command == .formatDocument { _ = formatCurrentDocument() }
+        else if command == .peekDefinition, let editor = window?.activeEditor {
+            peekDefinition(in: editor, offset: offset ?? editor.navigationOffset)
+        }
         else { module?.run(command, offset: offset) }
+    }
+
+    package func peekDefinition(in editor: EditorViewController, offset: Int) {
+        guard host?.isValid == true, window?.canShowReviewWindow == true else { return }
+        module?.peekDefinition(in: editor, offset: offset)
     }
 
     package func formatCurrentDocument() -> Task<Void, Never>? {
@@ -131,6 +186,12 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
         editor.finishMarkedText()
         guard let document = window.documents.activeDocument else { return nil }
         let provider = module?.formattingProvider(for: document)
+        return applyFormatting(document, with: editor, in: window, provider: provider)
+    }
+
+    private static func applyFormatting(_ document: Document, with editor: EditorViewController,
+                                        in window: any WorkspacePluginHost,
+                                        provider: DocumentFormatter.ServerProvider?) -> Task<Void, Never> {
         let overrides = window.settings.formatterOverrides
         let root = window.workspace.rootURL
         return window.applyFormatting(to: document, in: editor, named: "Format Document") {

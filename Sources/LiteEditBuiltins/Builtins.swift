@@ -1,5 +1,6 @@
 import AppKit
 import LiteEditCore
+import LiteEditEditor
 import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
@@ -20,6 +21,9 @@ import LiteEditPluginSourceControl
 #endif
 #if LiteEditPluginLanguageSupport
 import LiteEditPluginLanguageSupport
+#endif
+#if LiteEditPluginReviewWindow
+import LiteEditPluginReviewWindow
 #endif
 
 @MainActor
@@ -43,6 +47,9 @@ package enum Builtins {
         #endif
         #if LiteEditPluginLanguageSupport
         result.append(LanguageSupportWindowPlugin.descriptor(for: window))
+        #endif
+        #if LiteEditPluginReviewWindow
+        result.append(ReviewWindowModule.descriptor(for: window))
         #endif
         return result
     }
@@ -79,6 +86,22 @@ package enum Builtins {
         #endif
     }
 
+    package static func canFormatReviewDocument(in editor: EditorViewController, workspace: any WorkspacePluginHost) -> Bool {
+        #if LiteEditPluginLanguageSupport
+        return LanguageSupportWindowPlugin.canFormatReviewDocument(in: editor, workspace: workspace)
+        #else
+        return false
+        #endif
+    }
+
+    package static func formatReviewDocument(in editor: EditorViewController, workspace: any WorkspacePluginHost,
+                                              language: (any LanguageSupportPlugin)?) {
+        #if LiteEditPluginLanguageSupport
+        if let language { language.formatReviewDocument(in: editor) }
+        else { LanguageSupportWindowPlugin.formatReviewDocument(in: editor, workspace: workspace) }
+        #endif
+    }
+
     package struct MenuAction {
         package let descriptor: CommandDescriptor
         package let modifiers: NSEvent.ModifierFlags
@@ -96,9 +119,18 @@ package enum Builtins {
         case .callHierarchy: actions = LanguageSupportModule.callHierarchyActions
         case .typeHierarchy: actions = LanguageSupportModule.typeHierarchyActions
         }
-        return actions.map { MenuAction(descriptor: $0.descriptor, modifiers: $0.modifiers) }
+        return actions.filter { $0.descriptor.id != .peekDefinition || reviewAction != nil }
+            .map { MenuAction(descriptor: $0.descriptor, modifiers: $0.modifiers) }
         #else
         return []
+        #endif
+    }
+
+    package static var reviewAction: MenuAction? {
+        #if LiteEditPluginReviewWindow
+        return MenuAction(descriptor: ReviewWindowModule.openCommand, modifiers: [.control, .command])
+        #else
+        return nil
         #endif
     }
 

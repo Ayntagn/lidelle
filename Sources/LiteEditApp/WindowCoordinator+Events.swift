@@ -212,7 +212,7 @@ extension WindowCoordinator {
                 let edits = try await edits()
                 try Task.checkCancellation()
                 guard let self, !self.isClosing, let editor, editor.presentedDocumentID == document.id,
-                      self.documents.activeDocumentID == document.id,
+                      editor.hasExplicitDocumentBinding ? editor.acceptsEditorCommands : self.documents.activeDocumentID == document.id,
                       let current = self.documents.document(id: document.id),
                       current.revision == document.revision, current.language == document.language,
                       current.fileURL == document.fileURL, !edits.isEmpty else { return }

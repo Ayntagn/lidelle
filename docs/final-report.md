@@ -459,3 +459,33 @@ DYLD_PRINT_LIBRARIES=1 "$moved/LiteEdit.app/Contents/MacOS/LiteEdit" --check-syn
 "$moved/LiteEdit.app/Contents/MacOS/LiteEdit" --check-localizations
 "$moved/LiteEdit.app/Contents/Helpers/lite" --version
 ```
+
+## Phase W3-3 · Floating Review Window
+
+`LiteEditPluginReviewWindow` joins the six built-ins through a lazy descriptor. Startup and empty session restore leave its factory inactive. The plugin uses release `-Osize`. A separate build with the Review Window entry removed from `builtins` linked the other six plugins and passed the localization smoke check. The app routes review requests through `WorkspacePluginHost` and keeps the concrete panel out of `WindowCoordinator` (674 lines).
+
+The draggable AppKit panel starts at 620 × 420 points and clamps its size and origin to the anchor screen’s visible frame. It opens read-only, tracks up to 32 source visits, and switches among all results supplied for a definition, reference list, or call hierarchy. Pinning frees the workspace’s unpinned review slot. Promote restores the selection and top-fragment position in the focused main pane. Escape leaves active marked-text input to AppKit and otherwise closes the focused panel. The header follows the workspace glass mode, and the translucent backdrop slider uses the theme’s contrast floor.
+
+The View menu and Command Palette open the active editor at its current selection and scroll position. A tab’s **Pop Out to Review Window** action uses that tab’s saved viewport, including a deferred background tab restored from a session. **Peek Definition** is available with Option–F12 and Option–Command–click. References and Call Hierarchy expose **Peek in Review Window**. Git gutter, Inline Blame, and Commit Graph provide read-only hunk and commit reviews. Diagnostics and Code Actions route **Preview Changes…** to the same diff viewer. Quick Fix **Apply** validates the preview’s open-buffer revisions and on-disk bytes before committing, and the prepared edit is discarded when the preview closes.
+
+Live review editors share the workspace’s `NSTextStorage` and undo manager. Each review editor has its own layout, wrap setting, fold state, selection, and scroll position. Closing the last main tab closes any live review attached to that document. Unopened UTF-8 source uses a bounded read-only presentation. Files above 256 KiB show a numbered excerpt around the target; the loader scans in bounded chunks. Review windows and snapshots add no tabs, session entries, or tab visits.
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| Full debug suite | 404 tests, 4 skips, 0 failures |
+| Release Tree-sitter suite | 4 tests, 0 failures in each of two runs |
+| Release review and syntax suites | 52 tests, 0 failures |
+| Go, 100,000 lines, viewport query + AppKit paint | **0.563 / 0.574 ms median**, 0.591 / 0.619 ms p95 |
+| Go viewport with N3 decorations | 0.608 / 0.604 ms median, 0.629 / 0.660 ms p95 |
+| Signed arm64 `LiteEdit.app` | **8,603,157 bytes**, 296,843 bytes below the 8,900,000-byte gate |
+| Arm64 `lite` | 168,496 bytes, `lite 1.0.0` |
+| English and 简体中文 catalogs | **683 matching keys** |
+| Signature and relocation | Original and relocated bundles passed `codesign --verify --deep --strict`; relocated syntax, localization, and CLI checks passed |
+
+The benchmarks ran on arm64 macOS 27.0.1 with Xcode 27.2 and Swift 6.4.2. Earlier W3-3 runs missed the 0.620 ms query-and-paint gate at 0.620416 and 0.625125 ms. The shipped syntax path precomputes fixed capture-precedence groups at query compilation and sorts coordinates within a group only when needed. Interpolated captures retain depth-sensitive sorting, with nested interpolation covered by a regression test. Both final runs passed the original benchmark and thresholds. The debug skips were the release-only scroll benchmark and the sandbox restrictions on FSEvents, writable pasteboard access, and Trash. The scroll benchmark ran in the release suite.
+
+The manifest and source checks confirmed the W3-1/W3-2 dependency and framework boundaries. The app executable had zero grammar `LC_LOAD_DYLIB` entries. In the relocated bundle, the localization check mapped no grammar dylibs and the syntax query check mapped Swift, TypeScript, and TSX once each. The editor retained its Core and Syntax dependencies, the app had no Git or LSP import or direct target dependency, and the CLI retained only CLIProtocol as a target dependency. Source and executable checks found no WebView or PTY integration.
+
+The AppKit tests exercised placement math on negative coordinates and undersized visible frames, panel reuse and pin level, marked-text Escape handling, command routing, viewport promotion, presentation teardown, and cancellation during workspace changes. The runner exposed no physical screens. Interactive dragging, actual multi-display and full-screen Spaces placement, glass compositing, and the system Pinyin candidate window still need a logged-in desktop check.

@@ -37,6 +37,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
     }
 
     package var onNavigate: ((DocumentLocation) -> Void)?
+    package var diagnosticMenu: ((Diagnostic, NSView) -> NSMenu?)?
     package var onClose: (() -> Void)?
     private var diagnostics: [Diagnostic] = []
     private var visibleDiagnostics: [Diagnostic] = []
@@ -100,6 +101,10 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
         table.onReturn = { [weak self] in
             guard let self else { return }
             self.openDiagnostic(at: self.table.selectedRow)
+        }
+        table.contextMenu = { [weak self] row in
+            guard let self, self.section == .diagnostics, self.visibleDiagnostics.indices.contains(row) else { return nil }
+            return self.diagnosticMenu?(self.visibleDiagnostics[row], self.table)
         }
         table.setAccessibilityLabel(L10n.text("Workspace diagnostics"))
 
@@ -251,6 +256,11 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
 
 private final class DiagnosticsTableView: NSTableView {
     var onReturn: (() -> Void)?
+    var contextMenu: ((Int) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextMenu?(row(at: convert(event.locationInWindow, from: nil))) ?? super.menu(for: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76 {

@@ -8,6 +8,7 @@ package enum ModuleID: String, CaseIterable, Sendable {
     case explorer
     case mediaPreview
     case shell
+    case reviewWindow
 }
 
 package enum AppLanguageMode: String, Codable, CaseIterable, Sendable {

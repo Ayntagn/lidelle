@@ -17,8 +17,10 @@ final class LineNumberView: NSView {
             updateWidth()
         }
     }
-    var onLineChangeClick: (() -> Void)?
+    var onLineChangeClick: ((Int) -> Void)?
+    var lineChangeMenu: ((Int) -> NSMenu?)?
     var requestedWidth: CGFloat { gutterWidth.constant }
+    var lineNumberOffset = 0 { didSet { updateWidth() } }
     var onDiagnosticClick: ((Int) -> Void)?
     var blameLabels: [Int: String] = [:] {
         didSet { needsDisplay = true }
@@ -34,7 +36,7 @@ final class LineNumberView: NSView {
     var onBlameClick: ((Int) -> Void)?
     private var gutterWidth: NSLayoutConstraint!
     private func updateWidth() {
-        gutterWidth.constant = (showsBlame ? 192 : 48) + (showsFolds ? 12 : 0)
+        gutterWidth.constant = (showsBlame ? 192 : 48) + (showsFolds ? 12 : 0) + CGFloat(max(0, String(lineNumberOffset).count - 4)) * Self.digitSize.width
         needsDisplay = true
     }
 
@@ -200,13 +202,32 @@ final class LineNumberView: NSView {
         } else if inChangeColumn, hasLineChange(on: line) {
             if glyphs.length > 0 || view.string.isEmpty || layout.extraLineFragmentRect.offsetBy(
                 dx: 0, dy: view.textContainerOrigin.y - scrollOffset).contains(NSPoint(x: 0, y: point.y)) {
-                onLineChangeClick?()
+                onLineChangeClick?(line)
             }
         } else if inBlameColumn, glyphs.length > 0, blameLabels[line] != nil {
             onBlameClick?(line)
         } else if inDiagnosticColumn, diagnosticSeverities[line] != nil {
             onDiagnosticClick?(line)
         }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        if point.x >= bounds.width - 7, let line = line(at: point.y), hasLineChange(on: line),
+           let menu = lineChangeMenu?(line) { return menu }
+        return super.menu(for: event)
+    }
+
+    private func line(at y: CGFloat) -> Int? {
+        guard let view = textView, let layout = view.layoutManager, let container = view.textContainer else { return nil }
+        let vertical = y + scrollOffset - view.textContainerOrigin.y
+        let rect = NSRect(x: view.enclosingScrollView?.contentView.bounds.minX ?? 0, y: vertical, width: 36, height: 1)
+        let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+        if glyphs.length > 0 { return lineNumberAtOffset(layout.characterIndexForGlyph(at: glyphs.location)) }
+        if view.string.isEmpty || (layout.extraLineFragmentRect.minY..<layout.extraLineFragmentRect.maxY).contains(vertical) {
+            return lineNumberAtOffset(view.textStorage?.length ?? 0)
+        }
+        return nil
     }
 
     private func firstChangeMarker(on line: Int) -> Int {
@@ -250,7 +271,7 @@ final class LineNumberView: NSView {
     }
 
     private func drawNumber(_ num: Int, y: CGFloat, active: Bool) {
-        let str = "\(num)" as NSString
+        let str = "\(num + lineNumberOffset)" as NSString
         let pt = NSPoint(x: bounds.width - Self.digitSize.width * CGFloat(str.length) - 10, y: y + Self.numberOffset)
         str.draw(at: pt, withAttributes: active ? activeNumberAttributes : numberAttributes)
     }

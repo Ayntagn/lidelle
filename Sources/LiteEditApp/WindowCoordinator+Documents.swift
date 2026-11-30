@@ -8,6 +8,7 @@ import LiteEditWorkspaceUI
 extension WindowCoordinator {
     func confirmWindowClose(_ completion: @escaping (Bool) -> Void) {
         if approvedWindowClose { completion(true); return }
+        reviewWindow?.finishMarkedText()
         for pane in workspaceVC.splitContainer.panes.values { pane.editor.finishMarkedText() }
         confirmOutstandingEdits(approved: [:], completion)
     }
@@ -43,6 +44,7 @@ extension WindowCoordinator {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if approvedWindowClose { return true }
+        reviewWindow?.finishMarkedText()
         for pane in workspaceVC.splitContainer.panes.values { pane.editor.finishMarkedText() }
         guard documents.documents.contains(where: { $0.isModified && !$0.isStreaming }) else { return true }
         confirmOutstandingEdits(approved: [:]) { [weak self, weak sender] approved in
@@ -54,6 +56,7 @@ extension WindowCoordinator {
     }
 
     func windowWillClose(_ notification: Notification) {
+        reviewWindow?.closeAll()
         recentTabSwitcher?.dismiss()
         dismissFloatingPickers()
         workspaceReadTask?.cancel()
@@ -77,6 +80,7 @@ extension WindowCoordinator {
     }
 
     func prepareForTermination() async {
+        reviewWindow?.closeAll()
         if hasRestoredSession { saveSession() }
         restoredMediaStates = mediaPreview?.snapshot() ?? restoredMediaStates
         terminating = true
@@ -185,8 +189,8 @@ extension WindowCoordinator {
         }
     }
 
-    func saveAs(id: DocumentID, afterSave: (() -> Void)? = nil, afterCancel: (() -> Void)? = nil) {
-        guard let window, documents.document(id: id) != nil else { afterCancel?(); return }
+    func saveAs(id: DocumentID, sheetWindow: NSWindow? = nil, afterSave: (() -> Void)? = nil, afterCancel: (() -> Void)? = nil) {
+        guard let window = sheetWindow ?? window, documents.document(id: id) != nil else { afterCancel?(); return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -220,6 +224,7 @@ extension WindowCoordinator {
 
     func requestClose(approved: [DocumentID: Int] = [:], _ change: @escaping (inout EditorPaneTree) -> Void) {
         guard let window, window.attachedSheet == nil, !confirmingClose else { return }
+        reviewWindow?.finishMarkedText()
         for pane in workspaceVC.splitContainer.panes.values { pane.editor.finishMarkedText() }
         var candidate = editorLayout
         change(&candidate)
