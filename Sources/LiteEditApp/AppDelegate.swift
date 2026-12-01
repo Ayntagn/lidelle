@@ -97,16 +97,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let main = NSMenu()
 
         // App menu
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: L10n.text("About LiteEdit"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let appItem = NSMenuItem(title: "Lidelle", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "Lidelle")
+        appMenu.addItem(withTitle: L10n.text("About Lidelle"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(commandItem(.settings, "Settings…", ",", category: "App",
+        appMenu.addItem(commandItem(.settings, "Lidelle Settings", ",", category: "App",
                                     keywords: ["preferences", "appearance", "themes"]) { $0.showSettings() })
         appMenu.addItem(commandItem(.installCLI, "Install 'lite' Command…", "", category: "App",
                                     keywords: ["shell", "terminal", "PATH"]) { $0.installCLI() })
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: L10n.text("Quit LiteEdit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.text("Quit Lidelle"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 

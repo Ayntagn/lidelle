@@ -357,7 +357,7 @@ enum LSPModelError: LocalizedError {
         case .invalidTextEdit: return "The language server returned an invalid UTF-16 edit range."
         case .overlappingTextEdits: return "The language server returned overlapping text edits."
         case .invalidSemanticTokens: return "The language server returned invalid semantic tokens."
-        case .unsupportedResourceOperation: return "The workspace edit contains a file operation LiteEdit cannot apply."
+        case .unsupportedResourceOperation: return "The workspace edit contains a file operation Lidelle cannot apply."
         }
     }
 }

@@ -125,8 +125,9 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             backing: .buffered, defer: startsWithWelcome
         )
         w.minSize = NSSize(width: 640, height: 420)
-        w.title = "LiteEdit"
+        w.title = "Lidelle"
         w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
         w.toolbarStyle = .unified
         w.isReleasedWhenClosed = false
         w.acceptsMouseMovedEvents = true
@@ -263,6 +264,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerHost, themeManager: themeManager) { [unowned self] id in
             self.makePane(id, events: events)
         }
+        workspaceVC.onAppearanceChange = { [weak self] in self?.applyWindowSurfaceAppearance() }
         workspaceVC.splitContainer.onRatioChanged = { [weak self] path, ratio in
             self?.documents.updatePaneTree { $0.setRatio(ratio, forSplitAt: path) }
         }

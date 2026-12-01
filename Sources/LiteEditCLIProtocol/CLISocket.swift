@@ -139,7 +139,7 @@ package struct CLIRendezvous: Sendable {
             let socket = try CLISocket.make()
             guard try rendezvous.withAddress({ bind(socket.descriptor, $0, $1) }) == 0,
                   chmod(rendezvous.socketPath, 0o600) == 0, listen(socket.descriptor, 4) == 0 else {
-                throw CLISocket.systemError("Cannot listen for LiteEdit")
+                throw CLISocket.systemError("Cannot listen for Lidelle")
             }
             let fd = open(marker.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw CLISocket.systemError("Cannot create the CLI handoff file") }
@@ -202,16 +202,16 @@ package struct CLIRendezvous: Sendable {
         var pending = pollfd(fd: listener.descriptor, events: Int16(POLLIN), revents: 0)
         while ContinuousClock.now < deadline {
             let ready = poll(&pending, 1, 250)
-            guard ready >= 0 || errno == EINTR else { throw CLISocket.systemError("Cannot wait for LiteEdit") }
+            guard ready >= 0 || errno == EINTR else { throw CLISocket.systemError("Cannot wait for Lidelle") }
             if ready <= 0 { continue }
             let fd = Darwin.accept(listener.descriptor, nil, nil)
             if fd < 0, errno == EINTR { continue }
-            guard fd >= 0 else { throw CLISocket.systemError("Cannot accept the LiteEdit connection") }
+            guard fd >= 0 else { throw CLISocket.systemError("Cannot accept the Lidelle connection") }
             let connection = CLISocket(adopting: fd)
             try connection.validatePeer()
             return connection
         }
-        throw CLIError("LiteEdit did not answer the handoff. Open the installed app and reinstall lite from its menu.")
+        throw CLIError("Lidelle did not answer the handoff. Open the installed app and reinstall lite from its menu.")
     }
 
     private func withAddress<T>(_ body: (UnsafePointer<sockaddr>, socklen_t) -> T) throws -> T {

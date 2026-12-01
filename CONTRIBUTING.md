@@ -1,10 +1,10 @@
-# Contributing to LiteEdit
+# Contributing to Lidelle
 
-Thanks for your interest in contributing. LiteEdit is a small, focused project — contributions that keep it small and focused are welcome.
+Thanks for your interest in contributing. Lidelle is a small, focused project — contributions that keep it small and focused are welcome.
 
 ## Principles
 
-- **No third-party dependencies.** LiteEdit compiles with `swift build` alone — no SPM packages, no CocoaPods, no frameworks.
+- **No third-party dependencies.** Lidelle compiles with `swift build` alone — no SPM packages, no CocoaPods, no frameworks.
 - **AppKit only.** No SwiftUI, no web views, no Electron.
 - **Keep the binary small.** Every feature should justify its weight.
 
@@ -22,7 +22,7 @@ Thanks for your interest in contributing. LiteEdit is a small, focused project �
 
    ```bash
    bash build.sh
-   open LiteEdit.app
+   open Lidelle.app
    ```
 
    Requires Xcode Command Line Tools and macOS 13+.
@@ -41,7 +41,7 @@ Thanks for your interest in contributing. LiteEdit is a small, focused project �
 
    ```bash
    bash build.sh
-   open LiteEdit.app
+   open Lidelle.app
    ```
 
 4. Push to your fork and open a pull request against `main`.
@@ -76,4 +76,4 @@ Use the [GitHub issue tracker](https://github.com/arietan/lite-edit/issues). Ple
 - macOS version
 - Steps to reproduce
 - Expected vs actual behavior
-- Console output if relevant (`open LiteEdit.app` from Terminal to see logs)
+- Console output if relevant (`open Lidelle.app` from Terminal to see logs)

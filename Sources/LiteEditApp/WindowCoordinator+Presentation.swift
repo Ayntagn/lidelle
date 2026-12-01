@@ -112,7 +112,7 @@ extension WindowCoordinator {
         if showsMediaPreview { workspaceVC.setFindBarVisible(false) }
         sourceControl?.updateContext(force: false)
         updateActiveStatusLanguage()
-        window?.title = "LiteEdit — \(showingDiff ? diffTitle : document?.fileURL?.lastPathComponent ?? L10n.text("Untitled"))"
+        window?.title = "Lidelle — \(showingDiff ? diffTitle : document?.fileURL?.lastPathComponent ?? L10n.text("Untitled"))"
         updateToolbarTitle()
         updateInspectorSymbol(nil)
         refreshInspectorFile()

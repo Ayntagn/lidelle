@@ -2,12 +2,13 @@ import Foundation
 import LiteEditCLIProtocol
 import MachO
 
+private let appBundleIdentifier = "com.lidelle.app"
 private let help = """
 Usage: lite [--wait] [--literal] [--] <path>...
        command | lite [--wait] -
        lite --help | --version
 
-Open a folder as a workspace, or open files in LiteEdit.
+Open a folder as a workspace, or open files in Lidelle.
 Append :line[:column] for a 1-based UTF-16 location. Existing paths take precedence.
   -w, --wait       Wait until the opened tabs close.
   -l, --literal    Treat subsequent paths literally.
@@ -28,14 +29,14 @@ private func installedBundle() -> URL? {
     let contents = helpers.deletingLastPathComponent()
     let bundle = contents.deletingLastPathComponent()
     guard helpers.lastPathComponent == "Helpers", contents.lastPathComponent == "Contents",
-          Bundle(url: bundle)?.bundleIdentifier == "com.liteedit.app" else { return nil }
+          Bundle(url: bundle)?.bundleIdentifier == appBundleIdentifier else { return nil }
     return bundle
 }
 
 private func launch(_ marker: URL) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    process.arguments = (installedBundle().map { ["-a", $0.path] } ?? ["-b", "com.liteedit.app"])
+    process.arguments = (installedBundle().map { ["-a", $0.path] } ?? ["-b", appBundleIdentifier])
         + [marker.path]
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = FileHandle.nullDevice
@@ -44,10 +45,10 @@ private func launch(_ marker: URL) throws {
     try process.run()
     guard done.wait(timeout: .now() + 10) == .success else {
         process.terminate()
-        throw CLIError("LaunchServices timed out opening LiteEdit.")
+        throw CLIError("LaunchServices timed out opening Lidelle.")
     }
     guard process.terminationStatus == 0 else {
-        throw CLIError("Could not open LiteEdit. Install LiteEdit.app and reinstall its lite command.")
+        throw CLIError("Could not open Lidelle. Install Lidelle.app and reinstall its lite command.")
     }
 }
 

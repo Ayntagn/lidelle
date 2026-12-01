@@ -24,16 +24,16 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: LiteEdit ${{ steps.version.outputs.tag }}
+          name: Lidelle ${{ steps.version.outputs.tag }}
           body: |
-            ## LiteEdit ${{ steps.version.outputs.tag }}
+            ## Lidelle ${{ steps.version.outputs.tag }}
 
             ### Install
-            1. Download **LiteEdit.dmg** below
-            2. Open the DMG and drag **LiteEdit** to Applications
+            1. Download **Lidelle.dmg** below
+            2. Open the DMG and drag **Lidelle** to Applications
             3. Launch from Applications or Spotlight
 
             Requires macOS 13+.
-          files: LiteEdit.dmg
+          files: Lidelle.dmg
           draft: false
           prerelease: false

@@ -245,7 +245,8 @@ extension EditorViewController {
 
     private func setStickyHeaders(_ candidates: [StickyScopeHeader], viewportHeight: CGFloat) {
         guard !candidates.isEmpty, let gutter = lineNumbers else { removeStickyOverlay(); return }
-        let rowHeight = ceil(textView.layoutManager?.defaultLineHeight(for: Theme.editorFont) ?? 17)
+        let editorFont = textView.font ?? Theme.editorFont
+        let rowHeight = ceil(textView.layoutManager?.defaultLineHeight(for: editorFont) ?? 17)
         // The innermost scopes take priority when a split barely fits a few
         // lines. Always reserve enough clip height for one full line of code.
         let capacity = max(0, Int((viewportHeight - rowHeight) / rowHeight))
@@ -274,7 +275,7 @@ extension EditorViewController {
         if overlay.headers != headers { overlay.headers = headers }
         if overlay.gutterWidth != gutter.requestedWidth { overlay.gutterWidth = gutter.requestedWidth }
         overlay.rowHeight = rowHeight
-        let height = overlay.rowHeight * CGFloat(headers.count)
+        let height = rowHeight * CGFloat(headers.count)
         if stickyHeight?.constant != height {
             stickyHeight?.constant = height
             notifyViewportOcclusionChanged()

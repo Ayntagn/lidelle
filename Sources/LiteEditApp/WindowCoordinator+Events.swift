@@ -60,7 +60,7 @@ extension WindowCoordinator {
             refreshBreadcrumbs()
             scheduleSessionSave()
             if id == documents.activeDocumentID {
-                window?.title = "LiteEdit — \(document.displayName)"
+                window?.title = "Lidelle — \(document.displayName)"
                 updateActiveStatusLanguage()
                 updateToolbarTitle()
                 refreshInspectorFile()

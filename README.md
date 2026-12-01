@@ -1,6 +1,6 @@
-# LiteEdit
+# Lidelle
 
-The fastest way to open, browse, and quick-edit code on macOS — a native editor under 1 MB, built entirely with Swift and AppKit.
+Lidelle is a native macOS editor for opening, browsing, and quickly editing code, built with Swift and AppKit.
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-blue)](https://arietan.github.io/lite-edit/)
 [![Swift 5.9](https://img.shields.io/badge/Swift-5.9-orange)](https://arietan.github.io/lite-edit/)
@@ -13,9 +13,9 @@ The fastest way to open, browse, and quick-edit code on macOS — a native edito
 
 ## Screenshots
 
-![LiteEdit — Main Editor](screenshots/main-editor.png)
+![Lidelle — Main Editor](screenshots/main-editor.png)
 
-*Syntax highlighting, sidebar file tree, tabbed editing, line numbers, and status bar — all in under 1 MB.*
+*Syntax highlighting, sidebar file tree, tabbed editing, line numbers, and status bar.*
 
 <details>
 <summary>Quick Open (Cmd+P)</summary>
@@ -35,7 +35,7 @@ The fastest way to open, browse, and quick-edit code on macOS — a native edito
 
 ## Who This Is For
 
-LiteEdit is for macOS developers who want a **fast, zero-overhead editor** alongside their main IDE. Use it when you want to:
+Lidelle is for macOS developers who want a **fast, zero-overhead editor** alongside their main IDE. Use it when you want to:
 
 - **Open a repo instantly** — browse code and read through files without waiting for VS Code to load
 - **Make quick edits** — fix a typo, tweak a config, update a script, and close
@@ -44,19 +44,19 @@ LiteEdit is for macOS developers who want a **fast, zero-overhead editor** along
 
 ### Who This Is Not For
 
-LiteEdit is not trying to replace VS Code, Xcode, or Sublime Text. If you need extensions, LSP, integrated terminals, or Git UI, use those. LiteEdit is the tool you reach for when you want to **open, read, edit, and move on — in seconds**.
+Lidelle is not trying to replace VS Code, Xcode, or Sublime Text. If you need extensions, LSP, integrated terminals, or Git UI, use those. Lidelle is the tool you reach for when you want to **open, read, edit, and move on — in seconds**.
 
 ---
 
-## Why LiteEdit?
+## Why Lidelle?
 
-Most code editors ship hundreds of megabytes of bundled runtimes, web engines, and frameworks before you even open a file. LiteEdit takes the opposite approach: a single native binary under 1 MB that launches instantly and uses minimal resources.
+The signed arm64 Lidelle app bundles its syntax grammars, two language catalogs, and the `lite` command-line helper in about 9.3 MB.
 
 ### Size Comparison
 
 | Editor | App Size | RAM at Idle | Runtime |
 |---|---|---|---|
-| **LiteEdit** | **< 1 MB** | **~20 MB** | Native (AppKit) |
+| **Lidelle** | **~9.3 MB** | **~20 MB** | Native (AppKit) |
 | Sublime Text | ~40 MB | ~90–140 MB | Native (C++) |
 | VS Code | ~400 MB | ~226+ MB | Electron (Chromium + Node.js) |
 
@@ -113,12 +113,12 @@ The entire app — editor, syntax highlighter, file explorer, session persistenc
 
 ## Install
 
-Download the latest DMG from the [Releases page](https://github.com/arietan/lite-edit/releases/latest), open it, and drag LiteEdit to Applications.
+Download the latest DMG from the [Releases page](https://github.com/arietan/lite-edit/releases/latest), open it, and drag Lidelle to Applications.
 
-> **macOS Gatekeeper note:** Because the app is not signed with an Apple Developer certificate, macOS may show *"LiteEdit is damaged and can't be opened."* This is a false positive — run the command below to clear the quarantine flag, or install via Homebrew which handles it automatically:
+> **macOS Gatekeeper note:** Because the app is not signed with an Apple Developer certificate, macOS may show *"Lidelle is damaged and can't be opened."* This is a false positive — run the command below to clear the quarantine flag, or install via Homebrew which handles it automatically:
 >
 > ```bash
-> xattr -rd com.apple.quarantine /Applications/LiteEdit.app
+> xattr -rd com.apple.quarantine /Applications/Lidelle.app
 > ```
 
 **Or install with Homebrew** (no quarantine issue):
@@ -136,10 +136,10 @@ Requires **Xcode Command Line Tools** and **macOS 13+**.
 bash build.sh
 
 # Run directly
-open LiteEdit.app
+open Lidelle.app
 
 # Or install to /Applications
-cp -r LiteEdit.app /Applications/
+cp -r Lidelle.app /Applications/
 
 # Or create a DMG installer
 bash create-dmg.sh

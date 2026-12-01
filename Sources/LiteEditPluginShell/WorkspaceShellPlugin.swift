@@ -30,7 +30,8 @@ package final class WorkspaceShellPlugin: ShellPlugin {
     package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
         PluginDescriptor(id: pluginID, title: "Shell Integration", keywords: ["terminal", "lite"],
                          menuCommands: [installCommand(for: window)],
-                         triggers: [.uniformType("com.liteedit.app.handoff")]) { [weak window] in
+                         triggers: [.uniformType("com.lidelle.app.handoff"),
+                                    .uniformType("com.liteedit.app.handoff")]) { [weak window] in
             return WorkspaceShellPlugin(window: window)
         }
     }
@@ -49,7 +50,7 @@ package final class WorkspaceShellPlugin: ShellPlugin {
         isActive = false
         let inputFailure = window?.isClosing == false
             ? L10n.text("Shell Integration was disabled before standard input finished.")
-            : L10n.text("LiteEdit quit before standard input finished.")
+            : L10n.text("Lidelle quit before standard input finished.")
         attachments.closeAll(inputFailure: inputFailure) { finishCLIInput($0, truncated: true) }
         for socket in sockets.values { socket.interrupt() }
         sockets.removeAll()

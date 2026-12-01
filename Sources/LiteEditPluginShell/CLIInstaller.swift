@@ -10,7 +10,7 @@ package enum CLIInstaller {
         let helper = bundle.bundleURL.appendingPathComponent("Contents/Helpers/lite")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
             showMessage(L10n.text("The bundled lite command is missing."),
-                        detail: L10n.text("Open the packaged LiteEdit.app and try again."), in: window)
+                        detail: L10n.text("Open the packaged Lidelle.app and try again."), in: window)
             return
         }
         let panel = NSOpenPanel()

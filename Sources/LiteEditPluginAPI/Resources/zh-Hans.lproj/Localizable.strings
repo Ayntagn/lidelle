@@ -26,7 +26,7 @@
 "%ld%% · %ld%% minimum" = "%ld%% · 最低 %ld%%";
 "A line location requires a text file: %@" = "只有文本文件才能指定行号：%@";
 "A restored tab could not be loaded for the workspace edit." = "应用工作区编辑时无法载入已恢复的标签页。";
-"About LiteEdit" = "关于 LiteEdit";
+"About Lidelle" = "关于 Lidelle";
 "Activity Log" = "活动日志";
 "Adjust %@ width" = "调整%@宽度";
 "All" = "全部";
@@ -187,7 +187,7 @@
 "Install 'lite' Command…" = "安装“lite”命令…";
 "Interface" = "接口";
 "Invalid Git diff hunk: %@" = "Git 差异块无效：%@";
-"Invalid LiteEdit CLI request." = "LiteEdit 命令行请求无效。";
+"Invalid Lidelle CLI request." = "Lidelle 命令行请求无效。";
 "Invalid branch record." = "分支记录无效。";
 "Invalid commit hash." = "提交哈希无效。";
 "Invalid commit history record." = "提交历史记录无效。";
@@ -206,8 +206,8 @@
 "Line: %ld  Col: %ld" = "行：%ld  列：%ld";
 "Link: %@" = "链接：%@";
 "List" = "列表";
-"LiteEdit Settings" = "LiteEdit 设置";
-"LiteEdit quit before standard input finished." = "LiteEdit 在标准输入结束前退出。";
+"Lidelle Settings" = "Lidelle 设置";
+"Lidelle quit before standard input finished." = "Lidelle 在标准输入结束前退出。";
 "Loading diff…" = "正在加载差异…";
 "Loading preview…" = "正在加载预览…";
 "Loading…" = "正在加载…";
@@ -260,7 +260,7 @@
 "Open a folder or a file to use Source Control." = "打开文件夹或文件后即可使用源代码管理。";
 "Open a folder to search." = "打开文件夹后即可搜索。";
 "Open in New Tab" = "在新标签页中打开";
-"Open the packaged LiteEdit.app and try again." = "请打开打包后的 LiteEdit.app 再试一次。";
+"Open the packaged Lidelle.app and try again." = "请打开打包后的 Lidelle.app 再试一次。";
 "Open…" = "打开…";
 "Optional Modules" = "可选模块";
 "Outgoing Calls" = "传出调用";
@@ -283,7 +283,7 @@
 "Property" = "属性";
 "Quick Help" = "快速帮助";
 "Quick Open…" = "快速打开…";
-"Quit LiteEdit" = "退出 LiteEdit";
+"Quit Lidelle" = "退出 Lidelle";
 "Redo" = "重做";
 "References" = "引用";
 "Refresh Git status" = "刷新 Git 状态";
@@ -376,7 +376,7 @@
 "The formatter exceeded its output limit." = "格式化工具的输出超出限制。";
 "The formatter exceeded its time limit." = "格式化工具运行超时。";
 "The formatter returned invalid UTF-8." = "格式化工具返回了无效的 UTF-8。";
-"The language changes the next time you open LiteEdit." = "语言设置将在下次打开 LiteEdit 时生效。";
+"The language changes the next time you open Lidelle." = "语言设置将在下次打开 Lidelle 时生效。";
 "The language server disconnected." = "语言服务器已断开。";
 "The language server selected unsupported position encoding %@." = "语言服务器选择了不受支持的位置编码 %@。";
 "The language server sent an invalid JSON-RPC frame." = "语言服务器发送了无效的 JSON-RPC 帧。";

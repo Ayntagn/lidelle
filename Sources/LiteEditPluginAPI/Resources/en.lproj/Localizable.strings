@@ -26,7 +26,7 @@
 "%ld%% · %ld%% minimum" = "%ld%% · %ld%% minimum";
 "A line location requires a text file: %@" = "A line location requires a text file: %@";
 "A restored tab could not be loaded for the workspace edit." = "A restored tab could not be loaded for the workspace edit.";
-"About LiteEdit" = "About LiteEdit";
+"About Lidelle" = "About Lidelle";
 "Activity Log" = "Activity Log";
 "Adjust %@ width" = "Adjust %@ width";
 "All" = "All";
@@ -187,7 +187,7 @@
 "Install 'lite' Command…" = "Install 'lite' Command…";
 "Interface" = "Interface";
 "Invalid Git diff hunk: %@" = "Invalid Git diff hunk: %@";
-"Invalid LiteEdit CLI request." = "Invalid LiteEdit CLI request.";
+"Invalid Lidelle CLI request." = "Invalid Lidelle CLI request.";
 "Invalid branch record." = "Invalid branch record.";
 "Invalid commit hash." = "Invalid commit hash.";
 "Invalid commit history record." = "Invalid commit history record.";
@@ -206,8 +206,8 @@
 "Line: %ld  Col: %ld" = "Line: %ld  Col: %ld";
 "Link: %@" = "Link: %@";
 "List" = "List";
-"LiteEdit Settings" = "LiteEdit Settings";
-"LiteEdit quit before standard input finished." = "LiteEdit quit before standard input finished.";
+"Lidelle Settings" = "Lidelle Settings";
+"Lidelle quit before standard input finished." = "Lidelle quit before standard input finished.";
 "Loading diff…" = "Loading diff…";
 "Loading preview…" = "Loading preview…";
 "Loading…" = "Loading…";
@@ -260,7 +260,7 @@
 "Open a folder or a file to use Source Control." = "Open a folder or a file to use Source Control.";
 "Open a folder to search." = "Open a folder to search.";
 "Open in New Tab" = "Open in New Tab";
-"Open the packaged LiteEdit.app and try again." = "Open the packaged LiteEdit.app and try again.";
+"Open the packaged Lidelle.app and try again." = "Open the packaged Lidelle.app and try again.";
 "Open…" = "Open…";
 "Optional Modules" = "Optional Modules";
 "Outgoing Calls" = "Outgoing Calls";
@@ -283,7 +283,7 @@
 "Property" = "Property";
 "Quick Help" = "Quick Help";
 "Quick Open…" = "Quick Open…";
-"Quit LiteEdit" = "Quit LiteEdit";
+"Quit Lidelle" = "Quit Lidelle";
 "Redo" = "Redo";
 "References" = "References";
 "Refresh Git status" = "Refresh Git status";
@@ -376,7 +376,7 @@
 "The formatter exceeded its output limit." = "The formatter exceeded its output limit.";
 "The formatter exceeded its time limit." = "The formatter exceeded its time limit.";
 "The formatter returned invalid UTF-8." = "The formatter returned invalid UTF-8.";
-"The language changes the next time you open LiteEdit." = "The language changes the next time you open LiteEdit.";
+"The language changes the next time you open Lidelle." = "The language changes the next time you open Lidelle.";
 "The language server disconnected." = "The language server disconnected.";
 "The language server selected unsupported position encoding %@." = "The language server selected unsupported position encoding %@.";
 "The language server sent an invalid JSON-RPC frame." = "The language server sent an invalid JSON-RPC frame.";

@@ -93,7 +93,7 @@ enum TreeSitterError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case let .unsupportedLanguage(language): return "Tree-sitter grammar unavailable for \(language.displayName)."
-        case .missingQueryBundle: return "Missing LiteEdit Tree-sitter resource bundle."
+        case .missingQueryBundle: return "Missing Lidelle Tree-sitter resource bundle."
         case let .missingQuery(name): return "Missing Tree-sitter query \(name).scm."
         case let .invalidQuery(language, offset, code):
             return "Invalid \(language.displayName) query at UTF-8 byte \(offset) (Tree-sitter error \(code))."

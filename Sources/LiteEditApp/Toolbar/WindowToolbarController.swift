@@ -7,7 +7,7 @@ import LiteEditEditor
 final class WindowToolbarController: NSObject, NSToolbarDelegate {
     private let splitView: NSSplitView
     private weak var coordinator: WindowCoordinator?
-    private let projectTitle = WorkspaceToolbarLabel(labelWithString: "LiteEdit")
+    private let projectTitle = WorkspaceToolbarLabel(labelWithString: "Lidelle")
     private let branchTitle = WorkspaceToolbarLabel(labelWithString: "")
     let toolbar = NSToolbar(identifier: "LiteEdit.Workspace")
     private let inspectorSeparator: NSToolbarItem.Identifier = {
@@ -19,6 +19,10 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
         self.splitView = splitView
         self.coordinator = coordinator
         super.init()
+        let themeManager = coordinator.themeManager
+        projectTitle.colorForAppearance = { themeManager.palette(for: $0).foreground }
+        branchTitle.colorForAppearance = { themeManager.palette(for: $0).gutterText }
+        refreshAppearance()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         if #available(macOS 15.0, *) { toolbar.allowsDisplayModeCustomization = false }
@@ -63,9 +67,7 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
 
     private func titleItem() -> NSToolbarItem {
         projectTitle.font = .systemFont(ofSize: 13, weight: .bold)
-        projectTitle.semanticColor = .labelColor
         branchTitle.font = Theme.uiFontSmall
-        branchTitle.semanticColor = .secondaryLabelColor
         projectTitle.configureAction { [weak self] in self?.openQuickOpen() }
         branchTitle.configureAction { [weak self] in self?.coordinator?.runGitCommand(.gitSwitchBranch) }
         branchTitle.isHidden = branchTitle.stringValue.isEmpty
@@ -90,7 +92,7 @@ final class WindowToolbarController: NSObject, NSToolbarDelegate {
 private final class WorkspaceToolbarLabel: NSTextField {
     override var allowsVibrancy: Bool { false }
     override var mouseDownCanMoveWindow: Bool { false }
-    var semanticColor: NSColor = .labelColor
+    var colorForAppearance: ((NSAppearance) -> NSColor)?
     private var activate: (() -> Void)?
 
     func configureAction(_ action: @escaping () -> Void) {
@@ -121,8 +123,8 @@ private final class WorkspaceToolbarLabel: NSTextField {
     }
 
     func updateColor() {
-        (window?.effectiveAppearance ?? effectiveAppearance).performAsCurrentDrawingAppearance {
-            textColor = semanticColor.usingColorSpace(.sRGB)
+        if let colorForAppearance {
+            textColor = colorForAppearance(window?.effectiveAppearance ?? effectiveAppearance)
         }
     }
 }

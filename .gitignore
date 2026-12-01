@@ -1,6 +1,7 @@
 .build/
 .swiftpm/
 LiteEdit.app/
+Lidelle.app/
 *.dSYM
 *.o
 *.d

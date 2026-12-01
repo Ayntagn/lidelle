@@ -121,7 +121,7 @@ package final class SyntaxService {
                 onTreeSitter(damage)
             case let .failure(error):
                 self.states[id] = current
-                NSLog("LiteEdit syntax: %@", error.localizedDescription)
+                NSLog("Lidelle syntax: %@", error.localizedDescription)
             }
         }
         return semanticDamage

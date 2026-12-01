@@ -40,7 +40,7 @@ final class WelcomeView: NSScrollView {
             ?? NSImage())
         icon.imageScaling = .scaleProportionallyDown
         icon.setAccessibilityElement(false)
-        let title = NSTextField(labelWithString: "LiteEdit")
+        let title = NSTextField(labelWithString: "Lidelle")
         title.font = .systemFont(ofSize: 28, weight: .semibold)
 
         let openFile = WelcomeButton("Open File…", symbol: "doc")

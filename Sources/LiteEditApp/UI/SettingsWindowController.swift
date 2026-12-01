@@ -56,7 +56,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         self.workspaceWindow = workspaceWindow
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 790),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = L10n.text("LiteEdit Settings")
+        window.title = L10n.text("Lidelle Settings")
         window.isReleasedWhenClosed = false
         super.init(window: window)
         buildContent(in: window)
@@ -157,7 +157,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         language.action = #selector(changeLanguage)
         language.setAccessibilityLabel(L10n.text("Language"))
         let languageNote = NSTextField(wrappingLabelWithString:
-            L10n.text("The language changes the next time you open LiteEdit."))
+            L10n.text("The language changes the next time you open Lidelle."))
         languageNote.textColor = .secondaryLabelColor
         languageNote.font = Theme.uiFontSmall
         appearance.target = self

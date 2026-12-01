@@ -217,7 +217,7 @@ package actor LanguageServerManager {
         do {
             let result: InitializeResult = try await connection.request("initialize", params: .object([
                 "processId": .integer(Int(ProcessInfo.processInfo.processIdentifier)),
-                "clientInfo": .object(["name": .string("LiteEdit")]),
+                "clientInfo": .object(["name": .string("Lidelle")]),
                 "rootPath": .string(root.path),
                 "rootUri": .string(uri),
                 "workspaceFolders": workspaceFolders,

@@ -156,7 +156,7 @@ package struct CLIFrame: Codable, Equatable, Sendable {
     package static func decode(_ data: Data) throws -> Self {
         guard data.count <= maxFrameBytes else { throw CLIError("Request is too large.") }
         let frame = try JSONDecoder().decode(Self.self, from: data)
-        guard frame.version == 1 else { throw CLIError("Incompatible LiteEdit CLI protocol. Reinstall the bundled lite command.") }
+        guard frame.version == 1 else { throw CLIError("Incompatible Lidelle CLI protocol. Reinstall the bundled lite command.") }
         return frame
     }
 }

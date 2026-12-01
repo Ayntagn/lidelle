@@ -19,8 +19,8 @@ package enum CLIShellClient {
 
     private static func receive(_ socket: CLISocket, id: UUID, expecting kind: CLIFrame.Kind) throws -> CLIFrame {
         let response = try socket.receive(for: id)
-        if response.kind == .failure { throw CLIError(response.message ?? "LiteEdit could not open the request.") }
-        guard response.kind == kind else { throw CLIError("LiteEdit sent an unexpected response.") }
+        if response.kind == .failure { throw CLIError(response.message ?? "Lidelle could not open the request.") }
+        guard response.kind == kind else { throw CLIError("Lidelle sent an unexpected response.") }
         return response
     }
 

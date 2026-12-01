@@ -1,6 +1,6 @@
 import AppKit
 import LiteEditCore
-import LiteEditEditor
+@testable import LiteEditEditor
 import LiteEditPluginAPI
 import LiteEditPluginExplorer
 import LiteEditWorkspaceUI
@@ -33,6 +33,7 @@ final class RealScenarioUITests: XCTestCase {
                 let content = try XCTUnwrap(window.contentView)
                 coordinator.workspace.openFolder(root)
                 coordinator.openFile(file)
+                XCTAssertEqual(window.title, "Lidelle — \(name)")
                 resize(window, width: 1600, height: 1000)
                 coordinator.setInspectorVisible(true)
                 coordinator.showDiagnostics()
@@ -85,6 +86,7 @@ final class RealScenarioUITests: XCTestCase {
                 let controller = SettingsWindowController(settings: settings, themeManager: manager, themeCatalog: themes)
                 let settingsWindow = try XCTUnwrap(controller.window)
                 defer { settingsWindow.close() }
+                XCTAssertEqual(settingsWindow.title, mode == .english ? "Lidelle Settings" : "Lidelle 设置")
                 XCTAssertTrue(settingsWindow.styleMask.contains(.resizable))
                 settingsWindow.setContentSize(NSSize(width: 380, height: 320))
                 let settingsView = try XCTUnwrap(settingsWindow.contentView)
@@ -144,6 +146,124 @@ final class RealScenarioUITests: XCTestCase {
         bar.layoutSubtreeIfNeeded()
         let selected = try XCTUnwrap(bar.tabFrame(for: last.id))
         XCTAssertTrue(scroll.documentVisibleRect.contains(selected))
+    }
+
+    @MainActor
+    func testTitlebarHasReadableBackingAcrossGlassModesAndAppearances() throws {
+        _ = NSApplication.shared
+        let originalAppearance = NSApp.appearance
+        let suite = "Titlebar.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults)
+        let window = try XCTUnwrap(coordinator.window)
+        window.setFrameAutosaveName("")
+        defer {
+            window.close()
+            NSApp.appearance = originalAppearance
+            defaults.removePersistentDomain(forName: suite)
+        }
+        coordinator.toolbarController.updateTitle("basic", branch: "main")
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let title = try XCTUnwrap(toolbar.items.compactMap { $0.view as? NSStackView }.first)
+        let labels = title.arrangedSubviews.compactMap { $0 as? NSTextField }
+        XCTAssertEqual(labels.map(\.stringValue), ["basic", "main"])
+
+        let root = coordinator.workspaceVC.view
+        let content = try XCTUnwrap(window.contentView)
+        for appearance in [AppAppearanceMode.light, .dark] {
+            coordinator.settings.appearanceMode = appearance
+            for mode in GlassSurfaceMode.allCases {
+                coordinator.settings.glassSurfaceMode = mode
+                resize(window, width: 1100, height: 720)
+                let top = root.safeAreaRect.maxY
+                let context = "\(appearance), \(mode)"
+                XCTAssertGreaterThan(root.bounds.maxY - top, 0, context)
+                XCTAssertEqual(content.convert(root.bounds, from: root).maxY, content.bounds.maxY,
+                               accuracy: 1, context)
+                XCTAssertTrue(window.titlebarAppearsTransparent, context)
+
+                let backgrounds: [LiteEditCore.RGBColor]
+                if mode == .translucentGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+                    let backdrop = try XCTUnwrap(coordinator.workspaceVC.editorBackdrop)
+                    let scrim = try XCTUnwrap(coordinator.workspaceVC.editorScrim)
+                    for surface in [backdrop, scrim] {
+                        XCTAssertTrue(surface.superview === root, context)
+                        XCTAssertEqual(root.convert(surface.bounds, from: surface), root.bounds, context)
+                    }
+                    XCTAssertEqual(backdrop.material, .underWindowBackground, context)
+                    XCTAssertEqual(backdrop.blendingMode, .behindWindow, context)
+                    XCTAssertFalse(window.isOpaque, context)
+                    let tint = try rgb(scrim.fillColor)
+                    XCTAssertGreaterThan(tint.alpha, 0, context)
+                    backgrounds = [0.0, 1.0].map { level in
+                        tint.composited(over: LiteEditCore.RGBColor(red: level, green: level, blue: level))
+                    }
+                } else {
+                    let sample = try XCTUnwrap(pixel(in: bitmap(of: root), x: root.bounds.midX,
+                                                     y: (top + root.bounds.maxY) / 2))
+                    XCTAssertGreaterThan(sample.alphaComponent, 0.7, context)
+                    XCTAssertTrue(window.isOpaque, context)
+                    XCTAssertEqual(window.backgroundColor, coordinator.themeManager.palette(for: window.effectiveAppearance).background,
+                                   context)
+                    backgrounds = [try rgb(sample)]
+                }
+                for label in labels {
+                    let ink = try rgb(XCTUnwrap(label.textColor))
+                    for background in backgrounds {
+                        XCTAssertGreaterThanOrEqual(ink.composited(over: background).contrastRatio(with: background),
+                                                    4.5, "\(label.stringValue) in \(context)")
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testStickyScopeCoversUnderlyingScrolledTextPixels() async throws {
+        _ = NSApplication.shared
+        let events = EventBus()
+        let documents = DocumentStore(events: events)
+        let document = documents.newDocument()
+        documents.setLanguage(.go, for: document.id)
+        let body = (1...60).map { "    println(\"Scrolled source text, row \($0), must stay below the header\")\n" }.joined()
+        documents.updateContent(id: document.id, content: "package p\nfunc sticky() {\n" + body + "}\n")
+        let editor = EditorViewController(documents: documents, events: events)
+        let window = makeWindow(width: 530, height: 180)
+        window.appearance = NSAppearance(named: .aqua)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        host.wantsLayer = true
+        editor.view.frame = host.bounds
+        host.addSubview(editor.view)
+        editor.scrollView.wantsLayer = true
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<200 where editor.paneFolds.regions.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        editor.scrubOverview(to: 0.5)
+        editor.syntaxViewportChanged()
+        host.layoutSubtreeIfNeeded()
+
+        let overlay = try XCTUnwrap(editor.stickyOverlay)
+        let layout = try XCTUnwrap(editor.textView.layoutManager)
+        XCTAssertEqual(overlay.headers.map(\.text), ["func sticky() {"])
+        XCTAssertEqual(overlay.bounds.height, ceil(layout.defaultLineHeight(for: Theme.editorFont)))
+        XCTAssertTrue(overlay.wantsLayer)
+        XCTAssertTrue(overlay.isOpaque)
+        XCTAssertGreaterThan(editor.scrollView.contentView.bounds.minY, 0)
+        let band = host.convert(overlay.bounds, from: overlay).insetBy(dx: 2, dy: 1)
+        let covered = try backingBitmap(of: host)
+        overlay.isHidden = true
+        let exposed = try backingBitmap(of: host)
+        overlay.isHidden = false
+        editor.scrollView.isHidden = true
+        let withoutSource = try backingBitmap(of: host)
+
+        let sourceBand = band.intersection(NSRect(x: 210, y: band.minY, width: 220, height: band.height))
+        XCTAssertGreaterThan(changedPixels(covered, exposed, in: sourceBand), 20,
+                             "The scroll view has visible glyphs in the header band when uncovered.")
+        XCTAssertEqual(changedPixels(covered, withoutSource, in: band), 0,
+                       "Showing the scrolled source must leave the entire sticky header unchanged.")
     }
 
     @MainActor
@@ -384,6 +504,12 @@ final class RealScenarioUITests: XCTestCase {
     private func pixel(in bitmap: NSBitmapImageRep, x: CGFloat, y: CGFloat) -> NSColor? {
         let scale = CGFloat(bitmap.pixelsWide) / bitmap.size.width
         return bitmap.colorAt(x: Int(x * scale), y: bitmap.pixelsHigh - 1 - Int(y * scale))
+    }
+
+    private func rgb(_ color: NSColor) throws -> LiteEditCore.RGBColor {
+        let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+        return LiteEditCore.RGBColor(red: srgb.redComponent, green: srgb.greenComponent,
+                                     blue: srgb.blueComponent, alpha: srgb.alphaComponent)
     }
 
     private func changedPixels(_ before: NSBitmapImageRep, _ after: NSBitmapImageRep,

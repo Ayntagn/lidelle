@@ -99,7 +99,7 @@ package final class CLIHandoff {
             try socket.send(.init(kind: .hello, id: id))
             let frame = try await socket.receiveAsync(for: id)
             guard frame.kind == .request, let request = frame.request, request.isValid else {
-                throw CLIError(L10n.text("Invalid LiteEdit CLI request."))
+                throw CLIError(L10n.text("Invalid Lidelle CLI request."))
             }
             try socket.setTimeout(seconds: 0)
             let opened = try await shell.beginCLIHandoff(request, id: id, socket: socket)

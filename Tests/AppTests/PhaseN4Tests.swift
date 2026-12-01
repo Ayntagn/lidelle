@@ -391,8 +391,8 @@ final class PhaseN4Tests: XCTestCase {
         let (coordinator, directory, defaults) = try fixture()
         defer { cleanup(coordinator, directory, defaults) }
         let link = directory.appendingPathComponent("lite")
-        let helper = directory.appendingPathComponent("New LiteEdit.app/Contents/Helpers/lite")
-        let previous = directory.appendingPathComponent("Old LiteEdit.app/Contents/Helpers/lite").path
+        let helper = directory.appendingPathComponent("Lidelle.app/Contents/Helpers/lite")
+        let previous = directory.appendingPathComponent("LiteEdit.app/Contents/Helpers/lite").path
         try "other command".write(to: link, atomically: true, encoding: .utf8)
         XCTAssertThrowsError(try CLIInstaller.existing(at: link, pointingTo: helper))
         XCTAssertEqual(try String(contentsOf: link, encoding: .utf8), "other command")

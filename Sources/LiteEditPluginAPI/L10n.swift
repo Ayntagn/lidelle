@@ -26,7 +26,7 @@ package enum L10n {
         private static func load(_ language: String) -> [String: String] {
             // The packaged app ships its catalogs in Contents/Resources.
             // SwiftPM runs and tests use the generated resource bundle.
-            let bundle: Bundle = Bundle.main.bundleIdentifier == "com.liteedit.app" ? .main : .module
+            let bundle: Bundle = Bundle.main.bundleIdentifier == "com.lidelle.app" ? .main : .module
             guard let url = bundle.url(forResource: "Localizable", withExtension: "strings",
                                        subdirectory: nil, localization: language),
                   let data = try? Data(contentsOf: url) else { return [:] }

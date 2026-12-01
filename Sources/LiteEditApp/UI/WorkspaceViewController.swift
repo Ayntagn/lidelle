@@ -8,6 +8,7 @@ final class WorkspaceViewController: NSViewController {
     private(set) var findBar: FindBarView?
     private(set) var findSurface: GlassSurfaceView?
     weak var findBarDelegate: FindBarDelegate?
+    var onAppearanceChange: (() -> Void)?
     var isFindVisible: Bool { findSurface != nil }
     let statusBar = StatusBarView()
     let drawerItem: NSSplitViewItem
@@ -84,7 +85,10 @@ final class WorkspaceViewController: NSViewController {
     override func loadView() {
         let background = AppearanceBackgroundView(fillColor: Theme.background)
         view = background
-        background.onAppearanceChange = { [weak self] in self?.refreshAppearance() }
+        background.onAppearanceChange = { [weak self] in
+            self?.refreshAppearance()
+            self?.onAppearanceChange?()
+        }
         let safeArea = view.safeAreaLayoutGuide
         let split = utilitySplit.view
         split.translatesAutoresizingMaskIntoConstraints = false
@@ -214,16 +218,18 @@ final class WorkspaceViewController: NSViewController {
         let appearance = isViewLoaded ? view.effectiveAppearance : editorHost.view.effectiveAppearance
         let palette = themeManager.palette(for: appearance)
         let translucent = themeManager.usesTranslucentEditor
-        if translucent {
-            mountTranslucentEditorSurface()
-            editorScrim?.fillColor = palette.background.withAlphaComponent(themeManager.effectiveScrimOpacity(for: appearance))
-        } else {
-            editorScrim?.removeFromSuperview()
-            editorScrim = nil
-            editorBackdrop?.removeFromSuperview()
-            editorBackdrop = nil
+        if isViewLoaded {
+            if translucent {
+                mountTranslucentEditorSurface()
+                editorScrim?.fillColor = palette.background.withAlphaComponent(themeManager.effectiveScrimOpacity(for: appearance))
+            } else {
+                editorScrim?.removeFromSuperview()
+                editorScrim = nil
+                editorBackdrop?.removeFromSuperview()
+                editorBackdrop = nil
+            }
+            (view as? AppearanceBackgroundView)?.fillColor = translucent ? .clear : palette.background
         }
-        if isViewLoaded { (view as? AppearanceBackgroundView)?.fillColor = translucent ? .clear : palette.background }
         (splitContainer.view as? AppearanceBackgroundView)?.fillColor = .clear
         for pane in splitContainer.panes.values { pane.applyPalette(palette, translucent: translucent) }
         findSurface?.surfaceMode = themeManager.surfaceMode
@@ -248,11 +254,20 @@ final class WorkspaceViewController: NSViewController {
         backdrop.blendingMode = .behindWindow
         backdrop.state = .followsWindowActiveState
         let scrim = AppearanceBackgroundView()
+        scrim.wantsLayer = true
         editorBackdrop = backdrop
         editorScrim = scrim
+        // Extend the material behind the titlebar while the controls stay in the safe area.
+        view.addSubview(backdrop, positioned: .below, relativeTo: utilitySplit.view)
+        view.addSubview(scrim, positioned: .above, relativeTo: backdrop)
         for surface in [backdrop, scrim] {
-            editorHost.view.addSubview(surface, positioned: .below, relativeTo: splitContainer.view)
-            constrainEditorSurface(surface)
+            surface.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                surface.topAnchor.constraint(equalTo: view.topAnchor),
+                surface.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                surface.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                surface.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
         }
     }
 

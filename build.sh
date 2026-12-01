@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-APP="LiteEdit"
+APP="Lidelle"
 BUNDLE="${APP}.app"
 
 echo "▸ Building ${APP} and lite (release)…"
@@ -15,7 +15,7 @@ rm -rf "${BUNDLE}"
 mkdir -p "${BUNDLE}/Contents/MacOS"
 mkdir -p "${BUNDLE}/Contents/Resources" "${BUNDLE}/Contents/Helpers" "${BUNDLE}/Contents/Frameworks"
 
-cp "${BUILD}/${APP}" "${BUNDLE}/Contents/MacOS/"
+cp "${BUILD}/LiteEdit" "${BUNDLE}/Contents/MacOS/${APP}"
 cp "${BUILD}/lite" "${BUNDLE}/Contents/Helpers/lite"
 chmod +x "${BUNDLE}/Contents/Helpers/lite"
 cp -R "${BUILD}/LiteEdit_LiteEditSyntax.bundle" "${BUNDLE}/Contents/Resources/"
@@ -48,17 +48,17 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>LiteEdit</string>
+  <string>Lidelle</string>
   <key>CFBundleDisplayName</key>
-  <string>LiteEdit</string>
+  <string>Lidelle</string>
   <key>CFBundleIdentifier</key>
-  <string>com.liteedit.app</string>
+  <string>com.lidelle.app</string>
   <key>CFBundleVersion</key>
   <string>1.0.0</string>
   <key>CFBundleShortVersionString</key>
   <string>1.0.0</string>
   <key>CFBundleExecutable</key>
-  <string>LiteEdit</string>
+  <string>Lidelle</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -79,9 +79,9 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
   <array>
     <dict>
       <key>UTTypeIdentifier</key>
-      <string>com.liteedit.app.handoff</string>
+      <string>com.lidelle.app.handoff</string>
       <key>UTTypeDescription</key>
-      <string>LiteEdit CLI handoff</string>
+      <string>Lidelle CLI handoff</string>
       <key>UTTypeConformsTo</key>
       <array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>
@@ -121,11 +121,11 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>LiteEdit CLI handoff</string>
+      <string>Lidelle CLI handoff</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSItemContentTypes</key>
-      <array><string>com.liteedit.app.handoff</string></array>
+      <array><string>com.lidelle.app.handoff</string><string>com.liteedit.app.handoff</string></array>
     </dict>
   </array>
 </dict>

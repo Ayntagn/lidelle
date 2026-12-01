@@ -5,6 +5,6 @@
 ## Checklist
 
 - [ ] `bash build.sh` succeeds
-- [ ] Tested the built app manually (`open LiteEdit.app`)
+- [ ] Tested the built app manually (`open Lidelle.app`)
 - [ ] No third-party dependencies added
 - [ ] macOS 13 compatibility maintained

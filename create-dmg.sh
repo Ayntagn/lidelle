@@ -1,11 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-APP="LiteEdit"
+APP="Lidelle"
 BUNDLE="${APP}.app"
 DMG="${APP}.dmg"
 STAGING="dmg-staging"
-VOLUME_NAME="LiteEdit"
+VOLUME_NAME="${APP}"
 
 echo "▸ Step 1: Building ${APP}…"
 bash build.sh

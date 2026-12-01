@@ -297,14 +297,9 @@ extension WindowCoordinator {
         let chrome: NSColor = opaqueChrome ? .windowBackgroundColor : .clear
         sidebarHost.fillColor = chrome
         (inspectorItem.viewController.view as? AppearanceBackgroundView)?.fillColor = chrome
-        window?.titlebarAppearsTransparent = opaqueChrome
-        let translucent = themeManager.usesTranslucentEditor
-        if let window, window.isOpaque == translucent {
-            window.isOpaque = !translucent
-            window.backgroundColor = translucent ? .clear : .windowBackgroundColor
-            window.invalidateShadow()
-        }
+        applyWindowSurfaceAppearance()
         workspaceVC.refreshAppearance()
+        toolbarController.refreshAppearance()
         quickOpen?.surfaceMode = settings.glassSurfaceMode
         commandPalette?.surfaceMode = settings.glassSurfaceMode
         gitBranchPicker?.surfaceMode = settings.glassSurfaceMode
@@ -314,10 +309,20 @@ extension WindowCoordinator {
         settingsWindow?.refresh()
     }
 
+    func applyWindowSurfaceAppearance() {
+        guard let window else { return }
+        let opaque = !themeManager.usesTranslucentEditor
+        let background = opaque ? themeManager.palette(for: window.effectiveAppearance).background : NSColor.clear
+        let opacityChanged = window.isOpaque != opaque
+        if opacityChanged { window.isOpaque = opaque }
+        if window.backgroundColor != background { window.backgroundColor = background }
+        if opacityChanged { window.invalidateShadow() }
+    }
+
     func updateToolbarTitle() {
         let title = workspace.rootURL?.lastPathComponent
             ?? (showingDiff ? diffTitle : documents.activeDocument.map(documentTitle))
-            ?? "LiteEdit"
+            ?? "Lidelle"
         toolbarController.updateTitle(title, branch: branch)
     }
 

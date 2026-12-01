@@ -5,13 +5,15 @@ final class StickyScrollOverlayView: NSView {
     var headers: [StickyScopeHeader] = [] { didSet { needsDisplay = true } }
     var palette: ThemePalette? { didSet { needsDisplay = true } }
     var gutterWidth: CGFloat = 48 { didSet { needsDisplay = true } }
-    var rowHeight: CGFloat = 17
+    var rowHeight: CGFloat = 17 { didSet { if rowHeight != oldValue { needsDisplay = true } } }
     var onJump: ((Int) -> Void)?
 
     override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
         clipsToBounds = true
     }
 
@@ -26,11 +28,11 @@ final class StickyScrollOverlayView: NSView {
         rect.clip()
         defer { NSGraphicsContext.restoreGraphicsState() }
 
-        (palette?.background ?? Theme.background).setFill()
+        (palette?.background ?? Theme.background).withAlphaComponent(1).setFill()
         rect.fill()
         let gutter = min(max(0, gutterWidth), bounds.width)
         let gutterRight = bounds.minX + gutter
-        (palette?.gutterBackground ?? Theme.gutterBg).setFill()
+        (palette?.gutterBackground ?? Theme.gutterBg).withAlphaComponent(1).setFill()
         NSRect(x: bounds.minX, y: bounds.minY, width: gutter, height: bounds.height).fill()
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
