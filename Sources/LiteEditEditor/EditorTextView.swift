@@ -476,8 +476,6 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    private static let spaceAdvance = " ".size(withAttributes: [.font: Theme.editorFont]).width
-
     func drawWhitespaceAndFolds(in dirtyRect: NSRect) {
         let folds = foldState?.hasHiddenText == true
         guard folds || whitespace.showsGuides || whitespace.mode != .off,
@@ -507,6 +505,7 @@ final class EditorTextView: NSTextView {
         }
         var renderedMarks = 0
         let backingScale = window?.backingScaleFactor ?? 2
+        let spaceAdvance = Theme.editorSpaceAdvance
         let guidesOnly = !folds && marks == nil
         let width = whitespace.indentWidth
         let left = origin.x + container.lineFragmentPadding
@@ -515,7 +514,7 @@ final class EditorTextView: NSTextView {
             guard indent >= width else { return }
             let active = min(activeIndent, indent) / width * width
             for column in stride(from: width, through: min(indent, 256), by: width) {
-                let rawX = left + (CGFloat(column) - 0.5) * Self.spaceAdvance
+                let rawX = left + (CGFloat(column) - 0.5) * spaceAdvance
                 guard dirtyRect.minX <= rawX, rawX <= dirtyRect.maxX else { continue }
                 let x = (rawX * backingScale).rounded() / backingScale + 0.5 / backingScale
                 let path = column == active ? activeGuides : guides
@@ -555,10 +554,10 @@ final class EditorTextView: NSTextView {
                     let point = layout.location(forGlyphAt: index)
                     let x = fragment.minX + point.x + origin.x
                     let y = fragment.midY + origin.y
-                    guard dirtyRect.minX - Self.spaceAdvance <= x, x <= dirtyRect.maxX else { return }
+                    guard dirtyRect.minX - spaceAdvance <= x, x <= dirtyRect.maxX else { return }
                     switch unit {
                     case 32:
-                        marks.appendOval(in: NSRect(x: x + Self.spaceAdvance / 2 - 0.7,
+                        marks.appendOval(in: NSRect(x: x + spaceAdvance / 2 - 0.7,
                                                      y: y - 0.7, width: 1.4, height: 1.4))
                     case 9:
                         marks.move(to: NSPoint(x: x + 1, y: y))

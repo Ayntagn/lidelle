@@ -8,7 +8,7 @@ import LiteEditEditor
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private var windowController: WindowCoordinator?
-    private let commands = CommandRegistry(present: L10n.command)
+    private let commands = CommandRegistry(present: L10n.command, searchAliases: L10n.commandSearchAliases)
     private var recentMenu: NSMenu!
     private var waitingForTermination = false
     private var memoryPressureSource: DispatchSourceMemoryPressure?
@@ -201,14 +201,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             $0.toggleSVGSource(showSource: false)
         })
         if let table = Builtins.structuredDataActions.first(where: { $0.id == .previewTable }) { viewMenu.addItem(menuItem(table)) }
-        viewMenu.addItem(commandItem(.mediaZoomIn, "Zoom In", "=", category: "View") {
-            $0.mediaPreview?.zoom(.inwards)
+        viewMenu.addItem(commandItem(EditorZoom.inwards.command, "Zoom In", "=", category: "View") {
+            $0.zoomView(.inwards)
         })
-        viewMenu.addItem(commandItem(.mediaZoomOut, "Zoom Out", "-", category: "View") {
-            $0.mediaPreview?.zoom(.outwards)
+        viewMenu.addItem(commandItem(EditorZoom.outwards.command, "Zoom Out", "-", category: "View") {
+            $0.zoomView(.outwards)
         })
-        viewMenu.addItem(commandItem(.mediaZoomFit, "Zoom to Fit", "0", category: "View") {
-            $0.mediaPreview?.zoom(.fit)
+        viewMenu.addItem(commandItem(EditorZoom.actualSize.command, "Actual Size", "0", category: "View",
+                                     keywords: ["reset zoom", "zoom to fit"]) {
+            $0.zoomView(.actualSize)
         })
         viewMenu.addItem(commandItem(.toggleGitBlame, "Git Blame", "b", category: "Git",
                                      modifiers: [.command, .shift]) { $0.toggleGitBlame() })
@@ -326,8 +327,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .installCLI: return controller.modules.isEnabled(id: ModuleID.shell.rawValue) && controller.window?.attachedSheet == nil
         case .openSVGSource: return (controller.canToggleSVGSource || controller.canToggleTableSource) && controller.showsMediaPreview
         case .openSVGPreview: return controller.canToggleSVGSource && !controller.showsMediaPreview
-        case .mediaZoomIn, .mediaZoomOut, .mediaZoomFit:
-            return controller.showsMediaPreview && controller.mediaPreview?.canZoom == true
+        case EditorZoom.inwards.command, EditorZoom.outwards.command, EditorZoom.actualSize.command:
+            return controller.canZoomView
         case .save, .saveAs: return controller.canSaveCurrentDocument
         case .find: return controller.canShowFind
         case .replace: return controller.canShowReplace
@@ -345,7 +346,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let id = menuItem.representedObject as? CommandID,
               let controller = windowController else { return true }
-        if id != .commandPalette, let key = controller.commandReviewWindow,
+        let review = controller.commandReviewWindow
+        if id == EditorZoom.actualSize.command {
+            let fitsMedia = review == nil && controller.showsMediaPreview && controller.mediaPreview?.canZoom == true
+            menuItem.title = L10n.text(fitsMedia ? "Zoom to Fit" : "Actual Size")
+        }
+        if id != .commandPalette, let key = review,
            let allowed = controller.reviewWindow?.validate(id, in: key) {
             return allowed && !(NSApp.currentEvent?.type == .keyDown && (key.firstResponder as? NSTextView)?.hasMarkedText() == true)
         }

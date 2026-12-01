@@ -49,7 +49,7 @@
    - Shares live `EditorPresentationRegistry` storage (0 KiB duplicated text) for open documents; bounded read-only snapshot (256 KiB cap with line-numbered excerpt fallback) for unopened files.
 2. **All Entry Points & Companion UX**:
    - Direct command / View menu (`⌃⌘R`: Open in Floating Review Window) & Tab context menu ("Pop Out to Review Window").
-   - **Peek Definition (`⌥F12` & `⌥⌘Click`)**, **Call Hierarchy** & **References** (`Peek in Review Window` with multi-result `2 / 8` prev/next switcher!).
+   - **Peek Definition (`⌥⌘J` & `⌥⌘Click`)**, **Call Hierarchy** & **References** (`Peek in Review Window` with multi-result `2 / 8` prev/next switcher!).
    - **Git Gutter / Inline Blame** (`Review Commit` / `Review Hunk`) & **Diagnostics / Quick Fix** (`Preview Changes…` with re-validated Apply).
    - Optional tab tear-off drop outside main window to spawn a review copy.
 

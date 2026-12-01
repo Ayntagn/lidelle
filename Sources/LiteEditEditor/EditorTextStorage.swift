@@ -31,6 +31,8 @@ final class EditorTextStorage: NSTextStorage {
     override var length: Int { backing.length }
     override var fixesAttributesLazily: Bool { true }
 
+    func releaseTextSnapshot() { textSnapshot = nil }
+
     override func attributes(at location: Int, effectiveRange: NSRangePointer?) -> [NSAttributedString.Key: Any] {
         ensureAttributesAreFixed(in: NSRange(location: location, length: 1))
         return backing.attributes(at: location, effectiveRange: effectiveRange)
@@ -50,6 +52,11 @@ final class EditorTextStorage: NSTextStorage {
 
     override func addAttribute(_ key: NSAttributedString.Key, value: Any, range: NSRange) {
         backing.addAttribute(key, value: value, range: range)
+        edited(.editedAttributes, range: range, changeInLength: 0)
+    }
+
+    override func addAttributes(_ attributes: [NSAttributedString.Key: Any], range: NSRange) {
+        backing.addAttributes(attributes, range: range)
         edited(.editedAttributes, range: range, changeInLength: 0)
     }
 

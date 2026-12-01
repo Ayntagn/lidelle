@@ -26,6 +26,7 @@ package protocol MediaPreviewPlugin: EditorPlugin {
     func formatJSON(minify: Bool) -> Task<Void, Never>?
     func focusSearch()
     func zoom(_ zoom: MediaZoom)
+    func releaseTransientMemory()
     func toggleSVGSource(showSource: Bool)
     func toggleTableSource(showSource: Bool)
     func toggleMarkdownPreview() async throws

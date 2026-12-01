@@ -2,6 +2,7 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
+import LiteEditEditor
 
 @MainActor
 package final class DelimitedTablePreview: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
@@ -22,6 +23,8 @@ package final class DelimitedTablePreview: NSView, NSTableViewDataSource, NSTabl
         self.delimiter = delimiter
         super.init(frame: .zero)
         makeTable()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFontSize),
+                                               name: ThemeManager.editorFontDidChangeNotification, object: nil)
         let banner = NSStackView(views: [truncationLabel])
         banner.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         truncationLabel.lineBreakMode = .byTruncatingTail
@@ -66,7 +69,7 @@ package final class DelimitedTablePreview: NSView, NSTableViewDataSource, NSTabl
         table.usesAlternatingRowBackgroundColors = true
         table.allowsColumnReordering = false
         table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.rowHeight = 22
+        table.rowHeight = Theme.editorFontSize + 9
         table.setAccessibilityLabel(L10n.text("Table Preview"))
         addColumn(numberColumn, title: "#", width: 60)
         for index in 0..<data.columnCount {
@@ -109,9 +112,22 @@ package final class DelimitedTablePreview: NSView, NSTableViewDataSource, NSTabl
         let isRowNumber = column.identifier == numberColumn
         label.alignment = isRowNumber ? .right : .left
         label.textColor = isRowNumber ? .secondaryLabelColor : .labelColor
-        label.font = isRowNumber ? .monospacedDigitSystemFont(ofSize: 11, weight: .regular) : .systemFont(ofSize: 12)
+        label.font = isRowNumber ? .monospacedDigitSystemFont(ofSize: Theme.lineNumFont.pointSize, weight: .regular)
+            : .systemFont(ofSize: Theme.editorFontSize - 1)
         label.stringValue = value(at: row, identifier: column.identifier)
         return label
+    }
+
+    @objc private func refreshFontSize() {
+        let clip = scroll.contentView
+        var origin = clip.bounds.origin
+        let oldStride = table.rowHeight + table.intercellSpacing.height
+        table.rowHeight = Theme.editorFontSize + 9
+        let newStride = table.rowHeight + table.intercellSpacing.height
+        origin.y *= newStride / oldStride
+        table.reloadData()
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+        scroll.reflectScrolledClipView(clip)
     }
 
     package func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {

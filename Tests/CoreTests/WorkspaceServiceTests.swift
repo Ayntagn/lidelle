@@ -45,6 +45,11 @@ final class WorkspaceServiceTests: TemporaryDirectoryTestCase {
         XCTAssertEqual(batch.entries.count, 2)
         workspace.refreshFileIndex(for: batch)
         XCTAssertEqual(workspace.rankedFiles(matching: "main").map(\.relative), ["after/main.c"])
+        workspace.clearFileIndex()
+        workspace.refreshFileIndex(for: batch)
+        XCTAssertTrue(workspace.fileIndex.isEmpty)
+        workspace.prepareFileIndex()
+        XCTAssertEqual(workspace.fileIndex.map(\.relative), ["after/main.c"])
     }
 
     @MainActor

@@ -113,7 +113,7 @@ The acceptance scope comes from the [LiteEdit master plan](../../plan.md), inclu
 | View | Toggle Sidebar `⌘B` · Toggle Inspector `⌘⌥I` · Toggle Utility Drawer `⌘⇧Y` · Toggle Markdown Preview `⌘⇧V` · Git Blame `⌘⇧B` · Explorer `⌘⇧E` · Project Search `⌘⇧F` · Source Control `⌘⇧G` |
 | View › Media preview | Open Source · Open SVG Preview · Zoom In `⌘+` · Zoom Out `⌘−` · Zoom to Fit `⌘0` |
 | Git | Refresh Source Control · Show All Uncommitted Changes · Stage All · Unstage All · Commit… · Git Blame |
-| Language | Go to Definition `F12` · Find References `⇧F12` · Hover Documentation `⌥Space` · Document Outline `⌘⇧O` · Workspace Symbols… `⌘T` · Rename Symbol… `F2` · Format Document `⌥⇧F` · Code Actions… `⌘.` · Toggle Inlay Hints · Configure gopls Path… |
+| Language | Go to Definition `⌃⌘J` · Find References `⌃⇧J` · Hover Documentation `⌥Space` · Document Outline `⌘⇧O` · Workspace Symbols… `⌘T` · Rename Symbol… `⌃⌘E` · Format Document `⌥⇧F` · Code Actions… `⌘.` · Toggle Inlay Hints · Configure gopls Path… |
 | Language › Show Call Hierarchy | Incoming Calls · Outgoing Calls |
 | Language › Show Type Hierarchy | Supertypes · Subtypes |
 | Window | Minimize `⌘M` · Zoom |
@@ -192,7 +192,7 @@ The C, JSONC, and Shell lexer uses 64-line checkpoints with UTF-16 offsets and r
 | Duplicate Line / Selection | `⌘⇧D` |
 | Column selection / Add Cursor Above or Below | `⌥`-drag / `⌃⇧↑` or `⌃⇧↓` |
 | Expand / Shrink Selection | `⌃⇧→` / `⌃⇧←` |
-| Explorer New File, New Folder, Rename, Duplicate, Move to Trash | `⌘N`, `⌘⇧N`, Return or `F2`, `⌘D`, `⌘⌫` while Explorer has focus |
+| Explorer New File, New Folder, Rename, Duplicate, Move to Trash | `⌘N`, `⌘⇧N`, Return, `⌘D`, `⌘⌫` while Explorer has focus |
 
 On arm64 macOS 27.0.1 with Xcode 27.2, XCTest discovered **293 cases**. **289 passed, four skipped, and zero failed**. The host denied native FSEvents startup, writable pasteboard access, and system Trash access. The workspace sync test used its fallback on this host. Two watcher regression tests exercised delivery of a canonical rename path and unflagged directory events through the production event queue. The fourth skip was the real scroll and fold benchmark, which ran in the release suite. All three selected release benchmark tests passed.
 
@@ -466,7 +466,7 @@ DYLD_PRINT_LIBRARIES=1 "$moved/LiteEdit.app/Contents/MacOS/LiteEdit" --check-syn
 
 The draggable AppKit panel starts at 620 × 420 points and clamps its size and origin to the anchor screen’s visible frame. It opens read-only, tracks up to 32 source visits, and switches among all results supplied for a definition, reference list, or call hierarchy. Pinning frees the workspace’s unpinned review slot. Promote restores the selection and top-fragment position in the focused main pane. Escape leaves active marked-text input to AppKit and otherwise closes the focused panel. The header follows the workspace glass mode, and the translucent backdrop slider uses the theme’s contrast floor.
 
-The View menu and Command Palette open the active editor at its current selection and scroll position. A tab’s **Pop Out to Review Window** action uses that tab’s saved viewport, including a deferred background tab restored from a session. **Peek Definition** is available with Option–F12 and Option–Command–click. References and Call Hierarchy expose **Peek in Review Window**. Git gutter, Inline Blame, and Commit Graph provide read-only hunk and commit reviews. Diagnostics and Code Actions route **Preview Changes…** to the same diff viewer. Quick Fix **Apply** validates the preview’s open-buffer revisions and on-disk bytes before committing, and the prepared edit is discarded when the preview closes.
+The View menu and Command Palette open the active editor at its current selection and scroll position. A tab’s **Pop Out to Review Window** action uses that tab’s saved viewport, including a deferred background tab restored from a session. **Peek Definition** is available with Option–Command–J and Option–Command–click. References and Call Hierarchy expose **Peek in Review Window**. Git gutter, Inline Blame, and Commit Graph provide read-only hunk and commit reviews. Diagnostics and Code Actions route **Preview Changes…** to the same diff viewer. Quick Fix **Apply** validates the preview’s open-buffer revisions and on-disk bytes before committing, and the prepared edit is discarded when the preview closes.
 
 Live review editors share the workspace’s `NSTextStorage` and undo manager. Each review editor has its own layout, wrap setting, fold state, selection, and scroll position. Closing the last main tab closes any live review attached to that document. Unopened UTF-8 source uses a bounded read-only presentation. Files above 256 KiB show a numbered excerpt around the target; the loader scans in bounded chunks. Review windows and snapshots add no tabs, session entries, or tab visits.
 

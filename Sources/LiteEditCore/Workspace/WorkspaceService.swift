@@ -26,8 +26,7 @@ package final class WorkspaceService {
 
     package func openFolder(_ url: URL) {
         rootURL = url.standardizedFileURL
-        fileIndex.removeAll()
-        fileIndexReady = false
+        clearFileIndex()
         events.emit(.workspaceOpened(url.standardizedFileURL))
     }
 
@@ -78,6 +77,11 @@ package final class WorkspaceService {
 
     package func prepareFileIndex() {
         if !fileIndexReady { refreshFileIndex() }
+    }
+
+    package func clearFileIndex() {
+        fileIndex.removeAll()
+        fileIndexReady = false
     }
 
     package func refreshFileIndex(for changes: WorkspacePathChanges) {

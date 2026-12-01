@@ -45,7 +45,7 @@ final class PresentationMemoryTests: TemporaryDirectoryTestCase {
         }
 
         let stages = try tabs.map { id, syntax in stage(of: syntax, document: try XCTUnwrap(documents.document(id: id))) }
-        XCTAssertEqual(stages, Array(repeating: .regex, count: 7) + [.treeSitter, .treeSitter, .treeSitter])
+        XCTAssertEqual(stages, Array(repeating: .regex, count: 8) + [.treeSitter, .treeSitter])
         XCTAssertTrue(tabs.allSatisfy { $0.1.worker === SyntaxWorker.shared })
         XCTAssertNil(oldClean)
         XCTAssertEqual(documents.documents.count, 10)

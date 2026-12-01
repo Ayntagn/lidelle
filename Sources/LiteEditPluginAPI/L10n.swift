@@ -4,7 +4,8 @@ import LiteEditCore
 package enum L10n {
     package struct Catalog: Sendable {
         private let active: [String: String]
-        private let english: [String: String]
+        private static let english = load("en")
+        private static let chinese = load("zh-Hans")
         package let identifier: String
 
         package init(mode: AppLanguageMode, preferredLanguages: [String] = Locale.preferredLanguages) {
@@ -15,13 +16,17 @@ package enum L10n {
                 identifier = Bundle.preferredLocalizations(from: ["en", "zh-Hans"], forPreferences: preferredLanguages)
                     .first ?? "en"
             }
-            english = Self.load("en")
-            active = identifier == "en" ? english : Self.load(identifier)
+            active = identifier == "en" ? Self.english : Self.chinese
         }
 
         package var keys: Set<String> { Set(active.keys) }
 
-        package func text(_ key: String) -> String { active[key] ?? english[key] ?? key }
+        package func text(_ key: String) -> String {
+            if let value = active[key] { return value }
+            return identifier == "en" ? key : Self.english[key] ?? key
+        }
+
+        fileprivate func translation(for key: String) -> String? { active[key] }
 
         private static func load(_ language: String) -> [String: String] {
             // The packaged app ships its catalogs in Contents/Resources.
@@ -77,11 +82,26 @@ package enum L10n {
 
     package static func command(_ descriptor: CommandDescriptor) -> CommandDescriptor {
         let english = descriptor.title
-        let title = text(english)
-        let aliases = [english, chinese.text(english)].filter { $0 != title }
+        let title = if let language = selectionLanguage(descriptor.id) {
+            format("Set Language to %@", languageName(language))
+        } else {
+            text(english)
+        }
         return .init(id: descriptor.id, title: title, shortcut: descriptor.shortcut,
                      category: text(descriptor.category), keywords: descriptor.keywords,
-                     aliases: descriptor.aliases + aliases, shortcutDisplay: descriptor.shortcutDisplay,
+                     aliases: title == english ? descriptor.aliases : descriptor.aliases + [english],
+                     shortcutDisplay: descriptor.shortcutDisplay,
                      isEnabled: descriptor.isEnabled)
+    }
+
+    package static func commandSearchAliases(_ descriptor: CommandDescriptor) -> [String] {
+        if let language = selectionLanguage(descriptor.id) { return languageCommandAliases(language) }
+        return ([descriptor.title] + descriptor.aliases).compactMap { chinese.translation(for: $0) }
+    }
+
+    private static func selectionLanguage(_ id: CommandID) -> DocumentLanguage? {
+        let prefix = "editor.language."
+        guard id.rawValue.hasPrefix(prefix) else { return nil }
+        return DocumentLanguage(rawValue: String(id.rawValue.dropFirst(prefix.count)))
     }
 }

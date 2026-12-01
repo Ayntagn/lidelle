@@ -8,6 +8,31 @@ final class CommandRegistryTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchBuildsAliasesLazilyAndRebuildsAfterEviction() {
+        var indexing: [String] = []
+        let commands = CommandRegistry(searchAliases: { descriptor in
+            indexing.append(descriptor.title)
+            return ["Alias \(descriptor.title)"]
+        })
+        let id = CommandID("action")
+        commands.registerFallback(.init(id: id, title: "Cold")) {}
+        XCTAssertEqual(commands.descriptor(for: id)?.title, "Cold")
+        XCTAssertTrue(indexing.isEmpty)
+        XCTAssertEqual(commands.searchCommands(query: "alias cold").map(\.id), [id])
+        XCTAssertEqual(commands.searchCommands(query: "cold").map(\.id), [id])
+        XCTAssertEqual(indexing, ["Cold"])
+
+        commands.register(.init(id: id, title: "Ready")) {}
+        XCTAssertTrue(commands.searchCommands(query: "cold").isEmpty)
+        XCTAssertEqual(commands.searchCommands(query: "alias ready").map(\.id), [id])
+        commands.clearSearchCache()
+        XCTAssertEqual(commands.searchCommands(query: "ready").map(\.id), [id])
+        XCTAssertEqual(indexing, ["Cold", "Ready", "Ready"])
+        commands.unregister(id)
+        XCTAssertEqual(commands.searchCommands(query: "cold").map(\.id), [id])
+    }
+
+    @MainActor
     func testSearchMatchesAbbreviationsAliasesAndCategories() async {
         let commands = CommandRegistry()
         let split = CommandID("split")

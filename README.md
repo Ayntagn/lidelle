@@ -102,10 +102,13 @@ The entire app — editor, syntax highlighter, file explorer, session persistenc
 | Cmd+Shift+L | Select all occurrences (multi-cursor edit) |
 | Cmd+Shift+O | Go document outline |
 | Cmd+T | Go workspace symbols |
-| F12 or Cmd+click | Go to definition |
-| Shift+F12 | Find references |
+| Ctrl+Cmd+J or Cmd+click | Go to definition |
+| Option+Cmd+J or Option+Cmd+click | Peek definition |
+| Ctrl+Shift+J | Find references |
 | Option+Space | Hover documentation |
-| F2 | Rename symbol |
+| Ctrl+Cmd+E | Rename symbol |
+| Ctrl+Space or Option+Esc | Show completions |
+| Cmd++ / Cmd+=, Cmd+−, Cmd+0 | Zoom in, zoom out, actual size (fit in image and PDF previews) |
 | Option+Shift+F | Format Go document |
 | Cmd+. | Go code actions |
 

@@ -129,6 +129,17 @@ extension EditorViewController {
         updateSyntaxViewport()
     }
 
+    func fontSizeDidChangeForViewportAids() {
+        if let stickyOverlay {
+            setStickyHeaders(stickyOverlay.headers, viewportHeight: scrollView.contentView.bounds.height)
+        }
+        clearBracketViewport()
+        clearBracketPair()
+        syntaxViewportChanged()
+        updateOverviewScroll()
+        scheduleScrollHighlight()
+    }
+
     func updateSyntaxViewport(_ visible: NSRange? = nil) {
         let sticky = aidEnabled(.stickyScroll)
         let brackets = aidEnabled(.bracketColorization)
@@ -245,8 +256,7 @@ extension EditorViewController {
 
     private func setStickyHeaders(_ candidates: [StickyScopeHeader], viewportHeight: CGFloat) {
         guard !candidates.isEmpty, let gutter = lineNumbers else { removeStickyOverlay(); return }
-        let editorFont = textView.font ?? Theme.editorFont
-        let rowHeight = ceil(textView.layoutManager?.defaultLineHeight(for: editorFont) ?? 17)
+        let rowHeight = Theme.editorLineHeight
         // The innermost scopes take priority when a split barely fits a few
         // lines. Always reserve enough clip height for one full line of code.
         let capacity = max(0, Int((viewportHeight - rowHeight) / rowHeight))

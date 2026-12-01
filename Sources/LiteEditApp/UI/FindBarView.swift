@@ -20,8 +20,8 @@ final class FindBarView: NSView, NSTextFieldDelegate {
     let replaceField = NSTextField()
     private let matchLabel = NSTextField(labelWithString: "")
     private let replaceHint = NSTextField(labelWithString: L10n.text("↩ Replace · ⌘↩ All"))
-    private let caseButton = FindOptionButton(title: "Aa", label: L10n.text("Case Sensitive"), shortcut: "⌥⌘C")
-    private let regexButton = FindOptionButton(title: ".*", label: L10n.text("Regular Expression"), shortcut: "⌥⌘R")
+    private let caseButton = FindOptionToggle(title: "Aa", label: L10n.text("Case Sensitive"), shortcut: "⌥⌘C")
+    private let regexButton = FindOptionToggle(title: ".*", label: L10n.text("Regular Expression"), shortcut: "⌥⌘R")
     private(set) var showsReplacement = false
     private var showsReplacementInSingleRow = false
     private var isSingleRow = false
@@ -35,8 +35,8 @@ final class FindBarView: NSView, NSTextFieldDelegate {
     private var totalMatches = 0
     private var pendingCountRefresh: DispatchWorkItem?
 
-    var isCaseSensitive: Bool { caseButton.state == .on }
-    var usesRegularExpression: Bool { regexButton.state == .on }
+    var isCaseSensitive: Bool { caseButton.isOn }
+    var usesRegularExpression: Bool { regexButton.isOn }
     var isComposing: Bool {
         guard let window else { return false }
         return FieldEditorFocus.capture(in: window, within: self)?.isComposing == true
@@ -79,9 +79,9 @@ final class FindBarView: NSView, NSTextFieldDelegate {
         replaceHint.font = Theme.uiFontSmall
         replaceHint.textColor = .secondaryLabelColor
 
+        caseButton.onPress = { [weak self] in self?.toggleCase() }
+        regexButton.onPress = { [weak self] in self?.toggleRegex() }
         for option in [caseButton, regexButton] {
-            option.target = self
-            option.action = #selector(toggleOption(_:))
             option.widthAnchor.constraint(equalToConstant: 24).isActive = true
             option.heightAnchor.constraint(equalToConstant: 18).isActive = true
         }
@@ -158,14 +158,9 @@ final class FindBarView: NSView, NSTextFieldDelegate {
     func toggleCase() { flip(caseButton) }
     func toggleRegex() { flip(regexButton) }
 
-    private func flip(_ button: FindOptionButton) {
+    private func flip(_ button: FindOptionToggle) {
         guard !isComposing else { return }
-        button.state = button.state == .on ? .off : .on
-        toggleOption(button)
-    }
-
-    @objc private func toggleOption(_ sender: FindOptionButton) {
-        sender.updateTint()
+        button.isOn.toggle()
         refreshCount()
     }
 
@@ -270,32 +265,99 @@ final class FindBarView: NSView, NSTextFieldDelegate {
     }
 }
 
-private final class FindOptionButton: NSButton {
+private final class FindOptionToggle: NSView {
+    private let title: String
+    private let label: String
+    private var element: ChromeAccessibilityElement?
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+    var onPress: (() -> Void)?
+    var isOn = false {
+        didSet {
+            needsDisplay = true
+            if let element {
+                element.setAccessibilityValue(isOn ? 1 : 0)
+                NSAccessibility.post(element: element, notification: .valueChanged)
+            }
+        }
+    }
+
     init(title: String, label: String, shortcut: String) {
-        super.init(frame: .zero)
         self.title = title
+        self.label = label
+        super.init(frame: .zero)
         toolTip = "\(label) (\(shortcut))"
-        setAccessibilityLabel(label)
-        isBordered = false
-        controlSize = .small
-        setButtonType(.pushOnPushOff)
-        updateTint()
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func updateTint() {
-        let color = state == .on ? NSColor.controlAccentColor : .secondaryLabelColor
-        attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.uiFontSmall, .foregroundColor: color])
-        needsDisplay = true
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress?() }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.keyCode == 48, flags.isEmpty || flags == .shift {
+            if flags.isEmpty { window?.selectNextKeyView(self) }
+            else { window?.selectPreviousKeyView(self) }
+        } else if flags.isEmpty, [36, 49, 76].contains(event.keyCode) {
+            onPress?()
+        } else { super.keyDown(with: event) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if state == .on {
-            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 5, yRadius: 5).fill()
+        let pill = bounds.insetBy(dx: 0, dy: 1)
+        if isOn { ChromeDrawing.drawActivePill(in: pill) }
+        if hovered { ChromeDrawing.drawHighlight(in: pill) }
+        let width = ChromeDrawing.textWidth(title, font: Theme.uiFontSmall)
+        let text = NSRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: bounds.height)
+        ChromeDrawing.drawText(title, font: Theme.uiFontSmall, color: isOn ? .controlAccentColor : .secondaryLabelColor, in: text)
+        if window?.firstResponder === self { ChromeDrawing.drawFocus(in: bounds) }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        let toggle = element ?? makeElement()
+        toggle.frameInHost = bounds
+        return [toggle]
+    }
+
+    private func makeElement() -> ChromeAccessibilityElement {
+        let toggle = ChromeAccessibilityElement(role: .checkBox, host: self)
+        toggle.setAccessibilityLabel(label)
+        toggle.setAccessibilityValue(isOn ? 1 : 0)
+        toggle.press = { [weak self] in
+            guard let action = self?.onPress else { return false }
+            action()
+            return true
         }
-        super.draw(dirtyRect)
+        toggle.hasFocus = { [weak self] in
+            guard let self else { return false }
+            return self.window?.firstResponder === self
+        }
+        toggle.takeFocus = { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+        }
+        element = toggle
+        return toggle
     }
 }

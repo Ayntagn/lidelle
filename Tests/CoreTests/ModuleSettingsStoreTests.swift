@@ -4,6 +4,30 @@ import XCTest
 
 final class ModuleSettingsStoreTests: XCTestCase {
     @MainActor
+    func testEditorZoomClampsAndPersistsOnlyChanges() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = ModuleSettingsStore(defaults: defaults)
+        var changes: [EditorEvent] = []
+        settings.events.subscribe { changes.append($0) }
+
+        XCTAssertEqual(settings.editorFontSize, 13)
+        settings.zoomIn()
+        XCTAssertEqual(ModuleSettingsStore(defaults: defaults).editorFontSize, 14)
+        settings.editorFontSize = 100
+        settings.zoomIn()
+        XCTAssertEqual(defaults.double(forKey: "Lidelle.EditorFontSize"), 32)
+        settings.editorFontSize = -100
+        settings.zoomOut()
+        XCTAssertEqual(settings.editorFontSize, 9)
+        settings.resetZoom()
+        settings.editorFontSize = .nan
+        XCTAssertEqual(settings.editorFontSize, 13)
+        XCTAssertEqual(changes, Array(repeating: .moduleSettingsChanged(.editorFontSize), count: 4))
+    }
+
+    @MainActor
     func testLanguageServerStartupDefaultsToOnDemandAndPersistsChanges() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

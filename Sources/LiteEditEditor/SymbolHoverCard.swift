@@ -78,6 +78,7 @@ final class SymbolHoverCard: NSView {
     var onPointerInside: ((Bool) -> Void)?
     var onCancel: (() -> Void)?
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { jump != nil }
 
     init(_ presentation: EditorHoverPresentation, language: DocumentLanguage,
          jump: (() -> Void)?, peek: (() -> Void)?) {
@@ -163,9 +164,10 @@ final class SymbolHoverCard: NSView {
             separator.boxType = .separator
             addSubview(separator)
             var x = padding
-            for (title, shortcut, action) in [(presentation.goTitle, "F12", jump), (presentation.peekTitle, "⌥F12", peek)] {
+            for (title, shortcut, action) in [(presentation.goTitle, DefinitionShortcut.jump, jump),
+                                              (presentation.peekTitle, DefinitionShortcut.peek, peek)] {
                 guard let action else { continue }
-                let link = HoverActionLink(title: title, shortcut: shortcut, invoke: action)
+                let link = HoverActionLink(title: title, shortcut: shortcut.display, invoke: action)
                 if x > padding {
                     let dot = NSTextField(labelWithString: "·")
                     dot.font = Theme.uiFontSmall

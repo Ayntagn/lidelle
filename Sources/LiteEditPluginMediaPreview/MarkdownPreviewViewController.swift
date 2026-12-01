@@ -21,6 +21,8 @@ package final class MarkdownPreviewViewController: NSViewController {
             NotificationCenter.default.addObserver(self, selector: #selector(refreshTheme),
                                                    name: ThemeManager.didChangeNotification, object: themeManager)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFontSize),
+                                               name: ThemeManager.editorFontDidChangeNotification, object: themeManager)
     }
 
     @available(*, unavailable)
@@ -105,6 +107,13 @@ package final class MarkdownPreviewViewController: NSViewController {
     package func display(_ markdown: AttributedString, resetViewport: Bool) {
         self.markdown = markdown
         updatePreview(resetViewport: resetViewport)
+    }
+
+    @objc private func refreshFontSize() {
+        guard isViewLoaded else { return }
+        let viewport = EditorViewportState(textView: textView, scrollView: scroll)
+        updatePreview(resetViewport: false)
+        viewport.restore(textView: textView, scrollView: scroll, restoreSelection: false)
     }
 
     private func updatePreview(resetViewport: Bool) {

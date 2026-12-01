@@ -207,9 +207,9 @@ extension WindowCoordinator {
         }
         for language in DocumentLanguage.allCases {
             let id = CommandID("editor.language.\(language.rawValue)")
-            let title = L10n.format("Set Language to %@", L10n.languageName(language))
+            let title = "Set Language to \(language.displayName)"
             commands.register(.init(id: id, title: title, category: "Editor",
-                                    keywords: ["Set Language", language.displayName], aliases: L10n.languageCommandAliases(language),
+                                    keywords: ["Set Language", language.displayName],
                                     isEnabled: { [weak self] in self?.documents.activeDocument != nil })) { [weak self] in
                 guard let self, let id = self.documents.activeDocumentID else { return }
                 self.documents.setLanguage(language, for: id)

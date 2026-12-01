@@ -49,10 +49,12 @@ final class BottomDrawerTests: XCTestCase {
             drawer.log("Build finished")
             drawer.log("Workspace opened")
             let chrome = descendants(of: drawer.view).compactMap { $0 as? ChromeIconButton }
-            XCTAssertEqual(chrome.compactMap { $0.accessibilityLabel() }, [L10n.text("Diagnostics"), L10n.text("Output")])
+            XCTAssertTrue(chrome.isEmpty)
             let switcher = try XCTUnwrap(descendants(of: drawer.view).compactMap { $0 as? IconSwitcher }.first)
-            let output = try XCTUnwrap(switcher.arrangedSubviews.last as? NSButton)
-            output.performClick(nil)
+            XCTAssertTrue(switcher.subviews.isEmpty)
+            let choices = try XCTUnwrap(switcher.accessibilityChildren() as? [ChromeAccessibilityElement])
+            XCTAssertEqual(choices.compactMap { $0.accessibilityLabel() }, [L10n.text("Diagnostics"), L10n.text("Output")])
+            XCTAssertTrue(try XCTUnwrap(choices.last).accessibilityPerformPress())
 
             let table = try XCTUnwrap(descendants(of: drawer.view).compactMap { $0 as? NSTableView }.first)
             XCTAssertEqual(table.numberOfRows, 2)

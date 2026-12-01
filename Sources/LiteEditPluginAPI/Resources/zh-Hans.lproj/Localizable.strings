@@ -446,6 +446,7 @@
 "Zoom In" = "放大";
 "Zoom Out" = "缩小";
 "Zoom to Fit" = "缩放以适应";
+"Actual Size" = "实际大小";
 "gopls Path" = "gopls 路径";
 "gopls executable path" = "gopls 可执行文件路径";
 "gopls is unavailable. Set its executable path in Settings." = "gopls 不可用。请在设置中指定其可执行文件路径。";

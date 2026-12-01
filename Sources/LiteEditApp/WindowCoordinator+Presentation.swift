@@ -6,6 +6,33 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
 extension WindowCoordinator {
+    var canZoomView: Bool {
+        !showsWelcome && !isClosing && window?.attachedSheet == nil && (!showsMediaPreview || focusedPane.mediaPreview != nil)
+    }
+
+    func handleViewZoomKey(_ event: NSEvent) -> Bool {
+        guard canZoomView, let zoom = EditorZoom(event: event) else { return false }
+        zoomView(zoom)
+        return true
+    }
+
+    func zoomView(_ zoom: EditorZoom) {
+        if let key = commandReviewWindow {
+            _ = reviewWindow?.run(zoom.command, in: key)
+            return
+        }
+        guard canZoomView else { return }
+        if showsMediaPreview, let mediaPreview, mediaPreview.canZoom {
+            switch zoom {
+            case .inwards: mediaPreview.zoom(.inwards)
+            case .outwards: mediaPreview.zoom(.outwards)
+            case .actualSize: mediaPreview.zoom(.fit)
+            }
+        } else {
+            zoom.apply(to: settings)
+        }
+    }
+
     func refreshBreadcrumbs() {
         for pane in workspaceVC.splitContainer.panes.values { refreshBreadcrumbs(in: pane) }
     }
@@ -80,7 +107,7 @@ extension WindowCoordinator {
         tabBar.selectTab(id: selectedTab)
         recordTabVisit()
         if visible, let viewer = diffViewer {
-            window?.makeFirstResponder(viewer.view)
+            viewer.focus()
             statusBar.updateCursor(line: 1, col: 1)
             statusBar.updateLanguage(.plainText)
         } else {

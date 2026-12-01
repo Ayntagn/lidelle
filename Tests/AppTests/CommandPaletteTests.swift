@@ -89,7 +89,7 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertTrue(commands.searchCommands(query: "uncommitted").map(\.id).contains(.gitAllChanges))
         XCTAssertTrue(commands.searchCommands(query: "document outline").map(\.id).contains(.showOutline))
         XCTAssertFalse(commands.searchCommands(query: "definition").map(\.id).contains(.goToDefinition))
-        XCTAssertEqual(commands.descriptor(for: .goToDefinition)?.shortcutDisplay, "F12")
+        XCTAssertEqual(commands.descriptor(for: .goToDefinition)?.shortcutDisplay, "⌃⌘J")
         XCTAssertEqual(commands.descriptor(for: .showSourceControl)?.shortcutDisplay, "⌃⇧G")
         XCTAssertFalse(commands.isEnabled(PaneCommand.mergeAllPanes.descriptor.id))
 

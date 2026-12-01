@@ -34,7 +34,7 @@ package struct EditorViewportState {
     }
 
     @MainActor
-    init(textView: NSTextView, scrollView: NSScrollView) {
+    package init(textView: NSTextView, scrollView: NSScrollView) {
         selections = textView.selectedRanges.map(\.rangeValue)
         affinity = textView.selectionAffinity
         scrollOrigin = scrollView.contentView.bounds.origin
@@ -75,23 +75,12 @@ package struct EditorViewportState {
     }
 
     @MainActor
-    func restore(textView: NSTextView, scrollView: NSScrollView, prepareAnchor: (Int) -> Void) {
-        let text = textView.string as NSString
-        let ranges = selections.map { Self.clamp($0, in: text) }
-        let ordered = ranges.sorted { ($0.location, $0.length) < ($1.location, $1.length) }
-        var distinct: [NSRange] = []
-        for range in ordered {
-            if let last = distinct.last, last == range || NSMaxRange(last) > range.location {
-                distinct[distinct.count - 1] = NSUnionRange(last, range)
-            } else {
-                distinct.append(range)
-            }
-        }
-        let caret = distinct.first ?? NSRange(location: 0, length: 0)
+    package func restore(textView: NSTextView, scrollView: NSScrollView, restoreSelection: Bool = true,
+                         prepareAnchor: (Int) -> Void = { _ in }) {
         var target = scrollOrigin
         if let layout = textView.layoutManager, let container = textView.textContainer {
-            if let scrollAnchor, text.length > 0 {
-                let character = min(scrollAnchor, text.length - 1)
+            if let scrollAnchor, let length = textView.textStorage?.length, length > 0 {
+                let character = min(scrollAnchor, length - 1)
                 prepareAnchor(character)
                 layout.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
                 let glyph = layout.glyphIndexForCharacter(at: character)
@@ -105,8 +94,21 @@ package struct EditorViewportState {
             }
         }
 
-        textView.setSelectedRanges((distinct.isEmpty ? [caret] : distinct).map { NSValue(range: $0) },
-                                   affinity: affinity, stillSelecting: false)
+        if restoreSelection {
+            let text = textView.string as NSString
+            let ranges = selections.map { Self.clamp($0, in: text) }
+            let ordered = ranges.sorted { ($0.location, $0.length) < ($1.location, $1.length) }
+            var distinct: [NSRange] = []
+            for range in ordered {
+                if let last = distinct.last, last == range || NSMaxRange(last) > range.location {
+                    distinct[distinct.count - 1] = NSUnionRange(last, range)
+                } else {
+                    distinct.append(range)
+                }
+            }
+            if distinct.isEmpty { distinct = [NSRange(location: 0, length: 0)] }
+            textView.setSelectedRanges(distinct.map { NSValue(range: $0) }, affinity: affinity, stillSelecting: false)
+        }
         scrollView.contentView.scroll(to: target)
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }

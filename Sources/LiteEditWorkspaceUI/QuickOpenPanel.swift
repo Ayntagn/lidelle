@@ -278,6 +278,7 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
                 show([], message: L10n.text("Open a folder (⌘⌥O) to search its files."))
                 return
             }
+            workspace.prepareFileIndex()
             let parsed = Self.fileQuery(query)
             let literal = parsed.position == nil ? [] : workspace.fileIndex.filter {
                 $0.relative == query || $0.url.lastPathComponent == query
@@ -426,6 +427,7 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
         coordinator?.didDismiss(self)
         parent.removeChildWindow(self)
         orderOut(nil)
+        if case .files = source { show([], message: "") }
         if restoreKeyWindow { parent.makeKey() }
         if restoreFocus {
             if let coordinator { coordinator.restoreSource(focus, in: parent) }

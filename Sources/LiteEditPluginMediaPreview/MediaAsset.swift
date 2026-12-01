@@ -128,33 +128,41 @@ package final class MediaRasterCache: @unchecked Sendable {
     private var entries: [Key: Entry] = [:]
     private var totalBytes = 0
     private var access: UInt64 = 0
-    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+    private var generation: UInt64 = 0
 
-    package init() {
-        pressure.setEventHandler { [weak self] in self?.clear() }
-        pressure.resume()
-    }
+    package init() {}
 
-    deinit { pressure.cancel() }
-
-    private func clear() {
+    func clear() {
         lock.withLock {
+            generation &+= 1
             entries.removeAll()
             totalBytes = 0
         }
     }
 
+    func discard(_ asset: MediaAsset) {
+        lock.withLock {
+            generation &+= 1
+            for key in entries.keys.filter({ $0.asset == asset }) {
+                if let entry = entries.removeValue(forKey: key) { totalBytes -= entry.bytes }
+            }
+        }
+    }
+
     package func decode(_ asset: MediaAsset, at resolution: Int) throws -> MediaRaster {
         let key = Key(asset: asset, resolution: resolution)
-        if let value = lock.withLock({ () -> MediaRaster? in
+        try Task.checkCancellation()
+        let (cached, revision) = lock.withLock { () -> (MediaRaster?, UInt64) in
             access &+= 1
             entries[key]?.access = access
-            return entries[key]?.value
-        }) { return value }
+            return (entries[key]?.value, generation)
+        }
+        if let cached { return cached }
         let value = try MediaRaster.decode(asset.url, maxPixels: resolution)
         let bytes = value.image.bytesPerRow * value.image.height
         if bytes <= budget {
             lock.withLock {
+                guard revision == generation, !Task.isCancelled else { return }
                 if let replaced = entries.removeValue(forKey: key) { totalBytes -= replaced.bytes }
                 while totalBytes + bytes > budget,
                       let oldest = entries.min(by: { $0.value.access < $1.value.access }) {

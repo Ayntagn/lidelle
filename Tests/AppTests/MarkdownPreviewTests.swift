@@ -6,6 +6,32 @@ import LiteEditPluginMediaPreview
 
 final class MarkdownPreviewTests: XCTestCase {
     @MainActor
+    func testMountedPreviewScalesTextAndPreservesSelection() async throws {
+        let key = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let settings = ModuleSettingsStore(defaults: defaults)
+        defer { settings.resetZoom() }
+        let manager = ThemeManager(settings: settings, catalog: ThemeCatalog())
+        let preview = MarkdownPreviewViewController(themeManager: manager, onHide: {})
+        let scroll = try XCTUnwrap(preview.view.subviews.compactMap { $0 as? NSScrollView }.first)
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        let document = Document(content: "# Heading\n\nBody **text**.\n", language: .markdown)
+        preview.display(await MarkdownPreviewRenderer.parse(document), resetViewport: true)
+        let storage = try XCTUnwrap(text.textStorage)
+        let bodySize = try font(of: "Body", in: storage).pointSize
+        let selection = (text.string as NSString).range(of: "text")
+        text.setSelectedRange(selection)
+
+        settings.zoomIn()
+        XCTAssertGreaterThan(try font(of: "Body", in: storage).pointSize, bodySize)
+        XCTAssertEqual(text.selectedRange(), selection)
+        XCTAssertTrue(NSFontManager.shared.traits(of: try font(of: "text", in: storage)).contains(.boldFontMask))
+        settings.resetZoom()
+        XCTAssertEqual(try font(of: "Body", in: storage).pointSize, bodySize)
+    }
+
+    @MainActor
     func testRendersMarkdownBlocksAndInlineFormatting() async throws {
         let source = """
         # 中文 👩‍💻

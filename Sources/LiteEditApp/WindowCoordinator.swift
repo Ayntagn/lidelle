@@ -41,6 +41,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var statusBar: StatusBarView!
 
     var quickOpen: QuickOpenPanel?
+    var fileIndexIdleTask: Task<Void, Never>?
     var recentProjectsPicker: QuickOpenPanel?
     var recentTabSwitcher: RecentTabSwitcher?
     var welcomeRequested = false
@@ -102,7 +103,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     }
     var traversingHistory = false
     var languageServerActivity: String?
-    lazy var localHoverResolver = LocalSymbolHoverResolver()
+    var localHoverResolver: LocalSymbolHoverResolver?
     var restoredMediaStates: [EditorTabID: SessionMediaViewState] = [:]
     var activeEditor: EditorViewController { editorVC }
     var isClosing: Bool { terminating || approvedWindowClose || confirmingClose }
@@ -140,7 +141,6 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         delayingPluginDemand = startsWithWelcome
         let documents = DocumentStore(events: events)
         self.documents = documents
-        presentations = EditorPresentationRegistry(documents: documents, events: events)
         workspace = WorkspaceService(events: events)
         self.commands = commands
         recentDefaults = defaults
@@ -150,6 +150,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         self.settings = settings
         self.themeCatalog = themeCatalog
         themeManager = ThemeManager(settings: settings, catalog: themeCatalog)
+        presentations = EditorPresentationRegistry(documents: documents, events: events, themeManager: themeManager)
         let contributions = WindowPluginContributions()
         modules = PluginRegistry(context: ModuleContext(
             workspace: workspace, documents: documents, commands: commands,
@@ -199,6 +200,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        fileIndexIdleTask?.cancel()
         if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
         if let themeObservation { NotificationCenter.default.removeObserver(themeObservation) }
     }
@@ -234,21 +236,12 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             }
             guard isWorkspace || eventWindow.parent === self.window else { return event }
             if isWorkspace {
-                if self.handleExplorerShortcut(event) || self.handleWorkspaceNavigationShortcut(event)
+                if self.handleViewZoomKey(event) || self.handleLanguageShortcut(event)
+                    || (self.showingDiff && self.diffViewer?.handleNavigationKey(event) == true)
+                    || self.handleExplorerShortcut(event) || self.handleWorkspaceNavigationShortcut(event)
                     || self.handleFindShortcut(event) || self.drawerVC?.handleKey(event) == true { return nil }
                 if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "y" {
                     return self.commands.execute(.toggleUtilityDrawer) ? nil : event
-                }
-            }
-            if isWorkspace, self.showsMediaPreview, self.window?.attachedSheet == nil,
-               self.mediaPreview?.canZoom == true,
-               (flags == .command || flags == [.command, .shift]),
-               let key = event.charactersIgnoringModifiers {
-                switch key {
-                case "=", "+": self.mediaPreview?.zoom(.inwards); return nil
-                case "-", "−": self.mediaPreview?.zoom(.outwards); return nil
-                case "0": self.mediaPreview?.zoom(.fit); return nil
-                default: break
                 }
             }
             guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "p" else { return event }
@@ -382,8 +375,12 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     }
 
     func handleMemoryPressure(critical: Bool) {
-        presentations.trimInactivePresentations(keepingRecentInactive: 0)
+        presentations.releaseTransientMemory()
         WorkspaceIconBadge.clearCache()
+        workspace.clearFileIndex()
+        commands.clearSearchCache()
+        if let localHoverResolver { Task { await localHoverResolver.clearCache() } }
+        mediaPreview?.releaseTransientMemory()
         if critical, settings.lspStartupMode == .onDemand { languageSupport?.shutdownIdleServers() }
     }
 

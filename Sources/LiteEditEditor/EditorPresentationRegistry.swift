@@ -12,6 +12,7 @@ package final class EditorPresentationRegistry {
     fileprivate let documents: DocumentStore
     private let events: EventBus
     private var subscription: EventBus.Token?
+    private var fontObservation: NSObjectProtocol?
     private var presentations: [DocumentID: DocumentPresentation] = [:]
     // Copy-on-write model text lets a disk reload rebase saved viewports even
     // after the inactive tab's TextKit storage was evicted.
@@ -22,13 +23,21 @@ package final class EditorPresentationRegistry {
     private var diagnostics: [DocumentID: (Int, [EditorDiagnostic])] = [:]
     private var hints: [DocumentID: (Int, [EditorInlayHint])] = [:]
 
-    package init(documents: DocumentStore, events: EventBus) {
+    package init(documents: DocumentStore, events: EventBus, themeManager: ThemeManager? = nil) {
         self.documents = documents
         self.events = events
         subscription = events.subscribe { [weak self] in self?.handle($0) }
+        if let themeManager {
+            fontObservation = NotificationCenter.default.addObserver(
+                forName: ThemeManager.editorFontDidChangeNotification, object: themeManager, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applyFontSize() }
+            }
+        }
     }
 
     deinit {
+        if let fontObservation { NotificationCenter.default.removeObserver(fontObservation) }
         if let subscription {
             Task { @MainActor [events] in events.unsubscribe(subscription) }
         }
@@ -50,7 +59,7 @@ package final class EditorPresentationRegistry {
         return presentation
     }
 
-    package func trimInactivePresentations(keepingRecentInactive: Int = 2) {
+    package func trimInactivePresentations(keepingRecentInactive: Int = 1) {
         let attached = Set(liveEditors.compactMap(\.presentedDocumentID))
         let inactive = presentations.keys.filter { !attached.contains($0) }.sorted {
             lastAccessedSequence[$0, default: 0] > lastAccessedSequence[$1, default: 0]
@@ -78,6 +87,27 @@ package final class EditorPresentationRegistry {
                     removePresentation(for: id)
                 }
             }
+        }
+    }
+
+    private func applyFontSize() {
+        let editors = liveEditors
+        let viewports = editors.map { $0.viewportBeforeFontChange() }
+        for presentation in presentations.values { presentation.applyFontSize() }
+        for (editor, viewport) in zip(editors, viewports) {
+            if let snapshot = editor.documentPresentation, snapshot !== presentations[snapshot.document.id] {
+                snapshot.applyFontSize()
+            }
+            editor.applyFontSize(restoring: viewport)
+        }
+    }
+
+    package func releaseTransientMemory() {
+        trimInactivePresentations(keepingRecentInactive: 0)
+        for presentation in presentations.values { presentation.storage.releaseTextSnapshot() }
+        for editor in liveEditors {
+            editor.documentPresentation?.storage.releaseTextSnapshot()
+            editor.inlinePredictionTabs = nil
         }
     }
 
@@ -216,7 +246,7 @@ package final class EditorPresentationRegistry {
 @MainActor
 final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegate {
     private(set) var document: Document
-    let storage: NSTextStorage
+    let storage: EditorTextStorage
     let undo = DocumentUndoManager()
     let syntax = SyntaxService()
     private(set) var tabWidth: Int
@@ -303,8 +333,17 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
             syntax.invalidate(document.id)
         }
         coordinateMap = nil
+        storage.releaseTextSnapshot()
         painted.removeAll()
         pendingPaint.removeAll()
+    }
+
+    func applyFontSize() {
+        paragraph = EditorTextSettings(tabWidth: tabWidth).paragraph
+        if storage.length > 0 {
+            storage.addAttributes([.font: Theme.editorFont, .paragraphStyle: paragraph],
+                                  range: NSRange(location: 0, length: storage.length))
+        }
     }
 
     func applyPalette(_ palette: ThemePalette?) {

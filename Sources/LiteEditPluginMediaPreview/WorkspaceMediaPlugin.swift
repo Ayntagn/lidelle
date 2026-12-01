@@ -74,6 +74,7 @@ package final class WorkspaceMediaPlugin: MediaPreviewPlugin {
     package func focus() { preview?.focus() }
     package func focusSearch() { preview?.focusSearch() }
     package func zoom(_ zoom: MediaZoom) { preview?.zoom(zoom) }
+    package func releaseTransientMemory() { media.clearRasterCache() }
 
     package func copyState(from original: EditorTabID, to copy: EditorTabID) {
         media.copyState(from: original, to: copy)

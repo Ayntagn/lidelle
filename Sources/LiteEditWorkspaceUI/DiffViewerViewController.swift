@@ -103,8 +103,6 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
                                                    target: nil, action: nil)
     private let filterControl = NSSegmentedControl(labels: ReviewFilter.allCases.map(\.title),
                                                    trackingMode: .selectOne, target: nil, action: nil)
-    private let previousFile = ChromeIconButton("chevron.up", label: L10n.text("Previous Changed File"), size: 11)
-    private let nextFile = ChromeIconButton("chevron.down", label: L10n.text("Next Changed File"), size: 11)
     private let reviewBar = NSStackView()
     private let table = NSTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
@@ -112,7 +110,8 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
     private var rows: [Row] = []
     private var sections: [DiffSection] = []
     private var renderTask: Task<Void, Never>?
-    private var requiredWidth: CGFloat = 0
+    private var longestLine = 0
+    private var codeRowHeight: CGFloat { ceil(Theme.editorFontSize * 1.2) + 5 }
     private var busy = false
     private var hunksReady = false
     private var awaitingSections = false
@@ -142,17 +141,13 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         filterControl.setAccessibilityLabel(L10n.text("Filter changes"))
         filterControl.target = self
         filterControl.action = #selector(filterChanged)
-        previousFile.target = self
-        previousFile.action = #selector(goToPreviousFile)
-        nextFile.target = self
-        nextFile.action = #selector(goToNextFile)
         message.font = Theme.uiFont
         message.textColor = Theme.gutterActiveText
         message.maximumNumberOfLines = 3
 
         table.dataSource = self
         table.delegate = self
-        table.rowHeight = 21
+        table.rowHeight = codeRowHeight
         table.intercellSpacing = .zero
         table.headerView = nil
         table.backgroundColor = Theme.background
@@ -173,14 +168,13 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(updateWidth),
                                                name: NSView.frameDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFontSize),
+                                               name: ThemeManager.editorFontDidChangeNotification, object: nil)
 
         for child in [message, scroll] {
             child.translatesAutoresizingMaskIntoConstraints = false
         }
-        let reviewControls = NSStackView(views: [filterControl, NSView(), previousFile, nextFile])
-        reviewControls.spacing = 6
-        reviewControls.translatesAutoresizingMaskIntoConstraints = false
-        reviewBar.addArrangedSubview(reviewControls)
+        reviewBar.addArrangedSubview(filterControl)
         reviewBar.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 8)
         let body = NSStackView(views: [reviewBar, message, scroll])
         body.orientation = .vertical
@@ -219,12 +213,7 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
             layoutControl.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
             layoutControl.setToolTip(layoutControl.label(forSegment: index), forSegment: index)
         }
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("Close Diff")) ?? NSImage(),
-                             target: self, action: #selector(closeDiff))
-        close.bezelStyle = .inline
-        close.toolTip = L10n.text("Close Diff (⌘W)")
-        close.setAccessibilityLabel(L10n.text("Close Diff"))
-        let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl, close])
+        let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl])
         header.spacing = 8
         header.detachesHiddenViews = true
         let headerBackground = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
@@ -297,12 +286,22 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         if let filter = ReviewFilter(rawValue: filterControl.selectedSegment) { setReviewFilter(filter) }
     }
 
-    @objc private func goToPreviousFile() { navigateChangedFile(forward: false) }
-    @objc private func goToNextFile() { navigateChangedFile(forward: true) }
+    package func focus() { table.window?.makeFirstResponder(table) }
+
+    package func handleNavigationKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if let onClose, (event.keyCode == 53 && flags.isEmpty) || (event.keyCode == 13 && flags == .command) {
+            onClose()
+            return true
+        }
+        guard flags == [.control, .command] || flags == .option,
+              event.keyCode == 125 || event.keyCode == 126 else { return false }
+        navigateChangedFile(forward: event.keyCode == 125)
+        return true
+    }
 
     @discardableResult
     package func navigateChangedFile(forward: Bool) -> String? {
-        guard allowsReview else { return nil }
         guard hunksReady else { pendingNavigation = forward; return nil }
         guard !files.isEmpty else { return nil }
         let index: Int
@@ -348,8 +347,6 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         cancelRender()
         hunksReady = false
         selectedLines.removeAll()
-        previousFile.isEnabled = false
-        nextFile.isEnabled = false
         updateHunkControls()
     }
 
@@ -394,7 +391,6 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         message.isHidden = text == nil
     }
 
-    @objc private func closeDiff() { onClose?() }
     package var isSideBySide: Bool { layoutControl.selectedSegment == 0 }
 
     package func toggleLayout() {
@@ -426,9 +422,7 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
                 self.rows = result.rows
                 self.hunksReady = true
                 self.files = result.files
-                self.previousFile.isEnabled = !result.files.isEmpty
-                self.nextFile.isEnabled = !result.files.isEmpty
-                self.requiredWidth = sideBySide ? 0 : CGFloat(result.longestLine) * 8 + 136
+                self.longestLine = result.longestLine
                 self.scroll.hasHorizontalScroller = !sideBySide
                 self.updateWidth()
                 self.table.reloadData()
@@ -449,18 +443,46 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
     }
 
     @objc private func updateWidth() {
+        let requiredWidth = isSideBySide ? 0 : CGFloat(longestLine) * Theme.editorFont.maximumAdvancement.width
+            + 136 * DiffCodeCell.gutterScale
         let width = max(scroll.contentView.bounds.width, requiredWidth)
         if abs(column.width - width) >= 1 { column.width = width }
+    }
+
+    @objc private func refreshFontSize() {
+        let clip = scroll.contentView
+        let top = table.rows(in: table.visibleRect).location
+        var origin = clip.bounds.origin
+        let fraction: CGFloat
+        if top != NSNotFound {
+            let row = table.rect(ofRow: top)
+            fraction = (origin.y - row.minY) / row.height
+        } else { fraction = 0 }
+        table.rowHeight = codeRowHeight
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: rows.indices))
+        updateWidth()
+        table.enumerateAvailableRowViews { row, _ in
+            for cell in row.subviews {
+                (cell as? DiffHunkCell)?.refreshFontSize()
+                (cell as? DiffCodeCell)?.refreshFontSize()
+            }
+        }
+        if top != NSNotFound {
+            let row = table.rect(ofRow: top)
+            origin.y = row.minY + fraction * row.height
+            clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 
     package func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     package func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard rows.indices.contains(row) else { return 21 }
+        guard rows.indices.contains(row) else { return codeRowHeight }
         switch rows[row] {
-        case .file: return 30
-        case .hunk: return 27
-        default: return 21
+        case .file: return max(30, codeRowHeight + 6)
+        case .hunk: return max(27, codeRowHeight + 4)
+        default: return codeRowHeight
         }
     }
 
@@ -539,7 +561,6 @@ private final class DiffHunkCell: AppearanceBackgroundView {
     init(background: NSColor) {
         super.init(frame: .zero)
         fillColor = background
-        label.font = Theme.lineNumFont
         label.textColor = Theme.gutterActiveText
         label.lineBreakMode = .byTruncatingTail
         button.controlSize = .small
@@ -566,9 +587,12 @@ private final class DiffHunkCell: AppearanceBackgroundView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setLabel(_ text: String) {
+        refreshFontSize()
         label.stringValue = text
         label.toolTip = text
     }
+
+    func refreshFontSize() { label.font = Theme.lineNumFont }
 
     @objc private func click() { onClick?() }
     @objc private func clickSelected() { onSelectedClick?() }
@@ -586,8 +610,8 @@ private final class DiffCodeCell: NSView {
     private let rightButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private var checkboxInset: CGFloat = 0
     var onLineToggle: ((Int, Bool) -> Void)?
-    private let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-    private let paragraph: NSParagraphStyle = {
+    static var gutterScale: CGFloat { max(1, Theme.lineNumFont.pointSize / 11) }
+    private let paragraph: NSMutableParagraphStyle = {
         let style = NSMutableParagraphStyle()
         style.defaultTabInterval = 28
         style.tabStops = []
@@ -630,6 +654,11 @@ private final class DiffCodeCell: NSView {
         }
         setAccessibilityElement(left == nil && right == nil)
         needsLayout = true
+        refreshFontSize()
+    }
+
+    func refreshFontSize() {
+        paragraph.defaultTabInterval = 28 * Theme.editorFontSize / 13
         needsDisplay = true
     }
 
@@ -705,15 +734,16 @@ private final class DiffCodeCell: NSView {
             }
         case let .unified(line):
             fill(bounds, kind: line.kind)
-            drawNumber(line.oldLineNumber, right: bounds.minX + 46 + checkboxInset, bottom: bounds.minY)
-            drawNumber(line.newLineNumber, right: bounds.minX + 94 + checkboxInset, bottom: bounds.minY)
+            let scale = Self.gutterScale
+            drawNumber(line.oldLineNumber, right: bounds.minX + 46 * scale + checkboxInset, bottom: bounds.minY)
+            drawNumber(line.newLineNumber, right: bounds.minX + 94 * scale + checkboxInset, bottom: bounds.minY)
             let prefix: String
             switch line.kind {
             case .addition: prefix = "+ "
             case .deletion: prefix = "− "
             case .context, .noNewline: prefix = "  "
             }
-            drawText(prefix + line.text, spans: [], kind: line.kind, in: bounds, inset: 101 + checkboxInset)
+            drawText(prefix + line.text, spans: [], kind: line.kind, in: bounds, inset: 101 * scale + checkboxInset)
         case nil:
             break
         }
@@ -730,7 +760,7 @@ private final class DiffCodeCell: NSView {
         defer { NSGraphicsContext.restoreGraphicsState() }
         rect.clip()
         fill(rect, kind: cell.kind)
-        let gutter = min(55 + checkboxInset, floor(rect.width * 0.65))
+        let gutter = min(55 * Self.gutterScale + checkboxInset, floor(rect.width * 0.65))
         drawNumber(cell.lineNumber, right: rect.minX + max(0, gutter - 9), bottom: rect.minY)
         drawText(cell.text, spans: cell.changedSpans, kind: cell.kind, in: rect, inset: gutter)
     }
@@ -757,7 +787,7 @@ private final class DiffCodeCell: NSView {
     private func drawText(_ text: String, spans: [NSRange], kind: DiffLineKind, in rect: NSRect, inset: CGFloat) {
         guard rect.width > inset, rect.height > 2 else { return }
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font, .paragraphStyle: paragraph,
+            .font: Theme.editorFont, .paragraphStyle: paragraph,
             .foregroundColor: kind == .noNewline ? Theme.gutterActiveText : Theme.foreground,
         ]
         let value = NSMutableAttributedString(string: text, attributes: attributes)

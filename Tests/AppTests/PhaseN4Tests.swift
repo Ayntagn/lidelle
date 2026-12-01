@@ -156,7 +156,25 @@ final class PhaseN4Tests: XCTestCase {
         try await eventually { coordinator.activeMediaPreview?.isReady == true }
         let left = try XCTUnwrap(coordinator.activeMediaPreview)
         let leftID = coordinator.editorLayout.focusedPaneID
-        left.zoom(.inwards)
+        let window = try XCTUnwrap(coordinator.window)
+        let fontSize = coordinator.settings.editorFontSize
+        let fit = left.state.zoom
+        func zoomKey(_ characters: String, _ code: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            XCTAssertTrue(coordinator.handleViewZoomKey(event))
+        }
+        try zoomKey("=", 24)
+        XCTAssertGreaterThan(left.state.zoom, fit)
+        let enlarged = left.state.zoom
+        try zoomKey("-", 27)
+        XCTAssertLessThan(left.state.zoom, enlarged)
+        try zoomKey("0", 29)
+        XCTAssertTrue(left.state.fit)
+        XCTAssertEqual(left.state.zoom, fit, accuracy: 0.01)
+        XCTAssertEqual(coordinator.settings.editorFontSize, fontSize)
+        try zoomKey("=", 24)
         XCTAssertTrue(coordinator.splitPane(.sideBySide))
         try await eventually { coordinator.activeMediaPreview?.isReady == true }
         let right = try XCTUnwrap(coordinator.activeMediaPreview)

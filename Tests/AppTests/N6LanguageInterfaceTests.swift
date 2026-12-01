@@ -154,7 +154,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
         XCTAssertNil(coordinator.languageSupport)
         XCTAssertTrue(fixture.serverMethods.isEmpty)
 
-        try clickHoverLink("Go to Definition", shortcut: "F12", in: editor)
+        try clickHoverLink("Go to Definition", shortcut: "⌃⌘J", in: editor)
         XCTAssertNil(editor.displayedHoverInfo)
         XCTAssertEqual(coordinator.documents.activeDocument?.fileURL?.lastPathComponent, "definition.go")
         XCTAssertEqual(editor.selectedUTF16Range, (destination as NSString).range(of: "Probe", options: .backwards))
@@ -216,7 +216,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
         try await waitUntil { editor.displayedHoverInfo == nil }
         try hoverMouse(at: call.location + 1, in: editor)
         try await waitUntil { editor.displayedHoverInfo != nil }
-        try clickHoverLink("Peek", shortcut: "⌥F12", in: editor)
+        try clickHoverLink("Peek", shortcut: "⌥⌘J", in: editor)
         XCTAssertNil(editor.displayedHoverInfo)
         try await waitUntil {
             (fixture.coordinator.reviewWindow as? ReviewWindowModule)?.panels.last?.visibleEditor?.selectedUTF16Range
@@ -228,7 +228,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
     }
 
     @MainActor
-    func testF12JumpsToHoveredSymbolWhileCaretIsOnAnotherSymbol() async throws {
+    func testControlCommandJJumpsToHoveredSymbolWhileCaretIsOnAnotherSymbol() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let source = "package sample\nfunc AtCaret() {}\nfunc Hovered() {}\nfunc use() { AtCaret(); Hovered() }\n"
@@ -240,7 +240,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
         try hoverMouse(at: text.range(of: "Hovered", options: .backwards).location, in: editor)
         try await waitUntil { editor.displayedHoverInfo?.signature == "func Hovered()" }
 
-        try sendF12(to: XCTUnwrap(editor.view.window))
+        try sendDefinitionShortcut(to: XCTUnwrap(editor.view.window))
 
         XCTAssertEqual(editor.selectedUTF16Range, text.range(of: "Hovered"))
         XCTAssertNil(editor.displayedHoverInfo)
@@ -249,7 +249,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
     }
 
     @MainActor
-    func testOptionF12PeeksHoveredSymbolWhilePopoverDocumentationHasFocus() async throws {
+    func testOptionCommandJPeeksHoveredSymbolWhilePopoverDocumentationHasFocus() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         let source = "package sample\nfunc AtCaret() {}\n// Hovered documentation.\nfunc Hovered() {}\nfunc use() { AtCaret(); Hovered() }\n"
@@ -266,9 +266,9 @@ final class N6LanguageInterfaceTests: XCTestCase {
         let docs = try XCTUnwrap(card.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first)
         XCTAssertTrue(window.makeFirstResponder(docs))
 
-        try sendF12(to: window, modifiers: .option)
+        try sendDefinitionShortcut(to: window, modifiers: [.option, .command])
 
-        guard editor.displayedHoverInfo == nil else { return XCTFail("Option-F12 kept the hover card open.") }
+        guard editor.displayedHoverInfo == nil else { return XCTFail("Option-Command-J kept the hover card open.") }
         try await waitUntil {
             (fixture.coordinator.reviewWindow as? ReviewWindowModule)?.panels.last?.visibleEditor?.selectedUTF16Range
                 == definition
@@ -342,11 +342,10 @@ final class N6LanguageInterfaceTests: XCTestCase {
     }
 
     @MainActor
-    private func sendF12(to window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
-        let f12 = String(UnicodeScalar(NSF12FunctionKey)!)
+    private func sendDefinitionShortcut(to window: NSWindow, modifiers: NSEvent.ModifierFlags = [.control, .command]) throws {
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: f12,
-            charactersIgnoringModifiers: f12, isARepeat: false, keyCode: 111)))
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "j",
+            charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38)))
     }
 
     @MainActor

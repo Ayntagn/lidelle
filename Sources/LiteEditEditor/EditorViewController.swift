@@ -29,10 +29,11 @@ package struct EditorTextSettings: Equatable {
         self.indentWidth = min(16, max(1, indentWidth))
     }
 
-    var paragraph: NSParagraphStyle {
+    @MainActor var paragraph: NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.tabStops = []
-        paragraph.defaultTabInterval = " ".size(withAttributes: [.font: Theme.editorFont]).width * CGFloat(tabWidth)
+        paragraph.defaultTabInterval = Theme.editorSpaceAdvance * CGFloat(tabWidth)
+        paragraph.minimumLineHeight = Theme.editorLineHeight
         paragraph.lineBreakMode = .byWordWrapping
         return paragraph
     }
@@ -152,7 +153,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         self.events = events
         self.paneID = paneID
         self.usesExplicitBinding = usesExplicitBinding
-        self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events)
+        self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events,
+                                                                         themeManager: themeManager)
         self.themeManager = themeManager
         self.settings = settings
         self.acceptPredictionActionName = acceptPredictionActionName
@@ -443,6 +445,22 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             .font: Theme.editorFont, .foregroundColor: themePalette?.foreground ?? Theme.foreground,
             .paragraphStyle: textView.defaultParagraphStyle ?? textSettings.paragraph,
         ]
+    }
+
+    func viewportBeforeFontChange() -> EditorViewportState? {
+        guard isViewLoaded, !view.isHiddenOrHasHiddenAncestor, restoreWorkItem == nil else { return nil }
+        return viewportForMutation()
+    }
+
+    func applyFontSize(restoring viewport: EditorViewportState?) {
+        guard isViewLoaded else { return }
+        synchronizeParagraph()
+        lineNumbers?.applyFontSize()
+        view.layoutSubtreeIfNeeded()
+        viewport?.restore(textView: textView, scrollView: scrollView, restoreSelection: false,
+                          prepareAnchor: layoutAroundViewportAnchor)
+        fontSizeDidChangeForViewportAids()
+        textView.setNeedsDisplay(textView.visibleRect)
     }
 
     private func configureTextView() {

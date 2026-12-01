@@ -99,6 +99,7 @@ package final class ModuleSettingsStore {
         case appearanceMode
         case glassSurfaceMode
         case editorBackdropOpacity
+        case editorFontSize
         case themeSelection
         case viewportAid(ViewportAid)
         case invisibleCharacters
@@ -115,6 +116,8 @@ package final class ModuleSettingsStore {
     private static let appearanceModeKey = "LiteEdit.AppearanceMode"
     private static let surfaceKey = "LiteEdit.GlassSurfaceMode"
     private static let opacityKey = "LiteEdit.EditorBackdropOpacity"
+    private static let editorFontSizeKey = "Lidelle.EditorFontSize"
+    package static let defaultEditorFontSize = 13.0
     private static let lightThemeKey = "LiteEdit.LightThemeID"
     private static let darkThemeKey = "LiteEdit.DarkThemeID"
 
@@ -166,6 +169,24 @@ package final class ModuleSettingsStore {
             defaults.set(value, forKey: Self.opacityKey)
             events.emit(.moduleSettingsChanged(.editorBackdropOpacity))
         }
+    }
+
+    package var editorFontSize: Double {
+        get { Self.clampFontSize(defaults.object(forKey: Self.editorFontSizeKey) as? Double ?? Self.defaultEditorFontSize) }
+        set {
+            let size = Self.clampFontSize(newValue)
+            guard size != editorFontSize else { return }
+            defaults.set(size, forKey: Self.editorFontSizeKey)
+            events.emit(.moduleSettingsChanged(.editorFontSize))
+        }
+    }
+
+    package func zoomIn() { editorFontSize += 1 }
+    package func zoomOut() { editorFontSize -= 1 }
+    package func resetZoom() { editorFontSize = Self.defaultEditorFontSize }
+
+    private static func clampFontSize(_ value: Double) -> Double {
+        value.isNaN ? defaultEditorFontSize : min(32, max(9, value))
     }
 
     package var lightThemeID: String {

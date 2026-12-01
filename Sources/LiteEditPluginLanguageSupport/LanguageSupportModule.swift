@@ -14,24 +14,27 @@ package final class LanguageSupportModule: EditorModule {
         package let descriptor: CommandDescriptor
         package let modifiers: NSEvent.ModifierFlags
 
-        package init(_ id: CommandID, _ title: String, _ key: String? = nil, modifiers: NSEvent.ModifierFlags = .command) {
+        package init(_ id: CommandID, _ title: String, _ key: String? = nil, modifiers: NSEvent.ModifierFlags = .command,
+                     display: String? = nil) {
             descriptor = CommandDescriptor(id: id, title: title, shortcut: key, category: "Language",
                                            keywords: id == .formatDocument ? ["formatter", "gofmt", "prettier", "rustfmt", "black"] : ["LSP"],
-                                           shortcutDisplay: shortcutDisplay(key, modifiers: modifiers))
+                                           shortcutDisplay: display ?? shortcutDisplay(key, modifiers: modifiers))
             self.modifiers = modifiers
         }
     }
 
     package static let actions = [
-        Action(.goToDefinition, "Go to Definition", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: []),
-        Action(.peekDefinition, "Peek Definition", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .option),
-        Action(.findReferences, "Find References", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .shift),
+        Action(.goToDefinition, "Go to Definition", DefinitionShortcut.key, modifiers: DefinitionShortcut.jump.modifiers,
+               display: DefinitionShortcut.jump.display),
+        Action(.peekDefinition, "Peek Definition", DefinitionShortcut.key, modifiers: DefinitionShortcut.peek.modifiers,
+               display: DefinitionShortcut.peek.display),
+        Action(.findReferences, "Find References", "j", modifiers: [.control, .shift]),
         Action(.showOutline, "Document Outline"),
         Action(.documentSymbolPicker, "Go to Symbol in Editor", "O", modifiers: [.command, .shift]),
         Action(.signatureHelp, "Signature Help", " ", modifiers: [.command, .shift]),
-        Action(.completeCode, "Show Completions", " ", modifiers: .control),
+        Action(.completeCode, "Show Completions", " ", modifiers: .control, display: "⌃Space / ⌥Esc"),
         Action(.workspaceSymbols, "Workspace Symbols…", "t"),
-        Action(.renameSymbol, "Rename Symbol…", String(UnicodeScalar(NSF2FunctionKey)!), modifiers: []),
+        Action(.renameSymbol, "Rename Symbol…", "e", modifiers: [.control, .command], display: "⌃⌘E"),
         Action(.formatDocument, "Format Document", "F", modifiers: [.option, .shift]),
         Action(.codeActions, "Code Actions…", "."),
         Action(.toggleInlayHints, "Toggle Inlay Hints"),

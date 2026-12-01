@@ -10,9 +10,6 @@ extension CommandID {
     package static let toggleGitBlame = CommandID("toggleGitBlame")
     package static let openSVGSource = CommandID("openSVGSource")
     package static let openSVGPreview = CommandID("openSVGPreview")
-    package static let mediaZoomIn = CommandID("mediaZoomIn")
-    package static let mediaZoomOut = CommandID("mediaZoomOut")
-    package static let mediaZoomFit = CommandID("mediaZoomFit")
 }
 
 extension CommandID {

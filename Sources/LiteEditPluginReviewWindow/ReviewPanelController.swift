@@ -71,11 +71,11 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     package private(set) var currentLiveDocumentID: DocumentID?
 
     private let rootController = NSViewController()
-    private let root = NSView(frame: NSRect(origin: .zero, size: ReviewWindowGeometry.initialSize))
+    private let root = AppearanceBackgroundView(frame: NSRect(origin: .zero, size: ReviewWindowGeometry.initialSize))
     private let titleStrip = ReviewTitleStrip()
     private let body = NSView()
-    private let backdrop = NSVisualEffectView()
-    private let scrim = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
+    private var backdrop: NSVisualEffectView?
+    private var scrim: AppearanceBackgroundView?
     private let title = NSTextField(labelWithString: "")
     private let status = NSTextField(wrappingLabelWithString: "")
 
@@ -122,11 +122,6 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         panel.contentViewController = rootController
         root.clipsToBounds = true
         body.clipsToBounds = true
-        backdrop.material = .underWindowBackground
-        backdrop.blendingMode = .behindWindow
-        backdrop.state = .active
-        install(backdrop, in: root)
-        install(scrim, in: root)
         root.addSubview(titleStrip)
         root.addSubview(body)
         titleStrip.translatesAutoresizingMaskIntoConstraints = false
@@ -158,12 +153,13 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         status.alignment = .center
         status.textColor = .secondaryLabelColor
         status.setAccessibilityRole(.staticText)
-        scrim.onAppearanceChange = { [weak self] in self?.refreshBackdrop() }
+        root.onAppearanceChange = { [weak self] in self?.refreshBackdrop() }
         updateAppearance()
     }
 
-    private func install(_ view: NSView, in parent: NSView) {
-        parent.addSubview(view)
+    private func install(_ view: NSView, in parent: NSView, below sibling: NSView? = nil) {
+        if let sibling { parent.addSubview(view, positioned: .below, relativeTo: sibling) }
+        else { parent.addSubview(view) }
         view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             view.topAnchor.constraint(equalTo: parent.topAnchor), view.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
@@ -395,16 +391,34 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     private func refreshBackdrop() {
         guard let manager = workspace?.themeManager else { return }
         let appearance = root.effectiveAppearance
-        let opacity = manager.usesTranslucentEditor
-            ? max(backdropOpacity ?? manager.effectiveScrimOpacity(for: appearance), manager.minimumScrimOpacity(for: appearance))
-            : 1
-        if panel.isOpaque == manager.usesTranslucentEditor {
-            panel.isOpaque = !manager.usesTranslucentEditor
+        let translucent = manager.usesTranslucentEditor
+        if panel.isOpaque == translucent {
+            panel.isOpaque = !translucent
             panel.invalidateShadow()
         }
-        panel.backgroundColor = panel.isOpaque ? manager.palette(for: appearance).background : .clear
-        backdrop.isHidden = !manager.usesTranslucentEditor
-        scrim.fillColor = manager.palette(for: appearance).background.withAlphaComponent(opacity)
+        let fill = manager.palette(for: appearance).background
+        panel.backgroundColor = translucent ? .clear : fill
+        guard translucent else {
+            backdrop?.removeFromSuperview()
+            scrim?.removeFromSuperview()
+            backdrop = nil
+            scrim = nil
+            return
+        }
+        if backdrop == nil {
+            let backdrop = NSVisualEffectView()
+            backdrop.material = .underWindowBackground
+            backdrop.blendingMode = .behindWindow
+            backdrop.state = .active
+            let scrim = AppearanceBackgroundView(frame: .zero)
+            self.backdrop = backdrop
+            self.scrim = scrim
+            install(scrim, in: root, below: titleStrip)
+            install(backdrop, in: root, below: scrim)
+        }
+        let opacity = max(backdropOpacity ?? manager.effectiveScrimOpacity(for: appearance),
+                          manager.minimumScrimOpacity(for: appearance))
+        scrim?.fillColor = fill.withAlphaComponent(opacity)
     }
 
     @objc package func goBack() {
@@ -532,7 +546,8 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             menu.addItem(titleMenuItem(command.id, command.title, key: command.shortcut ?? "", modifiers: [.control, .command]))
         }
         if visibleEditor != nil {
-            menu.addItem(titleMenuItem(.peekDefinition, "Peek Definition", key: String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .option))
+            menu.addItem(titleMenuItem(.peekDefinition, "Peek Definition", key: DefinitionShortcut.key,
+                                       modifiers: DefinitionShortcut.peek.modifiers))
         }
         menu.addItem(titleMenuItem(.closeTab, "Close Review Window", key: "w", modifiers: .command))
         if let manager = workspace?.themeManager, manager.surfaceMode == .translucentGlass {
@@ -575,6 +590,9 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
               (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if visibleEditor?.activateHoverAction(for: event) == true { return true }
+        if let zoom = EditorZoom(event: event) { return run(zoom.command) }
+        if viewer?.handleNavigationKey(event) == true { return true }
+        if DefinitionShortcut.peek.matches(event) { return run(.peekDefinition) }
         let command: CommandID
         switch (event.keyCode, flags) {
         case (53, []), (13, .command): command = .closeTab
@@ -589,7 +607,6 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         case (125, [.control, .command]), (125, .option):
             guard presentedVisit.map({ $0.locations.count > 1 }) == true else { return false }
             command = .nextReviewResult
-        case (111, .option): command = .peekDefinition
         default: return false
         }
         run(command)
@@ -605,6 +622,7 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
 
     func validate(_ command: CommandID) -> Bool {
         guard !closed, panel.attachedSheet == nil else { return false }
+        if EditorZoom(rawValue: command.rawValue) != nil { return visibleEditor != nil || viewer != nil }
         switch command {
         case .closeTab, .pinReviewWindow: return true
         case .promoteReviewWindow: return canPromote && currentDiff?.apply == nil
@@ -625,6 +643,10 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     @discardableResult
     func run(_ command: CommandID) -> Bool {
         guard validate(command) else { return false }
+        if let zoom = EditorZoom(rawValue: command.rawValue), let settings = workspace?.settings {
+            zoom.apply(to: settings)
+            return true
+        }
         switch command {
         case .closeTab:
             sourceResponder = nil

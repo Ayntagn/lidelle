@@ -171,14 +171,17 @@ final class SymbolHoverInteraction: NSObject, NSPopoverDelegate {
     }
 
     func activateAction(for event: NSEvent) -> Bool {
-        guard event.type == .keyDown, event.keyCode == 111, let window = event.window,
+        guard event.type == .keyDown, let window = event.window,
               window === editor?.textView.window || window === cardView?.window,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
-        switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
-        case []: return activateDefinition(peek: false)
-        case .option: return activateDefinition(peek: true)
-        default: return false
+        if let shortcut = DefinitionShortcut.allCases.first(where: { $0.matches(event) }) {
+            return activateDefinition(peek: shortcut == .peek)
         }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard flags.isEmpty, event.keyCode == 36 || event.keyCode == 76,
+              let card = cardView, let focused = window.firstResponder as? NSView,
+              focused.isDescendant(of: card), !(focused is NSButton) else { return false }
+        return activateDefinition(peek: false)
     }
 
     func activateDefinition(peek: Bool) -> Bool {
@@ -262,5 +265,18 @@ final class SymbolHoverInteraction: NSObject, NSPopoverDelegate {
         guard let closed = notification.object as? NSPopover, popover === closed else { return }
         popover = nil
         closeDisplayed()
+    }
+}
+
+package enum DefinitionShortcut: CaseIterable {
+    case jump, peek
+
+    package static let key = "j"
+    package var modifiers: NSEvent.ModifierFlags { self == .peek ? [.option, .command] : [.control, .command] }
+    package var display: String { self == .peek ? "⌥⌘J" : "⌃⌘J" }
+
+    package func matches(_ event: NSEvent) -> Bool {
+        event.charactersIgnoringModifiers?.lowercased() == Self.key &&
+            event.modifierFlags.intersection([.command, .shift, .option, .control]) == modifiers
     }
 }

@@ -38,7 +38,7 @@ package enum ExplorerCommand: String, CaseIterable {
         switch (event.keyCode, modifiers) {
         case (45, .command): return .newFile
         case (45, [.command, .shift]): return .newFolder
-        case (36, []), (120, []): return .rename
+        case (36, []): return .rename
         case (2, .command): return .duplicate
         case (51, .command): return .trash
         default: return nil

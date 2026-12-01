@@ -70,6 +70,13 @@ final class StructuredInspectionTests: XCTestCase {
         XCTAssertTrue(coordinator.showsMediaPreview)
         XCTAssertFalse(coordinator.canSaveCurrentDocument)
         XCTAssertEqual(preview.tablePreview?.table.numberOfRows, 2)
+        let table = try XCTUnwrap(preview.tablePreview)
+        let baselineHeight = table.table.rowHeight
+        coordinator.zoomView(.inwards)
+        XCTAssertGreaterThan(table.table.rowHeight, baselineHeight)
+        let zoomedCell = table.tableView(table.table, viewFor: table.table.tableColumns[1], row: 0) as? NSTextField
+        XCTAssertEqual(zoomedCell?.font?.pointSize, 13)
+        coordinator.zoomView(.actualSize)
         let sourceButton = try XCTUnwrap(button(named: "Open Source", in: preview.view))
         sourceButton.performClick(nil)
         XCTAssertTrue(coordinator.activeEditor.isDocumentEditable)

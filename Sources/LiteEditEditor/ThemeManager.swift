@@ -120,6 +120,7 @@ extension LiteEditCore.RGBColor {
 @MainActor
 package final class ThemeManager: NSObject {
     package static let didChangeNotification = Notification.Name("LiteEdit.ThemeManager.didChange")
+    package static let editorFontDidChangeNotification = Notification.Name("Lidelle.EditorFontDidChange")
 
     private let settings: ModuleSettingsStore
     private let catalog: ThemeCatalog
@@ -145,12 +146,17 @@ package final class ThemeManager: NSObject {
         self.increaseContrast = increaseContrast
         events = settings.events
         super.init()
+        Theme.editorFontSize = CGFloat(settings.editorFontSize)
         refresh()
         subscription = events.subscribe { [weak self] event in
             switch event {
             case .moduleSettingsChanged(.glassSurfaceMode), .moduleSettingsChanged(.editorBackdropOpacity),
                  .moduleSettingsChanged(.themeSelection):
                 self?.refresh()
+            case .moduleSettingsChanged(.editorFontSize):
+                guard let self else { return }
+                Theme.editorFontSize = CGFloat(self.settings.editorFontSize)
+                NotificationCenter.default.post(name: Self.editorFontDidChangeNotification, object: self)
             default: break
             }
         }

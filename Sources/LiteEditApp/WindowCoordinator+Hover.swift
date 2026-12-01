@@ -6,6 +6,14 @@ import LiteEditSyntax
 import LiteEditWorkspaceUI
 
 extension WindowCoordinator {
+    func handleLanguageShortcut(_ event: NSEvent) -> Bool {
+        guard window?.attachedSheet == nil else { return false }
+        if activeEditor.activateHoverAction(for: event) { return true }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard event.keyCode == 53, flags == .option, editorHasFocus, commandEditor != nil else { return false }
+        return commands.execute(.completeCode)
+    }
+
     func installHoverCommand() {
         commands.register(.init(id: .hoverDocumentation, title: "Hover Documentation", shortcut: " ", category: "Language",
                                 keywords: ["signature", "definition", "documentation"],
@@ -40,9 +48,11 @@ extension WindowCoordinator {
         if let reference = request.reference, info.definitionLocations.isEmpty || info.signature == nil {
             var declarations = await pane.editor.localHoverDeclarations(for: request)
             if declarations.isEmpty, !Task.isCancelled {
-                declarations = await localHoverResolver.otherDeclarations(for: reference, in: request.document,
-                                                                          openDocuments: documents.documents,
-                                                                          workspace: workspace.rootURL)
+                let resolver = localHoverResolver ?? LocalSymbolHoverResolver()
+                localHoverResolver = resolver
+                declarations = await resolver.otherDeclarations(for: reference, in: request.document,
+                                                                 openDocuments: documents.documents,
+                                                                 workspace: workspace.rootURL)
             }
             if let declaration = declarations.first {
                 let sameTarget = info.definitionLocations.first.map { $0.url == declaration.url && $0.line == declaration.line } ?? true

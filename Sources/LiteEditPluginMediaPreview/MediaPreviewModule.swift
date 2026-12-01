@@ -7,7 +7,7 @@ import LiteEditCore
 package final class MediaPreviewModule: EditorModule {
     package static let moduleID = "mediaPreview"
     package let id = moduleID
-    private lazy var rasterCache = MediaRasterCache()
+    private var rasterCache: MediaRasterCache?
     private var states: [EditorTabID: SessionMediaViewState] = [:]
     private struct Mount {
         weak var pane: EditorPaneViewController?
@@ -51,7 +51,9 @@ package final class MediaPreviewModule: EditorModule {
                 states[tab.id] = state
             }
             let paneID = pane.id
-            let controller = MediaPreviewController(asset: asset, tabID: tab.id, state: state, cache: rasterCache,
+            let cache = rasterCache ?? MediaRasterCache()
+            rasterCache = cache
+            let controller = MediaPreviewController(asset: asset, tabID: tab.id, state: state, cache: cache,
                                                     source: dirtySource(tab.documentID)) {
                 openSource(paneID, tab.id)
             }
@@ -92,6 +94,8 @@ package final class MediaPreviewModule: EditorModule {
         return result
     }
 
+    func clearRasterCache() { rasterCache?.clear() }
+
     private func unmount(_ id: PaneID) {
         guard let mount = mounts.removeValue(forKey: id) else { return }
         let tab = mount.controller.tabID
@@ -100,5 +104,9 @@ package final class MediaPreviewModule: EditorModule {
         states[tab] = state
         mount.controller.close()
         mount.pane?.setMediaPreview(nil)
+        let asset = mount.controller.asset
+        if asset.kind == .raster, !mounts.values.contains(where: { $0.controller.asset == asset }) {
+            rasterCache?.discard(asset)
+        }
     }
 }

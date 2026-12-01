@@ -55,7 +55,14 @@ final class ReviewWindowTests: XCTestCase {
         let items = actions(in: try XCTUnwrap(NSApp.mainMenu))
         for (id, key, modifiers) in [
             (CommandID.openReviewWindow, "r", NSEvent.ModifierFlags([.control, .command])),
-            (.peekDefinition, String(UnicodeScalar(NSF12FunctionKey)!), .option),
+            (.goToDefinition, "j", [.control, .command]),
+            (.peekDefinition, "j", [.option, .command]),
+            (.findReferences, "j", [.control, .shift]),
+            (.renameSymbol, "e", [.control, .command]),
+            (.completeCode, " ", .control),
+            (EditorZoom.inwards.command, "=", .command),
+            (EditorZoom.outwards.command, "-", .command),
+            (EditorZoom.actualSize.command, "0", .command),
             (.promoteReviewWindow, "\r", .command),
             (.pinReviewWindow, "t", [.shift, .command]),
             (.toggleReviewEditLock, "e", .command),
@@ -66,6 +73,55 @@ final class ReviewWindowTests: XCTestCase {
             XCTAssertEqual(matches.count, 1)
             XCTAssertEqual(matches.first?.representedObject as? CommandID, id)
         }
+    }
+
+    func testKeyFocusedReviewZoomsSourceAndDiffAndReleasesOpaqueBackdrop() async throws {
+        let coordinator = try workspace()
+        defer { coordinator.settings.resetZoom(); coordinator.window?.close() }
+        coordinator.showWindow(nil)
+        let url = try file("zoom.swift", "let answer = 42\n")
+        _ = try coordinator.openFileInPane(url, inNewTab: true)
+        coordinator.showReview(.source([location(url, line: 0)], selected: 0), from: coordinator.activeEditor.view)
+        let review = try await panel(in: coordinator)
+        let editor = try XCTUnwrap(review.visibleEditor)
+        let storage = try XCTUnwrap(editor.textView.textStorage)
+        let gutter = try XCTUnwrap(editor.lineNumbers)
+        let defaultWidth = gutter.requestedWidth
+        let color = storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let selection = NSRange(location: 4, length: 6)
+        editor.textView.setSelectedRange(selection)
+        review.panel.makeKeyAndOrderFront(nil)
+        review.panel.sendEvent(try key(24, flags: [.command, .shift], characters: "+", panel: review.panel))
+        XCTAssertEqual(coordinator.settings.editorFontSize, 14)
+        XCTAssertEqual((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 14)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, color)
+        XCTAssertEqual(editor.selectedUTF16Range, selection)
+        XCTAssertGreaterThan(gutter.requestedWidth, defaultWidth)
+
+        let root = try XCTUnwrap(review.panel.contentView)
+        XCTAssertFalse(root.subviews.contains { $0 is NSVisualEffectView })
+        coordinator.settings.glassSurfaceMode = .translucentGlass
+        weak let backdrop = root.subviews.compactMap { $0 as? NSVisualEffectView }.first
+        XCTAssertEqual(backdrop != nil, coordinator.themeManager.usesTranslucentEditor)
+        coordinator.settings.glassSurfaceMode = .opaqueEditor
+        XCTAssertFalse(root.subviews.contains { $0 is NSVisualEffectView })
+        XCTAssertTrue(review.panel.isOpaque)
+
+        coordinator.showReview(.diff(title: "Review diff", subtitle: nil) {
+            let changes = try await DiskComparison.diff(disk: "let answer = 1\n", local: "let answer = 42\n")
+            return ReviewDiffContent(sections: changes.map { DiffSection(file: $0) })
+        }, from: coordinator.activeEditor.view)
+        try await waitUntil { review.diffViewer?.changedFilePaths.isEmpty == false }
+        let viewer = try XCTUnwrap(review.diffViewer)
+        let table = try XCTUnwrap(visibleDescendants(of: viewer.view).compactMap { $0 as? NSTableView }.first)
+        let rowHeight = table.rowHeight
+        review.panel.sendEvent(try key(78, flags: [.command, .numericPad], characters: "-", panel: review.panel))
+        XCTAssertEqual(coordinator.settings.editorFontSize, 13)
+        XCTAssertLessThan(table.rowHeight, rowHeight)
+        review.panel.sendEvent(try key(69, flags: [.command, .numericPad], characters: "+", panel: review.panel))
+        XCTAssertEqual(table.rowHeight, rowHeight)
+        review.panel.sendEvent(try key(82, flags: [.command, .numericPad], characters: "0", panel: review.panel))
+        XCTAssertEqual(coordinator.settings.editorFontSize, 13)
     }
 
     func testReviewSourceFillsThePanelBelowOneButtonlessTitleStrip() async throws {
@@ -548,7 +604,7 @@ final class ReviewWindowTests: XCTestCase {
         try await waitUntil { review.visibleEditor?.selectedUTF16Range.location == 5 }
         let reviewEditor = try XCTUnwrap(review.visibleEditor)
         XCTAssertTrue(reviewEditor.selectUTF16Range(NSRange(location: hit.location + 1, length: 0)))
-        review.panel.sendEvent(try key(111, flags: .option, panel: review.panel))
+        review.panel.sendEvent(try key(38, flags: [.option, .command], characters: "j", panel: review.panel))
         try await waitUntil { reviewEditor.selectedUTF16Range.location == 5 }
         review.dismiss(restoreFocus: true)
 
@@ -654,7 +710,8 @@ final class ReviewWindowTests: XCTestCase {
         let key = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
         addTeardownBlock { defaults.removePersistentDomain(forName: key) }
-        return WindowCoordinator(commands: CommandRegistry(present: L10n.command), defaults: defaults)
+        let commands = CommandRegistry(present: L10n.command, searchAliases: L10n.commandSearchAliases)
+        return WindowCoordinator(commands: commands, defaults: defaults)
     }
 
     private func module(in coordinator: WindowCoordinator) -> ReviewWindowModule? {
@@ -698,9 +755,10 @@ final class ReviewWindowTests: XCTestCase {
             lineFraction: fraction, followsCaret: false))
     }
 
-    private func key(_ code: UInt16, flags: NSEvent.ModifierFlags = [], panel: NSPanel) throws -> NSEvent {
+    private func key(_ code: UInt16, flags: NSEvent.ModifierFlags = [], characters: String = "", panel: NSPanel) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                                      windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                      windowNumber: panel.windowNumber, context: nil, characters: characters,
+                                      charactersIgnoringModifiers: characters,
                                       isARepeat: false, keyCode: code))
     }
 

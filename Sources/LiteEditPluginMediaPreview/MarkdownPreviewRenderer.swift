@@ -59,7 +59,7 @@ package enum MarkdownPreviewRenderer {
         let markdown: AttributedString
         let palette: ThemePalette?
         private let preview = NSMutableAttributedString()
-        private let bodyFont = NSFont.systemFont(ofSize: 14)
+        private let bodyFont = NSFont.systemFont(ofSize: 14 * Theme.editorFontSize / 13)
         private var seenListItems: Set<Int> = []
 
         private var foreground: NSColor { palette?.foreground ?? Theme.foreground }
@@ -140,7 +140,7 @@ package enum MarkdownPreviewRenderer {
             case let .header(level):
                 let sizes: [CGFloat] = [28, 24, 21, 18, 16, 15]
                 let size = sizes[max(0, min(level - 1, sizes.count - 1))]
-                font = .systemFont(ofSize: size, weight: .semibold)
+                font = .systemFont(ofSize: size * Theme.editorFontSize / 13, weight: .semibold)
                 style.paragraphSpacingBefore = 12
             case .thematicBreak:
                 style.paragraphSpacingBefore = 6

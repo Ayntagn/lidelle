@@ -12,9 +12,8 @@ package final class ReviewWindowModule: ReviewWindowPlugin {
     package private(set) var panels: [ReviewPanelController] = []
 
     package static var openCommand: CommandDescriptor {
-        let previous = L10n.command(CommandDescriptor(id: .openReviewWindow, title: "Open in Floating Review Window"))
-        return CommandDescriptor(id: .openReviewWindow, title: "Open Review Window", shortcut: "r", category: "View",
-                                 keywords: ["floating review", "peek"], aliases: [previous.title] + previous.aliases,
+        CommandDescriptor(id: .openReviewWindow, title: "Open Review Window", shortcut: "r", category: "View",
+                                 keywords: ["floating review", "peek"], aliases: ["Open in Floating Review Window"],
                                  shortcutDisplay: "⌃⌘R")
     }
 

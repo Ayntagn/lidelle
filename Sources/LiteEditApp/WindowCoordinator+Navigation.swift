@@ -182,12 +182,28 @@ extension WindowCoordinator {
                     LocalizedIssue.alert(error).runModal()
                 }
             }))
+            quickOpen?.onDismiss = { [weak self] _ in self?.scheduleFileIndexRelease() }
         }
         if !isWatchingWorkspace { workspace.refreshFileIndex() }
         else { workspace.prepareFileIndex() }
         if let quickOpen {
             quickOpen.surfaceMode = settings.glassSurfaceMode
-            floatingPickers.present(quickOpen, in: w, intent: intent)
+            if floatingPickers.present(quickOpen, in: w, intent: intent) {
+                fileIndexIdleTask?.cancel()
+                fileIndexIdleTask = nil
+            } else {
+                scheduleFileIndexRelease()
+            }
+        }
+    }
+
+    private func scheduleFileIndexRelease() {
+        fileIndexIdleTask?.cancel()
+        fileIndexIdleTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            guard let self else { return }
+            if self.quickOpen?.isVisible != true { self.workspace.clearFileIndex() }
+            self.fileIndexIdleTask = nil
         }
     }
 

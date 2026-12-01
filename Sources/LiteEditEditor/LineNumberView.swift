@@ -36,7 +36,8 @@ final class LineNumberView: NSView {
     var onBlameClick: ((Int) -> Void)?
     private var gutterWidth: NSLayoutConstraint!
     private func updateWidth() {
-        gutterWidth.constant = (showsBlame ? 192 : 48) + (showsFolds ? 12 : 0) + CGFloat(max(0, String(lineNumberOffset).count - 4)) * Self.digitSize.width
+        let digits = CGFloat(max(4, String(lineNumberOffset).count))
+        gutterWidth.constant = max(48, ceil(digits * digitSize.width) + 20) + (showsBlame ? 144 : 0) + (showsFolds ? 12 : 0)
         needsDisplay = true
     }
 
@@ -53,10 +54,8 @@ final class LineNumberView: NSView {
         style.lineBreakMode = .byTruncatingTail
         return style
     }()
-    private static let digitSize = "0".size(withAttributes: [.font: Theme.lineNumFont])
-    private static let numberOffset = (Theme.editorFont.ascender - digitSize.height) / 2 + 2
-    private static let defaultFragmentHeight = Theme.editorFont.pointSize + 2
-    private static let blameFontSize = Theme.lineNumFont.pointSize
+    private var digitSize = NSSize.zero
+    private var numberOffset: CGFloat = 0
     private var palette: ThemePalette?
     private(set) var drawsBackground = true
     private var selectedLine: Int?
@@ -74,10 +73,21 @@ final class LineNumberView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         gutterWidth = widthAnchor.constraint(equalToConstant: 48)
         gutterWidth.isActive = true
+        applyFontSize()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func applyFontSize() {
+        let font = Theme.lineNumFont
+        numberAttributes[.font] = font
+        activeNumberAttributes[.font] = font
+        blameAttributes[.font] = font
+        digitSize = "0".size(withAttributes: numberAttributes)
+        numberOffset = (Theme.editorFont.ascender - digitSize.height) / 2 + 2
+        updateWidth()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -164,8 +174,8 @@ final class LineNumberView: NSView {
         if string.length == 0 {
             let y = containerOrigin.y - scrollOffset
             drawNumber(1, y: y, active: true)
-            drawLineChange(on: 1, y: y, height: Self.defaultFragmentHeight, firstFragment: true)
-            drawDiagnostic(on: 1, y: y, height: Self.defaultFragmentHeight)
+            drawLineChange(on: 1, y: y, height: Theme.editorLineHeight, firstFragment: true)
+            drawDiagnostic(on: 1, y: y, height: Theme.editorLineHeight)
             return
         }
 
@@ -330,7 +340,7 @@ final class LineNumberView: NSView {
 
     private func drawNumber(_ num: Int, y: CGFloat, active: Bool) {
         let str = "\(num + lineNumberOffset)" as NSString
-        let pt = NSPoint(x: bounds.width - Self.digitSize.width * CGFloat(str.length) - 10, y: y + Self.numberOffset)
+        let pt = NSPoint(x: bounds.width - digitSize.width * CGFloat(str.length) - 10, y: y + numberOffset)
         str.draw(at: pt, withAttributes: active ? activeNumberAttributes : numberAttributes)
     }
 
@@ -364,7 +374,7 @@ final class LineNumberView: NSView {
     private func drawBlame(on line: Int, y: CGFloat, height: CGFloat) {
         guard bounds.width > 68, let label = blameLabels[line] else { return }
         (label as NSString).draw(
-            in: NSRect(x: showsFolds ? 25 : 15, y: y + (height - Self.blameFontSize) / 2 - 1,
+            in: NSRect(x: showsFolds ? 25 : 15, y: y + (height - Theme.lineNumFont.pointSize) / 2 - 1,
                        width: bounds.width - 68, height: height),
             withAttributes: blameAttributes)
     }

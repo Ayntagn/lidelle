@@ -160,7 +160,7 @@ final class N5WorkspaceTests: XCTestCase {
             let outline = try XCTUnwrap(descendants(content).compactMap { $0 as? NSOutlineView }.first)
             let bindings: [(ExplorerCommand, UInt16, NSEvent.ModifierFlags)] = [
                 (.newFile, 45, .command), (.newFolder, 45, [.command, .shift]),
-                (.rename, 36, []), (.rename, 120, []), (.duplicate, 2, .command), (.trash, 51, .command),
+                (.rename, 36, []), (.duplicate, 2, .command), (.trash, 51, .command),
             ]
             var received: [ExplorerCommand] = []
             for command in Set(bindings.map(\.0)) {

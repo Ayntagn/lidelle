@@ -51,7 +51,7 @@ let package = Package(
         grammar("CTreeSitterTSX", path: "tree-sitter-typescript", sourceDirectory: "tsx/src",
                 headers: "bindings/swift/tsx/TreeSitterTSX", externalTables: true),
         grammar("CTreeSitterPython", path: "tree-sitter-python", headers: "bindings/swift/TreeSitterPython"),
-        .target(name: "LiteEditCore"),
+        .target(name: "LiteEditCore", swiftSettings: coldRelease),
         .target(name: "LiteEditSyntax", dependencies: [
             "LiteEditCore", "CTreeSitter", "CTreeSitterGo", "CTreeSitterRust", "CTreeSitterPython",
         ], resources: [.copy("Queries"), .copy("GrammarTables")]),

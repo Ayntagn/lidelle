@@ -21,6 +21,14 @@ final class N5CommandTests: XCTestCase {
         XCTAssertEqual(commands.first(where: { $0.title == "Expand Selection" })?.shortcutDisplay, "⌃⇧→")
         XCTAssertEqual(commands.first(where: { $0.title == "Shrink Selection" })?.shortcutDisplay, "⌃⇧←")
         XCTAssertTrue(L10n.languageCommandAliases(.go).contains("将语言设为 Go"))
+        L10n.withCatalog(english) {
+            let registry = CommandRegistry(present: L10n.command, searchAliases: L10n.commandSearchAliases)
+            let descriptor = CommandDescriptor(id: .openReviewWindow, title: "Open Review Window",
+                                               aliases: ["Open in Floating Review Window"])
+            registry.register(descriptor) {}
+            let translated = chinese.text("Open in Floating Review Window")
+            XCTAssertEqual(registry.searchCommands(query: translated).map(\.id), [descriptor.id])
+        }
     }
 
     func testQuickOpenParsesOptionalOneBasedLineAndColumn() {

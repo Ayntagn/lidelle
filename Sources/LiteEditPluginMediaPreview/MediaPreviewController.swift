@@ -465,10 +465,14 @@ package final class MediaPreviewController: NSViewController, PDFDocumentDelegat
     package func cancelRendering() {
         work?.cancel()
         resolutionWork?.cancel()
+        work = nil
+        resolutionWork = nil
         tablePreview?.cancelSorting()
     }
 
     package func close() {
+        initial = state
+        isReady = false
         closed = true
         cancelRendering()
         NotificationCenter.default.removeObserver(self)
@@ -479,6 +483,12 @@ package final class MediaPreviewController: NSViewController, PDFDocumentDelegat
         matches.removeAll()
         pdfView?.document = nil
         imageHost?.imageView.image = nil
+        pdfView?.removeFromSuperview()
+        imageHost?.removeFromSuperview()
+        tablePreview?.removeFromSuperview()
+        pdfView = nil
+        imageHost = nil
+        tablePreview = nil
     }
 }
 

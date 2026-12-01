@@ -49,8 +49,27 @@ package enum Theme {
     package static let accent = NSColor.controlAccentColor
     package static let findBarBg = NSColor.controlBackgroundColor
 
-    package static let editorFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    package static let lineNumFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    @MainActor package static var editorFontSize: CGFloat = 13 {
+        didSet {
+            guard editorFontSize != oldValue else { return }
+            editorFont = NSFont.monospacedSystemFont(ofSize: editorFontSize, weight: .regular)
+            lineNumFont = NSFont.monospacedSystemFont(ofSize: max(9, editorFontSize - 2), weight: .regular)
+            editorSpaceAdvance = spaceAdvance(for: editorFont)
+            editorLineHeight = lineHeight(for: editorFont)
+        }
+    }
+    @MainActor package private(set) static var editorFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    @MainActor package private(set) static var lineNumFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    @MainActor static private(set) var editorSpaceAdvance = spaceAdvance(for: editorFont)
+    @MainActor static private(set) var editorLineHeight = lineHeight(for: editorFont)
+
+    private static func spaceAdvance(for font: NSFont) -> CGFloat {
+        " ".size(withAttributes: [.font: font]).width
+    }
+
+    private static func lineHeight(for font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
     package static let uiTitleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
     package static let uiFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     package static let uiFontSmall = NSFont.systemFont(ofSize: 11, weight: .regular)
@@ -82,6 +101,31 @@ package enum Theme {
             return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
                            green: CGFloat((rgb >> 8) & 255) / 255,
                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+    }
+}
+
+package enum EditorZoom: String, CaseIterable {
+    case inwards = "zoomIn", outwards = "zoomOut", actualSize
+
+    package init?(event: NSEvent) {
+        guard event.type == .keyDown else { return nil }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        switch (event.charactersIgnoringModifiers, flags) {
+        case ("=", .command), ("+", .command), ("=", [.command, .shift]), ("+", [.command, .shift]): self = .inwards
+        case ("-", .command), ("−", .command): self = .outwards
+        case ("0", .command): self = .actualSize
+        default: return nil
+        }
+    }
+
+    package var command: CommandID { CommandID(rawValue) }
+
+    @MainActor package func apply(to settings: ModuleSettingsStore) {
+        switch self {
+        case .inwards: settings.zoomIn()
+        case .outwards: settings.zoomOut()
+        case .actualSize: settings.resetZoom()
         }
     }
 }

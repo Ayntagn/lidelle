@@ -3,10 +3,7 @@ import LiteEditCore
 
 @MainActor
 enum InlinePredictionDecoration {
-    private static let attributes: [NSAttributedString.Key: Any] = [
-        .font: Theme.editorFont,
-        .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.55),
-    ]
+    private static let color = NSColor.secondaryLabelColor.withAlphaComponent(0.55)
 
     static func drawing(_ prediction: InlinePrediction, in view: EditorTextView) -> (rect: NSRect, text: NSAttributedString)? {
         let offset = prediction.insertionOffset
@@ -15,7 +12,7 @@ enum InlinePredictionDecoration {
               let previous = view.anchorRect(atUTF16Offset: offset - 1, requiringViewportLayout: true) else { return nil }
         // The caret comes after the last identifier glyph. A newline glyph or
         // a wrapped trailing space may be laid out in a different fragment.
-        let text = NSAttributedString(string: prediction.text, attributes: attributes)
+        let text = NSAttributedString(string: prediction.text, attributes: [.font: Theme.editorFont, .foregroundColor: color])
         let size = text.size()
         let viewport = view.visibleRect
         let available = viewport.maxX - previous.maxX

@@ -36,18 +36,26 @@ package struct CommandDescriptor: Sendable {
 package final class CommandRegistry {
     private struct Entry {
         let descriptor: CommandDescriptor
-        let searchableFields: [String]
         let recordInHistory: Bool
         let action: () -> Void
     }
 
+    private struct SearchFields {
+        let folded: [String]
+        let titleCount: Int
+    }
+
     private let present: (CommandDescriptor) -> CommandDescriptor
+    private let searchAliases: (CommandDescriptor) -> [String]
     private var entries: [CommandID: Entry] = [:]
     private var fallbacks: [CommandID: Entry] = [:]
+    private var searchIndex: [CommandID: SearchFields] = [:]
     private var recent: [CommandID] = []
 
-    package init(present: @escaping (CommandDescriptor) -> CommandDescriptor = { $0 }) {
+    package init(present: @escaping (CommandDescriptor) -> CommandDescriptor = { $0 },
+                 searchAliases: @escaping (CommandDescriptor) -> [String] = { _ in [] }) {
         self.present = present
+        self.searchAliases = searchAliases
     }
 
     @discardableResult
@@ -55,12 +63,14 @@ package final class CommandRegistry {
                           action: @escaping () -> Void) -> Bool {
         guard entries[descriptor.id] == nil else { return false }
         entries[descriptor.id] = makeEntry(descriptor, recordInHistory: recordInHistory, action: action)
+        searchIndex[descriptor.id] = nil
         return true
     }
 
     /// A descriptor remains searchable while the plugin that implements it is cold.
     package func registerFallback(_ descriptor: CommandDescriptor, action: @escaping () -> Void) {
         fallbacks[descriptor.id] = makeEntry(descriptor, recordInHistory: true, action: action)
+        if entries[descriptor.id] == nil { searchIndex[descriptor.id] = nil }
     }
 
     package func hasBinding(for id: CommandID) -> Bool { entries[id] != nil }
@@ -69,10 +79,7 @@ package final class CommandRegistry {
 
     private func makeEntry(_ descriptor: CommandDescriptor, recordInHistory: Bool,
                            action: @escaping () -> Void) -> Entry {
-        let descriptor = present(descriptor)
-        let fields = [descriptor.title] + descriptor.aliases + [descriptor.category] + descriptor.keywords
-        return Entry(descriptor: descriptor, searchableFields: fields.map(Self.folded),
-                     recordInHistory: recordInHistory, action: action)
+        Entry(descriptor: present(descriptor), recordInHistory: recordInHistory, action: action)
     }
 
     package func executeRegistered(_ id: CommandID) {
@@ -82,6 +89,7 @@ package final class CommandRegistry {
 
     package func unregister(_ id: CommandID) {
         entries[id] = nil
+        searchIndex[id] = nil
         recent.removeAll { $0 == id }
     }
 
@@ -109,6 +117,17 @@ package final class CommandRegistry {
         if recent.count > 5 { recent.removeLast() }
     }
 
+    package func clearSearchCache() { searchIndex.removeAll() }
+
+    private func fields(for descriptor: CommandDescriptor) -> SearchFields {
+        if let fields = searchIndex[descriptor.id] { return fields }
+        let titles = [descriptor.title] + descriptor.aliases + searchAliases(descriptor)
+        let fields = SearchFields(folded: (titles + [descriptor.category] + descriptor.keywords).map(Self.folded),
+                                  titleCount: titles.count)
+        searchIndex[descriptor.id] = fields
+        return fields
+    }
+
     package func searchCommands(query: String) -> [CommandDescriptor] {
         let terms = Self.folded(query).split(whereSeparator: \.isWhitespace)
         let available = fallbacks.merging(entries) { _, active in active }
@@ -116,12 +135,15 @@ package final class CommandRegistry {
             let descriptor = entry.descriptor
             guard descriptor.isEnabled?() ?? true else { return nil }
             var score = 0
-            for term in terms {
-                let best = entry.searchableFields.enumerated().compactMap { index, field in
-                    Self.match(term, in: field).map { $0 + (index <= descriptor.aliases.count ? 12 : 0) }
-                }.max()
-                guard let best else { return nil }
-                score += best
+            if !terms.isEmpty {
+                let fields = fields(for: descriptor)
+                for term in terms {
+                    let best = fields.folded.enumerated().compactMap { index, field in
+                        Self.match(term, in: field).map { $0 + (index < fields.titleCount ? 12 : 0) }
+                    }.max()
+                    guard let best else { return nil }
+                    score += best
+                }
             }
             if let position = recent.firstIndex(of: descriptor.id) { score += 5 - position }
             return (descriptor, score)

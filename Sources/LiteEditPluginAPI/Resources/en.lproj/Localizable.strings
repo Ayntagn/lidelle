@@ -446,6 +446,7 @@
 "Zoom In" = "Zoom In";
 "Zoom Out" = "Zoom Out";
 "Zoom to Fit" = "Zoom to Fit";
+"Actual Size" = "Actual Size";
 "gopls Path" = "gopls Path";
 "gopls executable path" = "gopls executable path";
 "gopls is unavailable. Set its executable path in Settings." = "gopls is unavailable. Set its executable path in Settings.";

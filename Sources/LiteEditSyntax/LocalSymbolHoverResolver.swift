@@ -58,6 +58,11 @@ package actor LocalSymbolHoverResolver {
 
     package init() {}
 
+    package func clearCache() {
+        cache.removeAll()
+        openCache.removeAll()
+    }
+
     package nonisolated static func reference(in source: NSString, at offset: Int, allowEnd: Bool = false) -> Reference? {
         guard (0...source.length).contains(offset), source.length > 0 else { return nil }
         // Allow for a long identifier and its qualifier without scanning giant lines.
