@@ -111,6 +111,70 @@ final class PresentationMemoryTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testOversizedRecentSyntaxHibernatesAndKeepsDirtyUndo() async throws {
+        let events = EventBus()
+        let documents = DocumentStore(events: events)
+        let presentations = EditorPresentationRegistry(documents: documents, events: events)
+        let editor = EditorViewController(documents: documents, events: events, presentations: presentations)
+        _ = editor.view
+
+        let source = "package p\n" + String(repeating: "var x = example(42, \"text\")\n", count: 12_000)
+        let large = try openGoFile("large.go", documents: documents, content: source)
+        let syntax = try XCTUnwrap(editor.documentPresentation?.syntax)
+        editor.textView.insertText("// draft\n", replacementRange: NSRange(location: 0, length: 0))
+        let dirty = try XCTUnwrap(documents.document(id: large.id))
+        let undo = try XCTUnwrap(editor.textView.undoManager)
+        XCTAssertTrue(dirty.isModified)
+        try await waitForTreeSitter(syntax, document: dirty)
+
+        let small = try openGoFile("small.go", documents: documents)
+        let smallSyntax = try XCTUnwrap(editor.documentPresentation?.syntax)
+        try await waitForTreeSitter(smallSyntax, document: small)
+        XCTAssertEqual(stage(of: syntax, document: dirty), .regex)
+
+        documents.selectDocument(id: large.id)
+        XCTAssertEqual(editor.textView.string, "// draft\n" + source)
+        XCTAssertTrue(editor.textView.undoManager === undo)
+        try await waitForTreeSitter(syntax, document: dirty)
+        undo.undo()
+        XCTAssertEqual(editor.textView.string, source)
+        XCTAssertEqual(stage(of: smallSyntax, document: small), .treeSitter)
+    }
+
+    @MainActor
+    func testInactiveSyntaxSharesTheAggregateByteBudget() async throws {
+        let events = EventBus()
+        let documents = DocumentStore(events: events)
+        let presentations = EditorPresentationRegistry(documents: documents, events: events)
+        let owner = EditorViewController(documents: documents, events: events, presentations: presentations)
+        var visible: [EditorViewController] = []
+        var parsed: [(Document, SyntaxService)] = []
+
+        let source = "package p\n" + String(repeating: "var x = example(42, \"text\")\n", count: 2_300)
+        for index in 0..<3 {
+            let document = try openGoFile("budget\(index).go", documents: documents, content: source)
+            let (editor, syntax) = try autoreleasepool {
+                let editor = owner.makeBoundEditor()
+                editor.bindReviewDocument(document)
+                return (editor, try XCTUnwrap(editor.documentPresentation?.syntax))
+            }
+            visible.append(editor)
+            try await waitForTreeSitter(syntax, document: document)
+            parsed.append((document, syntax))
+        }
+        let isStillAttached = visible.map { editor in { [weak editor] in editor?.presentedDocumentID != nil } }
+        visible.removeAll()
+        for _ in 0..<100 where isStillAttached.contains(where: { $0() }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(isStillAttached.contains(where: { $0() }))
+
+        presentations.trimInactivePresentations(keepingRecentInactive: 3)
+
+        XCTAssertEqual(parsed.map { stage(of: $0.1, document: $0.0) }, [.regex, .treeSitter, .treeSitter])
+    }
+
+    @MainActor
     func testAnEvictedBufferStillRebasesItsCaretOnExternalChanges() async throws {
         let events = EventBus()
         let documents = DocumentStore(events: events)
@@ -132,9 +196,9 @@ final class PresentationMemoryTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    private func openGoFile(_ name: String, documents: DocumentStore) throws -> Document {
+    private func openGoFile(_ name: String, documents: DocumentStore, content: String = "package p\n") throws -> Document {
         let file = directory.appendingPathComponent(name)
-        try "package p\n".write(to: file, atomically: true, encoding: .utf8)
+        try content.write(to: file, atomically: true, encoding: .utf8)
         return try documents.openFile(url: file, inNewTab: true)
     }
 

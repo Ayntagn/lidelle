@@ -6,9 +6,24 @@ import LiteEditEditor
 package final class BottomDrawerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private enum Section: Int { case diagnostics, activity }
 
-    private struct Activity {
+    fileprivate struct Activity {
         let date = Date()
         let message: String
+    }
+
+    package struct ActivityLog {
+        fileprivate var entries: [Activity] = []
+        package var messages: [String] { entries.map(\.message) }
+
+        package init() {}
+
+        @discardableResult
+        package mutating func append(_ message: String) -> Bool {
+            guard entries.first?.message != message else { return false }
+            entries.insert(Activity(message: message), at: 0)
+            if entries.count > 100 { entries.removeLast() }
+            return true
+        }
     }
 
     package struct Diagnostic {
@@ -37,12 +52,13 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
     }
 
     package var onNavigate: ((DocumentLocation) -> Void)?
-    package var diagnosticMenu: ((Diagnostic, NSView) -> NSMenu?)?
+    package typealias DiagnosticMenu = (Diagnostic, NSView) -> NSMenu?
+    package var diagnosticMenu: DiagnosticMenu?
     package var onClose: (() -> Void)?
     private var diagnostics: [Diagnostic] = []
     private var visibleDiagnostics: [Diagnostic] = []
-    private var activity: [Activity] = []
-    package var activityMessages: [String] { activity.map(\.message) }
+    private var activity = ActivityLog()
+    package var activityMessages: [String] { activity.messages }
     private var visibleActivity: [Activity] = []
     private var section = Section.diagnostics
     private var errors = 0
@@ -163,10 +179,13 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
 
     package func showDiagnostics() { show(.diagnostics) }
 
+    package func restoreActivity(_ log: ActivityLog) {
+        activity = log
+        if isViewLoaded, section == .activity { reload() }
+    }
+
     package func log(_ message: String) {
-        guard activity.first?.message != message else { return }
-        activity.insert(Activity(message: message), at: 0)
-        if activity.count > 100 { activity.removeLast() }
+        guard activity.append(message) else { return }
         if isViewLoaded, section == .activity { reload() }
     }
 
@@ -183,7 +202,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
     private func reload() {
         let query = filter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         clear.isHidden = section != .activity
-        clear.isEnabled = !activity.isEmpty
+        clear.isEnabled = !activity.entries.isEmpty
         switch section {
         case .diagnostics:
             titleLabel.stringValue = L10n.format("Diagnostics (%@, %@)", L10n.errorCount(errors), L10n.warningCount(warnings))
@@ -194,7 +213,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
             empty.isHidden = !visibleDiagnostics.isEmpty
         case .activity:
             titleLabel.stringValue = L10n.text("Activity Log")
-            visibleActivity = activity.filter { query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) }
+            visibleActivity = activity.entries.filter { query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) }
             empty.stringValue = query.isEmpty ? L10n.text("No recent activity.") : L10n.text("No matching events.")
             empty.isHidden = !visibleActivity.isEmpty
         }
@@ -246,7 +265,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
 
     @objc private func closeDrawer() { onClose?() }
     @objc private func clearActivity() {
-        activity.removeAll()
+        activity = ActivityLog()
         reload()
     }
     @objc private func openClickedDiagnostic() { openDiagnostic(at: table.clickedRow) }

@@ -23,7 +23,7 @@ extension RealScenarioUITests {
         coordinator.showWindow(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         coordinator.showFind()
-        let field = coordinator.findBar.searchField
+        let field = try XCTUnwrap(coordinator.findBar).searchField
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.string = "🐱函数 needle"
         let selection = NSRange(location: 2, length: 2)
@@ -135,7 +135,7 @@ extension RealScenarioUITests {
         coordinator.focusEditorResponder()
         let intent = try XCTUnwrap(coordinator.floatingPickers.begin(in: window))
         coordinator.showFind()
-        let field = coordinator.findBar.searchField
+        let field = try XCTUnwrap(coordinator.findBar).searchField
         XCTAssertTrue(FieldEditorFocus.control(in: window) === field)
         let picker = QuickOpenPanel(relativeTo: window, source: .commands(coordinator.commands))
         XCTAssertFalse(coordinator.floatingPickers.present(picker, in: window, intent: intent))

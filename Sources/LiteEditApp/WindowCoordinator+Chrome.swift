@@ -13,8 +13,76 @@ extension WindowCoordinator {
     func toggleUtilityDrawer() { setDrawerVisible(!isDrawerVisible) }
 
     func showDiagnostics() {
-        drawerVC.showDiagnostics()
         setDrawerVisible(true)
+        drawerVC?.showDiagnostics()
+    }
+
+    var inspectorSection: InspectorViewController.Section {
+        inspectorVC?.section ?? requestedInspectorSection
+    }
+
+    func showInspectorOutline() {
+        requestedInspectorSection = .navigation
+        inspectorVC?.show(.navigation)
+        setInspectorVisible(true)
+    }
+
+    func updateInspectorSymbol(_ symbol: InspectorViewController.Symbol?) {
+        if let inspectorVC { inspectorVC.setSymbol(symbol) }
+        else { pendingInspectorSymbol = symbol }
+    }
+
+    func logActivity(_ message: String) {
+        if let drawerVC { drawerVC.log(message) }
+        else { pendingActivity.append(message) }
+    }
+
+    var drawerActivityMessages: [String] { drawerVC?.activityMessages ?? pendingActivity.messages }
+
+    private func mountInspectorIfNeeded() -> InspectorViewController {
+        if let inspectorVC { return inspectorVC }
+        let controller = InspectorViewController()
+        inspectorVC = controller
+        controller.show(requestedInspectorSection)
+        controller.setSymbol(pendingInspectorSymbol)
+        pendingInspectorSymbol = nil
+        controller.onSectionChange = { [weak self] in self?.inspectorSectionChanged($0) }
+        controller.onShowReferences = { [weak self] in self?.runLanguageCommand(.findReferences, offset: $0) }
+        controller.onLanguageChange = { [weak self] language in
+            guard let self, !self.showingDiff, let id = self.documents.activeDocumentID else { return }
+            self.documents.setLanguage(language, for: id)
+        }
+        controller.onTextSettingsChange = { [weak self] settings in
+            guard let self, !self.showingDiff else { return }
+            self.editorVC.setTextSettings(settings)
+        }
+        mountPanel(controller, in: inspectorItem)
+        return controller
+    }
+
+    func mountDrawerIfNeeded() {
+        guard drawerVC == nil else { return }
+        let controller = BottomDrawerViewController()
+        drawerVC = controller
+        controller.onClose = { [weak self] in self?.setDrawerVisible(false) }
+        controller.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
+        controller.diagnosticMenu = drawerDiagnosticMenu
+        let (rows, errors, warnings) = pendingDrawerDiagnostics
+        controller.update(rows, errors: errors, warnings: warnings)
+        pendingDrawerDiagnostics = ([], 0, 0)
+        controller.restoreActivity(pendingActivity)
+        pendingActivity = .init()
+        mountPanel(controller, in: workspaceVC.drawerItem)
+        pluginViews.mountDrawerViews(in: controller)
+    }
+
+    private func mountPanel(_ controller: NSViewController, in item: NSSplitViewItem) {
+        let host = item.viewController
+        host.addChild(controller)
+        let content = controller.view
+        content.frame = host.view.bounds
+        content.autoresizingMask = [.width, .height]
+        host.view.addSubview(content)
     }
 
     func setInspectorVisible(_ visible: Bool) {
@@ -178,9 +246,7 @@ extension WindowCoordinator {
             || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let chrome: NSColor = opaqueChrome ? .windowBackgroundColor : .clear
         sidebarHost.fillColor = chrome
-        if inspectorVC.isViewLoaded || opaqueChrome {
-            (inspectorVC.view as? AppearanceBackgroundView)?.fillColor = chrome
-        }
+        (inspectorItem.viewController.view as? AppearanceBackgroundView)?.fillColor = chrome
         window?.titlebarAppearsTransparent = opaqueChrome
         let translucent = themeManager.usesTranslucentEditor
         if let window, window.isOpaque == translucent {
@@ -208,22 +274,22 @@ extension WindowCoordinator {
     }
 
     func refreshInspector() {
-        languageSupport?.refreshInspector()
         guard isInspectorVisible else {
             fileDetailsTask?.cancel()
+            languageSupport?.refreshInspector()
             return
         }
+        let inspectorVC = mountInspectorIfNeeded()
         switch inspectorVC.section {
         case .navigation:
             fileDetailsTask?.cancel()
-            if let outline = pluginViews.controller(in: .inspector(PanelID("outline")), for: editorLayout) {
-                inspectorVC.setOutline(outline)
-            }
+            inspectorVC.setOutline(pluginViews.controller(in: .inspector(PanelID("outline")), for: editorLayout))
         case .information:
             refreshInspectorFile()
         case .quickHelp:
             fileDetailsTask?.cancel()
         }
+        languageSupport?.refreshInspector()
     }
 
     func inspectorSectionChanged(_ section: InspectorViewController.Section) {
@@ -232,13 +298,13 @@ extension WindowCoordinator {
     }
 
     private func startLanguageServerForVisibleOutline() {
-        guard isInspectorVisible, inspectorVC.section == .navigation, !restoringLayout, !delayingPluginDemand else { return }
+        guard isInspectorVisible, inspectorSection == .navigation, !restoringLayout, !delayingPluginDemand else { return }
         commands.execute(.startLanguageServer)
     }
 
     func refreshInspectorFile(after delay: Duration = .zero) {
         fileDetailsTask?.cancel()
-        guard isInspectorVisible, inspectorVC.section == .information else { return }
+        guard isInspectorVisible, let inspectorVC, inspectorVC.section == .information else { return }
         let document = showingDiff ? nil : documents.activeDocument
         if delay == .zero { inspectorVC.setDocument(document, settings: editorVC.textSettings) }
         guard let document else { return }
@@ -253,13 +319,13 @@ extension WindowCoordinator {
             guard let self, !Task.isCancelled,
                   self.documents.activeDocumentID == document.id,
                   self.documents.activeDocument?.revision == document.revision else { return }
-            self.inspectorVC.setLineEndings(endings, for: document.id)
+            self.inspectorVC?.setLineEndings(endings, for: document.id)
         }
     }
 
     func updateBranch(_ name: String?) {
         if name != branch {
-            drawerVC.log(name.map { "Git · \($0)" } ?? "Git · Repository disconnected")
+            logActivity(name.map { "Git · \($0)" } ?? "Git · Repository disconnected")
         }
         branch = name
         statusBar.updateBranch(name)
@@ -281,7 +347,7 @@ extension WindowCoordinator {
         statusBar.updateLanguageServerBadge(languageServerBadgeTitle)
     }
 
-    func showLanguageServerActions(from button: NSButton) {
+    func showLanguageServerActions(from button: NSView) {
         guard let menu = makeLanguageServerMenu() else {
             commands.execute(.startLanguageServer)
             return
@@ -319,6 +385,6 @@ extension WindowCoordinator {
         let message = status.map { L10n.format("LSP · %@ · %@, %@", $0, L10n.errorCount(errors), L10n.warningCount(warnings)) }
         guard languageServerActivity != message else { return }
         languageServerActivity = message
-        drawerVC.log(message ?? L10n.text("LSP · Disconnected"))
+        logActivity(message ?? L10n.text("LSP · Disconnected"))
     }
 }

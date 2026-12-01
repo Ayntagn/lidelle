@@ -82,7 +82,7 @@ package final class WorkspaceExplorerPlugin: ExplorerPlugin, SidebarDelegate {
         _ = sidebar.view
         sidebar.openFolder(root)
         watcher = WorkspaceWatcher(root: root) { [weak window] changes in window?.applyWorkspaceChanges(changes) }
-        if watcher == nil { window.drawerVC.log(L10n.text("Could not watch the workspace for file changes.")) }
+        if watcher == nil { window.logActivity(L10n.text("Could not watch the workspace for file changes.")) }
         if let url = window.documents.activeDocument?.fileURL { sidebar.revealFile(url) }
     }
 

@@ -41,8 +41,7 @@ final class ColdGrammarLaunchTests: XCTestCase {
         let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults, startsWithWelcome: true)
         let window = try XCTUnwrap(coordinator.window)
         defer { window.close() }
-        coordinator.showWindow(nil)
-        coordinator.restoreAfterFirstFrame()
+        coordinator.showStartupWindow()
         for _ in 0..<100 {
             if coordinator.hasRestoredSession { break }
             try await Task.sleep(for: .milliseconds(5))

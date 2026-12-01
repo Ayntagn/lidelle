@@ -125,18 +125,26 @@ final class LineNumberView: NSView {
 
         let selectedRange = tv.selectedRange()
         guard let sv = tv.enclosingScrollView else { return }
-        let visible = sv.contentView.bounds
-        let yOffset = visible.minY
-        let strip = NSRect(x: visible.minX - containerOrigin.x, y: rect.minY + yOffset - containerOrigin.y,
-                           width: visible.width, height: rect.height)
-        let glyphRange = lm.glyphRange(forBoundingRect: strip, in: tc)
+        func strip(in visible: NSRect) -> NSRect {
+            NSRect(x: visible.minX - containerOrigin.x, y: rect.minY + visible.minY - containerOrigin.y,
+                   width: visible.width, height: rect.height)
+        }
+        // The gutter can draw just before the native text view. Lay out only
+        // the damaged rows at the current scroll position in that case.
+        lm.ensureLayout(forBoundingRect: strip(in: sv.contentView.bounds), in: tc)
+        let yOffset = sv.contentView.bounds.minY
+        let viewportStrip = strip(in: sv.contentView.bounds)
+        let glyphRange = lm.glyphRange(forBoundingRectWithoutAdditionalLayout: viewportStrip, in: tc)
         let hasExtraLine = lm.extraLineFragmentTextContainer === tc
         var gi = glyphRange.location
         while gi < NSMaxRange(glyphRange) {
             var effectiveRange = NSRange()
-            let fragRect = lm.lineFragmentRect(forGlyphAt: gi, effectiveRange: &effectiveRange)
+            let fragRect = lm.lineFragmentRect(forGlyphAt: gi, effectiveRange: &effectiveRange,
+                                              withoutAdditionalLayout: true)
+            guard NSMaxRange(effectiveRange) > gi else { break }
             gi = NSMaxRange(effectiveRange)
-            guard fragRect.height > 0, fragRect.maxY > strip.minY, fragRect.minY < strip.maxY else { continue }
+            guard fragRect.height > 0, fragRect.maxY > viewportStrip.minY,
+                  fragRect.minY < viewportStrip.maxY else { continue }
             let start = lm.characterIndexForGlyph(at: effectiveRange.location)
             let offset = NSRange(location: start, length: 0)
             guard foldState?.touchesHidden(offset) != true else { continue }
@@ -182,7 +190,7 @@ final class LineNumberView: NSView {
             return
         }
         let location = NSRect(x: view.enclosingScrollView?.contentView.bounds.minX ?? 0, y: point.y + scrollOffset - view.textContainerOrigin.y, width: 36, height: 1)
-        let glyphs = layout.glyphRange(forBoundingRect: location, in: container)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: location, in: container)
         let offset: Int
         if glyphs.length > 0 {
             offset = layout.characterIndexForGlyph(at: glyphs.location)
@@ -222,7 +230,7 @@ final class LineNumberView: NSView {
         guard let view = textView, let layout = view.layoutManager, let container = view.textContainer else { return nil }
         let vertical = y + scrollOffset - view.textContainerOrigin.y
         let rect = NSRect(x: view.enclosingScrollView?.contentView.bounds.minX ?? 0, y: vertical, width: 36, height: 1)
-        let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
         if glyphs.length > 0 { return lineNumberAtOffset(layout.characterIndexForGlyph(at: glyphs.location)) }
         if view.string.isEmpty || (layout.extraLineFragmentRect.minY..<layout.extraLineFragmentRect.maxY).contains(vertical) {
             return lineNumberAtOffset(view.textStorage?.length ?? 0)

@@ -46,7 +46,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
         XCTAssertTrue(fixture.commands.execute(.documentSymbolPicker))
         try await waitUntil { fixture.picker?.resultTitles.contains("cachedSymbol") == true }
         XCTAssertEqual(fixture.picker?.resultTitles, ["Example", "cachedSymbol"])
-        XCTAssertFalse(fixture.coordinator.drawerVC.activityMessages.contains { $0.contains("sourcekit-lsp") })
+        XCTAssertFalse(fixture.coordinator.drawerActivityMessages.contains { $0.contains("sourcekit-lsp") })
         await fixture.coordinator.prepareForTermination()
     }
 
@@ -281,11 +281,11 @@ final class N6LanguageInterfaceTests: XCTestCase {
         let executable = try fixture.installServer()
         coordinator.settings.lspStartupMode = .automatic
         coordinator.settings.languageServerConfigurations[.python] = .init(executablePath: executable.path)
-        XCTAssertFalse(coordinator.drawerVC.activityMessages.contains { $0.contains("custom.python") })
+        XCTAssertFalse(coordinator.drawerActivityMessages.contains { $0.contains("custom.python") })
         let source = "def local_name():\n    return 42\n\ncall"
         try fixture.open("sample.py", source: source)
-        try await waitUntil(details: { coordinator.drawerVC.activityMessages.joined(separator: "\n") }) {
-            coordinator.drawerVC.activityMessages.contains { $0.hasSuffix(L10n.text("Ready")) && $0.contains("custom.python") }
+        try await waitUntil(details: { coordinator.drawerActivityMessages.joined(separator: "\n") }) {
+            coordinator.drawerActivityMessages.contains { $0.hasSuffix(L10n.text("Ready")) && $0.contains("custom.python") }
         }
 
         XCTAssertTrue(fixture.commands.execute(.documentSymbolPicker))

@@ -2,135 +2,154 @@ import LiteEditPluginAPI
 import AppKit
 import LiteEditCore
 
-package final class StatusBarView: AppearanceBackgroundView {
-    private let lineColLabel = NSTextField(labelWithString: L10n.format("Line: %ld  Col: %ld", 1, 1))
-    private let langLabel = NSTextField(labelWithString: L10n.text("Plain Text"))
-    private let errorCount = NSTextField(labelWithString: "0")
-    private let warningCount = NSTextField(labelWithString: "0")
-    private let errorIcon = NSImageView()
-    private let warningIcon = NSImageView()
-    private let diagnostics = NSView()
-    package let branchButton = NSButton(title: "", target: nil, action: nil)
-    package let diagnosticsButton = NSButton(title: "", target: nil, action: nil)
-    package let languageServerButton = NSButton(title: "", target: nil, action: nil)
-    package let drawerButton = ChromeIconButton("rectangle.bottomthird.inset.filled", label: L10n.text("Toggle Utility Drawer (⌘⇧Y)"))
+package final class StatusBarView: AppearanceBackgroundView, NSViewToolTipOwner {
+    package let branchButton = StatusBarControl(.branch)
+    package let diagnosticsButton = StatusBarControl(.diagnostics)
+    package let languageServerButton = StatusBarControl(.title)
+    package let drawerButton = StatusBarControl(.drawer)
     package var onSwitchGitBranch: (() -> Void)?
     package var onShowDiagnostics: (() -> Void)?
-    package var onLanguageServerClick: ((NSButton) -> Void)?
+    package var onLanguageServerClick: ((NSView) -> Void)?
     package var onToggleDrawer: (() -> Void)?
+
+    private let textFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    private var language = L10n.text("Plain Text")
+    private var encoding = ""
+    private var lineColumn = L10n.format("Line: %ld  Col: %ld", 1, 1)
+    private var showsLineColumn = true
+    private var languageFrame = NSRect.zero
+    private var encodingFrame = NSRect.zero
+    private var cursorFrame = NSRect.zero
+    private var dividerFrame = NSRect.zero
+    private lazy var languageElement = ChromeAccessibilityElement(role: .staticText, host: self)
+    private lazy var encodingElement = ChromeAccessibilityElement(role: .staticText, host: self)
+    private lazy var cursorElement = ChromeAccessibilityElement(role: .staticText, host: self)
 
     package override init(frame: NSRect) {
         super.init(frame: frame)
         fillColor = .windowBackgroundColor
-        setup()
+        clipsToBounds = true
+        for control in [branchButton, diagnosticsButton, languageServerButton, drawerButton] { addSubview(control) }
+        for control in [branchButton, diagnosticsButton, languageServerButton] { control.isHidden = true }
+        branchButton.onClick = { [weak self] in self?.onSwitchGitBranch?() }
+        diagnosticsButton.onClick = { [weak self] in self?.onShowDiagnostics?() }
+        languageServerButton.onClick = { [weak self] in
+            guard let self else { return }
+            self.onLanguageServerClick?(self.languageServerButton)
+        }
+        drawerButton.onClick = { [weak self] in self?.onToggleDrawer?() }
+        drawerButton.toolTip = L10n.text("Toggle Utility Drawer (⌘⇧Y)")
+        drawerButton.setAccessibilityLabel(drawerButton.toolTip)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
     }
 
     @available(*, unavailable)
     package required init?(coder: NSCoder) { fatalError() }
 
-    private func setup() {
-        let separator = NSBox()
-        separator.boxType = .separator
+    package override var wantsUpdateLayer: Bool { false }
 
-        branchButton.isBordered = false
-        branchButton.bezelStyle = .inline
-        branchButton.image = symbol("arrow.triangle.branch")
-        branchButton.imagePosition = .imageLeading
-        branchButton.font = .systemFont(ofSize: 11)
-        branchButton.contentTintColor = .secondaryLabelColor
-        branchButton.lineBreakMode = .byTruncatingMiddle
-        branchButton.setContentCompressionResistancePriority(.init(240), for: .horizontal)
-        branchButton.target = self
-        branchButton.action = #selector(switchGitBranch)
-        branchButton.isHidden = true
+    package override func layout() {
+        super.layout()
+        let gap: CGFloat = 8
+        let left = min(gap, bounds.width / 2)
+        let right = max(left, bounds.maxX - 10)
+        let drawerWidth = min(23, right - left)
+        drawerButton.frame = centeredRect(x: right - drawerWidth, width: drawerWidth, height: 22)
+        let dividerX = max(left, drawerButton.frame.minX - gap - 1)
+        dividerFrame = centeredRect(x: dividerX, width: min(1, drawerButton.frame.minX - dividerX), height: 13)
+        let textEnd = max(left, dividerX - gap)
 
-        languageServerButton.isBordered = false
-        languageServerButton.bezelStyle = .inline
-        languageServerButton.font = .systemFont(ofSize: 11)
-        languageServerButton.contentTintColor = .secondaryLabelColor
-        languageServerButton.lineBreakMode = .byTruncatingTail
-        languageServerButton.setContentCompressionResistancePriority(.init(230), for: .horizontal)
-        languageServerButton.target = self
-        languageServerButton.action = #selector(showLanguageServerActions(_:))
-        languageServerButton.isHidden = true
+        var branch = branchButton.preferredWidth
+        var diagnostics = diagnosticsButton.preferredWidth
+        var server = languageServerButton.preferredWidth
+        var lang = ChromeDrawing.textWidth(language, font: textFont)
+        var cursor = showsLineColumn ? min(150, ChromeDrawing.textWidth(lineColumn, font: textFont)) : 0
 
-        errorIcon.image = symbol("xmark.circle.fill")
-        warningIcon.image = symbol("exclamationmark.triangle.fill")
-        for icon in [errorIcon, warningIcon] {
-            icon.setAccessibilityElement(false)
-            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        func remaining() -> CGFloat {
+            let widths = [branch, diagnostics, server, lang, cursor].filter { $0 > 0 }
+            return textEnd - left - widths.reduce(0, +) - gap * CGFloat(max(0, widths.count - 1))
         }
-        let errors = NSStackView(views: [errorIcon, errorCount])
-        let warnings = NSStackView(views: [warningIcon, warningCount])
-        errors.spacing = 3
-        warnings.spacing = 3
-        let counters = NSStackView(views: [errors, warnings])
-        counters.spacing = 7
-        counters.translatesAutoresizingMaskIntoConstraints = false
 
-        for label in [lineColLabel, langLabel, errorCount, warningCount] {
-            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            label.textColor = .secondaryLabelColor
+        server = max(0, server + min(0, remaining()))
+        if server < 16 { server = 0 }
+        if remaining() < 0, branch > 0 { branch = branchButton.minimumWidth }
+        if remaining() < 0 { lang = 0 }
+        cursor = max(0, cursor + min(0, remaining()))
+        if cursor < 16 { cursor = 0 }
+        if remaining() < 0 { branch = 0 }
+        diagnostics = max(0, diagnostics + min(0, remaining()))
+
+        var leading = left
+        func placeLeading(width: CGFloat, height: CGFloat) -> NSRect {
+            guard width > 0 else { return .zero }
+            let result = centeredRect(x: leading, width: width, height: height)
+            leading += width + gap
+            return result
         }
-        for label in [lineColLabel, langLabel] { label.lineBreakMode = .byTruncatingTail }
-        for label in [errorCount, warningCount] { label.setAccessibilityElement(false) }
+        branchButton.frame = placeLeading(width: branch, height: 14)
+        diagnosticsButton.frame = placeLeading(width: diagnostics, height: 21)
+        languageServerButton.frame = placeLeading(width: server, height: 22)
+        cursorFrame = cursor > 0 ? centeredRect(x: textEnd - cursor, width: cursor, height: 22) : .zero
+        let langEnd = cursor > 0 ? cursorFrame.minX - gap : textEnd
+        languageFrame = lang > 0 ? centeredRect(x: langEnd - lang, width: lang, height: 22) : .zero
+        let encodingEnd = languageFrame.isEmpty ? langEnd : languageFrame.minX - gap
+        let encodingWidth = encoding.isEmpty ? 0 : ChromeDrawing.textWidth(encoding, font: textFont)
+        let fitsEncoding = encodingWidth > 0 && encodingEnd - encodingWidth >= leading
+        encodingFrame = fitsEncoding ? centeredRect(x: encodingEnd - encodingWidth, width: encodingWidth, height: 22) : .zero
 
-        diagnosticsButton.isBordered = false
-        diagnosticsButton.target = self
-        diagnosticsButton.action = #selector(showDiagnostics)
-        diagnosticsButton.translatesAutoresizingMaskIntoConstraints = false
-        diagnostics.addSubview(counters)
-        diagnostics.addSubview(diagnosticsButton)
-        diagnostics.isHidden = true
-        diagnosticsButton.isHidden = true
-
-        drawerButton.target = self
-        drawerButton.action = #selector(toggleDrawer)
-        let divider = NSBox()
-        divider.boxType = .separator
-        let row = NSStackView(views: [
-            branchButton, diagnostics, languageServerButton, NSView(), langLabel, lineColLabel, divider, drawerButton,
-        ])
-        row.alignment = .centerY
-        row.spacing = 8
-        row.detachesHiddenViews = true
-        row.setVisibilityPriority(.init(600), for: langLabel)
-        row.setVisibilityPriority(.init(300), for: languageServerButton)
-        row.setClippingResistancePriority(.defaultHigh, for: .horizontal)
-        lineColLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        for child in [row, separator] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(child)
-        }
-        NSLayoutConstraint.activate([
-            divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalToConstant: 13),
-            drawerButton.widthAnchor.constraint(equalToConstant: 23),
-            drawerButton.heightAnchor.constraint(equalToConstant: 22),
-            branchButton.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
-            lineColLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
-            languageServerButton.widthAnchor.constraint(lessThanOrEqualToConstant: 176),
-            languageServerButton.heightAnchor.constraint(equalToConstant: 22),
-            counters.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor, constant: 4),
-            counters.trailingAnchor.constraint(equalTo: diagnostics.trailingAnchor, constant: -4),
-            counters.centerYAnchor.constraint(equalTo: diagnostics.centerYAnchor),
-            diagnostics.heightAnchor.constraint(equalToConstant: 21),
-            diagnosticsButton.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor),
-            diagnosticsButton.trailingAnchor.constraint(equalTo: diagnostics.trailingAnchor),
-            diagnosticsButton.topAnchor.constraint(equalTo: diagnostics.topAnchor),
-            diagnosticsButton.bottomAnchor.constraint(equalTo: diagnostics.bottomAnchor),
-            separator.topAnchor.constraint(equalTo: topAnchor),
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        removeAllToolTips()
+        if !encodingFrame.isEmpty { addToolTip(encodingFrame, owner: self, userData: nil) }
+        if !languageFrame.isEmpty { addToolTip(languageFrame, owner: self, userData: nil) }
+        if !cursorFrame.isEmpty { addToolTip(cursorFrame, owner: self, userData: nil) }
+        needsDisplay = true
     }
 
-    private func symbol(_ name: String) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+    private func centeredRect(x: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
+        let height = min(bounds.height, height)
+        return NSRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
+    }
+
+    package override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            NSColor.separatorColor.setFill()
+            NSRect(x: bounds.minX, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+            dividerFrame.fill()
+            ChromeDrawing.drawText(encoding, font: textFont, in: encodingFrame)
+            ChromeDrawing.drawText(language, font: textFont, in: languageFrame)
+            ChromeDrawing.drawText(lineColumn, font: textFont, in: cursorFrame)
+        }
+    }
+
+    package func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+                      userData data: UnsafeMutableRawPointer?) -> String {
+        if cursorFrame.contains(point) { return lineColumn }
+        if encodingFrame.contains(point) { return encoding }
+        return language
+    }
+
+    package override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = [branchButton, diagnosticsButton, languageServerButton].filter {
+            !$0.isHidden && !$0.frame.isEmpty
+        }
+        if !encodingFrame.isEmpty {
+            encodingElement.frameInHost = encodingFrame
+            encodingElement.setAccessibilityLabel(encoding)
+            children.append(encodingElement)
+        }
+        if !languageFrame.isEmpty {
+            languageElement.frameInHost = languageFrame
+            languageElement.setAccessibilityLabel(language)
+            children.append(languageElement)
+        }
+        if !cursorFrame.isEmpty {
+            cursorElement.frameInHost = cursorFrame
+            cursorElement.setAccessibilityLabel(lineColumn)
+            children.append(cursorElement)
+        }
+        if !drawerButton.frame.isEmpty { children.append(drawerButton) }
+        return children
     }
 
     package func updateBranch(_ branch: String?) {
@@ -138,37 +157,39 @@ package final class StatusBarView: AppearanceBackgroundView {
         branchButton.isHidden = branch == nil
         branchButton.toolTip = branch.map { L10n.format("%@ · Switch Branch…", $0) }
         branchButton.setAccessibilityLabel(branch.map { L10n.format("Git branch %@. Switch branch.", $0) })
+        needsLayout = true
     }
 
     package func updateCursor(line: Int, col: Int) {
-        lineColLabel.stringValue = L10n.format("Line: %ld  Col: %ld", line, col)
-        lineColLabel.toolTip = lineColLabel.stringValue
+        let next = L10n.format("Line: %ld  Col: %ld", line, col)
+        guard lineColumn != next else { return }
+        lineColumn = next
+        needsLayout = true
     }
 
     package func updateMedia(_ label: String) {
-        lineColLabel.isHidden = true
-        langLabel.stringValue = label
-        langLabel.toolTip = label
+        language = label
+        encoding = ""
+        showsLineColumn = false
+        needsLayout = true
     }
 
-    package func updateLanguage(_ lang: DocumentLanguage) {
-        lineColLabel.isHidden = false
-        langLabel.stringValue = L10n.languageName(lang)
-        langLabel.toolTip = langLabel.stringValue
+    package func updateLanguage(_ lang: DocumentLanguage, encoding: String = "") {
+        language = L10n.languageName(lang)
+        self.encoding = encoding
+        showsLineColumn = true
+        needsLayout = true
     }
 
     package func updateLanguageServer(_ status: String?, errors: Int, warnings: Int, showsDiagnostics: Bool = true) {
         updateLanguageServerBadge(status)
-        diagnostics.isHidden = (!showsDiagnostics || status == nil) && errors == 0 && warnings == 0
-        diagnosticsButton.isHidden = diagnostics.isHidden
-        errorCount.stringValue = String(errors)
-        warningCount.stringValue = String(warnings)
-        errorIcon.contentTintColor = errors > 0 ? .systemRed : .secondaryLabelColor
-        warningIcon.contentTintColor = warnings > 0 ? .systemOrange : .secondaryLabelColor
+        diagnosticsButton.isHidden = (!showsDiagnostics || status == nil) && errors == 0 && warnings == 0
+        diagnosticsButton.setCounts(errors: errors, warnings: warnings)
         let counts = L10n.format("%@, %@. Show diagnostics.", L10n.errorCount(errors), L10n.warningCount(warnings))
         let description = status.map { "\($0). \(counts)" } ?? counts
         diagnosticsButton.toolTip = description
         diagnosticsButton.setAccessibilityLabel(description)
+        needsLayout = true
     }
 
     package func updateLanguageServerBadge(_ title: String?) {
@@ -177,18 +198,171 @@ package final class StatusBarView: AppearanceBackgroundView {
         languageServerButton.isHidden = title == nil
         languageServerButton.toolTip = title
         languageServerButton.setAccessibilityLabel(title)
+        needsLayout = true
     }
 
-    @objc private func switchGitBranch() { onSwitchGitBranch?() }
-    @objc private func showDiagnostics() { onShowDiagnostics?() }
-    @objc private func showLanguageServerActions(_ sender: NSButton) { onLanguageServerClick?(sender) }
-    @objc private func toggleDrawer() { onToggleDrawer?() }
-
     package func setDrawerVisible(_ visible: Bool) {
-        drawerButton.contentTintColor = visible ? .controlAccentColor : .secondaryLabelColor
+        drawerButton.drawerVisible = visible
         let label = visible ? L10n.text("Hide Utility Drawer (⌘⇧Y)") : L10n.text("Show Utility Drawer (⌘⇧Y)")
         drawerButton.toolTip = label
         drawerButton.setAccessibilityLabel(label)
         drawerButton.setAccessibilityValue(visible ? 1 : 0)
+    }
+}
+
+/// A status item has a single native hit target that also supplies its accessibility action.
+package final class StatusBarControl: NSView {
+    fileprivate enum Style { case branch, diagnostics, title, drawer }
+
+    package fileprivate(set) var title = "" { didSet { needsDisplay = true } }
+    fileprivate var onClick: (() -> Void)?
+    fileprivate var drawerVisible = false { didSet { needsDisplay = true } }
+
+    private let style: Style
+    private let titleFont = NSFont.systemFont(ofSize: 11)
+    private let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    private let branchIcon = WorkspaceIconBadge(symbol: "arrow.triangle.branch")
+    private var errorCount = 0
+    private var warningCount = 0
+    private var errorText = "0"
+    private var warningText = "0"
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+    private var pressed = false
+
+    fileprivate init(_ style: Style) {
+        self.style = style
+        super.init(frame: .zero)
+        clipsToBounds = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+    }
+
+    @available(*, unavailable)
+    package required init?(coder: NSCoder) { fatalError() }
+
+    fileprivate func setCounts(errors: Int, warnings: Int) {
+        errorCount = errors
+        warningCount = warnings
+        errorText = String(errors)
+        warningText = String(warnings)
+        needsDisplay = true
+    }
+
+    private var errorIcon: WorkspaceIconBadge {
+        .init(symbol: "xmark.circle.fill", color: errorCount > 0 ? .systemRed : .secondaryLabelColor)
+    }
+
+    private var warningIcon: WorkspaceIconBadge {
+        .init(symbol: "exclamationmark.triangle.fill", color: warningCount > 0 ? .systemOrange : .secondaryLabelColor)
+    }
+
+    fileprivate var preferredWidth: CGFloat {
+        guard !isHidden else { return 0 }
+        switch style {
+        case .branch:
+            return min(150, ChromeDrawing.textWidth(title, font: titleFont) + iconWidth(branchIcon) + 6)
+        case .diagnostics:
+            return iconWidth(errorIcon) + iconWidth(warningIcon) + 21
+                + ChromeDrawing.textWidth(errorText, font: countFont) + ChromeDrawing.textWidth(warningText, font: countFont)
+        case .title:
+            return min(176, ChromeDrawing.textWidth(title, font: titleFont) + 4)
+        case .drawer:
+            return 23
+        }
+    }
+
+    fileprivate var minimumWidth: CGFloat { iconWidth(branchIcon) }
+
+    private func iconWidth(_ icon: WorkspaceIconBadge) -> CGFloat { icon.image(size: 10)?.alignmentRect.width ?? 0 }
+
+    package override func draw(_ dirtyRect: NSRect) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if hovered || pressed { ChromeDrawing.drawHighlight(in: bounds.insetBy(dx: 2, dy: 2), pressed: pressed) }
+            switch style {
+            case .branch:
+                let width = min(bounds.width, iconWidth(branchIcon))
+                ChromeDrawing.drawIcon(branchIcon, size: 10,
+                                       in: NSRect(x: 0, y: 0, width: width, height: bounds.height))
+                ChromeDrawing.drawText(title, font: titleFont,
+                                       in: NSRect(x: width + 4, y: 0, width: max(0, bounds.width - width - 6), height: bounds.height),
+                                       middleTruncation: true)
+            case .diagnostics:
+                let second = drawCount(errorText, icon: errorIcon, x: 4)
+                _ = drawCount(warningText, icon: warningIcon, x: second + 7)
+            case .title:
+                ChromeDrawing.drawText(title, font: titleFont, in: bounds.insetBy(dx: 2, dy: 0))
+            case .drawer:
+                let icon = WorkspaceIconBadge(symbol: "rectangle.bottomthird.inset.filled",
+                                              color: drawerVisible ? .controlAccentColor : .secondaryLabelColor)
+                ChromeDrawing.drawIcon(icon, size: 13, in: bounds)
+            }
+            if window?.firstResponder === self { ChromeDrawing.drawFocus(in: bounds) }
+        }
+    }
+
+    private func drawCount(_ title: String, icon: WorkspaceIconBadge, x: CGFloat) -> CGFloat {
+        let iconRect = NSRect(x: x, y: 0, width: iconWidth(icon), height: bounds.height)
+        let labelWidth = ChromeDrawing.textWidth(title, font: countFont)
+        ChromeDrawing.drawIcon(icon, size: 10, in: iconRect)
+        let label = NSRect(x: iconRect.maxX + 3, y: 0, width: labelWidth, height: bounds.height)
+        ChromeDrawing.drawText(title, font: countFont, in: label)
+        return label.maxX
+    }
+
+    package override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    package override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    package override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    package override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+    package override func mouseDown(with event: NSEvent) {
+        pressed = true
+        needsDisplay = true
+    }
+
+    package override func mouseUp(with event: NSEvent) {
+        let activate = pressed && bounds.contains(convert(event.locationInWindow, from: nil))
+        pressed = false
+        needsDisplay = true
+        if activate { performClick(nil) }
+    }
+
+    package override var acceptsFirstResponder: Bool { !isHidden && !frame.isEmpty }
+    package override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    package override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+
+    package override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.specialKey {
+        case .enter, .carriageReturn, .newline: performClick(nil)
+        case nil where event.charactersIgnoringModifiers == " ": performClick(nil)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    package func performClick(_ sender: Any?) {
+        guard !isHidden else { return }
+        onClick?()
+    }
+
+    package override func accessibilityPerformPress() -> Bool {
+        guard !isHidden else { return false }
+        performClick(nil)
+        return true
     }
 }

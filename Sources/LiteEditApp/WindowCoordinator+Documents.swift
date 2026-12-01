@@ -61,7 +61,7 @@ extension WindowCoordinator {
         dismissFloatingPickers(.superseded)
         workspaceReadTask?.cancel()
         diskComparisonTask?.cancel()
-        deferredRestore?.cancel()
+        cancelStartupRestore()
         if hasRestoredSession { saveSession() }
         restoredMediaStates = mediaPreview?.snapshot() ?? restoredMediaStates
         approvedWindowClose = true
@@ -72,7 +72,9 @@ extension WindowCoordinator {
     func windowDidBecomeKey(_ notification: Notification) {
         sourceControl?.updateContext(force: true)
         refreshInlineBlame(line: nil, force: true)
-        if explorer == nil { refreshOpenFilesFromDisk() }
+        let refreshFiles = !skipRestoredFilesRefreshOnNextKey
+        skipRestoredFilesRefreshOnNextKey = false
+        if explorer == nil, refreshFiles { refreshOpenFilesFromDisk() }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -84,7 +86,7 @@ extension WindowCoordinator {
         if hasRestoredSession { saveSession() }
         restoredMediaStates = mediaPreview?.snapshot() ?? restoredMediaStates
         terminating = true
-        deferredRestore?.cancel()
+        cancelStartupRestore()
         workspaceReadTask?.cancel()
         diskComparisonTask?.cancel()
         formatTask?.cancel()

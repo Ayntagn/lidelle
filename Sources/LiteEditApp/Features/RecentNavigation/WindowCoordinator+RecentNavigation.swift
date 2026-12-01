@@ -50,6 +50,7 @@ extension WindowCoordinator {
 
     func updateWelcome() {
         let empty = workspace.rootURL == nil && editorLayout.recentTabIDs.isEmpty
+        if empty, (restoringLayout || deferredRestore != nil), !welcomeRequested { return }
         guard welcomeRequested || empty else {
             workspaceVC.hideWelcome()
             refreshInlineBlame()

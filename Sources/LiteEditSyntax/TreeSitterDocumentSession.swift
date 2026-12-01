@@ -15,18 +15,21 @@ final class TreeSitterDocumentSession {
     // Swift String on every snapshot of the same revision.
     private var content: NSString
 
-    init(language: DocumentLanguage, content: String, revision: Int, registry: LanguageRegistry, usesTSX: Bool = false) throws {
+    init(language: DocumentLanguage, content: String, revision: Int, registry: LanguageRegistry, usesTSX: Bool = false,
+         cancellation: SyntaxCancellation? = nil) throws {
+        try cancellation?.check()
         guard let grammar = try registry.grammar(for: language, usesTSX: usesTSX) else {
             throw TreeSitterError.unsupportedLanguage(language)
         }
-        let buffer = try UTF16Buffer(content)
+        let buffer = try UTF16Buffer(content, cancellation: cancellation)
         guard let parser = ts_parser_new() else { throw TreeSitterError.parserUnavailable }
         guard ts_parser_set_language(parser, grammar.language) else {
             ts_parser_delete(parser)
             throw TreeSitterError.parserUnavailable
         }
-        guard let tree = buffer.parse(using: parser, oldTree: nil) else {
+        guard let tree = buffer.parse(using: parser, oldTree: nil, cancellation: cancellation) else {
             ts_parser_delete(parser)
+            try cancellation?.check()
             throw TreeSitterError.parseFailed
         }
         self.language = language
@@ -45,7 +48,9 @@ final class TreeSitterDocumentSession {
     }
 
     /// Includes the replacement itself even if the tree shape stayed the same.
-    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int, baseRevision: Int? = nil) throws -> [NSRange] {
+    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int, baseRevision: Int? = nil,
+                   cancellation: SyntaxCancellation? = nil) throws -> [NSRange] {
+        try cancellation?.check()
         let updated = content as NSString
         guard (baseRevision ?? revision - 1) == self.revision, revision > self.revision,
               edit.oldRange.location == edit.newRange.location,
@@ -62,9 +67,10 @@ final class TreeSitterDocumentSession {
         defer { ts_tree_delete(editedTree) }
         var coordinates = inputEdit
         ts_tree_edit(editedTree, &coordinates)
-        guard let newTree = buffer.parse(using: parser, oldTree: editedTree) else {
+        guard let newTree = buffer.parse(using: parser, oldTree: editedTree, cancellation: cancellation) else {
             _ = buffer.replace(edit.newRange, with: oldUnits)
             ts_parser_reset(parser)
+            try cancellation?.check()
             throw TreeSitterError.parseFailed
         }
 
@@ -88,6 +94,13 @@ final class TreeSitterDocumentSession {
 
     func snapshot() -> TreeSitterHighlightSnapshot {
         TreeSitterHighlightSnapshot(tree: ts_tree_copy(tree)!, grammar: grammar, content: content, length: buffer.count)
+    }
+
+    var estimatedRetainedBytes: Int {
+        // The O(1) visible-node count proxies for heap subtrees, which also
+        // include child links, hidden grammar rules, and allocator overhead.
+        let nodes = Int(ts_node_descendant_count(ts_tree_root_node(tree)))
+        return nodes * 96 + buffer.retainedBytes + content.length * MemoryLayout<UInt16>.stride
     }
 
     private func dependentCaptures(in tree: OpaquePointer, length: Int, touching ranges: [NSRange]) -> [NSRange] {
@@ -121,14 +134,19 @@ private struct UTF16Buffer {
     // the byte column, including the CR in CRLF.
     private var lineStarts: [Int]
     var count: Int { units.count }
+    var retainedBytes: Int {
+        units.capacity * MemoryLayout<UInt16>.stride + lineStarts.capacity * MemoryLayout<Int>.stride
+    }
 
-    init(_ text: String) throws {
+    init(_ text: String, cancellation: SyntaxCancellation?) throws {
+        try cancellation?.check()
         let length = text.utf16.count
         guard length <= Int(UInt32.max / 2) else { throw TreeSitterError.inputTooLarge }
         units = Array(text.utf16)
         lineStarts = [0]
-        for (index, unit) in units.enumerated() where unit == 0x0A {
-            lineStarts.append(index + 1)
+        for (index, unit) in units.enumerated() {
+            if index.isMultiple(of: 4_096) { try cancellation?.check() }
+            if unit == 0x0A { lineStarts.append(index + 1) }
         }
     }
 
@@ -180,8 +198,9 @@ private struct UTF16Buffer {
         return TSPoint(row: UInt32(row), column: UInt32(column * 2))
     }
 
-    func parse(using parser: OpaquePointer, oldTree: OpaquePointer?) -> OpaquePointer? {
-        units.withUnsafeBytes { buffer in
+    func parse(using parser: OpaquePointer, oldTree: OpaquePointer?, cancellation: SyntaxCancellation?) -> OpaquePointer? {
+        guard cancellation?.isCancelled != true else { return nil }
+        return units.withUnsafeBytes { buffer in
             withUnsafePointer(to: buffer) { payload in
                 let input = TSInput(
                     payload: UnsafeMutableRawPointer(mutating: payload),
@@ -197,7 +216,17 @@ private struct UTF16Buffer {
                     encoding: TSInputEncodingUTF16LE,
                     decode: nil
                 )
-                return ts_parser_parse(parser, oldTree, input)
+                guard let cancellation else { return ts_parser_parse(parser, oldTree, input) }
+                return withExtendedLifetime(cancellation) {
+                    let options = TSParseOptions(
+                        payload: Unmanaged.passUnretained(cancellation).toOpaque(),
+                        progress_callback: { state in
+                            guard let payload = state?.pointee.payload else { return false }
+                            return Unmanaged<SyntaxCancellation>.fromOpaque(payload).takeUnretainedValue().isCancelled
+                        }
+                    )
+                    return ts_parser_parse_with_options(parser, oldTree, input, options)
+                }
             }
         }
     }

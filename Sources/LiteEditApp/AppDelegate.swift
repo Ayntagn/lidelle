@@ -18,8 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if let wc = windowController { return wc }
         let wc = WindowCoordinator(commands: commands, startsWithWelcome: true)
         windowController = wc
-        wc.showWindow(nil)
-        wc.restoreAfterFirstFrame()
+        wc.showStartupWindow()
         return wc
     }
 
@@ -268,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                                            isEnabled: { [weak self] in self?.isCoreCommandEnabled(id) ?? false })
         commands.register(descriptor, recordInHistory: recordInHistory) { [weak self] in
             guard let self else { return }
-            action(self.ensureWindowControllerReady())
+            self.ensureWindowControllerReady().performAfterStartup(action)
         }
         return menuItem(descriptor, modifiers: modifiers)
     }
@@ -288,7 +287,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
            let allowed = review.validate(id, in: key) {
             guard allowed, !review.run(id, in: key) else { return }
         }
-        commands.execute(id)
+        if let controller = windowController {
+            controller.performAfterStartup { [weak self] _ in self?.commands.execute(id) }
+        } else {
+            commands.execute(id)
+        }
     }
 
     private func isCoreCommandEnabled(_ id: CommandID) -> Bool {
@@ -398,17 +401,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func openRecentFile(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
-        ensureWindowControllerReady().openFile(url)
+        ensureWindowControllerReady().performAfterStartup { $0.openFile(url) }
     }
 
     @objc private func openRecentFolder(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
-        ensureWindowControllerReady().openFolderDirect(url)
+        ensureWindowControllerReady().performAfterStartup { $0.openFolderDirect(url) }
     }
 
     @objc private func doClearRecent() {
-        RecentItems.clearAll()
-        windowController?.updateWelcome()
+        if let controller = windowController {
+            controller.performAfterStartup {
+                RecentItems.clearAll()
+                $0.updateWelcome()
+            }
+        } else {
+            RecentItems.clearAll()
+        }
     }
 }
 

@@ -34,6 +34,15 @@ struct LexerLineState: Equatable, Sendable {
     var embedding: LexerEmbedding?
     var tag: LexerTag?
     var yamlScalarIndent: Int?
+
+    var retainedBytes: Int {
+        var bytes = modes.capacity * MemoryLayout<Mode>.stride + heredocs.capacity * MemoryLayout<Heredoc>.stride
+        for heredoc in heredocs { bytes += heredoc.delimiter.capacity * MemoryLayout<UInt16>.stride }
+        if let block { bytes += (block.terminator.capacity + block.nestedStart.capacity) * MemoryLayout<UInt16>.stride }
+        if case let .active(_, _, state) = embedding { bytes += MemoryLayout<Self>.stride + state.retainedBytes }
+        if let value = tag?.rawValue { bytes += value.utf8.count }
+        return bytes
+    }
 }
 
 struct LexerDelimitedBlock: Equatable, Sendable {
@@ -136,18 +145,30 @@ final class ResumableLexerSession {
         }
     }
 
-    init?(language: DocumentLanguage, content: String, revision: Int) {
-        guard Self.supports(language) else { return nil }
+    init?(language: DocumentLanguage, content: String, revision: Int, cancellation: SyntaxCancellation? = nil) {
+        guard Self.supports(language), cancellation?.isCancelled != true else { return nil }
         self.language = language
         self.revision = revision
         units = Array(content.utf16)
         current = LexerSnapshot(checkpoints: [], length: units.count)
-        current = scan(start: 0, state: LexerLineState(), prefix: [], edit: nil).snapshot
+        guard let result = scan(start: 0, state: LexerLineState(), prefix: [], edit: nil,
+                                cancellation: cancellation) else { return nil }
+        current = result.snapshot
     }
 
     func snapshot() -> LexerSnapshot { current }
 
-    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int, baseRevision: Int? = nil) throws -> NSRange {
+    var estimatedRetainedBytes: Int {
+        let checkpoints = current.checkpoints
+        let base = units.capacity * MemoryLayout<UInt16>.stride + checkpoints.capacity * MemoryLayout<LexerSnapshot.Checkpoint>.stride
+        return checkpoints.reduce(base) {
+            $0 + $1.tokens.capacity * MemoryLayout<SyntaxTokenSpan>.stride + $1.state.retainedBytes
+        }
+    }
+
+    func applyEdit(_ edit: SyntaxEdit, content: String, revision: Int, baseRevision: Int? = nil,
+                   cancellation: SyntaxCancellation? = nil) throws -> NSRange {
+        try cancellation?.check()
         let text = content as NSString
         guard (baseRevision ?? revision - 1) == self.revision, revision > self.revision,
               edit.oldRange.location == edit.newRange.location,
@@ -169,10 +190,15 @@ final class ResumableLexerSession {
         // replacement can turn its final bare CR into the first half of CRLF.
         let index = current.checkpointIndex(at: max(0, start - 1))
         let checkpoint = current.checkpoints.isEmpty ? nil : current.checkpoints[index]
+        let oldUnits = cancellation == nil ? [] : Array(units[start..<oldEnd])
         units.replaceSubrange(start..<oldEnd, with: replacement)
         let resume = checkpoint?.offset ?? 0
-        let result = scan(start: resume, state: checkpoint?.state ?? LexerLineState(),
-                          prefix: Array(current.checkpoints.prefix(index)), edit: edit)
+        guard let result = scan(start: resume, state: checkpoint?.state ?? LexerLineState(),
+                                prefix: Array(current.checkpoints.prefix(index)), edit: edit,
+                                cancellation: cancellation) else {
+            units.replaceSubrange(start..<newEnd, with: oldUnits)
+            throw CancellationError()
+        }
         current = result.snapshot
         self.revision = revision
         return NSRange(location: resume, length: result.reusedSuffixOffset - resume)
@@ -181,8 +207,9 @@ final class ResumableLexerSession {
     private static func isTrailingSurrogate(_ unit: UInt16) -> Bool { (0xDC00...0xDFFF).contains(unit) }
 
     private func scan(
-        start: Int, state: LexerLineState, prefix: [LexerSnapshot.Checkpoint], edit: SyntaxEdit?
-    ) -> (snapshot: LexerSnapshot, reusedSuffixOffset: Int) {
+        start: Int, state: LexerLineState, prefix: [LexerSnapshot.Checkpoint], edit: SyntaxEdit?,
+        cancellation: SyntaxCancellation?
+    ) -> (snapshot: LexerSnapshot, reusedSuffixOffset: Int)? {
         var lexer = LineLexer(units: units, language: language, state: state)
         var checkpoints = prefix
         var offset = start
@@ -206,6 +233,7 @@ final class ResumableLexerSession {
         }
 
         while offset < units.count {
+            if lineCount == 0, cancellation?.isCancelled == true { return nil }
             if let edit, offset >= NSMaxRange(edit.newRange) {
                 let oldOffset = offset - edit.delta
                 while candidate < current.checkpoints.count, current.checkpoints[candidate].offset < oldOffset {

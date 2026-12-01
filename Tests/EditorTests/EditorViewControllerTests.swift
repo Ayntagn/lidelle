@@ -174,6 +174,7 @@ extension EditorViewControllerTests {
 
         let caret = NSRange(location: 25, length: 0)
         let target = NSRange(location: 8_000 * line.utf16.count, length: 1)
+        editor.goToLine(8_001)
         manager.ensureLayout(forCharacterRange: target)
         let glyphs = manager.glyphRange(forCharacterRange: target, actualCharacterRange: nil)
         let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
@@ -181,6 +182,8 @@ extension EditorViewControllerTests {
         editor.scrollView.contentView.scroll(to: NSPoint(x: 0, y: rect.minY))
         let origin = editor.scrollView.contentView.bounds.origin
         XCTAssertGreaterThan(origin.y, 10_000)
+        let original = try XCTUnwrap(editor.viewportState(for: document.id))
+        XCTAssertNotNil(original.scrollAnchor)
 
         documents.newDocument()
         await flushViewportRestoration()
@@ -188,7 +191,11 @@ extension EditorViewControllerTests {
         await flushViewportRestoration()
 
         XCTAssertEqual(editor.textView.selectedRange(), caret)
-        XCTAssertEqual(editor.scrollView.contentView.bounds.origin.y, origin.y, accuracy: 1)
+        // Rebinding discards TextKit's estimates for the unlaid prefix.
+        // Compare the actual line and fraction rather than its estimated y.
+        let restored = try XCTUnwrap(editor.viewportState(for: document.id))
+        XCTAssertEqual(restored.scrollAnchor, original.scrollAnchor)
+        XCTAssertEqual(restored.lineFraction, original.lineFraction, accuracy: 0.07)
         XCTAssertLessThan(manager.firstUnlaidCharacterIndex(), editor.textView.string.utf16.count)
     }
 

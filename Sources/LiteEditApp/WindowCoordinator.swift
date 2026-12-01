@@ -14,8 +14,15 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var inspectorItem: NSSplitViewItem!
     var centerItem: NSSplitViewItem!
     var workspaceVC: WorkspaceViewController!
-    lazy var inspectorVC = InspectorViewController()
-    lazy var drawerVC = BottomDrawerViewController()
+    var inspectorVC: InspectorViewController?
+    var requestedInspectorSection: InspectorViewController.Section = .information
+    var pendingInspectorSymbol: InspectorViewController.Symbol?
+    var drawerVC: BottomDrawerViewController?
+    var pendingDrawerDiagnostics: (rows: [BottomDrawerViewController.Diagnostic], errors: Int, warnings: Int) = ([], 0, 0)
+    var pendingActivity = BottomDrawerViewController.ActivityLog()
+    var drawerDiagnosticMenu: BottomDrawerViewController.DiagnosticMenu? {
+        didSet { drawerVC?.diagnosticMenu = drawerDiagnosticMenu }
+    }
     var toolbarController: WindowToolbarController!
     var splitObservations: [NSKeyValueObservation] = []
     var hasOpenedInspector = false
@@ -26,9 +33,9 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var prefersInspectorInNarrowWindow = false
     var sidebarHost: SidebarPanelHost!
     var tabBar: TabBarView { focusedPane.tabBar }
+    var findBar: FindBarView? { workspaceVC.findBar }
     var focusedPane: EditorPaneViewController { workspaceVC.focusedPane }
     var panes: [PaneID: EditorPaneViewController] { workspaceVC.splitContainer.panes }
-    var findBar: FindBarView!
     var editorVC: EditorViewController { focusedPane.editor }
     var statusBar: StatusBarView!
 
@@ -49,6 +56,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var delayingPluginDemand = false
     var startupSessionSnapshot: SessionSnapshot?
     var deferredRestore: Task<Void, Never>?
+    var startupActions: [(WindowCoordinator) -> Void] = []
+    var skipRestoredFilesRefreshOnNextKey = false
     var restoringLayout = false
     var pluginActivationTasks: [String: Task<Void, Never>] = [:]
     let pluginViews = WindowPluginViews()
@@ -168,9 +177,9 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         installRecentNavigationCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
         if startsWithWelcome {
-            updateWelcome()
             let snapshot = sessions.load()
             startupSessionSnapshot = snapshot
+            if !snapshot.hasRestoreCandidates { updateWelcome() }
             // The content controller can resize the window as it is installed.
             if snapshot.windowZoomed { Self.applyRestoredZoom(to: w) }
         } else {
@@ -197,7 +206,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                    let hit = content.hitTest(content.convert(event.locationInWindow, from: nil)),
                    let pane = self.workspaceVC.splitContainer.panes.values.first(where: { hit.isDescendant(of: $0.view) }),
                    hit.isDescendant(of: pane.tabBar) == false {
-                    if !self.findBar.isHidden, pane.id != self.editorLayout.focusedPaneID {
+                    if self.workspaceVC.isFindVisible, pane.id != self.editorLayout.focusedPaneID {
                         let id = pane.id
                         // Let AppKit deliver the click before the relocated HUD can cover it.
                         DispatchQueue.main.async { [weak self] in self?.focusPane(id, moveResponder: false) }
@@ -234,34 +243,20 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         sidebarHost = SidebarPanelHost()
         sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
 
-        workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerVC, themeManager: themeManager) { [unowned self] id in
+        let drawerHost = NSViewController()
+        drawerHost.view = NSView()
+        workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerHost, themeManager: themeManager) { [unowned self] id in
             self.makePane(id, events: events)
         }
         workspaceVC.splitContainer.onRatioChanged = { [weak self] path, ratio in
             self?.documents.updatePaneTree { $0.setRatio(ratio, forSplitAt: path) }
         }
-        findBar = workspaceVC.findBar
-        findBar.delegate = self
+        workspaceVC.findBarDelegate = self
         statusBar = workspaceVC.statusBar
         statusBar.onSwitchGitBranch = { [weak self] in self?.runGitCommand(.gitSwitchBranch) }
         statusBar.onToggleDrawer = { [weak self] in self?.toggleUtilityDrawer() }
         statusBar.onShowDiagnostics = { [weak self] in self?.showDiagnostics() }
         statusBar.onLanguageServerClick = { [weak self] button in self?.showLanguageServerActions(from: button) }
-        drawerVC.onClose = { [weak self] in self?.setDrawerVisible(false) }
-        drawerVC.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
-        inspectorVC.onSectionChange = { [weak self] section in self?.inspectorSectionChanged(section) }
-        inspectorVC.onShowReferences = { [weak self] offset in
-            self?.runLanguageCommand(.findReferences, offset: offset)
-        }
-        inspectorVC.onLanguageChange = { [weak self] language in
-            guard let self, !self.showingDiff, let id = self.documents.activeDocumentID else { return }
-            self.documents.setLanguage(language, for: id)
-        }
-        inspectorVC.onTextSettingsChange = { [weak self] settings in
-            guard let self, !self.showingDiff else { return }
-            self.editorVC.setTextSettings(settings)
-        }
-
         let navigator = NSViewController()
         navigator.view = sidebarHost
         sidebarItem = NSSplitViewItem(sidebarWithViewController: navigator)
@@ -276,7 +271,9 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         centerItem = NSSplitViewItem(viewController: workspaceVC)
         centerItem.minimumThickness = 320
         if #available(macOS 26.0, *) { centerItem.automaticallyAdjustsSafeAreaInsets = true }
-        inspectorItem = NSSplitViewItem(inspectorWithViewController: inspectorVC)
+        let inspectorHost = NSViewController()
+        inspectorHost.view = AppearanceBackgroundView(fillColor: .clear)
+        inspectorItem = NSSplitViewItem(inspectorWithViewController: inspectorHost)
         inspectorItem.minimumThickness = 220
         inspectorItem.maximumThickness = 360
         inspectorItem.preferredThicknessFraction = 260.0 / 1100
@@ -303,7 +300,10 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                     self.toolbarController.refresh()
                     if item === self.inspectorItem { self.refreshInspector() }
                     if item === self.sidebarItem, self.isSidebarVisible { self.updateVisiblePlugins() }
-                    if item === self.workspaceVC.drawerItem { self.statusBar.setDrawerVisible(self.isDrawerVisible) }
+                    if item === self.workspaceVC.drawerItem {
+                        if self.isDrawerVisible { self.mountDrawerIfNeeded() }
+                        self.statusBar.setDrawerVisible(self.isDrawerVisible)
+                    }
                 }
             }
         }

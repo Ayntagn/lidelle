@@ -99,8 +99,13 @@ struct InlayHintOverlay {
         let text = storage.string as NSString
         let origin = textView.textContainerOrigin
         let visible = viewport.offsetBy(dx: -origin.x, dy: -origin.y)
-        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
-        let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: visible, in: container)
+        let showsExtraLine = layout.extraLineFragmentTextContainer === container &&
+            visible.intersects(layout.extraLineFragmentRect)
+        guard glyphs.length > 0 || showsExtraLine else { return [] }
+        let characters = glyphs.length > 0 ? layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            : NSRange(location: text.length, length: 0)
+        let endOfViewport = showsExtraLine ? text.length : NSMaxRange(characters)
         var low = 0
         var high = hints.count
         while low < high {
@@ -111,14 +116,27 @@ struct InlayHintOverlay {
         var placements: [Placement] = []
         var nextBadgeX: CGFloat = 0
         var lastLineY: CGFloat?
-        for hint in hints[low...].prefix(while: { $0.utf16Offset <= NSMaxRange(characters) }) {
+        for hint in hints[low...].prefix(while: { $0.utf16Offset <= endOfViewport }) {
             let offset = hint.utf16Offset
             let index = min(offset, text.length - 1)
-            let glyph = layout.glyphIndexForCharacter(at: index)
-            let position = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-            let usesExtraLine = offset == text.length && layout.extraLineFragmentTextContainer === container
-            let line = usesExtraLine ? layout.extraLineFragmentUsedRect
-                : layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            let usesExtraLine = offset == text.length && showsExtraLine
+            let position: NSRect
+            let line: NSRect
+            let lineEnd: Int
+            if usesExtraLine {
+                line = layout.extraLineFragmentUsedRect
+                position = line
+                lineEnd = text.length
+            } else {
+                guard NSLocationInRange(index, characters) else { continue }
+                let glyph = layout.glyphIndexForCharacter(at: index)
+                var lineGlyphs = NSRange()
+                line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: &lineGlyphs,
+                                                   withoutAdditionalLayout: true)
+                guard lineGlyphs.length > 0 else { continue }
+                lineEnd = NSMaxRange(layout.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil))
+                position = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            }
             let x = usesExtraLine ? line.minX : offset == text.length ? position.maxX : position.minX
             if lastLineY != line.minY {
                 nextBadgeX = 0
@@ -133,10 +151,10 @@ struct InlayHintOverlay {
             let preferred = x + leading
             var endOfSpace = line.maxX
             var next = offset
-            while next < text.length, [0x20, 0x09].contains(text.character(at: next)) { next += 1 }
+            while next < lineEnd, [0x20, 0x09].contains(text.character(at: next)) { next += 1 }
             if next == offset {
                 endOfSpace = x
-            } else if next < text.length {
+            } else if next < lineEnd {
                 let nextGlyph = layout.glyphIndexForCharacter(at: next)
                 let nextRect = layout.boundingRect(forGlyphRange: NSRange(location: nextGlyph, length: 1), in: container)
                 if nextRect.minY == position.minY { endOfSpace = nextRect.minX }

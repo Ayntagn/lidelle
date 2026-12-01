@@ -123,6 +123,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
 
     private static let fullHighlightThreshold = 100_000
+    private static let sparseLayoutThreshold = 64 * 1024
     private var scrollHighlightItem: DispatchWorkItem?
 
     private var suppressTextChange = false
@@ -194,7 +195,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         scrollView.autohidesScrollers = true
 
         textView = scrollView.documentView as? NSTextView
-        // Force TextKit 1 so layout manager APIs work reliably
+        // Select TextKit 1 so the editor can share storage and query its layout.
         _ = textView.layoutManager
 
         textView.isEditable = false
@@ -368,11 +369,21 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         guard let document = boundDocument else { return }
         let updated = effectiveSettings(for: document)
         guard updated != textSettings else { return }
+        let preservesViewport = textSettings.wrapsLines != updated.wrapsLines &&
+            textView.layoutManager?.allowsNonContiguousLayout == true && restoreWorkItem == nil
+        var viewport = preservesViewport ? EditorViewportState(textView: textView, scrollView: scrollView) : nil
+        let caret = selectedUTF16Range
+        let keepsCaretVisible = preservesViewport && (visibleCharacters().map {
+            caret.location >= $0.location && caret.location <= NSMaxRange($0)
+        } ?? false)
         textSettings = updated
         if !usesExplicitBinding || snapshotPresentation { documentPresentation?.setTabWidth(from: updated) }
         configureTextView()
         configureWhitespace()
         refreshFolds()
+        if updated.wrapsLines { viewport?.scrollOrigin.x = 0 }
+        viewport?.restore(textView: textView, scrollView: scrollView, prepareAnchor: layoutAroundViewportAnchor)
+        if keepsCaretVisible { revealRange(caret) }
     }
 
     private func effectiveSettings(for document: Document) -> EditorTextSettings {
@@ -586,6 +597,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         // replaceTextStorage would move every layout manager on the old
         // storage. Only this pane's manager should change buffers.
         layout.textStorage?.removeLayoutManager(layout)
+        // Sparse layout is useful once the buffer is large enough that
+        // measuring the intervening text noticeably costs time and memory.
+        layout.allowsNonContiguousLayout = storage.length >= Self.sparseLayoutThreshold
         storage.addLayoutManager(layout)
     }
 
@@ -633,13 +647,14 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     func restoreViewportAfterMutation(_ state: EditorViewportState) {
+        enableSparseLayoutIfNeeded()
         if let id = boundDocument?.id { viewports[id] = state }
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         suppressTextChange = true
         exitMultiEdit()
         for range in state.selections { revealFold(for: range) }
-        state.restore(textView: textView, scrollView: scrollView)
+        state.restore(textView: textView, scrollView: scrollView, prepareAnchor: layoutAroundViewportAnchor)
         if state.followsCaret { revealRange(selectedUTF16Range) }
         suppressTextChange = false
     }
@@ -653,21 +668,32 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             guard let self else { return }
             self.restoreWorkItem = nil
             guard self.boundDocument?.id == id, self.boundDocument?.revision == revision else { return }
-            let state = self.viewports[id] ?? EditorViewportState()
-            for range in state.selections { self.revealFold(for: range) }
-            state.restore(textView: self.textView, scrollView: self.scrollView)
-            if state.followsCaret || revealingSelection { self.revealRange(self.selectedUTF16Range) }
-            self.highlightVisible()
-            self.updateOverviewScroll()
-            self.emitCursor()
+            self.restoreViewport(for: id, revealingSelection: revealingSelection)
         }
         restoreWorkItem = item
         DispatchQueue.main.async(execute: item)
     }
 
+    package func restoreViewportBeforePresentation() {
+        guard let id = boundDocument?.id, let item = restoreWorkItem else { return }
+        item.cancel()
+        restoreWorkItem = nil
+        restoreViewport(for: id, revealingSelection: false)
+    }
+
+    private func restoreViewport(for id: DocumentID, revealingSelection: Bool) {
+        let state = viewports[id] ?? EditorViewportState()
+        for range in state.selections { revealFold(for: range) }
+        state.restore(textView: textView, scrollView: scrollView, prepareAnchor: layoutAroundViewportAnchor)
+        if state.followsCaret || revealingSelection { revealRange(selectedUTF16Range) }
+        highlightVisible()
+        emitCursor()
+    }
+
     func finishDocumentEdit() {
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
+        enableSparseLayoutIfNeeded()
         dismissHover()
         clearInlineBlame()
         refreshLanguageDecorations()
@@ -685,10 +711,18 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         emitCursor()
     }
 
+    private func enableSparseLayoutIfNeeded() {
+        if let layout = textView.layoutManager, let length = textView.textStorage?.length,
+           length >= Self.sparseLayoutThreshold, !layout.allowsNonContiguousLayout {
+            layout.allowsNonContiguousLayout = true
+        }
+    }
+
     private func highlightVisible() {
         guard let presentation = documentPresentation else { return }
         let visible = visibleCharacters()
         updateSyntaxViewport(visible)
+        updateOverviewScroll(visible)
         for range in currentHighlightTargets(visible: visible) {
             presentation.highlight(range)
         }
@@ -698,7 +732,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         guard let layout = textView.layoutManager, let container = textView.textContainer else { return nil }
         let origin = textView.textContainerOrigin
         let rect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-        let glyphRange = layout.glyphRange(forBoundingRect: rect, in: container)
+        let glyphRange = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
+        guard glyphRange.length > 0 else { return nil }
         let visible = layout.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         return visible.length > 0 ? visible : nil
     }
@@ -817,7 +852,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package func showHover(_ text: String, atUTF16Offset offset: Int) {
         guard !text.isEmpty, let view = textView as? EditorTextView, view.window != nil,
-              let anchor = view.anchorRect(atUTF16Offset: offset), anchor.intersects(view.visibleRect) else { return }
+              let anchor = view.anchorRect(atUTF16Offset: offset, requiringViewportLayout: true),
+              anchor.intersects(view.visibleRect) else { return }
 
         let width: CGFloat = 440
         let font = NSFont.systemFont(ofSize: 12)
@@ -852,7 +888,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package func caretScreenRect(at offset: Int) -> NSRect? {
         guard let textView = textView as? EditorTextView, let window = textView.window,
               !textView.isHiddenOrHasHiddenAncestor,
-              let anchor = textView.anchorRect(atUTF16Offset: offset),
+              let anchor = textView.anchorRect(atUTF16Offset: offset, requiringViewportLayout: true),
               isExposed(anchor, in: textView) else { return nil }
         return window.convertToScreen(textView.convert(anchor, to: nil))
     }

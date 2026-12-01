@@ -118,12 +118,12 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
             },
             revealPanel: { [weak self] in self?.showLanguagePanel() },
             isPanelVisible: { [weak window] in
-                window?.isInspectorVisible == true && window?.inspectorVC.section == .navigation
+                window?.isInspectorVisible == true && window?.inspectorSection == .navigation
             },
             isSymbolInspectorVisible: { [weak window] in
-                window?.isInspectorVisible == true && window?.inspectorVC.section == .quickHelp
+                window?.isInspectorVisible == true && window?.inspectorSection == .quickHelp
             },
-            updateSymbol: { [weak window] in window?.inspectorVC.setSymbol($0) },
+            updateSymbol: { [weak window] in window?.updateInspectorSymbol($0) },
             updateDocumentSymbols: { [weak window] document, symbols in
                 guard let window, !window.showingDiff else { return }
                 let breadcrumbs = window.focusedPane.breadcrumbs
@@ -137,13 +137,13 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
                 window?.updateLanguageServer(status, rows: rows, errors: errors, warnings: warnings)
             },
             floatingPickers: window.floatingPickers,
-            log: { [weak window] in window?.drawerVC.log($0) },
+            log: { [weak window] in window?.logActivity($0) },
             canReview: { [weak window] in window?.canShowReviewWindow == true },
             showReview: { [weak window] request, source in window?.showReview(request, from: source) }
         )
         self.module = module
         module.activate(in: host)
-        window.drawerVC.diagnosticMenu = { [weak window, weak module] diagnostic, source in
+        window.drawerDiagnosticMenu = { [weak window, weak module] diagnostic, source in
             guard let window, window.canShowReviewWindow,
                   let target = ReviewLocation(diagnostic.location, subtitle: diagnostic.message) else { return nil }
             let menu = NSMenu()
@@ -161,9 +161,8 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
             self?.formattingTask?.cancel()
             module?.deactivate()
             guard let window else { return }
-            window.drawerVC.diagnosticMenu = nil
-            window.inspectorVC.setOutline(nil)
-            window.inspectorVC.setSymbol(nil)
+            window.drawerDiagnosticMenu = nil
+            window.updateInspectorSymbol(nil)
             for pane in window.panes.values { pane.breadcrumbs.clearSymbols() }
         }
         host.registerView(in: .inspector(LanguageSupportModule.panelID)) { [weak module] in module?.outlineController }
@@ -252,8 +251,7 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
 
     package func refreshInspector() {
         module?.refreshSymbolInspection()
-        guard let window, window.isInspectorVisible, window.inspectorVC.section == .navigation else { return }
-        window.inspectorVC.setOutline(module?.outlineController)
+        guard let window, window.isInspectorVisible, window.inspectorSection == .navigation else { return }
         module?.refreshOutline()
     }
 
@@ -269,9 +267,6 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
     package func updatePickerSurface() { module?.updatePickerSurface() }
 
     private func showLanguagePanel() {
-        guard let window else { return }
-        window.inspectorVC.setOutline(module?.outlineController)
-        window.inspectorVC.show(.navigation)
-        window.setInspectorVisible(true)
+        window?.showInspectorOutline()
     }
 }

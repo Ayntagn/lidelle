@@ -27,6 +27,63 @@ final class SyntaxWorkerCoalescingTests: XCTestCase {
         XCTAssertEqual(second.highlights(for: document, in: viewport).stage, .treeSitter)
     }
 
+    func testCancelledSnapshotRequestReturnsWithoutParsing() async {
+        let worker = SyntaxWorker(registry: .shared)
+        let document = Document(content: "package p\n", language: .go)
+        let request = Task {
+            try? await Task.sleep(for: .seconds(1))
+            return await worker.treeSnapshot(for: document)
+        }
+        request.cancel()
+        let snapshot = await request.value
+        XCTAssertNil(snapshot)
+    }
+
+    @MainActor
+    func testInvalidatingServiceDropsQueuedSymbolParseWhileWorkerIsBusy() async {
+        let queue = DispatchQueue(label: "SyntaxWorkerCoalescingTests.symbols")
+        let service = SyntaxService(worker: SyntaxWorker(registry: .shared, queue: queue))
+        let document = Document(content: "package p\nfunc symbol() {}\n", language: .go)
+        let queued = expectation(description: "symbol request suspended")
+        let returned = expectation(description: "invalidated request returned")
+        queue.suspend()
+        let request = Task {
+            DispatchQueue.main.async { queued.fulfill() }
+            let symbols = await service.documentSymbols(for: document)
+            XCTAssertTrue(symbols.isEmpty)
+            returned.fulfill()
+        }
+        await fulfillment(of: [queued], timeout: 3)
+        service.invalidate(document.id)
+        await fulfillment(of: [returned], timeout: 1)
+        queue.resume()
+        await request.value
+    }
+
+    @MainActor
+    func testRemovingAnInFlightParseAllowsTheNextDocumentToPublish() async throws {
+        let queue = DispatchQueue(label: "SyntaxWorkerCoalescingTests.cancel")
+        let worker = SyntaxWorker(registry: .shared, queue: queue)
+        let large = Document(content: "package p\n" + String(repeating: "var x = call(42, \"text\")\n", count: 100_000),
+                             language: .go)
+        let small = Document(content: "package p\nvar a = 42\n", language: .go)
+        let started = expectation(description: "worker queue reached parse")
+        queue.suspend()
+        queue.async { started.fulfill() }
+        worker.update(large, edit: nil, previousHighlightRevision: nil) { _ in
+            XCTFail("Published the abandoned parse")
+        }
+        queue.resume()
+        await fulfillment(of: [started], timeout: 3)
+        try await Task.sleep(for: .milliseconds(30))
+        worker.remove(large.id)
+
+        let outcome = await withCheckedContinuation { reply in
+            worker.update(small, edit: nil, previousHighlightRevision: nil) { reply.resume(returning: $0) }
+        }
+        XCTAssertEqual(try outcome.get().snapshot.tree?.text, small.content as NSString)
+    }
+
     @MainActor
     func testQueuedEditsPublishOnlyTheLatestSnapshot() async throws {
         try await verifyBurst(replaceLastLine: false)

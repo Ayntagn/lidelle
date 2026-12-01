@@ -22,6 +22,7 @@ extension TreeSitterHighlightSnapshot {
         var cursor = ts_tree_cursor_new(ts_tree_root_node(copy))
         defer { ts_tree_cursor_delete(&cursor) }
         var result: [SyntaxDocumentSymbol] = []
+        var nameBytes = 0
         var visited = 0
         while true {
             visited += 1
@@ -33,6 +34,7 @@ extension TreeSitterHighlightSnapshot {
                     let range = utf16Range(of: nameNode)
                     guard range.length > 0, range.fits(in: length) else { continue }
                     let name = text.substring(with: range)
+                    nameBytes += name.utf8.count
                     result.append(.init(name: name, kind: entry.kind, range: range,
                                         line: Int(ts_node_start_point(nameNode).row) + 1))
                 }
@@ -40,7 +42,12 @@ extension TreeSitterHighlightSnapshot {
             if Self.canContainDeclarations(kind), ts_tree_cursor_goto_first_child(&cursor) { continue }
             while !ts_tree_cursor_goto_next_sibling(&cursor) {
                 guard ts_tree_cursor_goto_parent(&cursor) else {
-                    if !Task.isCancelled { lock.withLock { cachedSymbols = result } }
+                    if !Task.isCancelled {
+                        lock.withLock {
+                            cachedSymbols = result
+                            cachedSymbolNameBytes = nameBytes
+                        }
+                    }
                     return result
                 }
             }

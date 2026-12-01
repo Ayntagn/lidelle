@@ -3,40 +3,8 @@ import AppKit
 import LiteEditCore
 import LiteEditEditor
 
-package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate {
-    private final class SegmentView: NSView {
-        private let icons: [NSImageView]
-        private let caption: NSView
-
-        init(icons: [NSImageView], caption: NSView) {
-            self.icons = icons
-            self.caption = caption
-            super.init(frame: .zero)
-            for view in (icons as [NSView]) + [caption] { addSubview(view) }
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        var preferredWidth: CGFloat {
-            icons.reduce(caption.fittingSize.width) { $0 + $1.fittingSize.width + 3 }
-        }
-
-        override func layout() {
-            super.layout()
-            var x = bounds.minX
-            for icon in icons {
-                let size = icon.fittingSize
-                icon.frame = NSRect(x: x, y: bounds.midY - size.height / 2,
-                                    width: min(size.width, bounds.maxX - x), height: size.height)
-                x = min(bounds.maxX, icon.frame.maxX + 3)
-            }
-            let height = min(bounds.height, caption.fittingSize.height)
-            caption.frame = NSRect(x: x, y: bounds.midY - height / 2, width: bounds.maxX - x, height: height)
-        }
-    }
-
-    private enum Segment {
+package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate, NSViewToolTipOwner {
+    private enum Segment: Equatable {
         case directory(URL)
         case file(URL)
         case context(String, String)
@@ -54,6 +22,34 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
             case let .file(url): return workspaceFileIcon(url)
             case let .context(_, icon): return .init(symbol: icon)
             }
+        }
+
+        var isAction: Bool {
+            if case .context = self { return false }
+            return true
+        }
+    }
+
+    private struct Caption {
+        let index: Int
+        let title: String
+        let icon: WorkspaceIconBadge
+        let isAction: Bool
+        let iconWidth: CGFloat
+        let chevronWidth: CGFloat
+
+        @MainActor var preferredWidth: CGFloat {
+            chevronWidth + iconWidth + (isAction ? 7 : 8) + ChromeDrawing.textWidth(title, font: Theme.uiFontSmall)
+        }
+    }
+
+    private struct PlacedCaption {
+        let caption: Caption
+        let frame: NSRect
+
+        var actionFrame: NSRect {
+            NSRect(x: frame.minX + caption.chevronWidth, y: frame.minY,
+                   width: max(0, frame.width - caption.chevronWidth), height: frame.height)
         }
     }
 
@@ -75,16 +71,21 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
     private let workspace: WorkspaceService
     private var previewButton: NSButton?
     private var onPreviewTable: (() -> Void)?
-    private let symbolButton = NSButton(title: "", target: nil, action: nil)
-    private lazy var symbolTrail = SegmentView(icons: [chevron()], caption: symbolButton)
     private var path: [Segment] = []
-    private var pathViews: [SegmentView] = []
     private var documentID: DocumentID?
     private var fileURL: URL?
     private var symbolRevision: Int?
     private var coordinates: TextCoordinateMap?
     private var symbols: [DocumentSymbol] = []
     private var activeSymbol: DocumentSymbol?
+
+    private let chevron = WorkspaceIconBadge(symbol: "chevron.right", color: .tertiaryLabelColor)
+    private var captions: [PlacedCaption] = []
+    private var tracking: NSTrackingArea?
+    private var hovered: Int?
+    private var pressed: Int?
+    private var keyboardFocus: Int?
+    private var elements: [Int: ChromeAccessibilityElement]?
 
     package var segmentTitles: [String] { path.map(\.title) + (activeSymbol.map { [$0.name] } ?? []) }
 
@@ -93,24 +94,14 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
         super.init(frame: .zero)
         clipsToBounds = true
         fillColor = Theme.background
-
-        configure(symbolButton, title: "", icon: .init(symbol: "function"))
-        symbolTrail.isHidden = true
-        addSubview(symbolTrail)
-
-        let separator = NSBox()
-        separator.boxType = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(separator)
-        NSLayoutConstraint.activate([
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
-            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
     }
 
     @available(*, unavailable)
     package required init?(coder: NSCoder) { fatalError() }
+
+    package override var wantsUpdateLayer: Bool { false }
 
     package func showTablePreviewAction(_ action: (() -> Void)?) {
         onPreviewTable = action
@@ -118,7 +109,7 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
             let button = NSButton(title: L10n.text("Preview Table"), target: self, action: #selector(previewTable))
             button.controlSize = .small
             button.bezelStyle = .rounded
-            button.image = image("tablecells", size: 11)
+            button.image = WorkspaceIconBadge(symbol: "tablecells").image(size: 11)
             button.imagePosition = .noImage
             button.toolTip = button.title
             button.setAccessibilityLabel(button.title)
@@ -143,29 +134,79 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
             previewButton.frame = NSRect(x: bounds.maxX - inset - width, y: bounds.midY - height / 2,
                                          width: width, height: height)
         }
-        let fileWidth = min(available, pathViews.last?.preferredWidth ?? 0)
-        available -= fileWidth
-        let symbolWidth = symbolTrail.preferredWidth + 3
-        let showSymbol = activeSymbol != nil && symbolWidth <= available
-        if showSymbol { available -= symbolWidth }
-        for ancestor in pathViews.dropLast().reversed() {
-            let width = ancestor.preferredWidth + 3
-            ancestor.isHidden = width > available
-            if !ancestor.isHidden { available -= width }
+
+        let chevronSlot = (chevron.image(size: 7)?.size.width ?? 0) + 3
+        let pathCaptions = path.enumerated().map { index, segment in
+            Caption(index: index, title: segment.title, icon: segment.icon, isAction: segment.isAction,
+                    iconWidth: segment.icon.image(size: 10)?.size.width ?? 0,
+                    chevronWidth: index == 0 ? 0 : chevronSlot)
         }
-        var x = bounds.minX + inset
-        for ancestor in pathViews.dropLast() where !ancestor.isHidden {
+        let fileWidth = min(available, pathCaptions.last?.preferredWidth ?? 0)
+        available -= fileWidth
+        let symbol = activeSymbol.map {
+            let icon = WorkspaceIconBadge(symbol: documentSymbolIcon($0.kind))
+            return Caption(index: path.count, title: $0.name, icon: icon, isAction: true,
+                           iconWidth: icon.image(size: 10)?.size.width ?? 0, chevronWidth: chevronSlot)
+        }
+        let symbolWidth = symbol?.preferredWidth ?? 0
+        let showsSymbol = symbol != nil && symbolWidth + 3 <= available
+        if showsSymbol { available -= symbolWidth + 3 }
+
+        var visibleAncestors: [(Caption, CGFloat)] = []
+        for ancestor in pathCaptions.dropLast().reversed() {
             let width = ancestor.preferredWidth
-            ancestor.frame = NSRect(x: x, y: bounds.minY, width: width, height: bounds.height)
+            if width + 3 <= available {
+                visibleAncestors.append((ancestor, width))
+                available -= width + 3
+            }
+        }
+
+        var placed: [PlacedCaption] = []
+        var x = bounds.minX + inset
+        func append(_ caption: Caption, width: CGFloat) {
+            guard width > 0 else { return }
+            placed.append(PlacedCaption(caption: caption, frame: NSRect(x: x, y: bounds.minY,
+                                                                       width: width, height: bounds.height)))
             x += width + 3
         }
-        if let file = pathViews.last {
-            file.frame = NSRect(x: x, y: bounds.minY, width: fileWidth, height: bounds.height)
-            x = file.frame.maxX + 3
-        }
-        symbolTrail.isHidden = !showSymbol
-        if showSymbol {
-            symbolTrail.frame = NSRect(x: x, y: bounds.minY, width: symbolWidth - 3, height: bounds.height)
+        for (ancestor, width) in visibleAncestors.reversed() { append(ancestor, width: width) }
+        if let file = pathCaptions.last { append(file, width: fileWidth) }
+        if let symbol, showsSymbol { append(symbol, width: symbolWidth) }
+
+        captions = placed
+        removeAllToolTips()
+        for caption in captions { addToolTip(caption.actionFrame, owner: self, userData: nil) }
+        updateAccessibility()
+        needsDisplay = true
+    }
+
+    package override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for part in captions where dirtyRect.intersects(part.frame) {
+                let frame = part.frame
+                let caption = part.caption
+                let action = part.actionFrame
+                if caption.chevronWidth > 0 {
+                    ChromeDrawing.drawIcon(chevron, size: 7, in: NSRect(x: frame.minX, y: frame.minY,
+                        width: min(frame.width, caption.chevronWidth - 3), height: frame.height))
+                }
+                if hovered == caption.index, caption.isAction {
+                    ChromeDrawing.drawHighlight(in: action.insetBy(dx: 0, dy: 3), pressed: pressed == caption.index)
+                }
+                if window?.firstResponder === self, focusedIndex == caption.index {
+                    ChromeDrawing.drawFocus(in: action)
+                }
+                let iconWidth = min(action.width, caption.iconWidth)
+                let icon = NSRect(x: action.minX, y: action.minY, width: iconWidth, height: action.height)
+                ChromeDrawing.drawIcon(caption.icon, size: 10, in: icon)
+                ChromeDrawing.drawText(caption.title, font: Theme.uiFontSmall,
+                                       in: NSRect(x: icon.maxX + 5, y: action.minY,
+                                                  width: max(0, action.maxX - icon.maxX - 6), height: action.height),
+                                       middleTruncation: true)
+            }
+            NSColor.separatorColor.setFill()
+            NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: 1).fill()
         }
     }
 
@@ -205,12 +246,10 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
 
     package func updateSymbols(_ symbols: [DocumentSymbol], for document: Document, offset: Int) {
         guard documentID == document.id, fileURL == document.fileURL, fileURL != nil else { return }
-        activeSymbol = nil
-        symbolTrail.isHidden = true
+        setActiveSymbol(nil)
         self.symbols = symbols
         symbolRevision = document.revision
         coordinates = symbols.isEmpty ? nil : TextCoordinateMap(lspText: document.content)
-        symbolButton.tag = path.count
         updateCursor(offset: offset)
     }
 
@@ -236,72 +275,14 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
         guard activeSymbol?.range != symbol?.range || activeSymbol?.name != symbol?.name
                 || activeSymbol?.kind != symbol?.kind else { return }
         activeSymbol = symbol
-        if let symbol {
-            configure(symbolButton, title: symbol.name, icon: .init(symbol: documentSymbolIcon(symbol.kind)))
-        }
         needsLayout = true
     }
 
     private func setPath(_ segments: [Segment]) {
+        guard path != segments else { return }
         path = segments
-        pathViews.forEach { $0.removeFromSuperview() }
-        pathViews = path.enumerated().map { index, segment in
-            var icons = index == 0 ? [] : [chevron()]
-            let caption: NSView
-            switch segment {
-            case .directory, .file:
-                let button = NSButton(title: "", target: nil, action: nil)
-                configure(button, title: segment.title, icon: segment.icon)
-                button.tag = index
-                caption = button
-            case .context:
-                let label = NSTextField(labelWithString: segment.title)
-                label.font = Theme.uiFontSmall
-                label.textColor = .secondaryLabelColor
-                label.lineBreakMode = .byTruncatingMiddle
-                label.toolTip = segment.title
-                let icon = NSImageView()
-                segment.icon.apply(to: icon, size: 10)
-                icons.append(icon)
-                caption = label
-            }
-            let part = SegmentView(icons: icons, caption: caption)
-            addSubview(part)
-            return part
-        }
-        symbolButton.tag = path.count
         needsLayout = true
     }
-
-    private func configure(_ button: NSButton, title: String, icon: WorkspaceIconBadge) {
-        button.title = title
-        button.image = icon.image(size: 10, colored: true)
-        button.imagePosition = .imageLeading
-        button.isBordered = false
-        button.bezelStyle = .inline
-        button.font = Theme.uiFontSmall
-        button.lineBreakMode = .byTruncatingMiddle
-        button.toolTip = title
-        button.contentTintColor = .secondaryLabelColor
-        button.setAccessibilityLabel(title)
-        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        button.target = self
-        button.action = #selector(showMenu(_:))
-    }
-
-    private func chevron() -> NSImageView {
-        let icon = NSImageView(image: image("chevron.right", size: 7))
-        icon.contentTintColor = .tertiaryLabelColor
-        icon.setAccessibilityElement(false)
-        return icon
-    }
-
-    private func image(_ name: String, size: CGFloat = 10) -> NSImage {
-        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
-        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration) ?? NSImage()
-    }
-
     package func menu(forSegment index: Int) -> NSMenu? {
         if index == path.count, activeSymbol != nil, let fileURL {
             let menu = NSMenu(title: "Document Symbols")
@@ -354,7 +335,7 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
         for symbol in symbols {
             let item = NSMenuItem(title: symbol.name, action: #selector(navigate(_:)), keyEquivalent: "")
             item.target = self
-            item.image = image(documentSymbolIcon(symbol.kind))
+            item.image = WorkspaceIconBadge(symbol: documentSymbolIcon(symbol.kind)).image()
             item.indentationLevel = depth
             item.state = symbol.range == activeSymbol?.range && symbol.name == activeSymbol?.name ? .on : .off
             item.representedObject = DocumentLocation(uri: uri, range: symbol.selectionRange)
@@ -363,23 +344,154 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
         }
     }
 
-    @objc private func showMenu(_ sender: NSButton) {
-        guard let menu = menu(forSegment: sender.tag) else { return }
-        if sender.tag == path.count - 1 {
-            let hiddenAncestors = pathViews.indices.dropLast().filter { pathViews[$0].isHidden }
-            let hiddenSegments = activeSymbol != nil && symbolTrail.isHidden
-                ? Array(hiddenAncestors) + [path.count] : Array(hiddenAncestors)
-            for index in hiddenSegments.reversed() {
-                guard let submenu = self.menu(forSegment: index) else { continue }
-                let item = NSMenuItem(title: index == path.count ? activeSymbol?.name ?? "" : path[index].title,
+    private func actionMenu(for index: Int) -> NSMenu? {
+        guard let menu = menu(forSegment: index) else { return nil }
+        if index == path.count - 1 {
+            let visibleIndices = Set(captions.map { $0.caption.index })
+            var hiddenSegments = path.indices.dropLast().filter { !visibleIndices.contains($0) }
+            if activeSymbol != nil, !visibleIndices.contains(path.count) { hiddenSegments.append(path.count) }
+            for hidden in hiddenSegments.reversed() {
+                guard let submenu = self.menu(forSegment: hidden) else { continue }
+                let item = NSMenuItem(title: hidden == path.count ? activeSymbol?.name ?? "" : path[hidden].title,
                                       action: nil, keyEquivalent: "")
                 item.submenu = submenu
                 menu.insertItem(item, at: 0)
             }
         }
-        menu.popUp(positioning: nil, at: .zero, in: sender)
+        return menu
     }
 
+    @discardableResult
+    private func showMenu(for index: Int) -> Bool {
+        guard let position = captions.first(where: { $0.caption.index == index && $0.caption.isAction }),
+              let menu = actionMenu(for: index) else { return false }
+        let anchor = NSPoint(x: position.actionFrame.minX, y: position.frame.midY - Theme.uiFontSmall.pointSize / 2)
+        menu.popUp(positioning: nil, at: anchor, in: self)
+        return true
+    }
+
+    private func caption(at point: NSPoint) -> PlacedCaption? {
+        captions.first { $0.actionFrame.contains(point) }
+    }
+
+    private func action(at point: NSPoint) -> Int? {
+        guard let caption = caption(at: point)?.caption, caption.isAction else { return nil }
+        return caption.index
+    }
+
+    package override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited, .mouseMoved],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    package override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    package override func mouseExited(with event: NSEvent) { hovered = nil; needsDisplay = true }
+
+    package override func mouseMoved(with event: NSEvent) {
+        let index = action(at: convert(event.locationInWindow, from: nil))
+        if index != hovered { hovered = index; needsDisplay = true }
+    }
+
+    package override func mouseDown(with event: NSEvent) {
+        pressed = action(at: convert(event.locationInWindow, from: nil))
+        if pressed == nil { super.mouseDown(with: event) }
+        else { needsDisplay = true }
+    }
+
+    package override func mouseUp(with event: NSEvent) {
+        guard let pressed else { return }
+        self.pressed = nil
+        needsDisplay = true
+        if pressed == action(at: convert(event.locationInWindow, from: nil)) { showMenu(for: pressed) }
+    }
+
+    package override func menu(for event: NSEvent) -> NSMenu? {
+        guard let index = action(at: convert(event.locationInWindow, from: nil)) else { return super.menu(for: event) }
+        return actionMenu(for: index)
+    }
+
+    package func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+                      userData data: UnsafeMutableRawPointer?) -> String {
+        caption(at: point)?.caption.title ?? ""
+    }
+
+    private var focusedIndex: Int? {
+        if let keyboardFocus, captions.contains(where: { $0.caption.index == keyboardFocus && $0.caption.isAction }) {
+            return keyboardFocus
+        }
+        return captions.first(where: { $0.caption.isAction })?.caption.index
+    }
+
+    package override var acceptsFirstResponder: Bool { focusedIndex != nil }
+    package override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    package override func resignFirstResponder() -> Bool { keyboardFocus = nil; needsDisplay = true; return true }
+
+    package override func keyDown(with event: NSEvent) {
+        guard let focusedIndex, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.specialKey {
+        case .leftArrow, .rightArrow:
+            let indices = captions.compactMap { $0.caption.isAction ? $0.caption.index : nil }
+            if let index = indices.firstIndex(of: focusedIndex) {
+                let next = index + (event.specialKey == .leftArrow ? -1 : 1)
+                if indices.indices.contains(next) { setFocus(indices[next]) }
+            }
+        case .enter, .carriageReturn, .newline, .downArrow: showMenu(for: focusedIndex)
+        case nil where event.charactersIgnoringModifiers == " ": showMenu(for: focusedIndex)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    private func setFocus(_ index: Int) {
+        keyboardFocus = index
+        needsDisplay = true
+        if let element = elements?[index] { NSAccessibility.post(element: element, notification: .focusedUIElementChanged) }
+    }
+
+    package override func accessibilityChildren() -> [Any]? {
+        if elements == nil {
+            elements = [:]
+            updateAccessibility(notify: false)
+        }
+        var result: [Any] = captions.compactMap { elements?[$0.caption.index] }
+        if let previewButton, !previewButton.isHidden { result.append(previewButton) }
+        return result
+    }
+
+    private func updateAccessibility(notify: Bool = true) {
+        guard let existing = elements else { return }
+        elements = Dictionary(uniqueKeysWithValues: captions.map { part in
+            let caption = part.caption
+            let element = existing[caption.index] ?? makeElement(for: caption.index)
+            element.setAccessibilityRole(caption.isAction ? .button : .staticText)
+            element.setAccessibilityLabel(caption.title)
+            element.frameInHost = part.actionFrame
+            return (caption.index, element)
+        })
+        if notify { NSAccessibility.post(element: self, notification: .layoutChanged) }
+    }
+
+    private func makeElement(for index: Int) -> ChromeAccessibilityElement {
+        let element = ChromeAccessibilityElement(role: .button, host: self)
+        element.press = { [weak self] in self?.showMenu(for: index) ?? false }
+        element.showMenu = element.press
+        element.hasFocus = { [weak self] in
+            guard let self else { return false }
+            return self.window?.firstResponder === self && self.focusedIndex == index
+        }
+        element.takeFocus = { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+            self.setFocus(index)
+        }
+        return element
+    }
     @objc private func openFile(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? URL { onOpenFile?(url) }
     }

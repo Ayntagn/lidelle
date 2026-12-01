@@ -115,7 +115,8 @@ final class WorkspaceWindowTests: XCTestCase {
         commands.execute(.showOutline)
         XCTAssertFalse(coordinator.isSidebarVisible)
         XCTAssertTrue(coordinator.isInspectorVisible)
-        let inspector = try XCTUnwrap(split.splitViewItems[2].viewController as? InspectorViewController)
+        let inspector = try XCTUnwrap(coordinator.inspectorVC)
+        XCTAssertTrue(inspector.parent === split.splitViewItems[2].viewController)
         XCTAssertEqual(inspector.section, .navigation)
         XCTAssertTrue(inspector.children.first is OutlineViewController)
         await coordinator.prepareForTermination()
@@ -144,7 +145,7 @@ final class WorkspaceWindowTests: XCTestCase {
         resize(to: 1100)
         coordinator.toggleInspector()
         split.layoutSubtreeIfNeeded()
-        XCTAssertEqual(coordinator.inspectorVC.view.frame.width, 260, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(coordinator.inspectorVC).view.frame.width, 260, accuracy: 1)
 
         // 742 pt is the combined minimum of the three panes and two dividers.
         for width: CGFloat in [800, 742] {
@@ -237,22 +238,23 @@ final class WorkspaceWindowTests: XCTestCase {
         let originalPaneFrame = workspace.focusedPane.view.frame
         workspace.setFindBarVisible(true)
         workspace.view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(workspace.findBar.frame.height, 34, accuracy: 0.5)
-        let field = workspace.findBar.searchField
+        let find = try XCTUnwrap(workspace.findBar)
+        XCTAssertEqual(find.frame.height, 34, accuracy: 0.5)
+        let field = find.searchField
         XCTAssertGreaterThanOrEqual(field.frame.width, 46)
         for control in field.superview?.subviews.compactMap({ $0 as? NSButton }) ?? [] {
-            XCTAssertTrue(workspace.findBar.bounds.contains(workspace.findBar.convert(control.bounds, from: control)))
+            XCTAssertTrue(find.bounds.contains(find.convert(control.bounds, from: control)))
         }
 
-        let expand = try XCTUnwrap(workspace.findBar.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        let expand = try XCTUnwrap(find.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
             .first { $0.toolTip == L10n.text("Toggle Replace") })
         expand.performClick(nil)
         workspace.view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(workspace.findBar.frame.height, 66, accuracy: 0.5)
+        XCTAssertEqual(find.frame.height, 66, accuracy: 0.5)
         XCTAssertEqual(workspace.focusedPane.view.frame, originalPaneFrame)
         workspace.setFindBarVisible(false)
         workspace.view.layoutSubtreeIfNeeded()
-        XCTAssertTrue(workspace.findSurface.isHidden)
+        XCTAssertNil(workspace.findSurface)
         XCTAssertEqual(workspace.focusedPane.view.frame, originalPaneFrame)
     }
 }

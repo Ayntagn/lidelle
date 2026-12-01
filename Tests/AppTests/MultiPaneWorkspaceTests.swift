@@ -175,7 +175,6 @@ final class MultiPaneWorkspaceTests: XCTestCase {
         defer { coordinator.window?.close() }
         let console = try XCTUnwrap(coordinator.window?.contentViewController as? NSSplitViewController)
         let workspace = try XCTUnwrap(console.splitViewItems[1].viewController as? WorkspaceViewController)
-        let inspector = try XCTUnwrap(console.splitViewItems[2].viewController as? InspectorViewController)
         let first = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
         let second = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).md")
         for url in [first, second] {
@@ -187,14 +186,18 @@ final class MultiPaneWorkspaceTests: XCTestCase {
         let left = coordinator.editorLayout.focusedPaneID
         XCTAssertTrue(coordinator.splitPane(.sideBySide))
         coordinator.openFile(second)
-        inspector.show(.information)
         coordinator.toggleInspector()
+        let inspector = try XCTUnwrap(coordinator.inspectorVC)
+        XCTAssertEqual(inspector.section, .information)
+        workspace.view.layoutSubtreeIfNeeded()
         XCTAssertTrue(workspace.breadcrumbs.segmentTitles.contains(second.lastPathComponent))
-        XCTAssertTrue(labels(in: workspace.statusBar).contains("Markdown"))
+        XCTAssertTrue(statusLabels(in: workspace.statusBar).contains("Markdown"))
+        XCTAssertTrue(statusLabels(in: workspace.statusBar).contains("UTF-8"))
         XCTAssertTrue(labels(in: inspector.view).contains(second.path))
         coordinator.focusPane(left)
         XCTAssertTrue(workspace.breadcrumbs.segmentTitles.contains(first.lastPathComponent))
-        XCTAssertTrue(labels(in: workspace.statusBar).contains(L10n.text("Plain Text")))
+        workspace.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(statusLabels(in: workspace.statusBar).contains(L10n.text("Plain Text")))
         XCTAssertTrue(labels(in: inspector.view).contains(first.path))
     }
 
@@ -242,17 +245,23 @@ final class MultiPaneWorkspaceTests: XCTestCase {
         XCTAssertTrue(workspace.splitContainer.panes[right]?.hasMarkdownPreview == true)
         coordinator.newDocument()
         coordinator.showFind()
-        workspace.findBar.searchField.stringValue = "unique"
-        workspace.findBar.refreshCount()
-        XCTAssertTrue(labels(in: workspace.findBar).contains(L10n.format("%ld matches", 0)))
+        let find = try XCTUnwrap(workspace.findBar)
+        find.searchField.stringValue = "unique"
+        find.refreshCount()
+        XCTAssertTrue(labels(in: find).contains(L10n.format("%ld matches", 0)))
         coordinator.focusPane(right)
-        XCTAssertTrue(labels(in: workspace.findBar).contains(L10n.format("%ld match", 1)))
+        XCTAssertTrue(labels(in: find).contains(L10n.format("%ld match", 1)))
         XCTAssertTrue(coordinator.showsMarkdownPreview)
     }
 
     @MainActor
     private func labels(in view: NSView) -> [String] {
         (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap { labels(in: $0) }
+    }
+
+    @MainActor
+    private func statusLabels(in statusBar: StatusBarView) -> [String] {
+        (statusBar.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() }
     }
 
     @MainActor

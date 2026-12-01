@@ -12,6 +12,7 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     let lock = NSLock()
     var cachedFolds: [FoldRegion]?
     var cachedSymbols: [SyntaxDocumentSymbol]?
+    var cachedSymbolNameBytes = 0
     var foldImportSymbols: Set<TSSymbol> { grammar.foldImportSymbols }
 
     init(tree: OpaquePointer, grammar: TreeSitterGrammar, content: NSString, length: Int) {
@@ -24,6 +25,14 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     deinit {
         if let queryCursor { ts_query_cursor_delete(queryCursor) }
         ts_tree_delete(tree)
+    }
+
+    var summaryRetainedBytes: Int {
+        lock.withLock {
+            (cachedFolds?.capacity ?? 0) * MemoryLayout<FoldRegion>.stride
+                + (cachedSymbols?.capacity ?? 0) * MemoryLayout<SyntaxDocumentSymbol>.stride
+                + cachedSymbolNameBytes
+        }
     }
 
     /// Returns whole captures that intersect the viewport, in paint order.

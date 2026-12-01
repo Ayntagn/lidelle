@@ -82,7 +82,7 @@ extension WindowCoordinator {
     func setDiffVisible(_ visible: Bool) {
         guard showingDiff != visible, !visible || diffPane === focusedPane else { return }
         if visible {
-            if !findBar.isHidden { findBarDismissed() }
+            if workspaceVC.isFindVisible { findBarDismissed() }
             editorVC.captureViewport()
         }
         focusedPane.setDiffVisible(visible)
@@ -127,7 +127,7 @@ extension WindowCoordinator {
         updateActiveStatusLanguage()
         window?.title = "LiteEdit — \(showingDiff ? diffTitle : document?.fileURL?.lastPathComponent ?? L10n.text("Untitled"))"
         updateToolbarTitle()
-        inspectorVC.setSymbol(nil)
+        updateInspectorSymbol(nil)
         refreshInspectorFile()
         recordTabVisit()
         if let url = document?.fileURL { explorer?.revealFile(url) }
@@ -138,7 +138,7 @@ extension WindowCoordinator {
             workspaceVC.setFindBarVisible(false)
         } else {
             editorVC.refreshCursor()
-            if !findBar.isHidden { findBar.refreshCount() }
+            if workspaceVC.isFindVisible { findBar?.refreshCount() }
         }
     }
 
@@ -146,7 +146,9 @@ extension WindowCoordinator {
         if showsMediaPreview, let label = mediaPreview?.statusLabel {
             statusBar.updateMedia(label)
         } else {
-            statusBar.updateLanguage(showingDiff ? .plainText : documents.activeDocument?.language ?? .plainText)
+            let document = showingDiff ? nil : documents.activeDocument
+            statusBar.updateLanguage(document?.language ?? .plainText,
+                                     encoding: document?.isAssetPlaceholder == false ? "UTF-8" : "")
         }
         refreshLanguageServerBadge()
     }

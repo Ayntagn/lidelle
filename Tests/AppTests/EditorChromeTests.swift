@@ -10,6 +10,24 @@ import XCTest
 
 final class EditorChromeTests: XCTestCase {
     @MainActor
+    func testSixteenTabsUseNoPerTabButtons() throws {
+        _ = NSApplication.shared
+        let bar = TabBarView(frame: NSRect(x: 0, y: 0, width: 1100, height: 29))
+        let tabs = (1...16).map { TabItem(id: .document(DocumentID()), title: "file-\($0).go", isModified: false) }
+        bar.setTabs(tabs, selectedID: tabs[0].id)
+        bar.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSScrollView }.first)
+        let strip = try XCTUnwrap(scroll.documentView)
+
+        func buttonCount(in view: NSView) -> Int {
+            view.subviews.reduce(view is NSButton ? 1 : 0) { $0 + buttonCount(in: $1) }
+        }
+
+        XCTAssertEqual(bar.tabs.count, 16)
+        XCTAssertEqual(buttonCount(in: strip), 0)
+    }
+
+    @MainActor
     func testBreadcrumbMenusNavigateWorkspaceFilesAndDeepestSymbol() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -81,7 +99,7 @@ final class EditorChromeTests: XCTestCase {
     }
 
     @MainActor
-    func testTabSelectionAndModificationReuseViewsAndDispatchTheirActions() async throws {
+    func testTabSelectionAndModificationReuseCanvasAndDispatchTheirActions() async throws {
         _ = NSApplication.shared
         let bar = TabBarView(frame: NSRect(x: 0, y: 0, width: 400, height: 32))
         let window = NSWindow(contentRect: bar.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -93,34 +111,67 @@ final class EditorChromeTests: XCTestCase {
         let delegate = TabActions()
         bar.delegate = delegate
         bar.setTabs([first, second], selectedID: first.id)
-        let firstView = try XCTUnwrap(bar.tabView(for: first.id))
-        let secondView = try XCTUnwrap(bar.tabView(for: second.id))
-        XCTAssertTrue(firstView.isSelected)
-        XCTAssertFalse(firstView.closeButton.isHidden)
-        XCTAssertTrue(secondView.closeButton.isHidden)
+        bar.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSScrollView }.first)
+        let canvas = try XCTUnwrap(scroll.documentView)
+        func accessible(_ label: String) throws -> NSAccessibilityElement {
+            let elements = canvas.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }
+            return try XCTUnwrap(elements?.first { $0.accessibilityLabel() == label })
+        }
+        let firstTab = try accessible(first.title)
+        let secondTab = try accessible(second.title)
+        XCTAssertEqual(firstTab.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(secondTab.accessibilityValue() as? Int, 0)
 
+        let secondFrame = try XCTUnwrap(bar.tabFrame(for: second.id))
+        func pixel(in rect: NSRect, at point: NSPoint) throws -> NSColor {
+            let bitmap = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: rect))
+            canvas.cacheDisplay(in: rect, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / rect.width
+            return try XCTUnwrap(bitmap.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)))
+        }
+        let closePoint = NSPoint(x: secondFrame.width - 15, y: secondFrame.height / 2)
+        let hiddenClose = try pixel(in: secondFrame, at: closePoint)
+        let dirtyPoint = NSPoint(x: secondFrame.width - 29.5, y: secondFrame.height / 2)
+        let clean = try pixel(in: secondFrame, at: dirtyPoint)
         bar.updateTab(TabItem(id: second.id, title: second.title, isModified: true))
-        XCTAssertFalse(secondView.modifiedIndicator.isHidden)
-        secondView.selectButton.performClick(nil)
+        XCTAssertNotEqual(try pixel(in: secondFrame, at: dirtyPoint), clean)
+        XCTAssertTrue(try accessible(L10n.format("%@, modified", second.title)) === secondTab)
+        XCTAssertTrue(secondTab.accessibilityPerformPress())
         XCTAssertEqual(delegate.selected, second.id)
         bar.selectTab(id: second.id)
-        XCTAssertTrue(bar.tabView(for: first.id) === firstView)
-        XCTAssertTrue(bar.tabView(for: second.id) === secondView)
-        XCTAssertFalse(firstView.isSelected)
-        XCTAssertTrue(secondView.isSelected)
-        secondView.closeButton.performClick(nil)
+        XCTAssertTrue(scroll.documentView === canvas)
+        XCTAssertTrue(try accessible(first.title) === firstTab)
+        XCTAssertEqual(firstTab.accessibilityValue() as? Int, 0)
+        XCTAssertEqual(secondTab.accessibilityValue() as? Int, 1)
+        XCTAssertNotEqual(try pixel(in: secondFrame, at: closePoint), hiddenClose)
+        XCTAssertTrue(try accessible(L10n.format("Close %@", second.title)).accessibilityPerformPress())
         XCTAssertEqual(delegate.closed, second.id)
 
-        bar.layoutSubtreeIfNeeded()
         func background(in appearance: NSAppearance.Name) throws -> NSColor {
             bar.appearance = NSAppearance(named: appearance)
-            let bounds = secondView.bounds
-            let bitmap = try XCTUnwrap(secondView.bitmapImageRepForCachingDisplay(in: bounds))
-            secondView.cacheDisplay(in: bounds, to: bitmap)
-            return try XCTUnwrap(bitmap.colorAt(x: 4, y: 4))
+            return try pixel(in: secondFrame, at: NSPoint(x: 4, y: 4))
         }
         XCTAssertNotEqual(try background(in: .aqua), try background(in: .darkAqua))
-        XCTAssertTrue(secondView.isSelected)
+        XCTAssertEqual(secondTab.accessibilityValue() as? Int, 1)
+
+        func mouse(_ type: NSEvent.EventType, on tab: TabItem, x: CGFloat) throws -> NSEvent {
+            let frame = try XCTUnwrap(bar.tabFrame(for: tab.id))
+            let location = canvas.convert(NSPoint(x: frame.minX + x, y: frame.midY), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        canvas.mouseDown(with: try mouse(.leftMouseDown, on: first, x: 45))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, on: first, x: 45))
+        XCTAssertEqual(delegate.selected, first.id)
+        delegate.closed = nil
+        canvas.mouseDown(with: try mouse(.leftMouseDown, on: second, x: closePoint.x))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, on: second, x: closePoint.x))
+        XCTAssertEqual(delegate.closed, second.id)
+
+        bar.menuActions = { id in id == first.id ? [TabMenuAction(title: "Close Others") {}] : [] }
+        XCTAssertEqual(canvas.menu(for: try mouse(.rightMouseDown, on: first, x: 45))?.items.first?.title, "Close Others")
     }
 
     @MainActor
@@ -261,7 +312,7 @@ final class EditorChromeTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForBranch(_ name: String, on button: NSButton) async throws {
+    private func waitForBranch(_ name: String, on button: StatusBarControl) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while button.title != name, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))

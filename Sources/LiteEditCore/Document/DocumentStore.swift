@@ -322,18 +322,11 @@ package final class DocumentStore {
 
     func installRestoredLayout(_ layout: EditorPaneTree, with restoredDocuments: [Document]) -> Bool {
         guard !documents.contains(where: \.isModified) else { return false }
-        var updated = layout
-        let byID = Dictionary(uniqueKeysWithValues: restoredDocuments.map { ($0.id, $0) })
-        let materialized = Self.materializeActiveDocuments(in: &updated, lookup: { byID[$0] })
-        let loaded = Dictionary(uniqueKeysWithValues: materialized.map { ($0.id, $0) })
-        let references = updated.referencedDocumentIDs
-        guard !references.isEmpty else { return false }
-        let survivors = restoredDocuments.filter { references.contains($0.id) }.map { loaded[$0.id] ?? $0 }
-        install(updated, opening: survivors, restoring: true)
+        install(layout, opening: restoredDocuments, restoring: true)
         return true
     }
 
-    private static func materializeActiveDocuments(
+    nonisolated static func materializeActiveDocuments(
         in tree: inout EditorPaneTree, lookup: (DocumentID) -> Document?
     ) -> [Document] {
         var loaded: [Document] = []

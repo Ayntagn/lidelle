@@ -52,7 +52,7 @@ final class WindowPluginViews {
         if let previous = registrations.removeValue(forKey: key) { previous.unmount?() }
         guard let factory else {
             if case let .sidebar(id) = slot, window.currentPanel.id == id { window.sidebarHost.clear() }
-            if case .inspector = slot, window.inspectorVC.section == .navigation { window.inspectorVC.setOutline(nil) }
+            if case .inspector = slot { window.inspectorVC?.setOutline(nil) }
             return
         }
         let registration = Registration(factory: factory)
@@ -63,9 +63,16 @@ final class WindowPluginViews {
         case .editorPane, .paneAccessory:
             mountPaneView(slot, instance: instance, registration: registration, in: window)
         case .bottomDrawer:
-            mountChild(registration, in: window.drawerVC)
+            if let drawer = window.drawerVC { mountChild(registration, in: drawer) }
         case .overlay:
             mountChild(registration, in: window.workspaceVC)
+        }
+    }
+
+    func mountDrawerViews(in drawer: BottomDrawerViewController) {
+        for (key, registration) in registrations where registration.unmount == nil {
+            guard case .bottomDrawer = key.slot else { continue }
+            mountChild(registration, in: drawer)
         }
     }
 

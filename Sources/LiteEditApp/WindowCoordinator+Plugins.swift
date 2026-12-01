@@ -308,7 +308,8 @@ extension WindowCoordinator {
         let previous = statusBar.languageServerButton.title
         statusBar.updateLanguageServer(languageServerBadgeTitle, errors: errors, warnings: warnings,
                                        showsDiagnostics: status != nil)
-        drawerVC.update(rows, errors: errors, warnings: warnings)
+        if let drawerVC { drawerVC.update(rows, errors: errors, warnings: warnings) }
+        else { pendingDrawerDiagnostics = (rows, errors, warnings) }
         logLanguageServer(status, errors: errors, warnings: warnings)
         if previous != statusBar.languageServerButton.title { refreshCommands() }
     }
@@ -346,12 +347,14 @@ extension WindowCoordinator {
     }
 
     func openExternalFile(_ url: URL) -> Bool {
-        if delayingPluginDemand {
-            deferredRestore?.cancel()
-            restoreSession()
+        let handoff = url.pathExtension.lowercased() == "litehandoff"
+        if handoff, !modules.isEnabled(id: ModuleID.shell.rawValue) { return false }
+        if deferredRestore != nil {
+            performAfterStartup { _ = $0.openExternalFile(url) }
+            return true
         }
-        if url.pathExtension.lowercased() == "litehandoff" {
-            guard modules.isEnabled(id: ModuleID.shell.rawValue) else { return false }
+        if delayingPluginDemand { restoreSession() }
+        if handoff {
             requestPlugin(.shell) { [weak self] in self?.shellPlugin?.accept(url) }
         } else {
             openFile(url)
@@ -428,7 +431,7 @@ final class WindowPluginContributions {
             window.pluginStatus[instance, default: [:]][id] = status
             if window.pluginStatus[instance]?.isEmpty == true { window.pluginStatus[instance] = nil }
         case let .activity(_, activity):
-            if let activity { window.drawerVC.log([activity.title, activity.detail].compactMap { $0 }.joined(separator: " · ")) }
+            if let activity { window.logActivity([activity.title, activity.detail].compactMap { $0 }.joined(separator: " · ")) }
         case let .decorations(revision, decorations):
             window.updatePluginDecorations(decorations, for: revision, from: instance)
         }

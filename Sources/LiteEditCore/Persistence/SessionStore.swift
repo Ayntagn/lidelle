@@ -1,6 +1,6 @@
 import Foundation
 
-package struct SessionSnapshot: Codable {
+package struct SessionSnapshot: Codable, Sendable {
     package let folder: URL?
     package let files: [URL]
     package let activeFile: URL?
@@ -37,6 +37,18 @@ package struct SessionSnapshot: Codable {
         let index = preferredIndex ?? min(max(legacyIndex, 0), files.count - 1)
         return files[index...].first { opened.contains($0.path) }
             ?? files[..<index].last { opened.contains($0.path) }
+    }
+
+    package var hasRestoreCandidates: Bool {
+        folder != nil || (layout?.containsFileReference ?? !files.isEmpty)
+    }
+
+    package var restorableFolder: URL? {
+        guard let folder,
+              (try? folder.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+            return nil
+        }
+        return folder
     }
 }
 

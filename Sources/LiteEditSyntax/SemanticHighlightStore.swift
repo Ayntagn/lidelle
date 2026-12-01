@@ -48,6 +48,12 @@ final class SemanticHighlightStore {
         entries.removeValue(forKey: id)?.bounds
     }
 
+    func retainedBytes(for id: DocumentID) -> Int {
+        guard let entry = entries[id] else { return 0 }
+        return entry.tokens.capacity * MemoryLayout<SemanticTokenSpan>.stride
+            + entry.prefixEnd.capacity * MemoryLayout<Int>.stride
+    }
+
     func tokens(for id: DocumentID, in range: NSRange) -> [SemanticTokenSpan] {
         guard let entry = entries[id], range.length > 0 else { return [] }
         var low = 0

@@ -467,8 +467,8 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
         case .repositoryCheckout, .repositoryCommitted, .repositoryWorktreeChanged:
             updateContext(force: true)
             requestRefresh()
-            if event == .repositoryCheckout { windowHost?.drawerVC.log(L10n.text("Git · Checked out revision")) }
-            if event == .repositoryCommitted { windowHost?.drawerVC.log(L10n.text("Git · Commit created")) }
+            if event == .repositoryCheckout { windowHost?.logActivity(L10n.text("Git · Checked out revision")) }
+            if event == .repositoryCommitted { windowHost?.logActivity(L10n.text("Git · Commit created")) }
         case .moduleSettingsChanged(.viewportAid(.gitGutterBars)):
             updateViewport(force: false)
         case .moduleSettingsChanged(.inlineBlame):

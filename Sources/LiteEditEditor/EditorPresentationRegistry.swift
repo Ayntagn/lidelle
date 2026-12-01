@@ -6,6 +6,9 @@ import LiteEditSyntax
 /// joins this registry without sharing its layout, selection, or scroll view.
 @MainActor
 package final class EditorPresentationRegistry {
+    private static let inactiveSyntaxBytesPerDocument = 4 * 1_024 * 1_024
+    private static let inactiveSyntaxBudget = 8 * 1_024 * 1_024
+
     fileprivate let documents: DocumentStore
     private let events: EventBus
     private var subscription: EventBus.Token?
@@ -55,9 +58,19 @@ package final class EditorPresentationRegistry {
         let syntaxLimit = max(0, keepingRecentInactive)
         let storageLimit = syntaxLimit == 0 ? 0 : max(4, syntaxLimit)
         var cleanCount = 0
+        var retainedSyntaxBytes = 0
         for (index, id) in inactive.enumerated() {
             guard let presentation = presentations[id] else { continue }
-            if index >= syntaxLimit { presentation.hibernateSyntax() }
+            if index >= syntaxLimit {
+                presentation.hibernateSyntax()
+            } else {
+                let bytes = presentation.estimatedRetainedSyntaxBytes
+                if bytes > Self.inactiveSyntaxBytesPerDocument || bytes > Self.inactiveSyntaxBudget - retainedSyntaxBytes {
+                    presentation.hibernateSyntax()
+                } else {
+                    retainedSyntaxBytes += bytes
+                }
+            }
             if presentation.canEvictStorage {
                 cleanCount += 1
                 if cleanCount > storageLimit {
@@ -268,6 +281,8 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     var canEvictStorage: Bool {
         !document.isModified && !undo.canUndo && !undo.canRedo && !hasPendingText && !publishing && !applying
     }
+
+    var estimatedRetainedSyntaxBytes: Int { syntax.estimatedRetainedBytes(for: document) }
 
     func activateSyntax() {
         guard !closed, !syntaxIsActive else { return }
@@ -588,11 +603,15 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
             painted.removeAll()
         }
         let semanticDamage = syntax.update(document, edit: edit, onFoldRegions: { [weak self] in
-            self?.attachedEditors.forEach { $0.syntaxViewportChanged() }
+            guard let self else { return }
+            let editors = self.attachedEditors
+            if editors.isEmpty { self.registry?.trimInactivePresentations() }
+            else { editors.forEach { $0.syntaxViewportChanged() } }
         }) { [weak self] damage in
             self?.treeSitterReady(damage: damage)
         }
         if let semanticDamage { painted.subtract(coverage(of: [semanticDamage])) }
+        if attachedEditors.isEmpty { registry?.trimInactivePresentations() }
         return semanticDamage
     }
 
@@ -639,8 +658,14 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     private func treeSitterReady(damage: [NSRange]) {
         guard !closed, syntaxIsActive, pending?.editCount ?? 0 == 0 else { return }
+        let editors = attachedEditors
+        guard !editors.isEmpty else {
+            registry?.trimInactivePresentations()
+            syntax.acknowledgeTreeSitterHighlights(for: document)
+            return
+        }
         let document = self.document
-        for editor in attachedEditors { editor.syntaxViewportChanged() }
+        for editor in editors { editor.syntaxViewportChanged() }
         let invalidated = coverage(of: damage)
         painted.subtract(invalidated)
         let visibleDamage = visibleRanges().intersection(invalidated)
@@ -668,7 +693,8 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     func setSemanticTokens(_ tokens: [SemanticTokenSpan]) {
         guard let damage = syntax.setSemanticTokens(tokens, for: document) else { return }
         painted.subtract(coverage(of: [damage]))
-        highlightVisible(damage: [damage])
+        if attachedEditors.isEmpty { registry?.trimInactivePresentations() }
+        else { highlightVisible(damage: [damage]) }
     }
 
     func setDecorationProvider(_ provider: (any EditorDecorationProvider)?, for layer: EditorDecorationLayer) {

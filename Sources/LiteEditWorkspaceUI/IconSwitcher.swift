@@ -20,8 +20,7 @@ package final class ChromeIconButton: NSButton {
     package required init?(coder: NSCoder) { fatalError() }
 
     package func setSymbol(_ symbol: String, size: CGFloat = 13) {
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+        image = WorkspaceIconBadge(symbol: symbol).image(size: size)
     }
 
     package override func updateTrackingAreas() {

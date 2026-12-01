@@ -49,53 +49,95 @@ extension WindowCoordinator {
                                                 mediaStates: mediaPreview?.snapshot() ?? restoredMediaStates)))
     }
 
-    func restoreAfterFirstFrame() {
-        window?.displayIfNeeded()
+    func showStartupWindow() {
+        guard deferredRestore == nil else { return }
+        guard let snapshot = startupSessionSnapshot, !showsWelcome else {
+            restoreSession()
+            showWindow(nil)
+            return
+        }
+        let paneID = editorLayout.focusedPaneID
+        let previewsEnabled = modules.isEnabled(id: ModuleID.mediaPreview.rawValue)
         deferredRestore = Task { [weak self] in
-            await Task.yield()
+            let preparation = Task.detached(priority: .userInitiated) {
+                let folder = snapshot.restorableFolder
+                let layout = DocumentStore.prepareSessionLayout(snapshot, defaultPaneID: paneID) { url in
+                    previewsEnabled && Builtins.previewRoute(for: url) != nil ? Document(assetURL: url) : nil
+                }
+                return (folder, layout)
+            }
+            let (folder, layout) = await withTaskCancellationHandler {
+                await preparation.value
+            } onCancel: {
+                preparation.cancel()
+            }
             guard let self, !Task.isCancelled, !self.isClosing, !self.hasRestoredSession else { return }
-            self.restoreSession()
+            self.deferredRestore = nil
+            self.finishRestoring(snapshot, folder: folder, prepared: layout)
+            // The active files were just read by the restoration task.
+            self.skipRestoredFilesRefreshOnNextKey = true
+            self.showWindow(nil)
+            let actions = self.startupActions
+            self.startupActions.removeAll()
+            for action in actions where !self.isClosing { action(self) }
         }
     }
 
+    func performAfterStartup(_ action: @escaping (WindowCoordinator) -> Void) {
+        if deferredRestore != nil { startupActions.append(action) }
+        else { action(self) }
+    }
+
+    func cancelStartupRestore() {
+        deferredRestore?.cancel()
+        deferredRestore = nil
+        startupActions.removeAll()
+    }
+
     func restoreSession() {
-        guard !hasRestoredSession else { return }
-        restoringLayout = true
-        defer {
-            restoringLayout = false
-            delayingPluginDemand = false
-            updateVisiblePlugins()
-        }
+        guard !hasRestoredSession, deferredRestore == nil else { return }
         let snapshot = startupSessionSnapshot ?? sessions.load()
+        let prepared = DocumentStore.prepareSessionLayout(snapshot, defaultPaneID: editorLayout.focusedPaneID) { url in
+            self.previewRoute(for: url) != nil ? Document(assetURL: url) : nil
+        }
+        finishRestoring(snapshot, folder: snapshot.restorableFolder, prepared: prepared)
+    }
+
+    private func finishRestoring(_ snapshot: SessionSnapshot, folder: URL?, prepared: SessionPaneLayout.Prepared?) {
+        restoringLayout = true
         if startupSessionSnapshot == nil, snapshot.windowZoomed, let window {
             Self.applyRestoredZoom(to: window)
         }
         startupSessionSnapshot = nil
-        if let folder = snapshot.folder {
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue {
-                openFolderDirect(folder)
-            }
-        }
+        if let folder { openFolderDirect(folder) }
         var views: [PaneID: [DocumentID: SessionEditorViewState]] = [:]
-        let carets = documents.restoreSessionLayout(snapshot, viewStates: { views = $0 }, asset: { url in
-            guard self.previewRoute(for: url) != nil else { return nil }
-            return Document(assetURL: url)
-        }, mediaStates: { self.restoredMediaStates = $0 })
-        for (paneID, offsets) in carets {
+        let carets = prepared.map {
+            documents.restoreSessionLayout($0, viewStates: { views = $0 },
+                                           mediaStates: { self.restoredMediaStates = $0 })
+        } ?? [:]
+        if !views.isEmpty || carets.values.contains(where: { !$0.isEmpty }) {
+            window?.contentView?.layoutSubtreeIfNeeded()
+        }
+        for paneID in Set(carets.keys).union(views.keys) {
             guard let pane = workspaceVC.splitContainer.panes[paneID] else { continue }
-            for (documentID, offset) in offsets where views[paneID]?[documentID] == nil {
+            let states = views[paneID] ?? [:]
+            let offsets = carets[paneID] ?? [:]
+            for (documentID, offset) in offsets where states[documentID] == nil {
                 pane.editor.setCaretOffset(offset, for: documentID)
             }
-        }
-        for (paneID, states) in views {
-            guard let pane = workspaceVC.splitContainer.panes[paneID] else { continue }
             for (documentID, state) in states {
                 pane.editor.setViewportState(EditorViewportState(session: state), for: documentID)
             }
+            if let active = editorLayout.activeDocumentID(in: paneID), states[active] != nil || offsets[active] != nil {
+                pane.editor.restoreViewportBeforePresentation()
+            }
         }
         for url in documents.documents.compactMap(\.fileURL) { RecentItems.addFile(url) }
-        focusEditorResponder()
         hasRestoredSession = true
+        restoringLayout = false
+        delayingPluginDemand = false
+        updateWelcome()
+        focusEditorResponder()
+        updateVisiblePlugins()
     }
 }

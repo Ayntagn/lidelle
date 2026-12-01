@@ -28,7 +28,7 @@ struct InlineBlameDecoration: Equatable {
         guard NSLocationInRange(caret, range) || (caret == storage.length && caret == contentEnd) else { return nil }
 
         let offset = max(range.location, contentEnd - 1)
-        guard offset < layout.firstUnlaidCharacterIndex() else { return nil }
+        guard view.hasViewportLayout(at: offset) else { return nil }
         let glyph = layout.glyphIndexForCharacter(at: offset)
         let used = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
         let origin = view.textContainerOrigin

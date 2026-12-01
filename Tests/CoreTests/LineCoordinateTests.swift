@@ -3,6 +3,27 @@ import XCTest
 @testable import LiteEditCore
 
 final class LineCoordinateTests: XCTestCase {
+    func testLargeCoordinateMapUsesEightByteRecordsWithExactOffsets() {
+        let text = String(repeating: "中🙂\r\n", count: 100_000)
+        var map = TextCoordinateMap(text)
+
+        XCTAssertEqual(MemoryLayout<TextCoordinateMap.Line>.stride, 8)
+        XCTAssertEqual(map.lineCount, 100_001)
+        XCTAssertEqual(map.lineRange(forOneBasedLine: 99_500), NSRange(location: 497_495, length: 5))
+        XCTAssertEqual(map.lfPosition(atUTF16Offset: 499_999), TextPosition(line: 99_999, utf16Column: 4))
+        XCTAssertNil(map.exactPosition(atUTF16Offset: 499_997))
+
+        let inserted = "x\r"
+        let offset = 250_000
+        let updated = (text as NSString).replacingCharacters(in: NSRange(location: offset, length: 0), with: inserted)
+        map.update(updated, editedRange: NSRange(location: offset, length: 2), changeInLength: 2)
+
+        XCTAssertEqual(map.lineCount, 100_002)
+        XCTAssertEqual(map.lineRange(forOneBasedLine: 50_001), NSRange(location: offset, length: 2))
+        XCTAssertNil(map.lfPosition(atUTF16Offset: 499_999))
+        XCTAssertEqual(map.exactUTF16Offset(for: TextPosition(line: 100_001, utf16Column: 0)), 500_002)
+    }
+
     func testGoToLineRangesUseUTF16AndIncludeCRLF() {
         let text = "中🙂\r\n\r\n👩‍💻\r\n"
         XCTAssertEqual(TextCoordinateMap(text).lineRange(forOneBasedLine: 1), NSRange(location: 0, length: 5))

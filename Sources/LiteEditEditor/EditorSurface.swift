@@ -42,14 +42,24 @@ package struct EditorViewportState {
         guard scrollOrigin.y > 0, let layout = textView.layoutManager, let container = textView.textContainer else {
             return
         }
-        let rect = scrollView.documentVisibleRect.offsetBy(dx: -textView.textContainerOrigin.x,
-                                                         dy: -textView.textContainerOrigin.y)
-        let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+        let origin = textView.textContainerOrigin
+        if layout.allowsNonContiguousLayout {
+            // A viewport captured between a scroll and its next draw can
+            // still contain estimated line heights. Capture its text anchor
+            // only after those rows have real geometry.
+            let rect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+            layout.ensureLayout(forBoundingRect: rect, in: container)
+            scrollOrigin = scrollView.contentView.bounds.origin
+        }
+        let rect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
         guard glyphs.length > 0 else { return }
         var lineGlyphs = NSRange()
-        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &lineGlyphs)
+        let line = layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &lineGlyphs,
+                                           withoutAdditionalLayout: true)
+        guard line.height > 0, lineGlyphs.length > 0 else { return }
         scrollAnchor = layout.characterIndexForGlyph(at: lineGlyphs.location)
-        lineFraction = line.height > 0 ? (rect.minY - line.minY) / line.height : 0
+        lineFraction = (rect.minY - line.minY) / line.height
     }
 
     package mutating func rebase(through edits: [EditorTextEdit], in text: NSString) {
@@ -65,7 +75,7 @@ package struct EditorViewportState {
     }
 
     @MainActor
-    func restore(textView: NSTextView, scrollView: NSScrollView) {
+    func restore(textView: NSTextView, scrollView: NSScrollView, prepareAnchor: (Int) -> Void) {
         let text = textView.string as NSString
         let ranges = selections.map { Self.clamp($0, in: text) }
         let ordered = ranges.sorted { ($0.location, $0.length) < ($1.location, $1.length) }
@@ -82,6 +92,7 @@ package struct EditorViewportState {
         if let layout = textView.layoutManager, let container = textView.textContainer {
             if let scrollAnchor, text.length > 0 {
                 let character = min(scrollAnchor, text.length - 1)
+                prepareAnchor(character)
                 layout.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
                 let glyph = layout.glyphIndexForCharacter(at: character)
                 let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)

@@ -16,7 +16,7 @@ package final class WorkspaceMediaPlugin: MediaPreviewPlugin {
 
     private init(window: (any WorkspacePluginHost)?) { self.window = window }
 
-    package static func route(_ url: URL) -> PreviewFileRoute? {
+    nonisolated package static func route(_ url: URL) -> PreviewFileRoute? {
         guard let kind = MediaKind.classify(url) else { return nil }
         return PreviewFileRoute(editable: kind.hasEditableSource, isTable: kind.tableDelimiter != nil)
     }

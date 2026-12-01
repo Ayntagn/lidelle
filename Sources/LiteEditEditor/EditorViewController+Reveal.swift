@@ -8,6 +8,7 @@ extension EditorViewController {
               let length = text.textStorage?.length, range.fitsUTF16(in: length) else { return }
         revealFold(for: range)
         view.layoutSubtreeIfNeeded()
+        layoutAroundNavigationTarget(range.location)
         updateSyntaxViewport()
         view.layoutSubtreeIfNeeded()
         let height = stickyHeight?.constant
@@ -16,6 +17,45 @@ extension EditorViewController {
         if height != stickyHeight?.constant {
             view.layoutSubtreeIfNeeded()
             scrollToExposedFragment(at: range.location, in: text)
+        }
+    }
+
+    func layoutAroundNavigationTarget(_ offset: Int) {
+        // The first fragment has no unlaid prefix that could move it.
+        guard offset > 0 else { return }
+        layoutAround(offset, asViewportAnchor: false)
+    }
+
+    func layoutAroundViewportAnchor(_ offset: Int) {
+        layoutAround(offset, asViewportAnchor: true)
+    }
+
+    private func layoutAround(_ offset: Int, asViewportAnchor: Bool) {
+        guard let layout = textView.layoutManager, layout.allowsNonContiguousLayout,
+              let length = textView.textStorage?.length, length > 0 else { return }
+        // TextKit estimates the heights of unlaid paragraphs. Resolve a
+        // viewport on either side before reading the target's y-coordinate
+        // so its neighbors cannot push it out of view during the next draw.
+        let lineHeight = layout.defaultLineHeight(for: Theme.editorFont)
+        let rows = Int(ceil(scrollView.contentView.bounds.height / lineHeight)) + 3
+        let map = coordinates()
+        let line = map.uiLine(atUTF16Offset: offset)
+        let rowsAbove = asViewportAnchor ? 1 : rows
+        guard let first = map.lineRange(forOneBasedLine: max(1, line - rowsAbove)),
+              let last = map.lineRange(forOneBasedLine: min(map.lineCount, line + rows)) else { return }
+        var neighborhood = NSUnionRange(first, last)
+        if textSettings.wrapsLines {
+            // Wrapped paragraphs may span many viewport rows. Bound the
+            // neighborhood by the amount of text those rows can hold.
+            let advance = "0".size(withAttributes: [.font: Theme.editorFont]).width
+            let columns = max(16, Int(ceil(scrollView.contentView.bounds.width / advance)))
+            let budget = rows * columns * 2
+            let lower = max(neighborhood.location, offset - budget)
+            let upper = min(NSMaxRange(neighborhood), offset + budget)
+            neighborhood = NSRange(location: lower, length: upper - lower)
+        }
+        for range in paneFolds.visibleParts(of: neighborhood) {
+            layout.ensureLayout(forCharacterRange: range)
         }
     }
 
@@ -66,18 +106,23 @@ extension EditorViewController {
         return 0
     }
 
-    private func targetFragment(at offset: Int, in text: EditorTextView) -> (anchor: NSRect, line: NSRect)? {
+    private func targetFragment(at offset: Int, in text: EditorTextView,
+                                requiringViewportLayout: Bool = false) -> (anchor: NSRect, line: NSRect)? {
         guard let layout = text.layoutManager, let container = text.textContainer,
               let length = text.textStorage?.length else { return nil }
         let character = min(offset, max(0, length - 1))
-        layout.ensureLayout(forCharacterRange: NSRange(location: character, length: length > 0 ? 1 : 0))
-        guard let anchor = text.anchorRect(atUTF16Offset: offset) else { return nil }
+        if !requiringViewportLayout, length > 0 {
+            layout.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
+        }
+        guard let anchor = text.anchorRect(atUTF16Offset: offset, requiringViewportLayout: requiringViewportLayout) else {
+            return nil
+        }
         let line: NSRect
         if offset == length, layout.extraLineFragmentTextContainer === container {
             line = layout.extraLineFragmentRect
         } else if length > 0 {
             let glyph = layout.glyphIndexForCharacter(at: character)
-            line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
         } else {
             return (anchor, anchor)
         }
@@ -96,7 +141,7 @@ extension EditorViewController {
               let text = textView as? EditorTextView else { return }
         var needed: CGFloat = 0
         if let hud = findHUDRect(in: text), !hud.isEmpty,
-           let target = targetFragment(at: selectedUTF16Range.location, in: text),
+           let target = targetFragment(at: selectedUTF16Range.location, in: text, requiringViewportLayout: true),
            target.line.maxX > hud.minX, target.line.minX < hud.maxX {
             let clip = scrollView.contentView
             let visibleTop = clip.convert(clip.visibleRect, to: text).minY

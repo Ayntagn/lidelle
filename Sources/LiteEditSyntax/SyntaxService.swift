@@ -34,6 +34,7 @@ package final class SyntaxService {
         var previousHighlightRevision: Int?
         var snapshot: SyntaxSnapshot?
         var fallbackDamage: NSRange?
+        var retainedBytes = 0
 
         func matches(_ document: Document) -> Bool {
             revision == document.revision && language == document.language && usesTSX == document.usesTSXGrammar
@@ -79,7 +80,8 @@ package final class SyntaxService {
         var state = State(revision: document.revision, language: document.language,
                           usesTSX: document.usesTSXGrammar,
                           onFoldRegions: onFoldRegions,
-                          previousHighlightRevision: previous?.previousHighlightRevision)
+                          previousHighlightRevision: previous?.previousHighlightRevision,
+                          retainedBytes: previous?.retainedBytes ?? 0)
         foldRequests.removeValue(forKey: document.id)?.cancel()
         fallbackFolds[document.id] = nil
         let semanticDamage = semantics.remove(document.id)
@@ -104,6 +106,7 @@ package final class SyntaxService {
                 if let fallbackDamage = current.fallbackDamage { damage.append(fallbackDamage) }
                 current.snapshot = parsed.snapshot
                 current.fallbackDamage = nil
+                current.retainedBytes = parsed.retainedBytes
                 self.states[id] = current
                 if let tree = parsed.snapshot.tree, tree.readyFoldRegions == nil {
                     self.prepareTreeFolds(tree, documentID: id, request: request)
@@ -122,6 +125,20 @@ package final class SyntaxService {
         fallbackFolds[id] = nil
         _ = semantics.remove(id)
         worker.remove(id, owner: workerOwner)
+    }
+
+    package func estimatedRetainedBytes(for document: Document) -> Int {
+        let id = document.id
+        var bytes = semantics.retainedBytes(for: id)
+        bytes += (fallbackFolds[id]?.regions?.capacity ?? 0) * MemoryLayout<FoldRegion>.stride
+        guard let state = states[id], SyntaxWorker.supports(state.language) else { return bytes }
+        if let snapshot = state.snapshot {
+            return bytes + state.retainedBytes + (snapshot.tree?.summaryRetainedBytes ?? 0)
+        }
+        // Before parsing completes, use a conservative input-size estimate so
+        // a large parse can be canceled as soon as its tab is deactivated.
+        let bytesPerInputByte = LanguageRegistry.supports(state.language) ? 48 : 12
+        return bytes + max(state.retainedBytes, document.content.utf8.count * bytesPerInputByte)
     }
 
     private func snapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
@@ -196,6 +213,7 @@ package final class SyntaxService {
     }
 
     package func documentSymbols(for document: Document) async -> [SyntaxDocumentSymbol] {
+        let request = states[document.id]?.id
         let tree: TreeSitterHighlightSnapshot?
         if LanguageRegistry.supports(document.language) {
             if let cached = snapshot(for: document) { tree = cached }
@@ -203,15 +221,17 @@ package final class SyntaxService {
         } else {
             tree = nil
         }
-        guard !Task.isCancelled else { return [] }
+        guard !Task.isCancelled, request == nil || states[document.id]?.id == request else { return [] }
         let extraction = Task.detached(priority: .userInitiated) {
             tree?.documentSymbols() ?? FallbackDocumentSymbols.extract(from: document)
         }
-        return await withTaskCancellationHandler {
+        let symbols = await withTaskCancellationHandler {
             await extraction.value
         } onCancel: {
             extraction.cancel()
         }
+        guard !Task.isCancelled, request == nil || states[document.id]?.id == request else { return [] }
+        return symbols
     }
 
     package func stickyHeaders(for document: Document, at offset: Int) -> [StickyScopeHeader] {

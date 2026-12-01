@@ -40,11 +40,12 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
         deinit { loadingTask?.cancel() }
     }
 
-    private let modes = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let hierarchyHeading = NSTextField(labelWithString: "")
-    private let header = NSStackView()
-    private let outline = LanguageOutlineView()
-    private let message = NSTextField(wrappingLabelWithString: "")
+    private lazy var modes = NSPopUpButton(frame: .zero, pullsDown: false)
+    private lazy var hierarchyHeading = NSTextField(labelWithString: "")
+    private lazy var header = NSStackView()
+    private lazy var outline = LanguageOutlineView()
+    private lazy var message = NSTextField(wrappingLabelWithString: "")
+    private var hierarchyTitle = ""
     private var sections: [Mode: [Item]] = [:]
     private var messages: [Mode: String] = [
         .outline: L10n.text("Open a Go file to see its symbols."),
@@ -150,7 +151,7 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
     }
 
     package func setHierarchy(_ items: [Item], title: String, emptyMessage: String) {
-        hierarchyHeading.stringValue = title
+        hierarchyTitle = title
         setItems(items, for: .hierarchy, emptyMessage: emptyMessage)
     }
 
@@ -168,7 +169,8 @@ package final class OutlineViewController: NSViewController, NSOutlineViewDataSo
         } else if let root = items.first, items.count == 1 {
             outline.expandItem(root)
         }
-        hierarchyHeading.isHidden = mode != .hierarchy || hierarchyHeading.stringValue.isEmpty
+        hierarchyHeading.stringValue = hierarchyTitle
+        hierarchyHeading.isHidden = mode != .hierarchy || hierarchyTitle.isEmpty
         message.stringValue = messages[mode] ?? ""
         message.isHidden = !items.isEmpty
     }

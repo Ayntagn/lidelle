@@ -5,11 +5,17 @@ package struct WorkspaceIconBadge: Equatable {
     private struct CacheKey: Hashable {
         let symbol: String
         let size: CGFloat
-        let colored: Bool
-        let colorKey: NSColor?
+        let color: NSColor?
     }
 
-    @MainActor private static var images: [CacheKey: NSImage] = [:]
+    private struct CachedImage {
+        let image: NSImage
+        var lastUsed: UInt64
+    }
+
+    private static let imageLimit = 128
+    @MainActor private static var images: [CacheKey: CachedImage] = [:]
+    @MainActor private static var clock: UInt64 = 0
 
     package let symbol: String
     package var color: NSColor
@@ -24,8 +30,12 @@ package struct WorkspaceIconBadge: Equatable {
 
     @MainActor
     package func image(size: CGFloat = 12, colored: Bool = false) -> NSImage? {
-        let key = CacheKey(symbol: symbol, size: size, colored: colored, colorKey: colored ? color : nil)
-        if let image = Self.images[key] { return image }
+        let key = CacheKey(symbol: symbol, size: size, color: colored ? color : nil)
+        Self.clock &+= 1
+        if let cached = Self.images[key] {
+            Self.images[key]?.lastUsed = Self.clock
+            return cached.image
+        }
 
         let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
         guard var image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -35,7 +45,11 @@ package struct WorkspaceIconBadge: Equatable {
             coloredImage.isTemplate = false
             image = coloredImage
         }
-        Self.images[key] = image
+        if Self.images.count >= Self.imageLimit,
+           let oldest = Self.images.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
+            Self.images.removeValue(forKey: oldest)
+        }
+        Self.images[key] = CachedImage(image: image, lastUsed: Self.clock)
         return image
     }
 

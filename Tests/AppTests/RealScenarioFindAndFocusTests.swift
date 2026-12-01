@@ -27,7 +27,7 @@ extension RealScenarioUITests {
         coordinator.openFile(file)
         coordinator.showFind()
         window.contentView?.layoutSubtreeIfNeeded()
-        let find = coordinator.findBar!
+        let find = try XCTUnwrap(coordinator.findBar)
         try button(L10n.text("Regular Expression"), in: find).performClick(nil)
         try button(L10n.text("Toggle Replace"), in: find).performClick(nil)
         find.searchField.stringValue = #"item-(\d+)"#
@@ -59,7 +59,7 @@ extension RealScenarioUITests {
         workspace.view.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
         workspace.view.layoutSubtreeIfNeeded()
         workspace.setFindBarVisible(true)
-        let find = workspace.findBar
+        let find = try XCTUnwrap(workspace.findBar)
         let expand = try button(L10n.text("Toggle Replace"), in: find)
         expand.performClick(nil)
         XCTAssertFalse(find.replaceField.isHiddenOrHasHiddenAncestor)
@@ -73,7 +73,7 @@ extension RealScenarioUITests {
         pane.showDiskState(.changed) { diskAction = $0 }
         pane.view.layoutSubtreeIfNeeded()
         let banner = try XCTUnwrap(pane.view.subviews.compactMap { $0 as? DiskChangeBanner }.first)
-        let hud = workspace.findSurface
+        let hud = try XCTUnwrap(workspace.findSurface)
         XCTAssertFalse(hud.frame.isEmpty)
         XCTAssertTrue(pane.view.bounds.contains(hud.frame), "\(hud.frame) in \(pane.view.bounds)")
         XCTAssertFalse(banner.frame.intersects(hud.frame), "\(banner.frame) and \(hud.frame)")
@@ -104,8 +104,8 @@ extension RealScenarioUITests {
         let first = coordinator.focusedPane
         XCTAssertTrue(coordinator.splitPane(.sideBySide))
         let second = coordinator.focusedPane
-        let find = coordinator.findBar!
         coordinator.showFind()
+        let find = try XCTUnwrap(coordinator.findBar)
         let field = find.searchField
         field.stringValue = "探🙂needle"
         find.activate()
@@ -152,7 +152,7 @@ extension RealScenarioUITests {
         defer { window.close() }
         resize(window, coordinator: coordinator, width: 1100, height: 720)
         coordinator.showFind()
-        let field = coordinator.findBar.searchField
+        let field = try XCTUnwrap(coordinator.findBar).searchField
         let selection = NSRange(location: 1, length: 2)
 
         for count in [2, 1] {
@@ -175,7 +175,7 @@ extension RealScenarioUITests {
             let restored = try XCTUnwrap(field.currentEditor() as? NSTextView)
             XCTAssertTrue(window.firstResponder === restored)
             XCTAssertEqual(restored.selectedRange(), selection)
-            XCTAssertTrue(coordinator.workspaceVC.findSurface.isDescendant(of: coordinator.focusedPane.view))
+            XCTAssertTrue(coordinator.workspaceVC.findSurface?.isDescendant(of: coordinator.focusedPane.view) == true)
         }
     }
 

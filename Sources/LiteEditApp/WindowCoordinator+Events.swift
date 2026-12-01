@@ -75,8 +75,8 @@ extension WindowCoordinator {
                 pane.breadcrumbs.clearSymbols()
             }
             if let document = documents.activeDocument, document.id == id {
-                inspectorVC.setSymbol(nil)
-                statusBar.updateLanguage(document.language)
+                updateInspectorSymbol(nil)
+                updateActiveStatusLanguage()
                 refreshInspectorFile()
                 refreshSplitButton()
                 updateVisiblePlugins()
@@ -89,7 +89,7 @@ extension WindowCoordinator {
             }
         case .moduleActivated(ModuleID.languageSupport.rawValue):
             for pane in panes.values { configureLanguageCallbacks(for: pane) }
-            languageSupport?.refreshInspector()
+            refreshInspector()
             refreshLanguageServerBadge()
         case .moduleDeactivated(ModuleID.languageSupport.rawValue):
             for pane in panes.values { configureLanguageCallbacks(for: pane) }
@@ -105,10 +105,10 @@ extension WindowCoordinator {
 
     func handleSettingsChange(_ change: ModuleSettingsStore.Change) {
         if change == .appearanceMode { applyAppearance() }
-        if change == .viewportAid(.overviewBar), !findBar.isHidden {
+        if change == .viewportAid(.overviewBar), workspaceVC.isFindVisible {
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.findBar.isHidden else { return }
-                self.findBar.refreshCount()
+                guard let self, self.workspaceVC.isFindVisible else { return }
+                self.findBar?.refreshCount()
             }
         }
         settingsWindow?.refresh()
@@ -226,14 +226,14 @@ extension WindowCoordinator {
                       current.fileURL == document.fileURL, !edits.isEmpty else { return }
                 guard editor.applyTextEdits(edits, to: document.id, revision: document.revision,
                                             actionName: L10n.text(action)) else {
-                    self.drawerVC.log(L10n.format("Format · %@ · The editor could not apply the edits.", document.displayName))
+                    self.logActivity(L10n.format("Format · %@ · The editor could not apply the edits.", document.displayName))
                     return
                 }
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.drawerVC.log(L10n.format("Format · %@ · %@", document.displayName, LocalizedIssue.message(error)))
+                self?.logActivity(L10n.format("Format · %@ · %@", document.displayName, LocalizedIssue.message(error)))
             }
         }
         formatTask = task

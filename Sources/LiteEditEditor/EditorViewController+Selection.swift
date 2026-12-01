@@ -178,10 +178,15 @@ extension EditorViewController {
 
     func selectColumn(from anchor: NSPoint, to point: NSPoint) {
         guard acceptsEditorCommands, let layout = textView.layoutManager, let container = textView.textContainer else { return }
-        let yRange = min(anchor.y, point.y)...max(anchor.y, point.y)
-        let rect = NSRect(x: 0, y: yRange.lowerBound, width: max(1, max(anchor.x, point.x) + 1),
-                          height: max(1, yRange.upperBound - yRange.lowerBound + 1))
-        let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+        let y = min(anchor.y, point.y)
+        // Dragging with autoscroll can span the whole buffer. Selection
+        // already stops at selectionLimit rows, so lay out at most a band
+        // around those first rows even if the mouse keeps scrolling.
+        let maxHeight = CGFloat(Self.selectionLimit + 1) * layout.defaultLineHeight(for: Theme.editorFont) * 2
+        let height = min(maxHeight, max(1, abs(anchor.y - point.y) + 1))
+        let rect = NSRect(x: 0, y: y, width: max(1, max(anchor.x, point.x) + 1), height: height)
+        layout.ensureLayout(forBoundingRect: rect, in: container)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
         let text = textView.string as NSString
         var selections: [NSRange] = []
         var primary: NSRange?

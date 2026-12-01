@@ -74,7 +74,7 @@ extension WindowCoordinator {
         }
         setDiffVisible(false)
         workspaceVC.setFindBarVisible(true)
-        findBar.activate()
+        findBar?.activate()
     }
 
     func showGoToLine() {

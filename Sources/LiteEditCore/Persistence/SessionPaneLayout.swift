@@ -92,12 +92,17 @@ package struct SessionPaneLayout: Codable, Sendable {
     fileprivate typealias CaretOffsets = [PaneID: [DocumentID: Int]]
     fileprivate typealias ViewStates = [PaneID: [DocumentID: SessionEditorViewState]]
 
-    fileprivate struct Restoration {
+    fileprivate struct Restoration: Sendable {
         let tree: EditorPaneTree
         let documents: [Document]
         let offsets: CaretOffsets
         let viewStates: ViewStates
         let mediaStates: [EditorTabID: SessionMediaViewState]
+    }
+
+    package struct Prepared: Sendable {
+        fileprivate let restoration: Restoration
+        fileprivate let versioned: Bool
     }
 
     private let files: [String]
@@ -224,6 +229,16 @@ package struct SessionPaneLayout: Codable, Sendable {
         return asset(url) ?? Document(deferredFileURL: url)
     }
 
+    var containsFileReference: Bool? {
+        guard let panes = validatedPanes() else { return nil }
+        return panes.contains { pane in
+            pane.tabs.contains { tab in
+                let index = tab.fileIndex
+                return files.indices.contains(index) && files[index].hasPrefix("/")
+            }
+        }
+    }
+
     private func validatedPanes() -> [Pane]? {
         var panes: [Pane] = []
         var paneIDs: Set<PaneID> = []
@@ -265,46 +280,83 @@ extension DocumentStore {
         asset: (URL) -> Document? = { _ in nil },
         mediaStates applyMediaStates: (([EditorTabID: SessionMediaViewState]) -> Void)? = nil
     ) -> [PaneID: [DocumentID: Int]] {
-        if let restored = snapshot.layout?.restore(asset: asset) {
-            guard installRestoredLayout(restored.tree, with: restored.documents) else { return [:] }
-            var offsets: SessionPaneLayout.CaretOffsets = [:]
-            var viewStates: SessionPaneLayout.ViewStates = [:]
-            for pane in paneTree.allPanes {
-                for tab in pane.tabs {
-                    guard let document = document(id: tab.documentID) else { continue }
-                    let text = document.isContentLoaded && !document.isAssetPlaceholder ? document.content as NSString : nil
-                    if let offset = restored.offsets[pane.id]?[document.id] {
-                        offsets[pane.id, default: [:]][document.id] = text.map {
-                            TextCoordinateMap.clampToCharacterBoundary(offset, in: $0)
-                        } ?? max(0, offset)
-                    }
-                    if let state = restored.viewStates[pane.id]?[document.id] {
-                        viewStates[pane.id, default: [:]][document.id] = state.clamped(in: text)
-                    }
-                }
-            }
-            applyViewStates?(viewStates)
-            applyMediaStates?(restored.mediaStates)
-            return offsets
-        }
+        guard let prepared = Self.prepareSessionLayout(snapshot, defaultPaneID: paneTree.focusedPaneID,
+                                                       asset: asset) else { return [:] }
+        return restoreSessionLayout(prepared, viewStates: applyViewStates, mediaStates: applyMediaStates)
+    }
 
+    /// Resolve saved tabs and read the active files before installing the layout on the main actor.
+    nonisolated package static func prepareSessionLayout(
+        _ snapshot: SessionSnapshot, defaultPaneID: PaneID, asset: (URL) -> Document?
+    ) -> SessionPaneLayout.Prepared? {
+        let versioned = snapshot.layout?.restore(asset: asset)
+        guard let restored = versioned ?? prepareLegacySession(snapshot, paneID: defaultPaneID, asset: asset) else {
+            return nil
+        }
+        var tree = restored.tree
+        let byID = Dictionary(uniqueKeysWithValues: restored.documents.map { ($0.id, $0) })
+        let materialized = materializeActiveDocuments(in: &tree) { byID[$0] }
+        let loaded = Dictionary(uniqueKeysWithValues: materialized.map { ($0.id, $0) })
+        let references = tree.referencedDocumentIDs
+        guard !references.isEmpty else { return nil }
+        let survivors = restored.documents.compactMap { references.contains($0.id) ? loaded[$0.id] ?? $0 : nil }
+        return .init(restoration: .init(tree: tree, documents: survivors, offsets: restored.offsets,
+                                       viewStates: restored.viewStates, mediaStates: restored.mediaStates),
+                     versioned: versioned != nil)
+    }
+
+    nonisolated private static func prepareLegacySession(
+        _ snapshot: SessionSnapshot, paneID: PaneID, asset: (URL) -> Document?
+    ) -> SessionPaneLayout.Restoration? {
         var seen: Set<URL> = []
         let restored = snapshot.files.compactMap { file -> Document? in
             guard seen.insert(file.standardizedFileURL).inserted else { return nil }
             return SessionPaneLayout.restoreFile(at: file, asset: asset)
         }
-        guard !restored.isEmpty else { return [:] }
+        guard !restored.isEmpty else { return nil }
         let activeFile = snapshot.restoredActiveFile(among: restored.compactMap(\.fileURL))
         let tabs = restored.map { EditorTab(documentID: $0.id) }
         let activeTab = zip(restored, tabs).first { $0.0.fileURL == activeFile }?.1
-        let pane = PaneState(id: paneTree.focusedPaneID, tabs: tabs, activeTabID: activeTab?.id)
+        let pane = PaneState(id: paneID, tabs: tabs, activeTabID: activeTab?.id)
         let tree = EditorPaneTree(root: .leaf(pane), focusedPaneID: pane.id)
-        guard installRestoredLayout(tree, with: restored) else { return [:] }
-        let offsets = documents.reduce(into: [DocumentID: Int]()) { offsets, document in
+        let offsets = restored.reduce(into: [DocumentID: Int]()) { offsets, document in
             guard let path = document.fileURL?.path, let offset = snapshot.cursors[path] else { return }
-            offsets[document.id] = document.isContentLoaded
-                ? TextCoordinateMap.clampToCharacterBoundary(offset, in: document.content as NSString) : max(0, offset)
+            offsets[document.id] = offset
         }
-        return [pane.id: offsets]
+        return .init(tree: tree, documents: restored, offsets: [paneID: offsets], viewStates: [:], mediaStates: [:])
+    }
+
+    package func restoreSessionLayout(
+        _ prepared: SessionPaneLayout.Prepared,
+        viewStates applyViewStates: (([PaneID: [DocumentID: SessionEditorViewState]]) -> Void)? = nil,
+        mediaStates applyMediaStates: (([EditorTabID: SessionMediaViewState]) -> Void)? = nil
+    ) -> [PaneID: [DocumentID: Int]] {
+        let restored = prepared.restoration
+        guard installRestoredLayout(restored.tree, with: restored.documents) else { return [:] }
+        var offsets: SessionPaneLayout.CaretOffsets = prepared.versioned ? [:] : [paneTree.focusedPaneID: [:]]
+        var viewStates: SessionPaneLayout.ViewStates = [:]
+        for pane in paneTree.allPanes {
+            for tab in pane.tabs {
+                guard let document = document(id: tab.documentID) else { continue }
+                let offset = restored.offsets[pane.id]?[document.id]
+                let state = restored.viewStates[pane.id]?[document.id]
+                guard offset != nil || state != nil else { continue }
+                let hasText = document.isContentLoaded && (!prepared.versioned || !document.isAssetPlaceholder)
+                let text = hasText ? document.content as NSString : nil
+                if let offset {
+                    offsets[pane.id, default: [:]][document.id] = text.map {
+                        TextCoordinateMap.clampToCharacterBoundary(offset, in: $0)
+                    } ?? max(0, offset)
+                }
+                if let state {
+                    viewStates[pane.id, default: [:]][document.id] = state.clamped(in: text)
+                }
+            }
+        }
+        if prepared.versioned {
+            applyViewStates?(viewStates)
+            applyMediaStates?(restored.mediaStates)
+        }
+        return offsets
     }
 }

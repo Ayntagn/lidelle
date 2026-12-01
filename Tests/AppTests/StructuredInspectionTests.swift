@@ -49,7 +49,7 @@ final class StructuredInspectionTests: XCTestCase {
         XCTAssertTrue(fixture.commands.execute(.minifyJSON))
         await (try XCTUnwrap(fixture.coordinator.formatTask)).value
         XCTAssertEqual(fixture.coordinator.activeEditor.displayedText, original)
-        XCTAssertTrue(fixture.coordinator.drawerVC.activityMessages.contains {
+        XCTAssertTrue(fixture.coordinator.drawerActivityMessages.contains {
             $0.contains(L10n.format("Invalid JSON at line %ld, column %ld. %@", 2, 4,
                                      L10n.text("Unexpected character in JSON number.")))
         })

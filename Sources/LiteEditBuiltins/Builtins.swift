@@ -54,7 +54,7 @@ package enum Builtins {
         return result
     }
 
-    package static func previewRoute(for url: URL) -> PreviewFileRoute? {
+    nonisolated package static func previewRoute(for url: URL) -> PreviewFileRoute? {
         #if LiteEditPluginMediaPreview
         return WorkspaceMediaPlugin.route(url)
         #else

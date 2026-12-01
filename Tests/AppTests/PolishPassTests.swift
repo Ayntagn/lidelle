@@ -79,8 +79,7 @@ final class PolishPassTests: XCTestCase {
         let window = WindowCoordinator(commands: CommandRegistry(), defaults: defaults)
         defer { window.window?.close() }
         window.toggleInspector()
-        let split = try XCTUnwrap(window.window?.contentViewController as? NSSplitViewController)
-        let inspector = try XCTUnwrap(split.splitViewItems[2].viewController as? InspectorViewController)
+        let inspector = try XCTUnwrap(window.inspectorVC)
         inspector.wrapSwitch.performClick(nil)
         inspector.indentPopup.selectItem(at: 1)
         _ = NSApp.sendAction(try XCTUnwrap(inspector.indentPopup.action), to: inspector.indentPopup.target, from: inspector.indentPopup)

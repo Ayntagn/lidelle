@@ -61,7 +61,7 @@ final class LanguageServerWindowTests: XCTestCase {
         button.performClick(nil)
         try await fixture.waitForServer()
         XCTAssertNotNil(coordinator.languageSupport)
-        XCTAssertTrue(coordinator.commands.isEnabled(.stopLanguageServer), coordinator.drawerVC.activityMessages.joined(separator: "\n"))
+        XCTAssertTrue(coordinator.commands.isEnabled(.stopLanguageServer), coordinator.drawerActivityMessages.joined(separator: "\n"))
 
         let swift = try fixture.write("sample.swift", "func sample() {}\n")
         _ = try coordinator.openFileInPane(swift, inNewTab: true)
@@ -98,15 +98,16 @@ final class LanguageServerWindowTests: XCTestCase {
         let coordinator = fixture.coordinator
         coordinator.toggleInspector()
         XCTAssertTrue(coordinator.isInspectorVisible)
-        coordinator.inspectorVC.show(.navigation)
+        let inspector = try XCTUnwrap(coordinator.inspectorVC)
+        inspector.show(.navigation)
         _ = try fixture.openGoFileWithMockServer()
         coordinator.refreshInspector()
         await Task.yield()
         XCTAssertNil(coordinator.languageSupport)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.serverMarker.path))
 
-        coordinator.inspectorVC.show(.information)
-        coordinator.inspectorVC.show(.navigation)
+        inspector.show(.information)
+        inspector.show(.navigation)
         try await fixture.waitForServer()
         XCTAssertNotNil(coordinator.languageSupport)
         await coordinator.prepareForTermination()

@@ -261,17 +261,12 @@ extension EditorViewController {
         updateOverviewScroll()
     }
 
-    func updateOverviewScroll() {
-        guard let overviewBar, let documentPresentation, let layout = textView.layoutManager,
-              let container = textView.textContainer else { return }
-        let origin = textView.textContainerOrigin
-        let rect = scrollView.documentVisibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
-        guard glyphs.length > 0 else {
+    func updateOverviewScroll(_ visible: NSRange? = nil) {
+        guard let overviewBar, let documentPresentation else { return }
+        guard let range = visible ?? visibleCharacters() else {
             if documentPresentation.storage.length == 0 { overviewBar.viewport = 0...1 }
             return
         }
-        let range = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let map = coordinates()
         let first = overviewRatio(at: range.location, in: map)
         let last = overviewRatio(at: NSMaxRange(range), in: map)
@@ -299,6 +294,7 @@ extension EditorViewController {
         let line = min(map.lineCount, 1 + Int(position))
         guard let range = map.lineRange(forOneBasedLine: line) else { return }
         let offset = range.location + min(max(0, range.length - 1), Int((position - CGFloat(line - 1)) * CGFloat(range.length)))
+        layoutAroundNavigationTarget(offset)
         guard let rect = input.anchorRect(atUTF16Offset: offset) else { return }
         let height = scrollView.contentView.bounds.height
         scrollOverview(toY: max(0, min(rect.midY - height / 2, textView.frame.height - height)))

@@ -5,8 +5,10 @@ import LiteEditCore
 import LiteEditEditor
 
 final class WorkspaceViewController: NSViewController {
-    let findBar = FindBarView()
-    let findSurface = GlassSurfaceView(material: .hudWindow, cornerRadius: 11)
+    private(set) var findBar: FindBarView?
+    private(set) var findSurface: GlassSurfaceView?
+    weak var findBarDelegate: FindBarDelegate?
+    var isFindVisible: Bool { findSurface != nil }
     let statusBar = StatusBarView()
     let drawerItem: NSSplitViewItem
     let splitContainer: SplitContainerViewController
@@ -27,9 +29,9 @@ final class WorkspaceViewController: NSViewController {
     private var waitingForFindComposition = false
     private var deferredPaneChange: (() -> Void)?
     private var welcome: WelcomeView?
-    var showsWelcome: Bool { welcome?.isHidden == false }
+    var showsWelcome: Bool { welcome != nil }
 
-    init(tree: EditorPaneTree, drawer: BottomDrawerViewController, themeManager: ThemeManager,
+    init(tree: EditorPaneTree, drawer: NSViewController, themeManager: ThemeManager,
          makePane: @escaping (PaneID) -> EditorPaneViewController) {
         self.themeManager = themeManager
         focusedPaneID = tree.focusedPaneID
@@ -64,22 +66,6 @@ final class WorkspaceViewController: NSViewController {
         utilitySplit.addSplitViewItem(drawerItem)
         addChild(utilitySplit)
 
-        findSurface.isHidden = true
-        findSurface.clipsToBounds = true
-        findBar.isHidden = true
-        let findContent = findSurface.contentView
-        findBar.translatesAutoresizingMaskIntoConstraints = false
-        findContent.addSubview(findBar)
-        NSLayoutConstraint.activate([
-            findBar.topAnchor.constraint(equalTo: findContent.topAnchor),
-            findBar.leadingAnchor.constraint(equalTo: findContent.leadingAnchor),
-            findBar.trailingAnchor.constraint(equalTo: findContent.trailingAnchor),
-            findBar.bottomAnchor.constraint(equalTo: findContent.bottomAnchor),
-        ])
-        findBar.onHeightChange = { [weak self] _ in
-            guard let self, !self.findSurface.isHidden else { return }
-            self.mountFindSurface()
-        }
         reconcile(tree)
     }
 
@@ -113,7 +99,7 @@ final class WorkspaceViewController: NSViewController {
     }
 
     func reconcile(_ tree: EditorPaneTree) {
-        let window = findSurface.window
+        let window = findSurface?.window
         let focus = findFocus
         focusedPaneID = tree.focusedPaneID
         splitContainer.reconcile(tree)
@@ -129,20 +115,53 @@ final class WorkspaceViewController: NSViewController {
         for pane in splitContainer.panes.values {
             pane.tabBar.setPaneFocused(multiplePanes && pane.id == id)
         }
-        if !findSurface.isHidden { mountFindSurface() }
+        mountFindSurface()
     }
 
     func setFindBarVisible(_ visible: Bool) {
-        let changed = findSurface.isHidden == visible
-        if visible { mountFindSurface() }
-        findSurface.isHidden = !visible
-        findBar.isHidden = !visible
-        if changed { mountedFindPane?.editor.notifyViewportOcclusionChanged() }
-        if visible { findBar.refreshCount() }
+        if visible {
+            let opening = findSurface == nil
+            if opening { installFindSurface() }
+            mountFindSurface()
+            if opening { mountedFindPane?.editor.notifyViewportOcclusionChanged() }
+            findBar?.refreshCount()
+        } else if let surface = findSurface {
+            if let window = surface.window, findHasFocus {
+                if let input = window.firstResponder as? NSTextView, input.hasMarkedText() { input.unmarkText() }
+                window.makeFirstResponder(nil)
+            }
+            findSurface = nil
+            findBar?.removeFromSuperview()
+            surface.removeFromSuperview()
+            mountedFindPane?.unmountFindSurface()
+            mountedFindPane?.editor.notifyViewportOcclusionChanged()
+            mountedFindPane = nil
+        }
+    }
+
+    private func installFindSurface() {
+        let bar = findBar ?? FindBarView()
+        findBar = bar
+        bar.delegate = findBarDelegate
+        bar.onHeightChange = { [weak self] _ in self?.mountFindSurface() }
+        let surface = GlassSurfaceView(material: .hudWindow, cornerRadius: 11)
+        surface.surfaceMode = themeManager.surfaceMode
+        surface.clipsToBounds = true
+        let content = surface.contentView
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: content.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        findSurface = surface
     }
 
     private var findFocus: FieldEditorFocus? {
-        findSurface.window.flatMap { FieldEditorFocus.capture(in: $0, within: findSurface) }
+        guard let findSurface, let window = findSurface.window else { return nil }
+        return FieldEditorFocus.capture(in: window, within: findSurface)
     }
 
     var findHasFocus: Bool { findFocus != nil }
@@ -164,7 +183,7 @@ final class WorkspaceViewController: NSViewController {
                 self.waitForFindComposition()
                 return
             }
-            if !self.findSurface.isHidden { self.mountFindSurface() }
+            self.mountFindSurface()
             let change = self.deferredPaneChange
             self.deferredPaneChange = nil
             change?()
@@ -172,6 +191,7 @@ final class WorkspaceViewController: NSViewController {
     }
 
     private func mountFindSurface() {
+        guard let findSurface, let findBar else { return }
         let target = focusedPane
         let moving = mountedFindPane !== target
         let window = findSurface.window
@@ -206,7 +226,7 @@ final class WorkspaceViewController: NSViewController {
         if isViewLoaded { (view as? AppearanceBackgroundView)?.fillColor = translucent ? .clear : palette.background }
         (splitContainer.view as? AppearanceBackgroundView)?.fillColor = .clear
         for pane in splitContainer.panes.values { pane.applyPalette(palette, translucent: translucent) }
-        findSurface.surfaceMode = themeManager.surfaceMode
+        findSurface?.surfaceMode = themeManager.surfaceMode
         welcome?.surfaceMode = themeManager.surfaceMode
     }
 
@@ -240,12 +260,12 @@ final class WorkspaceViewController: NSViewController {
         let canvas = welcome ?? mountWelcome()
         canvas.onAction = onAction
         canvas.update(projects: projects, canReturn: canReturn)
-        canvas.isHidden = false
         splitContainer.view.isHidden = true
     }
 
     func hideWelcome() {
-        welcome?.isHidden = true
+        welcome?.removeFromSuperview()
+        welcome = nil
         splitContainer.view.isHidden = false
     }
 

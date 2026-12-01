@@ -23,9 +23,9 @@ package protocol WorkspacePluginHost: AnyObject {
     var isClosing: Bool { get }
     var canSaveCurrentDocument: Bool { get }
     var displayedLocation: NavigationHistory.Location? { get }
-    var inspectorVC: InspectorViewController { get }
+    var inspectorSection: InspectorViewController.Section { get }
     var isInspectorVisible: Bool { get }
-    var drawerVC: BottomDrawerViewController { get }
+    var drawerDiagnosticMenu: BottomDrawerViewController.DiagnosticMenu? { get set }
     var floatingPickers: FloatingPickerCoordinator { get }
     var canStopLanguageServer: Bool { get }
 
@@ -48,6 +48,9 @@ package protocol WorkspacePluginHost: AnyObject {
     func presentDiff(_ title: String, viewer: DiffViewerViewController)
     func dismissDiff(_ viewer: DiffViewerViewController)
     func setInspectorVisible(_ visible: Bool)
+    func showInspectorOutline()
+    func updateInspectorSymbol(_ symbol: InspectorViewController.Symbol?)
+    func logActivity(_ message: String)
     func recordJump(from origin: NavigationHistory.Location?)
     func showSidebarPanel(_ panel: SidebarPanel)
     func refreshCommands()

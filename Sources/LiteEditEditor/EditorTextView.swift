@@ -168,7 +168,7 @@ final class EditorTextView: NSTextView {
             fragment = NSRect(x: 0, y: 0, width: 1, height: layout.defaultLineHeight(for: Theme.editorFont))
         } else {
             let character = min(offset, storage.length - 1)
-            guard character < layout.firstUnlaidCharacterIndex() else { return .zero }
+            guard hasViewportLayout(at: character) else { return .zero }
             let glyph = layout.glyphIndexForCharacter(at: character)
             fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
         }
@@ -202,7 +202,7 @@ final class EditorTextView: NSTextView {
         if let characters = dirtyCharacters, !activeBrackets.isEmpty {
             (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.7).setStroke()
             for range in activeBrackets where NSIntersectionRange(characters, range).length > 0 {
-                guard let rect = anchorRect(atUTF16Offset: range.location) else { continue }
+                guard let rect = anchorRect(atUTF16Offset: range.location, requiringViewportLayout: true) else { continue }
                 let outline = NSBezierPath(roundedRect: rect.insetBy(dx: -0.5, dy: 1), xRadius: 2, yRadius: 2)
                 outline.lineWidth = 1
                 outline.stroke()
@@ -239,8 +239,8 @@ final class EditorTextView: NSTextView {
         if !isComposing, let click, let layout = layoutManager, let container = textContainer {
             let origin = textContainerOrigin
             let textPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
-            let glyphs = layout.glyphRange(forBoundingRect: NSRect(origin: textPoint, size: NSSize(width: 1, height: 1)),
-                                           in: container)
+            let rect = NSRect(origin: textPoint, size: NSSize(width: 1, height: 1))
+            let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: rect, in: container)
             if glyphs.length > 0 {
                 let glyph = layout.glyphIndex(for: textPoint, in: container)
                 if NSLocationInRange(glyph, glyphs) {
@@ -281,14 +281,17 @@ final class EditorTextView: NSTextView {
         let origin = textContainerOrigin
         let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y),
                                                        in: container)
+        guard glyphs.length > 0 else { return nil }
         return layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
     }
 
     private func drawSecondaryCarets(in dirtyRect: NSRect, characters: NSRange) {
         guard !secondaryCarets.isEmpty else { return }
         (themePalette?.cursor ?? Theme.cursor).setFill()
-        for caret in secondaryCarets where caret.location >= characters.location && caret.location <= NSMaxRange(characters) {
-            guard let rect = anchorRect(atUTF16Offset: caret.location), rect.intersects(dirtyRect) else { continue }
+        for caret in secondaryCarets where NSLocationInRange(caret.location, characters) ||
+            caret.location == textStorage?.length && caret.location == NSMaxRange(characters) {
+            guard let rect = anchorRect(atUTF16Offset: caret.location, requiringViewportLayout: true),
+                  rect.intersects(dirtyRect) else { continue }
             NSRect(x: rect.minX.rounded(), y: rect.minY, width: 1, height: rect.height).fill()
         }
     }
@@ -415,7 +418,17 @@ final class EditorTextView: NSTextView {
         if let marks { stroke(marks, alpha: 0.55) }
     }
 
-    func anchorRect(atUTF16Offset offset: Int) -> NSRect? {
+    func hasViewportLayout(at character: Int) -> Bool {
+        guard let layout = layoutManager, let container = textContainer else { return false }
+        if !layout.hasNonContiguousLayout { return character < layout.firstUnlaidCharacterIndex() }
+        let origin = textContainerOrigin
+        let viewport = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: viewport, in: container)
+        return glyphs.length > 0 &&
+            NSLocationInRange(character, layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+    }
+
+    func anchorRect(atUTF16Offset offset: Int, requiringViewportLayout: Bool = false) -> NSRect? {
         guard let layout = layoutManager, let container = textContainer, let storage = textStorage,
               (0...storage.length).contains(offset) else { return nil }
         let origin = textContainerOrigin
@@ -423,16 +436,20 @@ final class EditorTextView: NSTextView {
             return NSRect(x: origin.x, y: origin.y, width: 1, height: Theme.editorFont.pointSize)
         }
         let character = min(offset, storage.length - 1)
-        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: character, length: 1),
-                                       actualCharacterRange: nil)
-        guard glyphs.length > 0 else { return nil }
+        let atEnd = offset == storage.length
+        if atEnd, !requiringViewportLayout {
+            layout.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
+        }
         let rect: NSRect
-        if offset == storage.length, layout.extraLineFragmentTextContainer === container {
+        if atEnd, layout.extraLineFragmentTextContainer === container {
             rect = layout.extraLineFragmentUsedRect
         } else {
+            guard !requiringViewportLayout || hasViewportLayout(at: character) else { return nil }
+            let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: character, length: 1),
+                                           actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return nil }
             let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container)
-            rect = offset < storage.length ? bounds
-                : NSRect(x: bounds.maxX, y: bounds.minY, width: 1, height: bounds.height)
+            rect = atEnd ? NSRect(x: bounds.maxX, y: bounds.minY, width: 1, height: bounds.height) : bounds
         }
         return NSRect(x: rect.minX + origin.x, y: rect.minY + origin.y,
                       width: max(1, rect.width), height: max(1, rect.height))

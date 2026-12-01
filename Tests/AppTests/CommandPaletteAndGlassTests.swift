@@ -20,18 +20,19 @@ final class CommandPaletteAndGlassTests: XCTestCase {
         split.view.layoutSubtreeIfNeeded()
         let first = workspace.focusedPane
         window.showFind()
-        workspace.findBar.searchField.stringValue = "needle"
-        XCTAssertTrue(workspace.findSurface.isDescendant(of: first.view))
+        let find = try XCTUnwrap(workspace.findBar)
+        find.searchField.stringValue = "needle"
+        XCTAssertTrue(workspace.findSurface?.isDescendant(of: first.view) == true)
         XCTAssertTrue(window.splitPane(.sideBySide))
         let second = workspace.focusedPane
         XCTAssertNotEqual(first.id, second.id)
-        XCTAssertTrue(workspace.findSurface.isDescendant(of: second.view))
-        XCTAssertEqual(workspace.findBar.searchField.stringValue, "needle")
+        XCTAssertTrue(workspace.findSurface?.isDescendant(of: second.view) == true)
+        XCTAssertEqual(find.searchField.stringValue, "needle")
         window.focusPane(first.id)
-        XCTAssertTrue(workspace.findSurface.isDescendant(of: first.view))
-        _ = workspace.findBar.control(workspace.findBar.searchField, textView: NSTextView(),
+        XCTAssertTrue(workspace.findSurface?.isDescendant(of: first.view) == true)
+        _ = find.control(find.searchField, textView: NSTextView(),
                                       doCommandBy: #selector(NSResponder.cancelOperation(_:)))
-        XCTAssertTrue(workspace.findSurface.isHidden)
+        XCTAssertNil(workspace.findSurface)
         XCTAssertTrue((window.window?.firstResponder as? NSView)?.isDescendant(of: first.view) == true)
     }
 
@@ -110,7 +111,10 @@ final class CommandPaletteAndGlassTests: XCTestCase {
         XCTAssertNil(workspace.editorBackdrop)
         XCTAssertNil(workspace.editorScrim)
         coordinator.settings.glassSurfaceMode = .opaqueEditor
-        XCTAssertTrue(workspace.findSurface.isOpaqueSurface)
+        XCTAssertNil(workspace.findSurface)
+        coordinator.showFind()
+        XCTAssertTrue(workspace.findSurface?.isOpaqueSurface == true)
+        coordinator.findBarDismissed()
         XCTAssertNil(workspace.editorBackdrop)
         XCTAssertNil(workspace.editorScrim)
         coordinator.settings.glassSurfaceMode = .translucentGlass

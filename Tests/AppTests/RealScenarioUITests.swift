@@ -52,7 +52,7 @@ final class RealScenarioUITests: XCTestCase {
                     XCTAssertEqual(window.frame.height, CGFloat(height), accuracy: 1)
                     let context = "\(L10n.locale.identifier) \(width)×\(height)"
                     assertOwnedLayout(in: content, context: context)
-                    let find = coordinator.workspaceVC.findSurface
+                    let find = try XCTUnwrap(coordinator.workspaceVC.findSurface)
                     XCTAssertFalse(find.isHidden, context)
                     let findFrame = pane.view.convert(find.bounds, from: find)
                     XCTAssertTrue(pane.view.bounds.contains(findFrame), context)
@@ -142,8 +142,8 @@ final class RealScenarioUITests: XCTestCase {
         XCTAssertEqual(scroll.contentView.bounds.minX, manualOrigin, accuracy: 1)
         bar.selectTab(id: last.id)
         bar.layoutSubtreeIfNeeded()
-        let selected = try XCTUnwrap(bar.tabView(for: last.id))
-        XCTAssertTrue(scroll.documentVisibleRect.contains(selected.frame))
+        let selected = try XCTUnwrap(bar.tabFrame(for: last.id))
+        XCTAssertTrue(scroll.documentVisibleRect.contains(selected))
     }
 
     @MainActor
@@ -288,6 +288,21 @@ final class RealScenarioUITests: XCTestCase {
         XCTAssertFalse(image === badge.image(size: 13))
         WorkspaceIconBadge.clearCache()
         XCTAssertFalse(image === badge.image(size: 13, colored: true))
+    }
+
+    @MainActor
+    func testWorkspaceSymbolCacheKeepsOnlyRecentConfigurations() throws {
+        WorkspaceIconBadge.clearCache()
+        defer { WorkspaceIconBadge.clearCache() }
+        let badge = WorkspaceIconBadge.document
+        let oldest = try XCTUnwrap(badge.image(size: 8))
+        let recent = try XCTUnwrap(badge.image(size: 9))
+        for index in 0..<127 {
+            let color = NSColor(srgbRed: CGFloat(index) / 127, green: 0, blue: 1, alpha: 1)
+            _ = WorkspaceIconBadge(symbol: badge.symbol, color: color).image(size: 10, colored: true)
+            XCTAssertTrue(recent === badge.image(size: 9))
+        }
+        XCTAssertFalse(oldest === badge.image(size: 8))
     }
 
     @MainActor
