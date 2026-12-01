@@ -5,29 +5,34 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
 @MainActor
-private final class ReviewPanel: NSPanel {
+final class ReviewTitleStrip: NSView {
+    var makeMenu: (() -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+}
+
+@MainActor
+class ReviewPanel: NSPanel {
     var onKey: ((NSEvent) -> Bool)?
-    weak var dragHeader: NSView?
+    weak var titleStrip: ReviewTitleStrip?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override var undoManager: UndoManager? { nil }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, (firstResponder as? NSTextView)?.hasMarkedText() != true,
-           onKey?(event) == true { return }
-        if event.type == .leftMouseDown, let header = dragHeader, let parent = header.superview {
-            let point = header.convert(event.locationInWindow, from: nil)
-            if header.bounds.contains(point) {
-                var hit = header.hitTest(parent.convert(event.locationInWindow, from: nil))
-                while let view = hit, view !== header {
-                    if view is NSControl || view is NSTextView { break }
-                    hit = view.superview
-                }
-                if hit === header || hit == nil {
-                    performDrag(with: event)
+        if event.type == .keyDown, onKey?(event) == true { return }
+        if (event.type == .leftMouseDown || event.type == .rightMouseDown), let titleStrip,
+           titleStrip.bounds.contains(titleStrip.convert(event.locationInWindow, from: nil)),
+           standardWindowButton(.closeButton).map({ $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) }) != true {
+            if event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+                if let menu = titleStrip.menu(for: event) {
+                    NSMenu.popUpContextMenu(menu, with: event, for: titleStrip)
                     return
                 }
+            } else {
+                performDrag(with: event)
+                return
             }
         }
         super.sendEvent(event)
@@ -67,31 +72,24 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
 
     private let rootController = NSViewController()
     private let root = NSView(frame: NSRect(origin: .zero, size: ReviewWindowGeometry.initialSize))
-    private let header = GlassSurfaceView(material: .headerView, cornerRadius: 0)
+    private let titleStrip = ReviewTitleStrip()
     private let body = NSView()
     private let backdrop = NSVisualEffectView()
     private let scrim = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
-    private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
-    private let subtitle = NSTextField(labelWithString: "")
-    private let results = NSTextField(labelWithString: "")
     private let status = NSTextField(wrappingLabelWithString: "")
-    private let back = NSButton()
-    private let forward = NSButton()
-    private let previous = NSButton()
-    private let next = NSButton()
-    private let lock = NSButton()
-    private let pin = NSButton()
-    private let promote = NSButton()
-    private let apply = NSButton()
-    private let overflow = NSButton()
 
     package var panel: NSPanel { window as! NSPanel }
     package var isPinned: Bool { panel.level == .floating }
     package var historyCount: Int { visits.count }
-    package var resultPosition: String { results.stringValue }
+    package var resultPosition: String {
+        guard let visit = presentedVisit, visit.locations.count > 1 else { return "" }
+        return L10n.format("%ld / %ld", visit.selected + 1, visit.locations.count)
+    }
     package var visibleEditor: EditorViewController? { editor?.view.superview === body ? editor : nil }
     package var diffViewer: DiffViewerViewController? { viewer }
+
+    private var presentedVisit: Visit? { viewer == nil && visits.indices.contains(visitIndex) ? visits[visitIndex] : nil }
 
     init(workspace: any WorkspacePluginHost) {
         self.workspace = workspace
@@ -106,9 +104,11 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         window.isMovableByWindowBackground = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace, .transient, .ignoresCycle]
         window.onKey = { [weak self] in self?.handleKey($0) == true }
-        window.dragHeader = header
+        window.titleStrip = titleStrip
         buildUI()
         NotificationCenter.default.addObserver(self, selector: #selector(updateAppearance),
                                                name: ThemeManager.didChangeNotification, object: workspace.themeManager)
@@ -121,87 +121,45 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         rootController.view = root
         panel.contentViewController = rootController
         root.clipsToBounds = true
-        header.clipsToBounds = true
         body.clipsToBounds = true
         backdrop.material = .underWindowBackground
         backdrop.blendingMode = .behindWindow
         backdrop.state = .active
         install(backdrop, in: root)
         install(scrim, in: root)
-        root.addSubview(header)
+        root.addSubview(titleStrip)
         root.addSubview(body)
-        header.translatesAutoresizingMaskIntoConstraints = false
+        titleStrip.translatesAutoresizingMaskIntoConstraints = false
         body.translatesAutoresizingMaskIntoConstraints = false
+        let stripHeight: CGFloat = 27
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 27),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 34),
-            body.topAnchor.constraint(equalTo: header.bottomAnchor),
+            titleStrip.topAnchor.constraint(equalTo: root.topAnchor),
+            titleStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            titleStrip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            titleStrip.heightAnchor.constraint(equalToConstant: stripHeight),
+            body.topAnchor.constraint(equalTo: titleStrip.bottomAnchor),
             body.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             body.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             body.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
 
-        configure(back, "chevron.backward", "Review Back", #selector(goBack))
-        configure(forward, "chevron.forward", "Review Forward", #selector(goForward))
-        configure(previous, "arrow.up", "Previous Review Result", #selector(previousResult))
-        configure(next, "arrow.down", "Next Review Result", #selector(nextResult))
-        previous.toolTip = L10n.text("Previous Review Result") + " (⌃⌘↑)"
-        next.toolTip = L10n.text("Next Review Result") + " (⌃⌘↓)"
-        configure(lock, "lock", "Read-Only", #selector(toggleLock))
-        configure(pin, "pin", "Pin Always on Top", #selector(togglePin))
-        configure(promote, "arrow.up.right.square", "Open in Main Pane", #selector(promoteLocation))
-        configure(apply, "checkmark", "Apply", #selector(applyDiff))
-        configure(overflow, "ellipsis.circle", "Review Options", #selector(showOptions))
-
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
-        subtitle.font = .systemFont(ofSize: 11)
-        subtitle.textColor = .secondaryLabelColor
-        results.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        for label in [title, subtitle] {
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        subtitle.setContentCompressionResistancePriority(.init(240), for: .horizontal)
-        icon.imageScaling = .scaleProportionallyDown
-        let controls = NSStackView(views: [back, forward, icon, title, subtitle, previous, results, next,
-                                           lock, pin, promote, apply, overflow])
-        controls.orientation = .horizontal
-        controls.alignment = .centerY
-        controls.spacing = 3
-        controls.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
-        controls.detachesHiddenViews = true
-        install(controls, in: header.contentView)
+        title.alignment = .center
+        title.lineBreakMode = .byTruncatingMiddle
+        title.maximumNumberOfLines = 1
+        titleStrip.addSubview(title)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        let titleCenter = panel.standardWindowButton(.closeButton)?.centerYAnchor ?? titleStrip.centerYAnchor
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 17),
-            icon.heightAnchor.constraint(equalToConstant: 17),
+            title.leadingAnchor.constraint(equalTo: titleStrip.leadingAnchor, constant: 36),
+            title.trailingAnchor.constraint(equalTo: titleStrip.trailingAnchor, constant: -36),
+            title.centerYAnchor.constraint(equalTo: titleCenter),
         ])
+        titleStrip.makeMenu = { [weak self] in self?.titleMenu() }
         status.alignment = .center
         status.textColor = .secondaryLabelColor
         status.setAccessibilityRole(.staticText)
         scrim.onAppearanceChange = { [weak self] in self?.refreshBackdrop() }
         updateAppearance()
-    }
-
-    private func configure(_ button: NSButton, _ symbol: String, _ title: String, _ action: Selector) {
-        button.bezelStyle = .inline
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.target = self
-        button.action = action
-        update(button, symbol, title)
-        button.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
-    }
-
-    private func update(_ button: NSButton, _ symbol: String, _ title: String) {
-        let label = L10n.text(title)
-        button.title = label
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        button.toolTip = label
-        button.setAccessibilityLabel(label)
     }
 
     private func install(_ view: NSView, in parent: NSView) {
@@ -247,8 +205,8 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             if visits.count > 32 { visits.removeFirst() }
             visitIndex = visits.count - 1
             loadVisit()
-        case let .diff(title, subtitle, load):
-            showDiff(title: title, subtitle: subtitle, load: load)
+        case let .diff(title, _, load):
+            showDiff(title: title, load: load)
         }
         panel.makeKeyAndOrderFront(nil)
         root.layoutSubtreeIfNeeded()
@@ -302,10 +260,9 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             visits[visitIndex].location = location
         }
         let line = min(max(0, location.range?.start.line ?? 0), Int.max - 1) + 1
-        let name = location.url?.lastPathComponent ?? L10n.text("Untitled")
-        let badge = location.url.map(workspaceFileIcon)
-        setTitle(L10n.format("%@:%ld", name, line), subtitle: location.subtitle,
-                 image: badge?.image() ?? NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil))
+        let name = (live?.fileURL ?? location.url)?.lastPathComponent ?? L10n.text("Untitled")
+        panel.title = L10n.format("%@:%ld", name, line)
+        refreshTitle()
         if let document = live {
             showSource(document, location: location)
             return
@@ -353,19 +310,18 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         firstLine = snapshot?.firstLine ?? 1
         editor.bindReviewDocument(document, snapshot: snapshot != nil, firstLine: firstLine)
         editor.setViewportState(location.resolvedViewport(in: document, firstLine: firstLine), for: document.id)
-        if snapshot?.isExcerpt == true { setSubtitle(location.subtitle ?? L10n.text("File Excerpt")) }
         if panel.isKeyWindow { editor.focus() }
-        refreshControls()
     }
 
-    private func showDiff(title: String, subtitle: String?, load: @escaping @MainActor () async throws -> ReviewDiffContent) {
+    private func showDiff(title: String, load: @escaping @MainActor () async throws -> ReviewDiffContent) {
         resetContent()
         let viewer = DiffViewerViewController()
         self.viewer = viewer
         viewer.embeddedInReviewWindow = true
         rootController.addChild(viewer)
         install(viewer.view, in: body)
-        setTitle(title, subtitle: subtitle, image: NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil))
+        panel.title = title
+        refreshTitle()
         viewer.setSelection(title: title, scope: L10n.text("Read-Only"), readOnly: true)
         loadTask = Task { [weak self, weak viewer] in
             do {
@@ -374,7 +330,6 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
                 guard let self, let viewer else { return }
                 self.currentDiff = content
                 viewer.show(sections: content.sections)
-                self.refreshControls()
             } catch {
                 if !Task.isCancelled { viewer?.showError(message: LocalizedIssue.message(error)) }
             }
@@ -410,55 +365,30 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         firstLine = 1
     }
 
-    private func setTitle(_ text: String, subtitle detail: String?, image: NSImage?) {
-        panel.title = text
-        icon.image = image
-        title.stringValue = text
-        setSubtitle(detail)
-    }
-
-    private func setSubtitle(_ detail: String?) {
-        subtitle.stringValue = detail ?? ""
-        let full = [title.stringValue, detail].compactMap { $0 }.joined(separator: " · ")
-        title.toolTip = full
-        subtitle.toolTip = full
-        title.setAccessibilityLabel(full)
-        refreshControls()
-    }
-
-    private func refreshControls() {
-        let source = viewer == nil && visits.indices.contains(visitIndex)
-        let position = source ? visits[visitIndex].selected : 0
-        let count = source ? visits[visitIndex].locations.count : 0
-        back.isEnabled = (viewer != nil && !visits.isEmpty || visitIndex > 0) && applyTask == nil
-        forward.isEnabled = source && visitIndex + 1 < visits.count
-        previous.isHidden = count < 2
-        next.isHidden = count < 2
-        results.isHidden = count < 2
-        previous.isEnabled = position > 0
-        next.isEnabled = position + 1 < count
-        results.stringValue = count > 1 ? L10n.format("%ld / %ld", position + 1, count) : ""
-        results.setAccessibilityLabel(L10n.format("Review result %ld of %ld", position + 1, count))
-        subtitle.isHidden = subtitle.stringValue.isEmpty || panel.frame.width < 555
-        lock.isHidden = !source
-        lock.isEnabled = visibleEditor != nil
-        let editing = visibleEditor?.isDocumentEditable == true
-        update(lock, editing ? "lock.open" : "lock", editing ? "Quick Edit" : "Read-Only")
-        lock.setAccessibilityValue(L10n.text(editing ? "Quick Edit" : "Read-Only"))
-        update(pin, isPinned ? "pin.fill" : "pin", isPinned ? "Unpin Review Window" : "Pin Always on Top")
-        pin.toolTip = pin.title + " (⇧⌘T)"
-        pin.setAccessibilityValue(isPinned)
-        promote.isEnabled = source ? visits[visitIndex].location.url != nil || currentLiveDocumentID != nil
-            : currentDiff?.jumpLocations.isEmpty == false && applyTask == nil
-        update(promote, "arrow.up.right.square", source ? "Open in Main Pane" : "Jump to File")
-        apply.isHidden = currentDiff?.apply == nil
-        apply.isEnabled = applyTask == nil
+    private func refreshTitle() {
+        let text = NSMutableAttributedString(string: panel.title, attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.labelColor,
+        ])
+        var accessible = [panel.title]
+        func append(_ badge: String, accessibilityLabel: String? = nil) {
+            text.append(NSAttributedString(string: " · " + badge, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+            accessible.append(accessibilityLabel ?? badge)
+        }
+        if let visit = presentedVisit, visit.locations.count > 1 {
+            let result = visit.selected + 1
+            append("\(result)/\(visit.locations.count)", accessibilityLabel: L10n.format("Review result %ld of %ld", result, visit.locations.count))
+        }
+        if isPinned { append(L10n.text("Pinned")) }
+        if visibleEditor?.isDocumentEditable == true { append(L10n.text("Editable")) }
+        title.attributedStringValue = text
+        title.toolTip = panel.title
+        title.setAccessibilityLabel(accessible.joined(separator: ", "))
     }
 
     @objc private func updateAppearance() {
-        guard let manager = workspace?.themeManager else { return }
         panel.appearance = workspace?.window?.appearance
-        header.surfaceMode = manager.surfaceMode
         refreshBackdrop()
     }
 
@@ -478,13 +408,13 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     }
 
     @objc package func goBack() {
-        guard back.isEnabled else { return }
+        guard canGoBack else { return }
         if viewer == nil { captureVisit(); visitIndex -= 1 }
         loadVisit()
     }
 
     @objc package func goForward() {
-        guard forward.isEnabled else { return }
+        guard canGoForward else { return }
         captureVisit()
         visitIndex += 1
         loadVisit()
@@ -494,9 +424,9 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     @objc package func nextResult() { switchResult(by: 1) }
 
     private func switchResult(by delta: Int) {
-        guard viewer == nil, visits.indices.contains(visitIndex) else { return }
-        let target = visits[visitIndex].selected + delta
-        guard visits[visitIndex].locations.indices.contains(target) else { return }
+        guard let visit = presentedVisit else { return }
+        let target = visit.selected + delta
+        guard visit.locations.indices.contains(target) else { return }
         captureVisit()
         visits[visitIndex].selected = target
         loadVisit()
@@ -505,7 +435,7 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     @objc package func togglePin() {
         panel.level = isPinned ? .normal : .floating
         onPinChange?(self)
-        refreshControls()
+        refreshTitle()
     }
 
     @objc package func toggleLock() {
@@ -522,11 +452,11 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         }
         editor.setReviewReadOnly(editor.isDocumentEditable)
         editor.focus()
-        refreshControls()
+        refreshTitle()
     }
 
     @objc package func promoteLocation() {
-        guard promote.isEnabled, let workspace else { return }
+        guard canPromote, let workspace else { return }
         let location: ReviewLocation
         if let viewer, let content = currentDiff {
             guard let locationForFile = viewer.visibleFilePath.flatMap({ content.jumpLocations[$0] })
@@ -557,19 +487,56 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 self.applyTask = nil
-                self.refreshControls()
                 LocalizedIssue.alert(error).beginSheetModal(for: self.panel, completionHandler: nil)
             }
         }
-        refreshControls()
     }
 
-    @objc private func showOptions() {
+    private func titleMenu() -> NSMenu {
         let menu = NSMenu()
-        if subtitle.isHidden, !subtitle.stringValue.isEmpty {
-            menu.addItem(NSMenuItem(title: subtitle.stringValue, action: nil, keyEquivalent: ""))
+        menu.autoenablesItems = false
+        for (command, modifiers) in ReviewWindowModule.panelMenuCommands {
+            switch command.id {
+            case .promoteReviewWindow:
+                let item = WorkspaceMenuItem(title: L10n.text(viewer == nil ? "Open in Main Pane" : "Jump to File")) { [weak self] in
+                    self?.promoteLocation()
+                }
+                item.isEnabled = canPromote
+                item.keyEquivalent = currentDiff?.apply == nil ? command.shortcut ?? "" : ""
+                item.keyEquivalentModifierMask = modifiers
+                menu.addItem(item)
+            case .toggleReviewEditLock:
+                if viewer == nil {
+                    let label = visibleEditor?.isDocumentEditable == true ? "Read-Only" : "Quick Edit"
+                    menu.addItem(titleMenuItem(command.id, label, key: command.shortcut ?? "", modifiers: modifiers))
+                }
+            case .pinReviewWindow:
+                let label = isPinned ? "Unpin Review Window" : "Pin Always on Top"
+                menu.addItem(titleMenuItem(command.id, label, key: command.shortcut ?? "", modifiers: modifiers))
+            default: break
+            }
         }
+        if let viewer {
+            if currentDiff?.apply != nil {
+                let command = ReviewWindowModule.applyCommand
+                menu.addItem(titleMenuItem(command.id, command.title, key: command.shortcut ?? "", modifiers: .command))
+            }
+            menu.addItem(WorkspaceMenuItem(title: L10n.text(viewer.isSideBySide ? "Show Unified Diff" : "Show Side-by-Side Diff")) { [weak viewer] in
+                viewer?.toggleLayout()
+            })
+        }
+        menu.addItem(.separator())
+        menu.addItem(titleMenuItem(.goBack, "Review Back", key: "-", modifiers: .control))
+        menu.addItem(titleMenuItem(.goForward, "Review Forward", key: "-", modifiers: [.control, .shift]))
+        for command in ReviewWindowModule.resultCommands {
+            menu.addItem(titleMenuItem(command.id, command.title, key: command.shortcut ?? "", modifiers: [.control, .command]))
+        }
+        if visibleEditor != nil {
+            menu.addItem(titleMenuItem(.peekDefinition, "Peek Definition", key: String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .option))
+        }
+        menu.addItem(titleMenuItem(.closeTab, "Close Review Window", key: "w", modifiers: .command))
         if let manager = workspace?.themeManager, manager.surfaceMode == .translucentGlass {
+            menu.addItem(.separator())
             let floor = manager.minimumScrimOpacity(for: root.effectiveAppearance)
             let item = NSMenuItem()
             let label = L10n.text("Review Backdrop Opacity")
@@ -587,10 +554,15 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             item.view = row
             menu.addItem(item)
         }
-        let pinItem = NSMenuItem(title: pin.title, action: #selector(togglePin), keyEquivalent: "")
-        pinItem.target = self
-        menu.addItem(pinItem)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: overflow.bounds.height), in: overflow)
+        return menu
+    }
+
+    private func titleMenuItem(_ command: CommandID, _ title: String, key: String, modifiers: NSEvent.ModifierFlags) -> NSMenuItem {
+        let item = WorkspaceMenuItem(title: L10n.text(title)) { [weak self] in self?.run(command) }
+        item.keyEquivalent = key
+        item.keyEquivalentModifierMask = modifiers
+        item.isEnabled = validate(command)
+        return item
     }
 
     @objc private func changeOpacity(_ sender: NSSlider) {
@@ -599,27 +571,91 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
     }
 
     package func handleKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, !closed, panel.attachedSheet == nil,
+              (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        guard panel.attachedSheet == nil, (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if visibleEditor?.activateHoverAction(for: event) == true { return true }
+        let command: CommandID
         switch (event.keyCode, flags) {
-        case (53, []), (13, .command): dismiss(restoreFocus: true)
-        case (17, [.shift, .command]): togglePin()
-        case (111, .option):
-            if let editor = visibleEditor { workspace?.peekReviewDefinition(in: editor, at: editor.navigationOffset) }
-        case (126, [.control, .command]) where !previous.isHidden: previousResult()
-        case (125, [.control, .command]) where !next.isHidden: nextResult()
+        case (53, []), (13, .command): command = .closeTab
+        case (36, .command), (76, .command): command = currentDiff?.apply != nil ? .applyReviewDiff : .promoteReviewWindow
+        case (14, .command), (37, [.option, .command]): command = .toggleReviewEditLock
+        case (17, [.shift, .command]): command = .pinReviewWindow
+        case (33, .command), (27, .control): command = .goBack
+        case (30, .command), (27, [.control, .shift]): command = .goForward
+        case (126, [.control, .command]), (126, .option):
+            guard presentedVisit.map({ $0.locations.count > 1 }) == true else { return false }
+            command = .previousReviewResult
+        case (125, [.control, .command]), (125, .option):
+            guard presentedVisit.map({ $0.locations.count > 1 }) == true else { return false }
+            command = .nextReviewResult
+        case (111, .option): command = .peekDefinition
+        default: return false
+        }
+        run(command)
+        return true
+    }
+
+    private var canGoBack: Bool { applyTask == nil && !visits.isEmpty && (viewer != nil || visitIndex > 0) }
+    private var canGoForward: Bool { presentedVisit != nil && visitIndex + 1 < visits.count }
+    private var canPromote: Bool {
+        if let visit = presentedVisit { return visit.location.url != nil || currentLiveDocumentID != nil }
+        return applyTask == nil && currentDiff?.jumpLocations.isEmpty == false
+    }
+
+    func validate(_ command: CommandID) -> Bool {
+        guard !closed, panel.attachedSheet == nil else { return false }
+        switch command {
+        case .closeTab, .pinReviewWindow: return true
+        case .promoteReviewWindow: return canPromote && currentDiff?.apply == nil
+        case .applyReviewDiff: return applyTask == nil && currentDiff?.apply != nil
+        case .goBack: return canGoBack
+        case .goForward: return canGoForward
+        case .previousReviewResult: return presentedVisit.map { $0.selected > 0 } ?? false
+        case .nextReviewResult: return presentedVisit.map { $0.selected + 1 < $0.locations.count } ?? false
+        case .toggleReviewEditLock, .peekDefinition: return visibleEditor != nil
+        case .save, .saveAs: return visibleEditor?.isDocumentEditable == true
+        case .formatDocument:
+            guard let editor = visibleEditor else { return false }
+            return workspace?.canFormatReviewDocument(in: editor) == true
+        default: return allowsEditorCommand(command)
+        }
+    }
+
+    @discardableResult
+    func run(_ command: CommandID) -> Bool {
+        guard validate(command) else { return false }
+        switch command {
+        case .closeTab:
+            sourceResponder = nil
+            sourceView = nil
+            dismiss(restoreFocus: true)
+        case .pinReviewWindow: togglePin()
+        case .promoteReviewWindow: promoteLocation()
+        case .applyReviewDiff: applyDiff()
+        case .toggleReviewEditLock: toggleLock()
+        case .goBack: goBack()
+        case .goForward: goForward()
+        case .previousReviewResult: previousResult()
+        case .nextReviewResult: nextResult()
+        case .peekDefinition:
+            if let editor = visibleEditor, !editor.activateHoverDefinition(peek: true) {
+                workspace?.peekReviewDefinition(in: editor, at: editor.navigationOffset)
+            }
+        case .save, .saveAs:
+            if let editor = visibleEditor { workspace?.saveReviewDocument(in: editor, chooseLocation: command == .saveAs) }
+        case .formatDocument:
+            if let editor = visibleEditor { workspace?.formatReviewDocument(in: editor) }
         default: return false
         }
         return true
     }
 
-    func allowsEditorCommand(_ command: CommandID) -> Bool {
+    private func allowsEditorCommand(_ command: CommandID) -> Bool {
         guard let editor = visibleEditor else { return false }
         if command.rawValue.hasPrefix("editor.fold.") { return editor.aidEnabled(.codeFolding) }
         return EditorShortcuts.hasEditorKeyboardBinding(command) && editor.acceptsEditorCommands
     }
-
-    package func windowDidResize(_ notification: Notification) { refreshControls() }
 
     package func windowDidChangeScreen(_ notification: Notification) {
         guard let screen = panel.screen else { return }

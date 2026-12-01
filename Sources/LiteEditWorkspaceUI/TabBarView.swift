@@ -31,32 +31,35 @@ package struct TabItem: Equatable {
 package struct TabMenuAction {
     package let title: String
     package var enabled = true
-    package let perform: () -> Void
+    let state: NSControl.StateValue
+    let children: [TabMenuAction]
+    private let action: (() -> Void)?
 
-    package init(title: String, enabled: Bool = true, perform: @escaping () -> Void) {
+    package init(title: String, enabled: Bool = true, selected: Bool = false, perform: @escaping () -> Void) {
         self.title = title
         self.enabled = enabled
-        self.perform = perform
+        self.state = selected ? .on : .off
+        self.children = []
+        self.action = perform
     }
+
+    package init(title: String, children: [TabMenuAction]) {
+        self.title = title
+        self.state = .off
+        self.children = children
+        self.action = nil
+    }
+
+    package func perform() { action?() }
 }
 
 package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     package weak var delegate: TabBarViewDelegate?
-    package var onBack: (() -> Void)?
-    package var onForward: (() -> Void)?
-    package var onToggleSplit: (() -> Void)?
     package var onSelect: ((TabID) -> Void)?
     package var onClose: ((TabID) -> Void)?
     package var dragPayload: ((TabID) -> PaneTabDrag?)?
     package var onDrop: ((PaneTabDrag, Int, Bool, Bool) -> Bool)?
     package var menuActions: ((TabID) -> [TabMenuAction])?
-    package let backButton = ChromeIconButton("chevron.left", label: L10n.text("Go Back"), size: 11)
-    package let forwardButton = ChromeIconButton("chevron.right", label: L10n.text("Go Forward"), size: 11)
-    package let splitButton = ChromeIconButton("rectangle.split.2x1", label: L10n.text("Toggle Editor Split"))
-    private let overflowButton = ChromeIconButton("ellipsis", label: L10n.text("Editor Tabs"))
-    private let navigationSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
-    private let splitSeparator = AppearanceBackgroundView(fillColor: .separatorColor)
-
     package var tabs: [TabItem] { track.tabs }
     private var pendingReveal = false
     private let scroll = NSScrollView()
@@ -64,7 +67,6 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     private let bottomBorder = AppearanceBackgroundView(fillColor: .separatorColor)
     private let insertionMarker = DropHighlightView()
     private var paneFocused = false
-    private var splitActive = false
     private var palette: ThemePalette?
     private let minimumTabWidth: CGFloat = 94
     private let maximumTabWidth: CGFloat = 180
@@ -84,19 +86,7 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         track.owner = self
         scroll.documentView = track
         addSubview(scroll)
-        for child in [bottomBorder, navigationSeparator, splitSeparator, backButton, forwardButton, splitButton, overflowButton] {
-            addSubview(child)
-        }
-        backButton.target = self
-        backButton.action = #selector(goBack)
-        forwardButton.target = self
-        forwardButton.action = #selector(goForward)
-        splitButton.target = self
-        splitButton.action = #selector(toggleSplit)
-        overflowButton.target = self
-        overflowButton.action = #selector(showOverflow)
-        updateHistory(back: false, forward: false)
-        updateSplit(label: nil, active: false)
+        addSubview(bottomBorder)
         addSubview(insertionMarker)
         registerForDraggedTypes([PaneTabDrag.pasteboardType])
         setAccessibilityRole(.tabGroup)
@@ -104,20 +94,6 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
 
     @available(*, unavailable)
     package required init?(coder: NSCoder) { fatalError() }
-
-    package func updateHistory(back: Bool, forward: Bool) {
-        if backButton.isEnabled != back { backButton.isEnabled = back }
-        if forwardButton.isEnabled != forward { forwardButton.isEnabled = forward }
-    }
-
-    package func updateSplit(label: String?, active: Bool) {
-        splitActive = active
-        splitButton.isEnabled = label != nil
-        splitButton.toolTip = label ?? L10n.text("Editor split unavailable")
-        splitButton.setAccessibilityLabel(splitButton.toolTip)
-        splitButton.setAccessibilityValue(active ? 1 : 0)
-        splitButton.contentTintColor = active ? palette?.accent ?? .controlAccentColor : .secondaryLabelColor
-    }
 
     package func setPaneFocused(_ focused: Bool) {
         guard paneFocused != focused else { return }
@@ -131,18 +107,12 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
         self.palette = palette
         fillColor = palette.tabBar
         updateFocusBorder()
-        if splitActive { splitButton.contentTintColor = palette.accent }
         track.palette = palette
     }
 
     private func updateFocusBorder() {
         let accent = palette?.accent ?? .controlAccentColor
         bottomBorder.fillColor = paneFocused ? accent.withAlphaComponent(0.85) : .separatorColor
-    }
-
-    package func showSplitMenu(_ actions: [TabMenuAction]) {
-        let menu = makeMenu(actions)
-        menu.popUp(positioning: nil, at: .zero, in: splitButton.isHidden ? overflowButton : splitButton)
     }
 
     private func makeMenu(_ actions: [TabMenuAction]) -> NSMenu {
@@ -152,29 +122,15 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
             let item = NSMenuItem(title: action.title, action: #selector(runMenuAction(_:)), keyEquivalent: "")
             item.target = self
             item.isEnabled = action.enabled
+            item.state = action.state
             item.representedObject = action
+            if !action.children.isEmpty { item.submenu = makeMenu(action.children) }
             menu.addItem(item)
         }
         return menu
     }
 
     @objc private func runMenuAction(_ item: NSMenuItem) { (item.representedObject as? TabMenuAction)?.perform() }
-
-    @objc private func goBack() { onBack?() }
-    @objc private func goForward() { onForward?() }
-    @objc private func toggleSplit() { onToggleSplit?() }
-
-    @objc private func showOverflow() {
-        let actions = tabs.map { tab in
-            TabMenuAction(title: tab.title) { [weak self] in self?.activateTab(tab.id) }
-        } + [
-            TabMenuAction(title: L10n.text("Go Back"), enabled: backButton.isEnabled) { [weak self] in self?.goBack() },
-            TabMenuAction(title: L10n.text("Go Forward"), enabled: forwardButton.isEnabled) { [weak self] in self?.goForward() },
-            TabMenuAction(title: splitButton.toolTip ?? L10n.text("Toggle Editor Split"),
-                          enabled: splitButton.isEnabled) { [weak self] in self?.toggleSplit() },
-        ]
-        makeMenu(actions).popUp(positioning: nil, at: .zero, in: overflowButton)
-    }
 
     package func tabFrame(for id: TabID) -> NSRect? { track.frame(for: id) }
 
@@ -215,23 +171,8 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     package override func layout() {
         super.layout()
         let hairline = 1 / (window?.backingScaleFactor ?? 1)
-        let compact = bounds.width < minimumTabWidth + 54 + 32
-        let leading: CGFloat = compact ? 0 : 54
-        let trailing = min(bounds.width, 32)
-        let buttonY = min(1, bounds.height)
-        let buttonHeight = max(0, bounds.height - 2)
-        for child in [backButton, forwardButton, navigationSeparator, splitButton] { child.isHidden = compact }
-        overflowButton.isHidden = !compact
         bottomBorder.frame = NSRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, paneFocused ? 2 * hairline : hairline))
-        backButton.frame = compact ? .zero : NSRect(x: 3, y: buttonY, width: 24, height: buttonHeight)
-        forwardButton.frame = compact ? .zero : NSRect(x: 27, y: buttonY, width: 24, height: buttonHeight)
-        navigationSeparator.frame = compact ? .zero : NSRect(x: leading - hairline, y: 0, width: hairline, height: bounds.height)
-        splitSeparator.frame = NSRect(x: bounds.width - trailing, y: 0, width: min(hairline, trailing), height: bounds.height)
-        splitButton.frame = compact ? .zero : NSRect(x: bounds.width - trailing + 3, y: buttonY, width: 26, height: buttonHeight)
-        overflowButton.frame = compact
-            ? NSRect(x: bounds.width - trailing, y: buttonY, width: trailing, height: buttonHeight)
-            : .zero
-        scroll.frame = NSRect(x: leading, y: 0, width: max(0, bounds.width - leading - trailing), height: bounds.height)
+        scroll.frame = bounds
         let width = min(maximumTabWidth, max(minimumTabWidth, floor(scroll.frame.width / CGFloat(max(1, tabs.count)))))
         track.updateGeometry(tabWidth: width, height: bounds.height)
         revealSelectedTab()

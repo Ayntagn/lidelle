@@ -79,7 +79,7 @@ package final class IconSwitcher: NSStackView {
     @available(*, unavailable)
     package required init?(coder: NSCoder) { fatalError() }
 
-    package func select(_ index: Int) {
+    package func select(_ index: Int, moveFocus: Bool = false) {
         for (offset, button) in buttons.enumerated() {
             let item = items[offset]
             let selected = offset == index
@@ -87,6 +87,7 @@ package final class IconSwitcher: NSStackView {
             button.contentTintColor = selected ? .controlAccentColor : .secondaryLabelColor
             button.setAccessibilityValue(selected ? 1 : 0)
         }
+        if moveFocus { window?.makeFirstResponder(buttons[index]) }
     }
 
     package func setEnabled(_ enabled: Bool, at index: Int) {

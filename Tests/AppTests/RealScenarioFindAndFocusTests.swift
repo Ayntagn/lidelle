@@ -25,21 +25,107 @@ extension RealScenarioUITests {
         window.setContentSize(NSSize(width: 1100, height: 720))
         window.contentView?.layoutSubtreeIfNeeded()
         coordinator.openFile(file)
+        window.makeKeyAndOrderFront(nil)
         coordinator.showFind()
         window.contentView?.layoutSubtreeIfNeeded()
         let find = try XCTUnwrap(coordinator.findBar)
-        try button(L10n.text("Regular Expression"), in: find).performClick(nil)
-        try button(L10n.text("Toggle Replace"), in: find).performClick(nil)
         find.searchField.stringValue = #"item-(\d+)"#
         find.replaceField.stringValue = "id=$1"
-        try button(L10n.text("Next Match"), in: find).performClick(nil)
-        try button(L10n.text("Replace"), in: find).performClick(nil)
+        try sendFindKey("r", code: 15, modifiers: [.option, .command], to: window)
+        try sendFindKey("\r", code: 36, to: window)
+        try sendFindKey("f", code: 3, modifiers: [.option, .command], to: window)
+        XCTAssertFalse(find.replaceField.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.firstResponder === find.replaceField.currentEditor())
+        try sendFindKey("\r", code: 36, to: window)
         XCTAssertEqual(coordinator.documents.activeDocument?.content, "id=10 item-20 item-30")
-        try button(L10n.text("Replace All"), in: find).performClick(nil)
+        XCTAssertEqual(coordinator.activeEditor.selectedUTF16Range, NSRange(location: 6, length: 7))
+        try sendFindKey("\r", code: 36, modifiers: .command, to: window)
         XCTAssertEqual(coordinator.documents.activeDocument?.content, "id=10 id=20 id=30")
         find.searchField.stringValue = "["
-        try button(L10n.text("Replace All"), in: find).performClick(nil)
+        try sendFindKey("\r", code: 36, modifiers: .command, to: window)
         XCTAssertEqual(coordinator.documents.activeDocument?.content, "id=10 id=20 id=30")
+        try sendFindKey("\u{1b}", code: 53, to: window)
+        XCTAssertFalse(coordinator.workspaceVC.isFindVisible)
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isDescendant(of: coordinator.activeEditor.view))
+        try XCTUnwrap(editor.undoManager).undo()
+        XCTAssertEqual(coordinator.documents.activeDocument?.content, "id=10 item-20 item-30")
+    }
+
+    @MainActor
+    func testFindHUDShowsOrdinalAndTogglesCaseFromTheFieldEditor() async throws {
+        _ = NSApplication.shared
+        let domain = "FindOrdinal.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(domain + ".txt")
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: file)
+        }
+        try "cat CAT cat".write(to: file, atomically: true, encoding: .utf8)
+        let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults, pluginDescriptors: { _ in [] })
+        let window = try XCTUnwrap(coordinator.window)
+        window.setFrameAutosaveName("")
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1100, height: 720))
+        coordinator.openFile(file)
+        window.makeKeyAndOrderFront(nil)
+        coordinator.showFind()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let find = try XCTUnwrap(coordinator.findBar)
+        let buttons = find.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        XCTAssertLessThanOrEqual(buttons.count, 2)
+        let input = try XCTUnwrap(find.searchField.currentEditor() as? NSTextView)
+        input.insertText("cat", replacementRange: input.selectedRange())
+        XCTAssertTrue(findHUDLabels(in: find).contains("0/3"))
+
+        try sendFindKey("c", code: 8, modifiers: [.option, .command], to: window)
+        XCTAssertTrue(findHUDLabels(in: find).contains("0/2"))
+        try sendFindKey("\r", code: 36, to: window)
+        XCTAssertEqual(coordinator.activeEditor.selectedUTF16Range, NSRange(location: 0, length: 3))
+        XCTAssertTrue(findHUDLabels(in: find).contains("1/2"))
+        try sendFindKey("\r", code: 36, modifiers: .shift, to: window)
+        XCTAssertEqual(coordinator.activeEditor.selectedUTF16Range, NSRange(location: 8, length: 3))
+        XCTAssertTrue(findHUDLabels(in: find).contains("2/2"))
+        try sendFindKey("\r", code: 36, to: window)
+        XCTAssertEqual(coordinator.activeEditor.selectedUTF16Range, NSRange(location: 0, length: 3))
+        XCTAssertTrue(window.firstResponder === input)
+
+        try sendFindKey("f", code: 3, modifiers: [.option, .command], to: window)
+        XCTAssertTrue(window.firstResponder === find.replaceField.currentEditor())
+        try sendFindKey("f", code: 3, modifiers: [.option, .command], to: window)
+        XCTAssertTrue(find.replaceField.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.firstResponder === find.searchField.currentEditor())
+    }
+
+    @MainActor
+    func testFindHUDUpdatesAfterTheEditorSelectionAndDocumentChange() async throws {
+        _ = NSApplication.shared
+        let domain = "FindEditorChanges.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults, pluginDescriptors: { _ in [] })
+        let window = try XCTUnwrap(coordinator.window)
+        window.setFrameAutosaveName("")
+        defer { window.close() }
+        window.makeKeyAndOrderFront(nil)
+        let document = try XCTUnwrap(coordinator.documents.activeDocument)
+        coordinator.documents.updateContent(id: document.id, content: "aaa aaa")
+        coordinator.showFind()
+        let find = try XCTUnwrap(coordinator.findBar)
+        find.searchField.stringValue = "aa"
+        try sendFindKey("\r", code: 36, modifiers: .shift, to: window)
+        XCTAssertEqual(coordinator.activeEditor.selectedUTF16Range, NSRange(location: 4, length: 2))
+        XCTAssertTrue(findHUDLabels(in: find).contains("2/2"))
+
+        XCTAssertTrue(coordinator.activeEditor.selectUTF16Range(NSRange(location: 3, length: 0)))
+        XCTAssertTrue(findHUDLabels(in: find).contains("0/2"))
+        coordinator.documents.updateContent(id: document.id, content: "aaa aaa aaa")
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !findHUDLabels(in: find).contains("0/3"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(findHUDLabels(in: find).contains("0/3"))
     }
 
     @MainActor
@@ -60,8 +146,7 @@ extension RealScenarioUITests {
         workspace.view.layoutSubtreeIfNeeded()
         workspace.setFindBarVisible(true)
         let find = try XCTUnwrap(workspace.findBar)
-        let expand = try button(L10n.text("Toggle Replace"), in: find)
-        expand.performClick(nil)
+        find.toggleReplacement()
         XCTAssertFalse(find.replaceField.isHiddenOrHasHiddenAncestor)
 
         let pane = workspace.focusedPane
@@ -232,8 +317,19 @@ extension RealScenarioUITests {
     }
 
     @MainActor
-    private func button(_ tip: String, in view: NSView) throws -> NSButton {
-        try XCTUnwrap(view.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first { $0.toolTip == tip })
+    private func sendFindKey(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+                             to window: NSWindow) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, characters: characters,
+                                                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        NSApp.sendEvent(event)
+    }
+
+    @MainActor
+    private func findHUDLabels(in view: NSView) -> [String] {
+        guard !view.isHidden else { return [] }
+        return (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap { findHUDLabels(in: $0) }
     }
 
     @MainActor

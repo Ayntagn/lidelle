@@ -73,12 +73,16 @@ package struct EditorHoverPresentation {
 @MainActor
 final class SymbolHoverCard: NSView {
     private var pointerTracking: NSTrackingArea?
+    private let jump: (() -> Void)?
+    private let peek: (() -> Void)?
     var onPointerInside: ((Bool) -> Void)?
     var onCancel: (() -> Void)?
     override var isFlipped: Bool { true }
 
     init(_ presentation: EditorHoverPresentation, language: DocumentLanguage,
          jump: (() -> Void)?, peek: (() -> Void)?) {
+        self.jump = jump
+        self.peek = peek
         super.init(frame: .zero)
         let info = presentation.info
         let width: CGFloat = 460
@@ -126,7 +130,7 @@ final class SymbolHoverCard: NSView {
         }
 
         let hasActions = jump != nil || peek != nil
-        let actionsHeight: CGFloat = hasActions ? 36 : 0
+        let actionsHeight: CGFloat = hasActions ? 30 : 0
         let documentation = ([info.documentation].compactMap { $0 } + info.diagnostics).joined(separator: "\n\n")
         if !documentation.isEmpty {
             let font = Theme.uiFont
@@ -159,12 +163,22 @@ final class SymbolHoverCard: NSView {
             separator.boxType = .separator
             addSubview(separator)
             var x = padding
-            for (title, action) in [(presentation.goTitle, jump), (presentation.peekTitle, peek)] {
+            for (title, shortcut, action) in [(presentation.goTitle, "F12", jump), (presentation.peekTitle, "⌥F12", peek)] {
                 guard let action else { continue }
-                let button = HoverActionButton(title: title, invoke: action)
-                button.frame.origin = NSPoint(x: x, y: y + 12)
-                addSubview(button)
-                x += button.frame.width + 8
+                let link = HoverActionLink(title: title, shortcut: shortcut, invoke: action)
+                if x > padding {
+                    let dot = NSTextField(labelWithString: "·")
+                    dot.font = Theme.uiFontSmall
+                    dot.textColor = .secondaryLabelColor
+                    dot.setAccessibilityElement(false)
+                    dot.sizeToFit()
+                    dot.frame.origin = NSPoint(x: x, y: y + 10 + (link.frame.height - dot.frame.height) / 2)
+                    addSubview(dot)
+                    x += dot.frame.width + 5
+                }
+                link.frame.origin = NSPoint(x: x, y: y + 10)
+                addSubview(link)
+                x += link.frame.width + 5
             }
             y += actionsHeight
         }
@@ -173,6 +187,12 @@ final class SymbolHoverCard: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func activateDefinition(peek: Bool) -> Bool {
+        guard let action = peek ? self.peek : jump else { return false }
+        action()
+        return true
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -190,21 +210,35 @@ final class SymbolHoverCard: NSView {
 }
 
 @MainActor
-private final class HoverActionButton: NSButton {
+private final class HoverActionLink: NSButton {
     private let invoke: () -> Void
 
-    init(title: String, invoke: @escaping () -> Void) {
+    init(title: String, shortcut: String, invoke: @escaping () -> Void) {
         self.invoke = invoke
         super.init(frame: .zero)
-        self.title = title
-        controlSize = .small
-        bezelStyle = .rounded
+        isBordered = false
+        bezelStyle = .inline
+        font = Theme.uiFontSmall
+        let label = NSMutableAttributedString(string: title, attributes: [
+            .font: Theme.uiFontSmall, .foregroundColor: NSColor.linkColor,
+        ])
+        label.append(NSAttributedString(string: " \(shortcut)", attributes: [
+            .font: Theme.uiFontSmall, .foregroundColor: NSColor.secondaryLabelColor,
+        ]))
+        attributedTitle = label
+        setAccessibilityRole(.link)
+        setAccessibilityLabel(title)
+        setAccessibilityHelp(shortcut)
         target = self
         action = #selector(performAction)
         sizeToFit()
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
 
     @objc private func performAction() { invoke() }
 }

@@ -67,6 +67,7 @@ package enum EditorShortcuts {
     }
 
     package static func install(commands: CommandRegistry, localize: @escaping (String) -> String = { $0 },
+                                interceptKey: @escaping (NSEvent) -> Bool = { _ in false },
                                 editorForCommands: (@MainActor @Sendable () -> EditorViewController?)? = nil) {
         guard !installed else { return }
         installed = true
@@ -89,6 +90,10 @@ package enum EditorShortcuts {
         }
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if interceptKey(event) {
+                chordEditor = nil
+                return nil
+            }
             guard let editor = activeEditor(in: event.window), !editor.textView.hasMarkedText() else {
                 chordEditor = nil
                 return event

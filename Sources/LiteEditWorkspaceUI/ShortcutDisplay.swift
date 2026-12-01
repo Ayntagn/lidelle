@@ -10,9 +10,11 @@ package func shortcutDisplay(_ key: String?, modifiers: NSEvent.ModifierFlags) -
     case NSDownArrowFunctionKey: symbol = "↓"
     case let value? where (NSF1FunctionKey...NSF35FunctionKey).contains(value):
         symbol = "F\(value - NSF1FunctionKey + 1)"
+    case 9: symbol = "⇥"
+    case 13: symbol = "↩"
     case 32: symbol = "Space"
     default: symbol = key.uppercased()
     }
-    let glyphs: [(NSEvent.ModifierFlags, String)] = [(.command, "⌘"), (.option, "⌥"), (.shift, "⇧"), (.control, "⌃")]
+    let glyphs: [(NSEvent.ModifierFlags, String)] = [(.command, "⌘"), (.option, "⌥"), (.control, "⌃"), (.shift, "⇧")]
     return glyphs.filter { modifiers.contains($0.0) }.map(\.1).joined() + symbol
 }

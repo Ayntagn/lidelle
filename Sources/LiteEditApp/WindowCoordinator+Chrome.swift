@@ -5,7 +5,57 @@ import LiteEditEditor
 import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
+@MainActor
+enum WorkspaceChromeCommand: String, CaseIterable {
+    case toggleSidebar, toggleInspector, toggleUtilityDrawer, showDiagnostics, showOutput, clearActivityLog
+
+    var modifiers: NSEvent.ModifierFlags { self == .toggleInspector ? [.command, .option] : .command }
+
+    var descriptor: CommandDescriptor {
+        let title: String
+        let key: String?
+        let keywords: [String]
+        switch self {
+        case .toggleSidebar: (title, key, keywords) = ("Toggle Sidebar", "b", ["navigator"])
+        case .toggleInspector: (title, key, keywords) = ("Toggle Inspector", "i", [])
+        case .toggleUtilityDrawer: (title, key, keywords) = ("Toggle Utility Drawer", "j", ["output", "diagnostics"])
+        case .showDiagnostics: (title, key, keywords) = ("Show Diagnostics", nil, ["errors", "warnings"])
+        case .showOutput: (title, key, keywords) = ("Show Output", nil, ["activity log"])
+        case .clearActivityLog: (title, key, keywords) = ("Clear Activity Log", nil, ["output"])
+        }
+        let id: CommandID = self == .showDiagnostics ? .showDiagnostics : CommandID(rawValue)
+        return CommandDescriptor(id: id, title: title, shortcut: key, category: "View",
+                                 keywords: keywords, shortcutDisplay: shortcutDisplay(key, modifiers: modifiers))
+    }
+}
+
 extension WindowCoordinator {
+    func installWorkspaceChromeCommands() {
+        for command in WorkspaceChromeCommand.allCases {
+            var descriptor = command.descriptor
+            descriptor.isEnabled = { [weak self] in
+                guard let self, self.window?.attachedSheet == nil else { return false }
+                return command != .clearActivityLog || !self.drawerActivityMessages.isEmpty
+            }
+            commands.register(descriptor) { [weak self] in
+                guard let self else { return }
+                switch command {
+                case .toggleSidebar: self.toggleSidebar()
+                case .toggleInspector: self.toggleInspector()
+                case .toggleUtilityDrawer: self.toggleUtilityDrawer()
+                case .showDiagnostics: self.showDiagnostics()
+                case .showOutput:
+                    self.setDrawerVisible(true)
+                    self.drawerVC?.showOutput()
+                    self.drawerVC?.focusResults()
+                case .clearActivityLog:
+                    if let drawerVC = self.drawerVC { drawerVC.clearActivityLog() }
+                    else { self.pendingActivity = .init() }
+                }
+            }
+        }
+    }
+
     func toggleInspector() {
         setInspectorVisible(!isInspectorVisible)
         startLanguageServerForVisibleOutline()
@@ -269,8 +319,6 @@ extension WindowCoordinator {
             ?? (showingDiff ? diffTitle : documents.activeDocument.map(documentTitle))
             ?? "LiteEdit"
         toolbarController.updateTitle(title, branch: branch)
-        toolbarController.refresh()
-        refreshSplitButton()
     }
 
     func refreshInspector() {

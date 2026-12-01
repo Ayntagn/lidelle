@@ -134,29 +134,8 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
     package override func loadView() {
         let container = AppearanceBackgroundView(fillColor: Theme.background)
         view = container
-
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = Theme.foreground
-        titleLabel.lineBreakMode = .byTruncatingMiddle
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        scopeLabel.font = Theme.uiFontSmall
-        scopeLabel.textColor = Theme.gutterActiveText
-        layoutControl.controlSize = .small
         layoutControl.selectedSegment = 0
-        layoutControl.target = self
-        layoutControl.action = #selector(layoutChanged)
-        layoutControl.setAccessibilityLabel(L10n.text("Diff layout"))
-        for (index, symbol) in ["rectangle.split.2x1", "rectangle"].enumerated() {
-            layoutControl.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
-            layoutControl.setToolTip(layoutControl.label(forSegment: index), forSegment: index)
-        }
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("Close Diff")) ?? NSImage(),
-                             target: self, action: #selector(closeDiff))
-        close.bezelStyle = .inline
-        close.toolTip = L10n.text("Close Diff (⌘W)")
-        close.setAccessibilityLabel(L10n.text("Close Diff"))
-        close.isHidden = embeddedInReviewWindow
-        titleLabel.isHidden = embeddedInReviewWindow
+        let contentTop = embeddedInReviewWindow ? container.topAnchor : installHeader(in: container).bottomAnchor
 
         filterControl.controlSize = .small
         filterControl.selectedSegment = 0
@@ -167,18 +146,6 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         previousFile.action = #selector(goToPreviousFile)
         nextFile.target = self
         nextFile.action = #selector(goToNextFile)
-        let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl, close])
-        header.spacing = 8
-        header.detachesHiddenViews = true
-        scopeLabel.lineBreakMode = .byTruncatingTail
-        scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let headerBackground = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
-        let separator = NSBox()
-        separator.boxType = .separator
-        for child in [header, separator] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            headerBackground.addSubview(child)
-        }
         message.font = Theme.uiFont
         message.textColor = Theme.gutterActiveText
         message.maximumNumberOfLines = 3
@@ -207,7 +174,7 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         NotificationCenter.default.addObserver(self, selector: #selector(updateWidth),
                                                name: NSView.frameDidChangeNotification, object: scroll.contentView)
 
-        for child in [header, message, scroll] {
+        for child in [message, scroll] {
             child.translatesAutoresizingMaskIntoConstraints = false
         }
         let reviewControls = NSStackView(views: [filterControl, NSView(), previousFile, nextFile])
@@ -221,10 +188,54 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
         body.spacing = 0
         body.detachesHiddenViews = true
         body.setVisibilityPriority(.mustHold, for: scroll)
-        for child in [headerBackground, body] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(child)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(body)
+        NSLayoutConstraint.activate([
+            body.topAnchor.constraint(equalTo: contentTop),
+            scroll.widthAnchor.constraint(equalTo: body.widthAnchor),
+            reviewBar.widthAnchor.constraint(equalTo: body.widthAnchor),
+            message.widthAnchor.constraint(equalTo: body.widthAnchor),
+            body.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            body.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        message.isHidden = true
+    }
+
+    private func installHeader(in container: NSView) -> NSView {
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = Theme.foreground
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        scopeLabel.font = Theme.uiFontSmall
+        scopeLabel.textColor = Theme.gutterActiveText
+        scopeLabel.lineBreakMode = .byTruncatingTail
+        scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        layoutControl.controlSize = .small
+        layoutControl.target = self
+        layoutControl.action = #selector(layoutChanged)
+        layoutControl.setAccessibilityLabel(L10n.text("Diff layout"))
+        for (index, symbol) in ["rectangle.split.2x1", "rectangle"].enumerated() {
+            layoutControl.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
+            layoutControl.setToolTip(layoutControl.label(forSegment: index), forSegment: index)
         }
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("Close Diff")) ?? NSImage(),
+                             target: self, action: #selector(closeDiff))
+        close.bezelStyle = .inline
+        close.toolTip = L10n.text("Close Diff (⌘W)")
+        close.setAccessibilityLabel(L10n.text("Close Diff"))
+        let header = NSStackView(views: [titleLabel, NSView(), scopeLabel, layoutControl, close])
+        header.spacing = 8
+        header.detachesHiddenViews = true
+        let headerBackground = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
+        let separator = NSBox()
+        separator.boxType = .separator
+        for child in [header, separator] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            headerBackground.addSubview(child)
+        }
+        headerBackground.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(headerBackground)
         NSLayoutConstraint.activate([
             headerBackground.topAnchor.constraint(equalTo: container.topAnchor),
             headerBackground.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -236,15 +247,8 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
             separator.leadingAnchor.constraint(equalTo: headerBackground.leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: headerBackground.trailingAnchor),
             separator.bottomAnchor.constraint(equalTo: headerBackground.bottomAnchor),
-            body.topAnchor.constraint(equalTo: headerBackground.bottomAnchor),
-            scroll.widthAnchor.constraint(equalTo: body.widthAnchor),
-            reviewBar.widthAnchor.constraint(equalTo: body.widthAnchor),
-            message.widthAnchor.constraint(equalTo: body.widthAnchor),
-            body.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            body.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        message.isHidden = true
+        return headerBackground
     }
 
     package func setSelection(title: String, scope: String, readOnly: Bool = false, allowsReview: Bool = false) {
@@ -392,7 +396,6 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
 
     @objc private func closeDiff() { onClose?() }
     package var isSideBySide: Bool { layoutControl.selectedSegment == 0 }
-    package var onLayoutChange: (() -> Void)?
 
     package func toggleLayout() {
         layoutControl.selectedSegment = isSideBySide ? 1 : 0
@@ -400,7 +403,6 @@ package final class DiffViewerViewController: NSViewController, NSTableViewDataS
     }
 
     @objc private func layoutChanged() {
-        onLayoutChange?()
         if hunksReady { render() }
     }
 

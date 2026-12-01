@@ -23,7 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        EditorShortcuts.install(commands: commands, localize: { L10n.text($0) }) { [weak self] in
+        EditorShortcuts.install(commands: commands, localize: { L10n.text($0) }, interceptKey: { [weak self] event in
+            guard let controller = self?.windowController, let panel = event.window,
+                  panel !== controller.window else { return false }
+            return controller.reviewWindow?.handleKey(event, in: panel) == true
+        }) { [weak self] in
             guard let controller = self?.windowController else { return nil }
             if let key = NSApp.keyWindow, key !== controller.window { return controller.reviewWindow?.editor(in: key) }
             return controller.commandEditor
@@ -156,7 +160,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let findMenu = NSMenu(title: L10n.text("Find"))
         findMenu.addItem(commandItem(.find, "Find…", "f", category: "Find",
                                      keywords: ["search", "replace"]) { $0.showFind() })
-        findMenu.addItem(commandItem(.goToLine, "Go to Line…", "g", category: "Find",
+        findMenu.addItem(commandItem(.replace, "Replace", "f", category: "Find",
+                                     modifiers: [.command, .option]) { $0.showReplace() })
+        findMenu.addItem(commandItem(.findNext, "Find Next", "g", category: "Find") { $0.findNext() })
+        findMenu.addItem(commandItem(.findPrevious, "Find Previous", "g", category: "Find",
+                                     modifiers: [.command, .shift]) { $0.findPrevious() })
+        findMenu.addItem(commandItem(.toggleFindCase, "Toggle Case Sensitive", "c", category: "Find",
+                                     modifiers: [.command, .option]) { $0.toggleFindCase() })
+        findMenu.addItem(commandItem(.toggleFindRegex, "Toggle Regex", "r", category: "Find",
+                                     keywords: ["regular expression"], modifiers: [.command, .option]) { $0.toggleFindRegex() })
+        findMenu.addItem(.separator())
+        findMenu.addItem(commandItem(.goToLine, "Go to Line…", "l", category: "Find",
                                      keywords: ["jump"]) { $0.showGoToLine() })
         findMenu.addItem(.separator())
         findMenu.addItem(commandItem(.quickOpen, "Quick Open…", "p", category: "Find",
@@ -170,14 +184,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: L10n.text("View"))
         if let action = Builtins.reviewAction { viewMenu.addItem(menuItem(action.descriptor, modifiers: action.modifiers)) }
-        viewMenu.addItem(commandItem(.toggleSidebar, "Toggle Sidebar", "b", category: "View",
-                                     keywords: ["navigator"]) { $0.toggleSidebar() })
-        viewMenu.addItem(commandItem(.toggleInspector, "Toggle Inspector", "i", category: "View",
-                                     modifiers: [.command, .option]) { $0.toggleInspector() })
-        viewMenu.addItem(commandItem(.toggleUtilityDrawer, "Toggle Utility Drawer", "y", category: "View",
-                                     modifiers: [.command, .shift]) { $0.toggleUtilityDrawer() })
-        viewMenu.addItem(commandItem(.showDiagnostics, "Show Diagnostics", "", category: "View",
-                                     keywords: ["errors", "warnings"]) { $0.showDiagnostics() })
+        for action in Builtins.reviewPanelActions { viewMenu.addItem(menuItem(action.descriptor, modifiers: action.modifiers)) }
+        for command in WorkspaceChromeCommand.allCases {
+            viewMenu.addItem(menuItem(command.descriptor, modifiers: command.modifiers))
+        }
         viewMenu.addItem(commandItem(.toggleMarkdownPreview, "Toggle Markdown Preview", "v", category: "View",
                                      modifiers: [.command, .shift]) {
             $0.toggleMarkdownPreview()
@@ -206,11 +216,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         for command in PaneCommand.allCases {
             viewMenu.addItem(menuItem(command.descriptor, modifiers: command.modifiers))
         }
-        viewMenu.addItem(menuItem(RecentNavigationCommand.previousTab.descriptor))
+        for command in [WorkspaceNavigationCommand.back, .forward] {
+            viewMenu.addItem(menuItem(command.descriptor, modifiers: command.modifiers))
+        }
+        let tabsMenu = NSMenu(title: L10n.text("Editor Tabs"))
+        tabsMenu.addItem(menuItem(RecentNavigationCommand.previousTab.descriptor, modifiers: .control))
+        for command in WorkspaceNavigationCommand.all.dropFirst(2) {
+            tabsMenu.addItem(menuItem(command.descriptor, modifiers: command.modifiers))
+        }
+        let tabsItem = NSMenuItem(title: tabsMenu.title, action: nil, keyEquivalent: "")
+        tabsItem.submenu = tabsMenu
+        viewMenu.addItem(tabsItem)
         viewMenu.addItem(.separator())
         for panel in SidebarPanel.allCases {
-            let descriptor = CommandDescriptor(id: panel.command, title: panel.title, shortcut: panel.shortcut.lowercased())
-            viewMenu.addItem(menuItem(descriptor, modifiers: [.command, .shift]))
+            viewMenu.addItem(menuItem(panel.commandDescriptor, modifiers: panel.shortcutModifiers))
         }
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
@@ -288,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func runCommand(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? CommandID else { return }
-        if let key = NSApp.keyWindow, let review = windowController?.reviewWindow,
+        if id != .commandPalette, let key = windowController?.commandReviewWindow, let review = windowController?.reviewWindow,
            let allowed = review.validate(id, in: key) {
             guard allowed, !review.run(id, in: key) else { return }
         }
@@ -310,13 +329,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .mediaZoomIn, .mediaZoomOut, .mediaZoomFit:
             return controller.showsMediaPreview && controller.mediaPreview?.canZoom == true
         case .save, .saveAs: return controller.canSaveCurrentDocument
-        case .find:
-            return controller.showsMediaPreview ? controller.mediaPreview?.canSearch == true
-                : controller.editorLayout.focusedDocumentID != nil
+        case .find: return controller.canShowFind
+        case .replace: return controller.canShowReplace
+        case .findNext, .findPrevious: return controller.canNavigateFind
+        case .toggleFindCase, .toggleFindRegex: return controller.canToggleFindOptions
         case .goToLine: return !controller.showsMediaPreview && controller.editorLayout.focusedDocumentID != nil
         case .hoverDocumentation: return controller.canShowHoverDocumentation
         case .closeTab: return controller.hasSelectedTab
-        case .quickOpen, .commandPalette: return controller.window?.attachedSheet == nil
+        case .quickOpen: return controller.window?.attachedSheet == nil
+        case .commandPalette: return (controller.commandReviewWindow ?? controller.window)?.attachedSheet == nil
         default: return true
         }
     }
@@ -324,7 +345,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let id = menuItem.representedObject as? CommandID,
               let controller = windowController else { return true }
-        if let key = NSApp.keyWindow, let allowed = controller.reviewWindow?.validate(id, in: key) { return allowed }
+        if id != .commandPalette, let key = controller.commandReviewWindow,
+           let allowed = controller.reviewWindow?.validate(id, in: key) {
+            return allowed && !(NSApp.currentEvent?.type == .keyDown && (key.firstResponder as? NSTextView)?.hasMarkedText() == true)
+        }
         if NSApp.currentEvent?.type == .keyDown {
             if let command = PaneCommand(rawValue: id.rawValue),
                !controller.canExecutePaneCommand(command, fromKeyboardShortcut: true) { return false }
@@ -338,6 +362,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             menuItem.state = controller.isInspectorVisible ? .on : .off
         case .toggleUtilityDrawer:
             menuItem.state = controller.isDrawerVisible ? .on : .off
+        case .toggleFindCase:
+            menuItem.state = controller.findBar?.isCaseSensitive == true ? .on : .off
+        case .toggleFindRegex:
+            menuItem.state = controller.findBar?.usesRegularExpression == true ? .on : .off
         case .toggleMarkdownPreview:
             menuItem.state = controller.showsMarkdownPreview ? .on : .off
         case .toggleGitBlame:
@@ -433,6 +461,11 @@ extension CommandID {
     static let openFile = CommandID("openFile")
     static let openFolder = CommandID("openFolder")
     static let find = CommandID("find")
+    static let replace = CommandID("replace")
+    static let findNext = CommandID("findNext")
+    static let findPrevious = CommandID("findPrevious")
+    static let toggleFindCase = CommandID("toggleFindCase")
+    static let toggleFindRegex = CommandID("toggleFindRegex")
     static let goToLine = CommandID("goToLine")
     static let quickOpen = CommandID("quickOpen")
     static let toggleSidebar = CommandID("toggleSidebar")
@@ -441,15 +474,17 @@ extension CommandID {
 }
 
 enum PaneCommand: String, CaseIterable {
-    case splitRight, splitDown, focusNextPane, focusPreviousPane, closePane, mergeAllPanes
+    case toggleEditorSplit, splitRight, splitDown, toggleDiffLayout, focusNextPane, focusPreviousPane, closePane, mergeAllPanes
     case moveTabToNextPane, copyTabToNextPane
 
     var descriptor: CommandDescriptor {
         let title: String
         let shortcut: String?
         switch self {
-        case .splitRight: (title, shortcut) = ("Split Right", "\\")
+        case .toggleEditorSplit: (title, shortcut) = ("Toggle Editor Split", "\\")
+        case .splitRight: (title, shortcut) = ("Split Right", nil)
         case .splitDown: (title, shortcut) = ("Split Down", "\\")
+        case .toggleDiffLayout: (title, shortcut) = ("Toggle Diff Layout", nil)
         case .focusNextPane: (title, shortcut) = ("Focus Next Pane", "\u{F703}")
         case .focusPreviousPane: (title, shortcut) = ("Focus Previous Pane", "\u{F702}")
         case .closePane: (title, shortcut) = ("Close Pane", nil)
@@ -459,7 +494,7 @@ enum PaneCommand: String, CaseIterable {
         }
         let keywords: [String]
         switch self {
-        case .splitRight: keywords = ["side by side", "vertical split"]
+        case .toggleEditorSplit, .splitRight: keywords = ["side by side", "vertical split"]
         case .splitDown: keywords = ["stacked", "horizontal split"]
         default: keywords = []
         }

@@ -33,28 +33,6 @@ extension WindowCoordinator {
         pane.breadcrumbs.updateCursor(offset: offset) { editor.localEnclosingSymbols(at: offset) }
     }
 
-    func refreshSplitButton() {
-        for pane in workspaceVC.splitContainer.panes.values {
-            pane.tabBar.updateSplit(label: L10n.text("Editor Split and Preview"), active: pane.showingDiff
-                ? diffViewer?.isSideBySide == true : pane.hasMarkdownPreview)
-        }
-    }
-
-    func showSplitMenu(in id: PaneID) {
-        focusPane(id, moveResponder: false)
-        var actions = splitActions(in: id, tab: nil)
-        if showingDiff, let diffViewer {
-            actions.append(TabMenuAction(title: diffViewer.isSideBySide ? L10n.text("Show Unified Diff") : L10n.text("Show Side-by-Side Diff")) {
-                [weak diffViewer] in diffViewer?.toggleLayout()
-            })
-        } else if canToggleMarkdownPreview {
-            actions.append(TabMenuAction(title: showsMarkdownPreview ? L10n.text("Hide Markdown Preview") : L10n.text("Show Markdown Preview")) {
-                [weak self] in self?.toggleMarkdownPreview()
-            })
-        }
-        tabBar.showSplitMenu(actions)
-    }
-
     func presentDiff(_ title: String, viewer: DiffViewerViewController) {
         if diffViewer !== viewer || diffPane !== focusedPane {
             diskComparisonTask?.cancel()
@@ -65,7 +43,6 @@ extension WindowCoordinator {
                 refreshBreadcrumbs(in: owner)
             }
             diffViewer = viewer
-            viewer.onLayoutChange = { [weak self] in self?.refreshSplitButton() }
             focusedPane.addDiff(viewer)
         }
         diffTitle = title

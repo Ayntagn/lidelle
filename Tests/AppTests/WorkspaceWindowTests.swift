@@ -39,7 +39,7 @@ final class WorkspaceWindowTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeSplitItemsAndToolbarToggleTheWorkspacePanes() async throws {
+    func testNativeSplitItemsAndCommandsToggleTheWorkspacePanes() async throws {
         _ = NSApplication.shared
         let previousAppearance = NSApp.appearance
         defer { NSApp.appearance = previousAppearance }
@@ -74,23 +74,19 @@ final class WorkspaceWindowTests: XCTestCase {
         XCTAssertEqual(items.map(\.dividerIndex), [0, 1])
         XCTAssertTrue(items.allSatisfy { $0.splitView === split.splitView })
 
-        func press(_ label: String) throws {
-            let item = try XCTUnwrap(toolbar.items.first { $0.label == L10n.text(label) })
-            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
-        }
-        try press("Toggle Sidebar")
+        XCTAssertTrue(commands.execute(.toggleSidebar))
         XCTAssertFalse(coordinator.isSidebarVisible)
-        try press("Toggle Sidebar")
+        XCTAssertTrue(commands.execute(.toggleSidebar))
         XCTAssertTrue(coordinator.isSidebarVisible)
-        try press("Toggle Inspector")
+        XCTAssertTrue(commands.execute(.toggleInspector))
         XCTAssertTrue(coordinator.isInspectorVisible)
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(split.splitViewItems[2].viewController.view.frame.width, 260, accuracy: 1)
-        try press("Toggle Inspector")
+        XCTAssertTrue(commands.execute(.toggleInspector))
         XCTAssertFalse(coordinator.isInspectorVisible)
         let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
         let toggleLabels = ["Toggle Sidebar", "Toggle Inspector"].map(L10n.text)
-        XCTAssertEqual(toolbar.items.map(\.label).filter(toggleLabels.contains), toggleLabels)
+        XCTAssertTrue(toolbar.items.map(\.label).filter(toggleLabels.contains).isEmpty)
         workspace.statusBar.drawerButton.performClick(nil)
         XCTAssertTrue(coordinator.isDrawerVisible)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -246,9 +242,7 @@ final class WorkspaceWindowTests: XCTestCase {
             XCTAssertTrue(find.bounds.contains(find.convert(control.bounds, from: control)))
         }
 
-        let expand = try XCTUnwrap(find.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
-            .first { $0.toolTip == L10n.text("Toggle Replace") })
-        expand.performClick(nil)
+        find.toggleReplacement()
         workspace.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(find.frame.height, 66, accuracy: 0.5)
         XCTAssertEqual(workspace.focusedPane.view.frame, originalPaneFrame)

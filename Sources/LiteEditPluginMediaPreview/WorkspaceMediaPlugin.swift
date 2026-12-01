@@ -188,7 +188,6 @@ package final class WorkspaceMediaPlugin: MediaPreviewPlugin {
                 guard let window, let pane = window.panes[id] else { return }
                 let hadFocus = pane.previewContains(window.window?.firstResponder as? NSView)
                 pane.setMarkdownPreview(preview)
-                window.refreshSplitButton()
                 if hadFocus, !pane.showingDiff { pane.editor.focus() }
             }
             try await module.activate(context: host.moduleContext)

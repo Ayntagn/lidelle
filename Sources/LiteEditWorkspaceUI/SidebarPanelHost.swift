@@ -52,6 +52,16 @@ package enum SidebarPanel: Int, CaseIterable {
         case .sourceControl: return "G"
         }
     }
+
+    package var shortcutModifiers: NSEvent.ModifierFlags {
+        self == .sourceControl ? [.control, .shift] : [.command, .shift]
+    }
+
+    package var commandDescriptor: CommandDescriptor {
+        let key = shortcut.lowercased()
+        return CommandDescriptor(id: command, title: self == .explorer ? "Explorer" : title, shortcut: key, category: "View",
+            keywords: ["sidebar", "navigator", title], shortcutDisplay: shortcutDisplay(key, modifiers: shortcutModifiers))
+    }
 }
 
 @MainActor
@@ -59,7 +69,7 @@ package final class SidebarPanelHost: AppearanceBackgroundView {
     package var onSelect: ((SidebarPanel) -> Void)?
     private let content = NSView()
     private let switcher = IconSwitcher(items: SidebarPanel.allCases.map { panel in
-        .init(title: "\(L10n.text(panel.title)) (⌘⇧\(panel.shortcut))", symbol: panel.symbol,
+        .init(title: "\(L10n.text(panel.title)) (\(shortcutDisplay(panel.shortcut, modifiers: panel.shortcutModifiers) ?? ""))", symbol: panel.symbol,
               selectedSymbol: panel == .explorer ? "folder.fill" : nil)
     }, label: L10n.text("Navigator"))
 

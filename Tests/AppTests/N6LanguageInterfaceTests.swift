@@ -154,7 +154,7 @@ final class N6LanguageInterfaceTests: XCTestCase {
         XCTAssertNil(coordinator.languageSupport)
         XCTAssertTrue(fixture.serverMethods.isEmpty)
 
-        try button("Go to Definition", in: editor).performClick(nil)
+        try clickHoverLink("Go to Definition", shortcut: "F12", in: editor)
         XCTAssertNil(editor.displayedHoverInfo)
         XCTAssertEqual(coordinator.documents.activeDocument?.fileURL?.lastPathComponent, "definition.go")
         XCTAssertEqual(editor.selectedUTF16Range, (destination as NSString).range(of: "Probe", options: .backwards))
@@ -216,13 +216,64 @@ final class N6LanguageInterfaceTests: XCTestCase {
         try await waitUntil { editor.displayedHoverInfo == nil }
         try hoverMouse(at: call.location + 1, in: editor)
         try await waitUntil { editor.displayedHoverInfo != nil }
-        try button("Peek", in: editor).performClick(nil)
+        try clickHoverLink("Peek", shortcut: "⌥F12", in: editor)
         XCTAssertNil(editor.displayedHoverInfo)
         try await waitUntil {
             (fixture.coordinator.reviewWindow as? ReviewWindowModule)?.panels.last?.visibleEditor?.selectedUTF16Range
                 == definition
         }
         XCTAssertEqual(fixture.coordinator.documents.activeDocument?.fileURL?.lastPathComponent, "main.go")
+        XCTAssertNil(fixture.coordinator.languageSupport)
+        await fixture.coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testF12JumpsToHoveredSymbolWhileCaretIsOnAnotherSymbol() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = "package sample\nfunc AtCaret() {}\nfunc Hovered() {}\nfunc use() { AtCaret(); Hovered() }\n"
+        try fixture.open("main.go", source: source)
+        let editor = fixture.coordinator.activeEditor
+        let text = source as NSString
+        let caret = text.range(of: "AtCaret", options: .backwards).location
+        XCTAssertTrue(editor.selectUTF16Range(NSRange(location: caret, length: 0)))
+        try hoverMouse(at: text.range(of: "Hovered", options: .backwards).location, in: editor)
+        try await waitUntil { editor.displayedHoverInfo?.signature == "func Hovered()" }
+
+        try sendF12(to: XCTUnwrap(editor.view.window))
+
+        XCTAssertEqual(editor.selectedUTF16Range, text.range(of: "Hovered"))
+        XCTAssertNil(editor.displayedHoverInfo)
+        XCTAssertNil(fixture.coordinator.languageSupport)
+        await fixture.coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testOptionF12PeeksHoveredSymbolWhilePopoverDocumentationHasFocus() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = "package sample\nfunc AtCaret() {}\n// Hovered documentation.\nfunc Hovered() {}\nfunc use() { AtCaret(); Hovered() }\n"
+        try fixture.open("main.go", source: source)
+        let editor = fixture.coordinator.activeEditor
+        let text = source as NSString
+        let caret = NSRange(location: text.range(of: "AtCaret", options: .backwards).location, length: 0)
+        let definition = NSRange(location: text.range(of: "func Hovered").location + 5, length: 7)
+        XCTAssertTrue(editor.selectUTF16Range(caret))
+        try hoverMouse(at: text.range(of: "Hovered", options: .backwards).location, in: editor)
+        try await waitUntil { editor.displayedHoverInfo?.signature == "func Hovered()" }
+        let card = try XCTUnwrap(editor.hoverCardView)
+        let window = try XCTUnwrap(card.window)
+        let docs = try XCTUnwrap(card.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first)
+        XCTAssertTrue(window.makeFirstResponder(docs))
+
+        try sendF12(to: window, modifiers: .option)
+
+        guard editor.displayedHoverInfo == nil else { return XCTFail("Option-F12 kept the hover card open.") }
+        try await waitUntil {
+            (fixture.coordinator.reviewWindow as? ReviewWindowModule)?.panels.last?.visibleEditor?.selectedUTF16Range
+                == definition
+        }
+        XCTAssertEqual(editor.selectedUTF16Range, caret)
         XCTAssertNil(fixture.coordinator.languageSupport)
         await fixture.coordinator.prepareForTermination()
     }
@@ -277,8 +328,25 @@ final class N6LanguageInterfaceTests: XCTestCase {
     }
 
     @MainActor
-    private func button(_ title: String, in editor: EditorViewController) throws -> NSButton {
-        try XCTUnwrap(editor.hoverCardView?.subviews.compactMap { $0 as? NSButton }.first { $0.title == L10n.text(title) })
+    private func clickHoverLink(_ label: String, shortcut: String, in editor: EditorViewController) throws {
+        let card = try XCTUnwrap(editor.hoverCardView)
+        let buttons = card.subviews.compactMap { $0 as? NSButton }
+        XCTAssertFalse(buttons.contains { $0.isBordered })
+        let title = L10n.text(label)
+        let link = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == title || $0.title == title })
+        XCTAssertEqual(link.accessibilityRole(), .link)
+        XCTAssertEqual(link.attributedTitle.string, "\(title) \(shortcut)")
+        XCTAssertFalse(link.frame.isEmpty)
+        XCTAssertTrue(card.bounds.contains(link.frame))
+        link.performClick(nil)
+    }
+
+    @MainActor
+    private func sendF12(to window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
+        let f12 = String(UnicodeScalar(NSF12FunctionKey)!)
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: f12,
+            charactersIgnoringModifiers: f12, isARepeat: false, keyCode: 111)))
     }
 
     @MainActor

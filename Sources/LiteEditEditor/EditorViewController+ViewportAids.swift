@@ -403,39 +403,47 @@ extension EditorViewController {
     }
 
     package func countOverviewFind(_ query: String, caseSensitive: Bool, regex: Bool) -> Int {
-        guard let bar = overviewBar, !query.isEmpty, let document = boundDocument else {
+        overviewFindPosition(query, caseSensitive: caseSensitive, regex: regex).total
+    }
+
+    package func overviewFindPosition(_ query: String, caseSensitive: Bool, regex: Bool) -> (current: Int, total: Int) {
+        guard !query.isEmpty else {
             clearOverviewFind()
-            return matchCount(query, caseSensitive: caseSensitive, regex: regex)
+            return (0, 0)
         }
-        let count = bar.pixelCount
-        let map = coordinates()
+        let count = overviewBar?.pixelCount ?? 0
+        let map = count > 0 ? coordinates() : nil
         var bins = [UInt8](repeating: 0, count: count)
-        let text = document.content as NSString
+        let source = boundDocument?.content ?? textView.string
+        let text = source as NSString
+        let selection = selectedUTF16Range
+        var current = 0
         var matches = 0
         func mark(_ range: NSRange) {
             matches += 1
-            if count > 0 {
+            if range == selection { current = matches }
+            if let map {
                 let line = map.uiLine(atUTF16Offset: range.location)
                 bins[EditorOverviewBarView.bin(for: line, lineCount: map.lineCount, count: count)] = EditorOverviewBarView.find
             }
         }
         if regex {
             let pattern = try? NSRegularExpression(pattern: query, options: caseSensitive ? [] : .caseInsensitive)
-            pattern?.enumerateMatches(in: document.content, range: NSRange(location: 0, length: text.length)) { match, _, _ in
+            pattern?.enumerateMatches(in: source, range: NSRange(location: 0, length: text.length)) { match, _, _ in
                 if let match { mark(match.range) }
             }
         } else {
-            var start = 0
-            while start < text.length {
-                let range = text.range(of: query, options: caseSensitive ? [] : .caseInsensitive,
-                                       range: NSRange(location: start, length: text.length - start))
-                guard range.location != NSNotFound, range.length > 0 else { break }
+            enumerateLiteralFindMatches(query, in: text, caseSensitive: caseSensitive) { range in
                 mark(range)
-                start = NSMaxRange(range)
+                return true
             }
         }
-        overviewFind = .init(query: query, caseSensitive: caseSensitive, regex: regex, markedBins: bins)
-        rebuildOverview()
-        return matches
+        if overviewBar != nil, boundDocument != nil {
+            overviewFind = .init(query: query, caseSensitive: caseSensitive, regex: regex, markedBins: bins)
+            rebuildOverview()
+        } else {
+            clearOverviewFind()
+        }
+        return (current, matches)
     }
 }

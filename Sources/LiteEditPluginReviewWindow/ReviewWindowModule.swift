@@ -12,13 +12,41 @@ package final class ReviewWindowModule: ReviewWindowPlugin {
     package private(set) var panels: [ReviewPanelController] = []
 
     package static var openCommand: CommandDescriptor {
-        CommandDescriptor(id: .openReviewWindow, title: "Open in Floating Review Window", shortcut: "r",
-                          category: "View", keywords: ["review", "peek"], shortcutDisplay: "⌃⌘R")
+        let previous = L10n.command(CommandDescriptor(id: .openReviewWindow, title: "Open in Floating Review Window"))
+        return CommandDescriptor(id: .openReviewWindow, title: "Open Review Window", shortcut: "r", category: "View",
+                                 keywords: ["floating review", "peek"], aliases: [previous.title] + previous.aliases,
+                                 shortcutDisplay: "⌃⌘R")
     }
 
+    package static let panelMenuCommands: [(descriptor: CommandDescriptor, modifiers: NSEvent.ModifierFlags)] = [
+        (CommandDescriptor(id: .promoteReviewWindow, title: "Promote Review Window", shortcut: "\r", category: "Review Window",
+                           keywords: ["open", "main", "pane"], shortcutDisplay: "⌘↩"), .command),
+        (CommandDescriptor(id: .pinReviewWindow, title: "Pin Review Window", shortcut: "t", category: "Review Window",
+                           keywords: ["floating", "always on top"], shortcutDisplay: "⇧⌘T"), [.command, .shift]),
+        (CommandDescriptor(id: .toggleReviewEditLock, title: "Toggle Review Edit Lock", shortcut: "e", category: "Review Window",
+                           keywords: ["read-only", "quick edit"], shortcutDisplay: "⌘E"), .command),
+    ]
+
+    static let applyCommand = CommandDescriptor(id: .applyReviewDiff, title: "Apply Diff", shortcut: "\r", category: "Review Window",
+                                                keywords: ["quick fix"], shortcutDisplay: "⌘↩")
+    static let resultCommands = [
+        CommandDescriptor(id: .previousReviewResult, title: "Previous Review Result", shortcut: String(UnicodeScalar(NSUpArrowFunctionKey)!),
+                          category: "Review Window", shortcutDisplay: "⌃⌘↑"),
+        CommandDescriptor(id: .nextReviewResult, title: "Next Review Result", shortcut: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+                          category: "Review Window", shortcutDisplay: "⌃⌘↓"),
+    ]
+
+    private static var panelCommands: [CommandDescriptor] { panelMenuCommands.map(\.descriptor) + [applyCommand] + resultCommands }
+
     package static func descriptor(for workspace: any WorkspacePluginHost) -> PluginDescriptor {
-        PluginDescriptor(id: ModuleID.reviewWindow.rawValue, title: "Review Window", menuCommands: [openCommand],
-                         triggers: [.pane(.reviewWindow)]) { [weak workspace] in
+        // Panel actions become available only after a review window has been opened.
+        let commands = [openCommand] + panelCommands.map { command in
+            var command = command
+            command.isEnabled = { false }
+            return command
+        }
+        return PluginDescriptor(id: ModuleID.reviewWindow.rawValue, title: "Review Window", menuCommands: commands,
+                                triggers: [.pane(.reviewWindow)]) { [weak workspace] in
             ReviewWindowModule(workspace: workspace)
         }
     }
@@ -34,6 +62,11 @@ package final class ReviewWindowModule: ReviewWindowPlugin {
                 && !workspace.showsMediaPreview && !workspace.showingDiff
         }
         host.registerCommand(command) { [weak workspace] in workspace?.reviewActiveDocument() }
+        for var command in Self.panelCommands {
+            let id = command.id
+            command.isEnabled = { [weak self] in self?.focusedReview?.validate(id) == true }
+            host.registerCommand(command) { [weak self] in self?.focusedReview?.run(id) }
+        }
         host.onTeardown { [weak self] in self?.closeAll() }
         host.subscribe { [weak self] event in
             guard let self else { return }
@@ -88,33 +121,21 @@ package final class ReviewWindowModule: ReviewWindowPlugin {
         panels.first { $0.panel === panel }?.visibleEditor
     }
 
+    private var focusedReview: ReviewPanelController? {
+        guard let key = NSApp.keyWindow else { return nil }
+        return panels.first { $0.panel === key || $0.panel === key.parent }
+    }
+
+    package func handleKey(_ event: NSEvent, in panel: NSWindow) -> Bool {
+        panels.first { $0.panel === panel }?.handleKey(event) == true
+    }
+
     package func validate(_ command: CommandID, in panel: NSWindow) -> Bool? {
-        guard let review = panels.first(where: { $0.panel === panel }) else { return nil }
-        switch command {
-        case .closeTab: return panel.attachedSheet == nil
-        case .peekDefinition: return panel.attachedSheet == nil && review.visibleEditor != nil
-        case .save, .saveAs: return panel.attachedSheet == nil && review.visibleEditor?.isDocumentEditable == true
-        case .formatDocument:
-            guard panel.attachedSheet == nil, let editor = review.visibleEditor else { return false }
-            return workspace?.canFormatReviewDocument(in: editor) == true
-        default: return panel.attachedSheet == nil && review.allowsEditorCommand(command)
-        }
+        panels.first { $0.panel === panel }?.validate(command)
     }
 
     @discardableResult
     package func run(_ command: CommandID, in panel: NSWindow) -> Bool {
-        guard validate(command, in: panel) == true,
-              let review = panels.first(where: { $0.panel === panel }) else { return false }
-        switch command {
-        case .closeTab: review.dismiss(restoreFocus: true)
-        case .peekDefinition:
-            if let editor = review.visibleEditor { workspace?.peekReviewDefinition(in: editor, at: editor.navigationOffset) }
-        case .save, .saveAs:
-            if let editor = review.visibleEditor { workspace?.saveReviewDocument(in: editor, chooseLocation: command == .saveAs) }
-        case .formatDocument:
-            if let editor = review.visibleEditor { workspace?.formatReviewDocument(in: editor) }
-        default: return false
-        }
-        return true
+        panels.first { $0.panel === panel }?.run(command) == true
     }
 }

@@ -6,6 +6,12 @@ import LiteEditPluginAPI
 extension CommandID {
     package static let openReviewWindow = CommandID("review.open")
     package static let peekDefinition = CommandID("review.peekDefinition")
+    package static let promoteReviewWindow = CommandID("review.promote")
+    package static let pinReviewWindow = CommandID("review.pin")
+    package static let toggleReviewEditLock = CommandID("review.toggleEditLock")
+    package static let applyReviewDiff = CommandID("review.applyDiff")
+    package static let previousReviewResult = CommandID("review.previousResult")
+    package static let nextReviewResult = CommandID("review.nextResult")
 }
 
 package struct ReviewLocation {
@@ -62,6 +68,7 @@ package protocol ReviewWindowPlugin: EditorPlugin {
     func editor(in panel: NSWindow) -> EditorViewController?
     func hasMarkedText(for document: DocumentID) -> Bool
     func finishMarkedText()
+    func handleKey(_ event: NSEvent, in panel: NSWindow) -> Bool
     func validate(_ command: CommandID, in panel: NSWindow) -> Bool?
     @discardableResult
     func run(_ command: CommandID, in panel: NSWindow) -> Bool

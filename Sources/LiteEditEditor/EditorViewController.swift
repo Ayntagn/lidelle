@@ -1076,20 +1076,15 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private func find(_ query: String, caseSensitive: Bool, regex: Bool, backwards: Bool) -> Bool {
         guard !query.isEmpty else { return false }
         let source = textView.string
-        let text = source as NSString
         let selection = textView.selectedRange()
         if regex {
             guard let expression = regularExpression(query, caseSensitive: caseSensitive) else { return false }
             return findRegex(expression, in: source, selection: selection, backwards: backwards)
         }
 
-        var options: NSString.CompareOptions = caseSensitive ? [] : .caseInsensitive
-        if backwards { options.insert(.backwards) }
-        let searchRange = backwards ? NSRange(location: 0, length: selection.location)
-            : NSRange(location: NSMaxRange(selection), length: text.length - NSMaxRange(selection))
-        let match = text.range(of: query, options: options, range: searchRange)
-        let wrapped = match.location == NSNotFound ? text.range(of: query, options: options) : match
-        return selectNavigationRange(wrapped, findIndicator: true)
+        return findAdjacentMatch(to: selection, backwards: backwards) { visit in
+            enumerateLiteralFindMatches(query, in: source as NSString, caseSensitive: caseSensitive, visit: visit)
+        }
     }
 
     private func regularExpression(_ query: String, caseSensitive: Bool) -> NSRegularExpression? {
@@ -1098,23 +1093,32 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     private func findRegex(_ expression: NSRegularExpression, in source: String, selection: NSRange,
                            backwards: Bool) -> Bool {
+        findAdjacentMatch(to: selection, backwards: backwards) { visit in
+            expression.enumerateMatches(in: source, range: NSRange(location: 0, length: source.utf16.count)) { match, _, stop in
+                if let match, !visit(match.range) { stop.pointee = true }
+            }
+        }
+    }
+
+    private func findAdjacentMatch(to selection: NSRange, backwards: Bool,
+                                   enumerate: ((NSRange) -> Bool) -> Void) -> Bool {
         var wrapped: NSRange?
         var adjacent: NSRange?
         let start = NSMaxRange(selection)
-        expression.enumerateMatches(in: source, range: NSRange(location: 0, length: source.utf16.count)) { match, _, stop in
-            guard let range = match?.range else { return }
+        enumerate { range in
             if backwards {
                 if NSMaxRange(range) <= selection.location, range.location < selection.location { adjacent = range }
-                else if adjacent != nil { stop.pointee = true }
+                else if adjacent != nil { return false }
                 wrapped = range
             } else {
                 if wrapped == nil { wrapped = range }
                 // A zero-width match already at the caret must advance or wrap.
                 if range.location >= start, range.length > 0 || range.location != selection.location {
                     adjacent = range
-                    stop.pointee = true
+                    return false
                 }
             }
+            return true
         }
         guard let range = adjacent ?? wrapped else { return false }
         return selectNavigationRange(range, findIndicator: true)
@@ -1174,19 +1178,24 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     private func allRanges(_ text: String, caseSensitive: Bool) -> [NSRange] {
-        guard !text.isEmpty else { return [] }
-        let ns = textView.string as NSString
-        var opts: NSString.CompareOptions = []
-        if !caseSensitive { opts.insert(.caseInsensitive) }
         var results: [NSRange] = []
-        var pos = 0
-        while pos < ns.length {
-            let r = ns.range(of: text, options: opts, range: NSRange(location: pos, length: ns.length - pos))
-            if r.location == NSNotFound { break }
-            results.append(r)
-            pos = NSMaxRange(r)
+        enumerateLiteralFindMatches(text, in: textView.string as NSString, caseSensitive: caseSensitive) { range in
+            results.append(range)
+            return true
         }
         return results
+    }
+
+    func enumerateLiteralFindMatches(_ query: String, in text: NSString, caseSensitive: Bool,
+                                     visit: (NSRange) -> Bool) {
+        guard !query.isEmpty else { return }
+        let options: NSString.CompareOptions = caseSensitive ? [] : .caseInsensitive
+        var start = 0
+        while start < text.length {
+            let range = text.range(of: query, options: options, range: NSRange(location: start, length: text.length - start))
+            guard range.location != NSNotFound, range.length > 0, visit(range) else { break }
+            start = NSMaxRange(range)
+        }
     }
 
     package func goToLine(_ line: Int) {

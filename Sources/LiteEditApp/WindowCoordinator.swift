@@ -178,6 +178,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         installEditorPreferenceCommands()
         installHoverCommand()
         installPaneCommands()
+        installWorkspaceChromeCommands()
+        installWorkspaceNavigationCommands()
         installRecentNavigationCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
         if startsWithWelcome {
@@ -220,11 +222,24 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                 }
                 return event
             }
-            guard event.window === self.window || event.window?.parent === self.window,
-                  (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
+            guard let eventWindow = event.window,
+                  (eventWindow.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            if event.window === self.window, self.handleExplorerShortcut(event) { return nil }
-            if event.window === self.window, self.showsMediaPreview, self.window?.attachedSheet == nil,
+            let isWorkspace = eventWindow === self.window
+            let isPaletteKey = flags == [.command, .shift] && event.charactersIgnoringModifiers?.lowercased() == "p"
+            if isPaletteKey, isWorkspace || eventWindow.parent === self.window || eventWindow === self.commandPalette
+                || self.reviewWindow?.validate(.closeTab, in: eventWindow) == true {
+                return self.commands.execute(.commandPalette) ? nil : event
+            }
+            guard isWorkspace || eventWindow.parent === self.window else { return event }
+            if isWorkspace {
+                if self.handleExplorerShortcut(event) || self.handleWorkspaceNavigationShortcut(event)
+                    || self.handleFindShortcut(event) || self.drawerVC?.handleKey(event) == true { return nil }
+                if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "y" {
+                    return self.commands.execute(.toggleUtilityDrawer) ? nil : event
+                }
+            }
+            if isWorkspace, self.showsMediaPreview, self.window?.attachedSheet == nil,
                self.mediaPreview?.canZoom == true,
                (flags == .command || flags == [.command, .shift]),
                let key = event.charactersIgnoringModifiers {
@@ -235,12 +250,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                 default: break
                 }
             }
-            guard event.charactersIgnoringModifiers?.lowercased() == "p" else { return event }
-            switch flags {
-            case .command: return self.commands.execute(.quickOpen) ? nil : event
-            case [.command, .shift]: return self.commands.execute(.commandPalette) ? nil : event
-            default: return event
-            }
+            guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "p" else { return event }
+            return self.commands.execute(.quickOpen) ? nil : event
         }
     }
     private func buildUI(events: EventBus) {
@@ -301,7 +312,6 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.recordManualPanelVisibility(item)
-                    self.toolbarController.refresh()
                     if item === self.inspectorItem { self.refreshInspector() }
                     if item === self.sidebarItem, self.isSidebarVisible { self.updateVisiblePlugins() }
                     if item === self.workspaceVC.drawerItem {
@@ -314,7 +324,6 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
 
         splitController.view.layoutSubtreeIfNeeded()
         sidebarItem.minimumThickness = 200
-        toolbarController.refresh()
         statusBar.setDrawerVisible(isDrawerVisible)
     }
 
@@ -325,8 +334,10 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             commands.register(descriptor) { [weak self] in
                 guard let self else { return }
                 switch command {
+                case .toggleEditorSplit: self.toggleEditorSplit()
                 case .splitRight: self.splitPane(.sideBySide)
                 case .splitDown: self.splitPane(.stacked)
+                case .toggleDiffLayout: self.diffViewer?.toggleLayout()
                 case .focusNextPane: self.focusNextPane()
                 case .focusPreviousPane: self.focusPreviousPane()
                 case .closePane: self.closePane()
@@ -345,8 +356,10 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                   (responder as? NSTextView)?.hasMarkedText() != true else { return false }
         }
         switch command {
+        case .toggleEditorSplit: return canToggleEditorSplit
         case .splitRight: return canSplit(.sideBySide)
         case .splitDown: return canSplit(.stacked)
+        case .toggleDiffLayout: return showingDiff && diffViewer != nil
         case .focusNextPane, .focusPreviousPane, .closePane, .mergeAllPanes: return editorLayout.allPanes.count > 1
         case .moveTabToNextPane, .copyTabToNextPane:
             return editorLayout.allPanes.count > 1 && !showingDiff && editorLayout.focusedDocumentID != nil
@@ -405,15 +418,6 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         }
         pane.tabBar.onSelect = { [weak self] tab in self?.selectTab(tab, in: id) }
         pane.tabBar.onClose = { [weak self] tab in self?.closeTab(tab, in: id) }
-        pane.tabBar.onBack = { [weak self] in
-            self?.focusPane(id, moveResponder: false)
-            self?.navigateHistory(back: true)
-        }
-        pane.tabBar.onForward = { [weak self] in
-            self?.focusPane(id, moveResponder: false)
-            self?.navigateHistory(back: false)
-        }
-        pane.tabBar.onToggleSplit = { [weak self] in self?.showSplitMenu(in: id) }
         pane.tabBar.dragPayload = { [weak self] tab in self?.dragPayload(for: tab, in: id) }
         pane.tabBar.menuActions = { [weak self] tab in self?.tabMenuActions(for: tab, in: id) ?? [] }
         pane.tabBar.onDrop = { [weak self] drag, index, copy, perform in
@@ -426,6 +430,16 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     }
 
     func canSplit(_ axis: SplitAxis) -> Bool { canSplit(editorLayout.focusedPaneID, axis: axis) }
+
+    private var canToggleEditorSplit: Bool {
+        showingDiff ? diffViewer != nil : (editorLayout.allPanes.count > 1 || canSplit(.sideBySide))
+    }
+
+    private func toggleEditorSplit() {
+        if showingDiff { diffViewer?.toggleLayout() }
+        else if editorLayout.allPanes.count > 1 { mergeAllPanes() }
+        else { splitPane(.sideBySide) }
+    }
 
     private func canSplit(_ id: PaneID, axis: SplitAxis) -> Bool {
         editorLayout.activeDocumentID(in: id) != nil && workspaceVC.splitContainer.panes[id]?.showingDiff == false
@@ -572,19 +586,38 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         return true
     }
 
-    func splitActions(in id: PaneID, tab: TabID?) -> [TabMenuAction] {
+    private func splitActions(in id: PaneID, tab: TabID) -> [TabMenuAction] {
         [(.sideBySide, L10n.text("Split Right")), (.stacked, L10n.text("Split Down"))].map { (axis: SplitAxis, title: String) in
-            let enabled = tab == nil ? canSplit(id, axis: axis) : workspaceVC.splitContainer.canSplit(id, axis: axis)
+            let enabled = workspaceVC.splitContainer.canSplit(id, axis: axis)
             return TabMenuAction(title: title, enabled: enabled) { [weak self] in
                 guard let self else { return }
-                if let tab { self.selectTab(tab, in: id) } else { self.focusPane(id, moveResponder: false) }
+                self.selectTab(tab, in: id)
                 self.splitPane(axis)
             }
         }
     }
 
     private func tabMenuActions(for tab: TabID, in id: PaneID) -> [TabMenuAction] {
+        guard let pane = panes[id] else { return [] }
         var actions = tab == .diff ? [] : splitActions(in: id, tab: tab)
+        if tab != .diff, editorLayout.allPanes.count > 1 {
+            actions.append(TabMenuAction(title: L10n.text("Merge All Panes")) { [weak self] in
+                self?.selectTab(tab, in: id)
+                self?.mergeAllPanes()
+            })
+        }
+        if tab == .diff, diffPane === pane, let diffViewer {
+            let title = diffViewer.isSideBySide ? "Show Unified Diff" : "Show Side-by-Side Diff"
+            actions.append(TabMenuAction(title: L10n.text(title)) { [weak diffViewer] in diffViewer?.toggleLayout() })
+        } else if case let .document(document) = tab, documents.document(id: document)?.language == .markdown,
+                  modules.isEnabled(id: ModuleID.mediaPreview.rawValue), settings.isEnabled(.markdownPreview) {
+            let isShowing = pane.hasMarkdownPreview && editorLayout.activeDocumentID(in: id) == document
+            let title = isShowing ? "Hide Markdown Preview" : "Show Markdown Preview"
+            actions.append(TabMenuAction(title: L10n.text(title)) { [weak self] in
+                self?.selectTab(tab, in: id)
+                self?.toggleMarkdownPreview()
+            })
+        }
         if case let .document(document) = tab, canShowReviewWindow, documents.document(id: document)?.isAssetPlaceholder == false {
             actions.append(TabMenuAction(title: L10n.text("Pop Out to Review Window")) { [weak self] in
                 self?.reviewTab(document, in: id)
@@ -597,6 +630,23 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                     if let next { self?.dropTab(drag, onto: next, copy: copy) }
                 })
             }
+        }
+        for back in [true, false] {
+            let title = back ? "Go Back" : "Go Forward"
+            let enabled = back ? pane.history.canGoBack : pane.history.canGoForward
+            actions.append(TabMenuAction(title: L10n.text(title), enabled: enabled) { [weak self] in
+                self?.focusPane(id, moveResponder: false)
+                self?.navigateHistory(back: back)
+            })
+        }
+        if pane.tabBar.tabs.count > 1 {
+            let selected = pane.showingDiff ? TabID.diff : editorLayout.activeDocumentID(in: id).map(TabID.document)
+            let tabs = pane.tabBar.tabs.map { item in
+                TabMenuAction(title: item.title, selected: item.id == selected) { [weak self] in
+                    self?.selectTab(item.id, in: id)
+                }
+            }
+            actions.append(TabMenuAction(title: L10n.text("Editor Tabs"), children: tabs))
         }
         actions.append(TabMenuAction(title: L10n.text("Close Tab")) { [weak self] in self?.closeTab(tab, in: id) })
         if let drag = dragPayload(for: tab, in: id), let pane = editorLayout.pane(id: id) {
@@ -649,10 +699,10 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
                 let location = NavigationHistory.Location(tab: tab, offset: vc.navigationOffset)
                 if pane.history.current?.tab == tab { pane.history.updateCurrent(location) }
                 else { pane.history.record(location) }
-                pane.tabBar.updateHistory(back: pane.history.canGoBack, forward: pane.history.canGoForward)
             }
         }
         guard vc === editorVC, !showingDiff, !showsMediaPreview else { return }
+        if workspaceVC.isFindVisible { findBar?.editorSelectionChanged(to: vc.selectedUTF16Range) }
         if settings.inlineBlameEnabled { refreshInlineBlame(line: line) }
         statusBar.updateCursor(line: line, col: col)
         languageSupport?.cursorMoved()

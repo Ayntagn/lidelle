@@ -49,12 +49,11 @@ extension WindowCoordinator {
             }
         }
         for panel in SidebarPanel.allCases where modules.descriptor(for: panel.id.rawValue) != nil {
-            commands.register(.init(id: panel.command, title: panel.title, shortcut: panel.shortcut, category: "View",
-                keywords: ["sidebar", "navigator"],
-                shortcutDisplay: shortcutDisplay(panel.shortcut, modifiers: [.command, .shift]),
-                isEnabled: { [weak self] in self?.modules.isEnabled(id: panel.id.rawValue) == true })) { [weak self] in
-                    self?.showSidebarPanel(panel)
-                }
+            var descriptor = panel.commandDescriptor
+            descriptor.isEnabled = { [weak self] in self?.modules.isEnabled(id: panel.id.rawValue) == true }
+            commands.register(descriptor) { [weak self] in
+                self?.showSidebarPanel(panel)
+            }
         }
         updateSidebarAvailability()
     }
@@ -410,7 +409,6 @@ extension WindowCoordinator {
 
     func refreshCommands() {
         commandPalette?.refreshCommands()
-        toolbarController?.refresh()
     }
 
     func hideFindBar() { workspaceVC.setFindBarVisible(false) }

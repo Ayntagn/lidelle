@@ -248,9 +248,9 @@ final class MultiPaneWorkspaceTests: XCTestCase {
         let find = try XCTUnwrap(workspace.findBar)
         find.searchField.stringValue = "unique"
         find.refreshCount()
-        XCTAssertTrue(labels(in: find).contains(L10n.format("%ld matches", 0)))
+        XCTAssertTrue(labels(in: find).contains("0/0"))
         coordinator.focusPane(right)
-        XCTAssertTrue(labels(in: find).contains(L10n.format("%ld match", 1)))
+        XCTAssertTrue(labels(in: find).contains("0/1"))
         XCTAssertTrue(coordinator.showsMarkdownPreview)
     }
 

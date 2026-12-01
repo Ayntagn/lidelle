@@ -10,21 +10,60 @@ import XCTest
 
 final class EditorChromeTests: XCTestCase {
     @MainActor
-    func testSixteenTabsUseNoPerTabButtons() throws {
+    func testSixteenTabsUseNoButtonsAcrossTheTabBar() throws {
         _ = NSApplication.shared
         let bar = TabBarView(frame: NSRect(x: 0, y: 0, width: 1100, height: 29))
         let tabs = (1...16).map { TabItem(id: .document(DocumentID()), title: "file-\($0).go", isModified: false) }
         bar.setTabs(tabs, selectedID: tabs[0].id)
-        bar.layoutSubtreeIfNeeded()
-        let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSScrollView }.first)
-        let strip = try XCTUnwrap(scroll.documentView)
-
         func buttonCount(in view: NSView) -> Int {
             view.subviews.reduce(view is NSButton ? 1 : 0) { $0 + buttonCount(in: $1) }
         }
 
-        XCTAssertEqual(bar.tabs.count, 16)
-        XCTAssertEqual(buttonCount(in: strip), 0)
+        for width: CGFloat in [1100, 145] {
+            bar.setFrameSize(NSSize(width: width, height: 29))
+            bar.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSScrollView }.first)
+            XCTAssertEqual(bar.tabs.count, 16)
+            XCTAssertEqual(scroll.frame.width, width)
+            XCTAssertEqual(buttonCount(in: bar), 0)
+        }
+    }
+
+    @MainActor
+    func testMinimalWorkspaceMenuShortcutsAreUnique() throws {
+        _ = NSApplication.shared
+        let previous = NSApp.mainMenu
+        defer { NSApp.mainMenu = previous }
+        let app = AppDelegate()
+        app.buildMenu()
+        func leaves(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.items.flatMap { $0.submenu.map(leaves) ?? [$0] }
+        }
+        let items = leaves(try XCTUnwrap(NSApp.mainMenu))
+        let bindings: [(String, String, NSEvent.ModifierFlags)] = [
+            ("toggleSidebar", "b", .command),
+            ("toggleInspector", "i", [.command, .option]),
+            ("toggleUtilityDrawer", "j", .command),
+            ("showExplorer", "e", [.command, .shift]),
+            ("showSourceControl", "g", [.control, .shift]),
+            ("showSearch", "f", [.command, .shift]),
+            ("toggleEditorSplit", "\\", .command),
+            ("navigation.back", "-", .control),
+            ("navigation.forward", "-", [.control, .shift]),
+            ("navigation.previousTab", "[", [.command, .shift]),
+            ("navigation.nextTab", "]", [.command, .shift]),
+            ("navigation.selectTab.1", "1", .command),
+            ("find", "f", .command),
+            ("replace", "f", [.command, .option]),
+            ("findNext", "g", .command),
+            ("findPrevious", "g", [.command, .shift]),
+            ("toggleFindCase", "c", [.command, .option]),
+            ("toggleFindRegex", "r", [.command, .option]),
+        ]
+        for (id, key, modifiers) in bindings {
+            let matches = items.filter { $0.keyEquivalent.lowercased() == key && $0.keyEquivalentModifierMask == modifiers }
+            XCTAssertEqual(matches.map { ($0.representedObject as? CommandID)?.rawValue }, [id], id)
+        }
     }
 
     @MainActor

@@ -30,6 +30,10 @@ extension EditorViewController {
 
     package func dismissHoverIfWindowResigned() { symbolHover?.windowResigned() }
 
+    package func activateHoverAction(for event: NSEvent) -> Bool { symbolHover?.activateAction(for: event) == true }
+
+    package func activateHoverDefinition(peek: Bool) -> Bool { symbolHover?.activateDefinition(peek: peek) == true }
+
     func dismissHoverOnEscape() -> Bool {
         guard let hover = symbolHover else { return false }
         let shown = hover.displayedInfo != nil
@@ -61,10 +65,15 @@ final class SymbolHoverInteraction: NSObject, NSPopoverDelegate {
     private var manualRequest = false
     private var resolution: Task<Void, Never>?
     private var grace: Task<Void, Never>?
+    private var keyMonitor: Any?
     private(set) var displayedInfo: EditorHoverInfo?
     var cardView: NSView? { popover?.contentViewController?.view }
 
     init(editor: EditorViewController) { self.editor = editor }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
 
     func pointerMoved(to offset: Int?) {
         guard !manualRequest, displayedInfo == nil || displayedPointerRange != nil, let editor else { return }
@@ -152,7 +161,31 @@ final class SymbolHoverInteraction: NSObject, NSPopoverDelegate {
         displayedInfo = presentation.info
         self.popover = popover
         popover.show(relativeTo: anchor, of: text, preferredEdge: .maxY)
-        if !popover.isShown || text.window !== window { closeDisplayed() }
+        guard popover.isShown, text.window === window else { closeDisplayed(); return }
+        if jump != nil || peek != nil {
+            // The event can belong to the popover or to another editor sharing its source window.
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.activateAction(for: event) == true ? nil : event
+            }
+        }
+    }
+
+    func activateAction(for event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 111, let window = event.window,
+              window === editor?.textView.window || window === cardView?.window,
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+        case []: return activateDefinition(peek: false)
+        case .option: return activateDefinition(peek: true)
+        default: return false
+        }
+    }
+
+    func activateDefinition(peek: Bool) -> Bool {
+        guard let popover, popover.isShown, let card = cardView as? SymbolHoverCard,
+              let text = editor?.textView as? EditorTextView, !text.isComposing,
+              let window = text.window, window.attachedSheet == nil else { return false }
+        return card.activateDefinition(peek: peek)
     }
 
     private func cardPointerChanged(inside: Bool) {
@@ -189,7 +222,7 @@ final class SymbolHoverInteraction: NSObject, NSPopoverDelegate {
 
     func editorResignedFocus() {
         guard let popover else { dismiss(); return }
-        // The popover can take focus when selecting docs or clicking a button.
+        // The popover can take focus when selecting docs or clicking a link.
         Task { [weak self, weak popover] in
             guard let self, let popover, self.popover === popover else { return }
             let view = popover.contentViewController?.view
@@ -208,6 +241,10 @@ final class SymbolHoverInteraction: NSObject, NSPopoverDelegate {
     }
 
     private func closeDisplayed() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
         grace?.cancel()
         grace = nil
         pointerInCard = false

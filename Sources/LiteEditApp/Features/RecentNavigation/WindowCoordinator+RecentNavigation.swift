@@ -15,8 +15,8 @@ enum RecentNavigationCommand: CaseIterable {
             return .init(id: .showWelcome, title: "Show Welcome / Recent Projects", category: "File",
                          keywords: ["launcher", "start"])
         case .previousTab:
-            return .init(id: .previousRecentTab, title: "Switch to Previous Recent Tab", category: "Window",
-                         keywords: ["mru", "tab switcher"])
+            return .init(id: .previousRecentTab, title: "Switch to Previous Recent Tab", shortcut: "\t", category: "Window",
+                         keywords: ["mru", "tab switcher"], shortcutDisplay: "⌃⇥")
         }
     }
 }

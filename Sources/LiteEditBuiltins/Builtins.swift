@@ -142,6 +142,14 @@ package enum Builtins {
         #endif
     }
 
+    package static var reviewPanelActions: [MenuAction] {
+        #if LiteEditPluginReviewWindow
+        ReviewWindowModule.panelMenuCommands.map { MenuAction(descriptor: $0.descriptor, modifiers: $0.modifiers) }
+        #else
+        []
+        #endif
+    }
+
     package static var gitActions: [CommandDescriptor] {
         #if LiteEditPluginSourceControl
         return SourceControlModule.actions + [.inlineBlameToggle, .inlineBlameInspect]

@@ -54,7 +54,6 @@ package protocol WorkspacePluginHost: AnyObject {
     func recordJump(from origin: NavigationHistory.Location?)
     func showSidebarPanel(_ panel: SidebarPanel)
     func refreshCommands()
-    func refreshSplitButton()
     func scheduleSessionSave()
     func hideFindBar()
     func updateActiveStatusLanguage()

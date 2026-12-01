@@ -10,6 +10,14 @@ extension WindowCoordinator {
         modules.activePlugin(id: ModuleID.reviewWindow.rawValue) as? any ReviewWindowPlugin
     }
 
+    var commandReviewWindow: NSWindow? {
+        guard let key = NSApp.keyWindow, let reviewWindow else { return nil }
+        if reviewWindow.validate(.closeTab, in: key) != nil { return key }
+        guard key === commandPalette, let parent = key.parent,
+              reviewWindow.validate(.closeTab, in: parent) != nil else { return nil }
+        return parent
+    }
+
     var canShowReviewWindow: Bool {
         !isClosing && window?.attachedSheet == nil && modules.isEnabled(id: ModuleID.reviewWindow.rawValue)
     }

@@ -35,12 +35,13 @@ final class PolishPassTests: XCTestCase {
     }
 
     @MainActor
-    func testHistoryButtonsRestoreVisitedDocumentsAndCarets() async throws {
+    func testHistoryCommandsRestoreVisitedDocumentsAndCarets() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let window = WindowCoordinator(commands: CommandRegistry(), defaults: defaults)
+        let commands = CommandRegistry()
+        let window = WindowCoordinator(commands: commands, defaults: defaults)
         defer { window.window?.close() }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -59,15 +60,57 @@ final class PolishPassTests: XCTestCase {
         let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
         XCTAssertTrue(window.navigationHistory.canGoBack)
         XCTAssertFalse(window.navigationHistory.canGoForward)
-        workspace.tabBar.backButton.performClick(nil)
+        XCTAssertTrue(commands.execute(CommandID("navigation.back")))
         XCTAssertEqual(workspace.breadcrumbs.segmentTitles.last, "first.txt")
         XCTAssertEqual(window.activeEditor.selectedUTF16Range.location, 9)
         XCTAssertTrue(window.navigationHistory.canGoForward)
-        workspace.tabBar.forwardButton.performClick(nil)
+        XCTAssertTrue(commands.execute(CommandID("navigation.forward")))
         XCTAssertEqual(workspace.breadcrumbs.segmentTitles.last, "second.txt")
         XCTAssertEqual(window.activeEditor.selectedUTF16Range.location, 3)
         XCTAssertFalse(window.navigationHistory.canGoForward)
         await window.prepareForTermination()
+    }
+
+    @MainActor
+    func testEditorCommandsSelectTabsAndToggleSplitsWithoutLosingDocuments() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let commands = CommandRegistry()
+        let coordinator = WindowCoordinator(commands: commands, defaults: defaults, pluginDescriptors: { _ in [] })
+        let window = try XCTUnwrap(coordinator.window)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1120, height: 740))
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        coordinator.newDocument()
+        coordinator.newDocument()
+        let tabs = coordinator.editorLayout.focusedPane.tabs.map(\.documentID)
+        XCTAssertEqual(tabs.count, 3)
+        XCTAssertTrue(commands.execute(CommandID("navigation.selectTab.2")))
+        XCTAssertEqual(coordinator.editorLayout.focusedDocumentID, tabs[1])
+        XCTAssertTrue(commands.execute(CommandID("navigation.nextTab")))
+        XCTAssertEqual(coordinator.editorLayout.focusedDocumentID, tabs[2])
+        XCTAssertTrue(commands.execute(CommandID("navigation.nextTab")))
+        XCTAssertEqual(coordinator.editorLayout.focusedDocumentID, tabs[0])
+        XCTAssertTrue(commands.execute(CommandID("navigation.previousTab")))
+        XCTAssertEqual(coordinator.editorLayout.focusedDocumentID, tabs[2])
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.setMarkedText("中", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange())
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertFalse(commands.execute(CommandID("navigation.selectTab.1")))
+        XCTAssertEqual(coordinator.editorLayout.focusedDocumentID, tabs[2])
+        editor.unmarkText()
+
+        XCTAssertTrue(commands.execute(CommandID("toggleEditorSplit")))
+        XCTAssertEqual(coordinator.editorLayout.allPanes.count, 2)
+        coordinator.newDocument()
+        let newDocumentID = try XCTUnwrap(coordinator.editorLayout.focusedDocumentID)
+        XCTAssertTrue(commands.execute(CommandID("toggleEditorSplit")))
+        XCTAssertEqual(coordinator.editorLayout.allPanes.count, 1)
+        XCTAssertEqual(Set(coordinator.editorLayout.focusedPane.tabs.map(\.documentID)), Set(tabs + [newDocumentID]))
+        await coordinator.prepareForTermination()
     }
 
     @MainActor

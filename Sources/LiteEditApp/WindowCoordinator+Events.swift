@@ -31,7 +31,6 @@ extension WindowCoordinator {
             retiredDiff?.onClose?()
             rebuildTabs()
             refreshBreadcrumbs()
-            refreshSplitButton()
             refreshCommands()
             updateVisiblePlugins()
             scheduleSessionSave()
@@ -51,7 +50,10 @@ extension WindowCoordinator {
             for pane in panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
                 pane.breadcrumbs.advanceDocumentRevision(id: id, revision: revision)
             }
-            if id == documents.activeDocumentID { refreshInspectorFile(after: .milliseconds(180)) }
+            if id == documents.activeDocumentID {
+                if workspaceVC.isFindVisible { findBar?.scheduleCountRefresh() }
+                refreshInspectorFile(after: .milliseconds(180))
+            }
         case let .documentSaved(id, _, _), let .documentFileURLChanged(id):
             guard let document = documents.document(id: id) else { return }
             updateTabs(for: document)
@@ -78,7 +80,6 @@ extension WindowCoordinator {
                 updateInspectorSymbol(nil)
                 updateActiveStatusLanguage()
                 refreshInspectorFile()
-                refreshSplitButton()
                 updateVisiblePlugins()
             }
         case .moduleActivated(ModuleID.mediaPreview.rawValue):
@@ -132,7 +133,6 @@ extension WindowCoordinator {
                     || change == .inlineBlame || change == .viewportAid(.gitGutterBars) {
             updateVisiblePlugins()
         }
-        refreshSplitButton()
     }
 
     private func fallBackToEditableSource() {

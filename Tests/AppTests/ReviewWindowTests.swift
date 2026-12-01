@@ -2,7 +2,7 @@ import AppKit
 import LiteEditCore
 @testable import LiteEditEditor
 import LiteEditPluginAPI
-import LiteEditPluginReviewWindow
+@testable import LiteEditPluginReviewWindow
 import LiteEditWorkspaceUI
 import LiteEditGit
 import LiteEditLSP
@@ -56,12 +56,174 @@ final class ReviewWindowTests: XCTestCase {
         for (id, key, modifiers) in [
             (CommandID.openReviewWindow, "r", NSEvent.ModifierFlags([.control, .command])),
             (.peekDefinition, String(UnicodeScalar(NSF12FunctionKey)!), .option),
+            (.promoteReviewWindow, "\r", .command),
+            (.pinReviewWindow, "t", [.shift, .command]),
+            (.toggleReviewEditLock, "e", .command),
+            (.goBack, "-", .control),
+            (.goForward, "-", [.control, .shift]),
         ] {
             let matches = items.filter { $0.keyEquivalent.lowercased() == key && $0.keyEquivalentModifierMask == modifiers }
             XCTAssertEqual(matches.count, 1)
             XCTAssertEqual(matches.first?.representedObject as? CommandID, id)
         }
-        XCTAssertFalse(items.contains { $0.keyEquivalent.lowercased() == "t" && $0.keyEquivalentModifierMask == [.shift, .command] })
+    }
+
+    func testReviewSourceFillsThePanelBelowOneButtonlessTitleStrip() async throws {
+        let coordinator = try workspace()
+        defer { coordinator.window?.close() }
+        let source = try file("strip.swift", "// First line\nlet answer = 42\n")
+        _ = try coordinator.openFileInPane(source, inNewTab: true)
+        coordinator.showReview(.source([location(source, line: 1)], selected: 0), from: coordinator.activeEditor.view)
+        let review = try await panel(in: coordinator)
+        let root = try XCTUnwrap(review.panel.contentView)
+        let editor = try XCTUnwrap(review.visibleEditor)
+        let visibleViews = visibleDescendants(of: root)
+        XCTAssertFalse(visibleViews.contains { $0 is NSButton })
+        let editorFrame = editor.view.convert(editor.view.bounds, to: root)
+        let titleStripHeight = root.bounds.maxY - editorFrame.maxY
+        XCTAssertTrue((26...28).contains(titleStripHeight), "Found a \(titleStripHeight) pt gap above the editor")
+        XCTAssertEqual(editorFrame.minX, root.bounds.minX)
+        XCTAssertEqual(editorFrame.maxX, root.bounds.maxX)
+        XCTAssertEqual(editorFrame.minY, root.bounds.minY)
+        let title = try XCTUnwrap(visibleViews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "strip.swift:2" })
+        let close = try XCTUnwrap(review.panel.standardWindowButton(.closeButton))
+        XCTAssertEqual(title.convert(title.bounds, to: nil).midY, close.convert(close.bounds, to: nil).midY, accuracy: 2)
+        let strip = try XCTUnwrap((review.panel as? ReviewPanel)?.titleStrip)
+        XCTAssertTrue(title.isDescendant(of: strip))
+        XCTAssertEqual(strip.convert(strip.bounds, to: root).minY, editorFrame.maxY)
+        XCTAssertEqual(strip.bounds.width, root.bounds.width)
+    }
+
+    func testReviewTitleStripForwardsLeftMouseDownToNativeDrag() throws {
+        _ = NSApplication.shared
+        let panel = DragRecordingReviewPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 330),
+                                             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                                             backing: .buffered, defer: true)
+        let content = try XCTUnwrap(panel.contentView)
+        let strip = ReviewTitleStrip(frame: NSRect(x: 0, y: content.bounds.maxY - 27, width: content.bounds.width, height: 27))
+        content.addSubview(strip)
+        panel.titleStrip = strip
+        let titlePoint = strip.convert(NSPoint(x: strip.bounds.midX, y: strip.bounds.midY), to: nil)
+        let titleDown = try mouseDown(.leftMouseDown, at: titlePoint, in: panel)
+        panel.sendEvent(titleDown)
+        XCTAssertTrue(panel.dragEvent === titleDown)
+
+        panel.dragEvent = nil
+        let codePoint = content.convert(NSPoint(x: content.bounds.midX, y: content.bounds.midY), to: nil)
+        panel.sendEvent(try mouseDown(.leftMouseDown, at: codePoint, in: panel))
+        XCTAssertNil(panel.dragEvent)
+
+        let close = try XCTUnwrap(panel.standardWindowButton(.closeButton))
+        close.isEnabled = false
+        let closePoint = close.convert(NSPoint(x: close.bounds.midX, y: close.bounds.midY), to: nil)
+        panel.sendEvent(try mouseDown(.leftMouseDown, at: closePoint, in: panel))
+        XCTAssertNil(panel.dragEvent)
+    }
+
+    func testReviewTitleMenuShowsShortcutsAndControlsPinAndEditState() async throws {
+        let coordinator = try workspace()
+        defer { coordinator.window?.close() }
+        let source = try file("menu.swift", "one\ntwo\nthree\n")
+        _ = try coordinator.openFileInPane(source, inNewTab: true)
+        coordinator.showReview(.source((0..<3).map { location(source, line: $0) }, selected: 1), from: coordinator.activeEditor.view)
+        let review = try await panel(in: coordinator)
+        let strip = try XCTUnwrap((review.panel as? ReviewPanel)?.titleStrip)
+        let point = strip.convert(NSPoint(x: strip.bounds.midX, y: strip.bounds.midY), to: nil)
+        let rightClick = try mouseDown(.rightMouseDown, at: point, in: review.panel)
+        let menu = try XCTUnwrap(strip.menu(for: rightClick))
+        for (title, key, flags, enabled) in [
+            ("Open in Main Pane", "\r", NSEvent.ModifierFlags.command, true),
+            ("Quick Edit", "e", .command, true),
+            ("Pin Always on Top", "t", [.command, .shift], true),
+            ("Review Back", "-", .control, false),
+            ("Review Forward", "-", [.control, .shift], false),
+            ("Previous Review Result", "\u{F700}", [.control, .command], true),
+            ("Next Review Result", "\u{F701}", [.control, .command], true),
+        ] {
+            let item = try XCTUnwrap(menu.item(withTitle: L10n.text(title)))
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, flags)
+            XCTAssertEqual(item.isEnabled, enabled)
+        }
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: L10n.text("Pin Always on Top")))
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: L10n.text("Quick Edit")))
+        XCTAssertTrue(review.isPinned)
+        XCTAssertTrue(review.visibleEditor?.isDocumentEditable == true)
+        let title = try XCTUnwrap(strip.subviews.compactMap { $0 as? NSTextField }.first)
+        XCTAssertEqual(title.stringValue, "menu.swift:2 · 2/3 · \(L10n.text("Pinned")) · \(L10n.text("Editable"))")
+        let updated = try XCTUnwrap(strip.menu(for: rightClick))
+        XCTAssertNotNil(updated.item(withTitle: L10n.text("Read-Only")))
+        XCTAssertNotNil(updated.item(withTitle: L10n.text("Unpin Review Window")))
+    }
+
+    func testReviewHistoryAndResultsUsePanelShortcuts() async throws {
+        let coordinator = try workspace()
+        defer { coordinator.window?.close() }
+        let first = try file("first.swift", "one\ntwo\nthree\n")
+        let second = try file("second.swift", "four\n")
+        _ = try coordinator.openFileInPane(first, inNewTab: true)
+        _ = try coordinator.openFileInPane(second, inNewTab: true)
+        coordinator.showReview(.source((0..<3).map { location(first, line: $0) }, selected: 1), from: coordinator.activeEditor.view)
+        let review = try await panel(in: coordinator)
+        let plugin = try XCTUnwrap(coordinator.reviewWindow)
+
+        func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags) throws {
+            XCTAssertTrue(review.handleKey(try key(code, flags: flags, panel: review.panel)))
+        }
+
+        try press(125, [.control, .command])
+        XCTAssertEqual(review.resultPosition, "3 / 3")
+        try press(126, [.control, .command])
+        XCTAssertEqual(review.resultPosition, "2 / 3")
+        try press(14, .command)
+        XCTAssertTrue(review.visibleEditor?.isDocumentEditable == true)
+        XCTAssertTrue(plugin.handleKey(try key(125, flags: .option, panel: review.panel), in: review.panel))
+        XCTAssertEqual(review.resultPosition, "3 / 3")
+        try press(126, .option)
+        XCTAssertEqual(review.resultPosition, "2 / 3")
+
+        coordinator.showReview(.source([location(second, line: 0)], selected: 0), from: coordinator.activeEditor.view)
+        XCTAssertEqual(review.visibleEditor?.displayedText, "four\n")
+        XCTAssertFalse(review.handleKey(try key(125, flags: .option, panel: review.panel)))
+        try press(27, .control)
+        XCTAssertEqual(review.visibleEditor?.displayedText, "one\ntwo\nthree\n")
+        XCTAssertEqual(review.resultPosition, "2 / 3")
+        try press(27, [.control, .shift])
+        XCTAssertEqual(review.visibleEditor?.displayedText, "four\n")
+        try press(33, .command)
+        XCTAssertEqual(review.resultPosition, "2 / 3")
+        try press(30, .command)
+        XCTAssertEqual(review.visibleEditor?.displayedText, "four\n")
+        XCTAssertTrue(plugin.validate(.goBack, in: review.panel) == true)
+        XCTAssertTrue(plugin.run(.goBack, in: review.panel))
+        XCTAssertEqual(review.resultPosition, "2 / 3")
+        XCTAssertTrue(plugin.run(.goForward, in: review.panel))
+        XCTAssertEqual(review.visibleEditor?.displayedText, "four\n")
+    }
+
+    func testReviewCommandsAreRegisteredAndRunInTheTargetPanel() async throws {
+        let coordinator = try workspace()
+        defer { coordinator.window?.close() }
+        let commands = coordinator.commands
+        for (id, title, shortcut) in [
+            (CommandID.pinReviewWindow, "Pin Review Window", "⇧⌘T"),
+            (.promoteReviewWindow, "Promote Review Window", "⌘↩"),
+            (.toggleReviewEditLock, "Toggle Review Edit Lock", "⌘E"),
+        ] {
+            XCTAssertEqual(commands.descriptor(for: id)?.title, L10n.text(title))
+            XCTAssertEqual(commands.descriptor(for: id)?.shortcutDisplay, shortcut)
+            XCTAssertFalse(commands.isEnabled(id))
+        }
+        coordinator.reviewActiveDocument()
+        let review = try await panel(in: coordinator)
+        let plugin = try XCTUnwrap(coordinator.reviewWindow)
+        XCTAssertNil(plugin.validate(.pinReviewWindow, in: try XCTUnwrap(coordinator.window)))
+        XCTAssertTrue(commands.hasBinding(for: .pinReviewWindow))
+        XCTAssertTrue(plugin.validate(.pinReviewWindow, in: review.panel) == true)
+        XCTAssertTrue(plugin.run(.pinReviewWindow, in: review.panel))
+        XCTAssertTrue(review.isPinned)
+        XCTAssertTrue(plugin.run(.toggleReviewEditLock, in: review.panel))
+        XCTAssertTrue(review.visibleEditor?.isDocumentEditable == true)
     }
 
     func testBackgroundTabPopOutSharesStorageWithoutChangingSelectionOrMRU() async throws {
@@ -138,7 +300,7 @@ final class ReviewWindowTests: XCTestCase {
         input.insertText("blocked", replacementRange: NSRange(location: 7, length: 0))
         XCTAssertEqual(main.displayedText, "Shared ")
 
-        review.toggleLock()
+        XCTAssertTrue(review.handleKey(try key(14, flags: .command, panel: review.panel)))
         XCTAssertTrue(editor.isDocumentEditable)
         XCTAssertTrue(coordinator.reviewWindow?.validate(.save, in: review.panel) == true)
         XCTAssertTrue(main.textView.undoManager === editor.textView.undoManager)
@@ -147,7 +309,7 @@ final class ReviewWindowTests: XCTestCase {
         XCTAssertEqual(coordinator.documents.activeDocument?.revision, document.revision + 2)
         XCTAssertEqual(coordinator.documents.activeDocument?.isModified, true)
 
-        review.toggleLock()
+        XCTAssertTrue(review.handleKey(try key(37, flags: [.option, .command], panel: review.panel)))
         input.undo(nil)
         XCTAssertEqual(main.displayedText, "Shared live")
         main.textView.undoManager?.undo()
@@ -185,6 +347,22 @@ final class ReviewWindowTests: XCTestCase {
         XCTAssertNil(coordinator.documents.documents.first { $0.fileURL == url })
         XCTAssertEqual(coordinator.sessions.load().files, session.files)
         XCTAssertEqual(coordinator.sessions.load().activeFile, session.activeFile)
+    }
+
+    func testReviewEditShortcutOffersToPromoteAnUnopenedFile() async throws {
+        let coordinator = try workspace()
+        defer { coordinator.window?.close() }
+        let url = try file("snapshot.txt", "first\nsecond\n")
+        coordinator.showReview(.source([location(url, line: 1)], selected: 0), from: coordinator.activeEditor.view)
+        let review = try await panel(in: coordinator)
+        review.panel.sendEvent(try key(14, flags: .command, panel: review.panel))
+        let sheet = try XCTUnwrap(review.panel.attachedSheet)
+        XCTAssertFalse(review.visibleEditor?.isDocumentEditable ?? true)
+        XCTAssertFalse(coordinator.documents.documents.contains { $0.fileURL == url })
+        review.panel.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        try await waitUntil { coordinator.documents.activeDocument?.fileURL == url }
+        try await waitUntil { coordinator.activeEditor.selectedUTF16Range.location == 6 }
+        XCTAssertNil(review.visibleEditor)
     }
 
     func testPinReuseHistoryBoundAndWorkspaceTeardown() async throws {
@@ -290,7 +468,7 @@ final class ReviewWindowTests: XCTestCase {
         let floating = try XCTUnwrap(review.visibleEditor)
         try await waitUntil { floating.selectedUTF16Range == selection }
         coordinator.newDocument()
-        review.promoteLocation()
+        review.panel.sendEvent(try key(36, flags: .command, panel: review.panel))
         XCTAssertNil(review.visibleEditor)
         XCTAssertEqual(coordinator.documents.activeDocumentID, document.id)
         try await waitUntil { main.selectedUTF16Range == selection }
@@ -318,6 +496,17 @@ final class ReviewWindowTests: XCTestCase {
         input.unmarkText()
         XCTAssertTrue(review.handleKey(escape))
         XCTAssertNil(review.visibleEditor)
+        XCTAssertTrue(coordinator.window?.firstResponder === main.textView)
+
+        let owner = try XCTUnwrap(coordinator.window)
+        let search = NSSearchField(frame: NSRect(x: 10, y: 10, width: 160, height: 24))
+        owner.contentView?.addSubview(search)
+        XCTAssertTrue(owner.makeFirstResponder(search))
+        let document = try XCTUnwrap(coordinator.documents.activeDocument)
+        coordinator.showReview(.source([ReviewLocation(documentID: document.id, url: document.fileURL)], selected: 0), from: search)
+        let reopened = try await panel(in: coordinator)
+        reopened.panel.sendEvent(try key(13, flags: .command, panel: reopened.panel))
+        XCTAssertNil(reopened.visibleEditor)
         XCTAssertTrue(coordinator.window?.firstResponder === main.textView)
     }
 
@@ -357,6 +546,10 @@ final class ReviewWindowTests: XCTestCase {
         let review = try await panel(in: coordinator)
         XCTAssertEqual(review.visibleEditor?.reviewDocument?.fileURL, url)
         try await waitUntil { review.visibleEditor?.selectedUTF16Range.location == 5 }
+        let reviewEditor = try XCTUnwrap(review.visibleEditor)
+        XCTAssertTrue(reviewEditor.selectUTF16Range(NSRange(location: hit.location + 1, length: 0)))
+        review.panel.sendEvent(try key(111, flags: .option, panel: review.panel))
+        try await waitUntil { reviewEditor.selectedUTF16Range.location == 5 }
         review.dismiss(restoreFocus: true)
 
         let input = try XCTUnwrap(main.textView as? EditorTextView)
@@ -433,8 +626,19 @@ final class ReviewWindowTests: XCTestCase {
         let review = try await panel(in: coordinator, isReady: { $0.diffViewer?.changedFilePaths.count == 2 })
         XCTAssertEqual(coordinator.documents.document(id: document.id)?.content, before)
         XCTAssertEqual(try String(contentsOf: closed, encoding: .utf8), before)
+        let diffView = try XCTUnwrap(review.diffViewer?.view)
+        diffView.layoutSubtreeIfNeeded()
+        let views = visibleDescendants(of: diffView)
+        let scroll = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first)
+        XCTAssertEqual(scroll.convert(scroll.bounds, to: diffView), diffView.bounds)
+        XCTAssertFalse(views.contains { $0 is NSSegmentedControl })
+        let strip = try XCTUnwrap((review.panel as? ReviewPanel)?.titleStrip)
+        let point = strip.convert(NSPoint(x: strip.bounds.midX, y: strip.bounds.midY), to: nil)
+        let menu = try XCTUnwrap(strip.menu(for: mouseDown(.rightMouseDown, at: point, in: review.panel)))
+        XCTAssertEqual(menu.item(withTitle: L10n.text("Apply Diff"))?.keyEquivalent, "\r")
+        XCTAssertEqual(menu.item(withTitle: L10n.text("Jump to File"))?.keyEquivalent, "")
 
-        review.applyDiff()
+        review.panel.sendEvent(try key(36, flags: .command, panel: review.panel))
         try await waitUntil { self.module(in: coordinator)?.panels.isEmpty == true }
         XCTAssertEqual(coordinator.activeEditor.displayedText, after)
         XCTAssertEqual(coordinator.documents.document(id: document.id)?.revision, document.revision + 1)
@@ -499,4 +703,20 @@ final class ReviewWindowTests: XCTestCase {
                                       windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
                                       isARepeat: false, keyCode: code))
     }
+
+    private func mouseDown(_ type: NSEvent.EventType, at point: NSPoint, in panel: NSPanel) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                        windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    private func visibleDescendants(of view: NSView) -> [NSView] {
+        view.subviews.filter { !$0.isHidden }.flatMap { [$0] + visibleDescendants(of: $0) }
+    }
+}
+
+@MainActor
+private final class DragRecordingReviewPanel: ReviewPanel {
+    var dragEvent: NSEvent?
+
+    override func performDrag(with event: NSEvent) { dragEvent = event }
 }

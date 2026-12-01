@@ -4,7 +4,7 @@ import AppKit
 import LiteEditEditor
 
 package final class BottomDrawerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    private enum Section: Int { case diagnostics, activity }
+    private enum Section: Int { case diagnostics, output }
 
     fileprivate struct Activity {
         let date = Date()
@@ -67,10 +67,9 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
     private let titleLabel = NSTextField(labelWithString: "")
     private let empty = NSTextField(labelWithString: "")
     private let filter = NSSearchField()
-    private let clear = ChromeIconButton("trash", label: L10n.text("Clear Activity Log"), size: 11)
     private let rail = IconSwitcher(items: [
         .init(title: L10n.text("Diagnostics"), symbol: "ladybug", selectedSymbol: "exclamationmark.triangle"),
-        .init(title: L10n.text("Activity Log"), symbol: "list.bullet.rectangle", selectedSymbol: "list.bullet.rectangle.fill"),
+        .init(title: L10n.text("Output"), symbol: "list.bullet.rectangle", selectedSymbol: "list.bullet.rectangle.fill"),
     ], label: L10n.text("Utility Drawer"), vertical: true)
 
     package override func loadView() {
@@ -82,16 +81,12 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
             guard let section = Section(rawValue: index) else { return }
             self?.show(section)
         }
+        rail.select(section.rawValue)
 
         let railDivider = NSBox()
         railDivider.boxType = .separator
         let footerDivider = NSBox()
         footerDivider.boxType = .separator
-        let close = ChromeIconButton("chevron.down", label: L10n.text("Collapse Utility Drawer (⌘⇧Y)"), size: 11)
-        close.target = self
-        close.action = #selector(closeDrawer)
-        clear.target = self
-        clear.action = #selector(clearActivity)
         filter.placeholderString = L10n.text("Filter")
         filter.setAccessibilityLabel(L10n.text("Filter utility results"))
         filter.controlSize = .small
@@ -99,9 +94,6 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
         filter.delegate = self
         filter.target = self
         filter.action = #selector(filterChanged)
-        let footer = NSStackView(views: [clear, filter, NSView(), close])
-        footer.spacing = 5
-        footer.alignment = .centerY
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diagnostic"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -118,10 +110,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
             guard let self else { return }
             self.openDiagnostic(at: self.table.selectedRow)
         }
-        table.contextMenu = { [weak self] row in
-            guard let self, self.section == .diagnostics, self.visibleDiagnostics.indices.contains(row) else { return nil }
-            return self.diagnosticMenu?(self.visibleDiagnostics[row], self.table)
-        }
+        table.contextMenu = { [weak self] row in self?.contextMenu(for: row) }
         table.setAccessibilityLabel(L10n.text("Workspace diagnostics"))
 
         let scroll = NSScrollView()
@@ -135,7 +124,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
 
         empty.font = Theme.uiFont
         empty.textColor = .secondaryLabelColor
-        for child in [rail, railDivider, titleLabel, scroll, empty, footerDivider, footer] {
+        for child in [rail, railDivider, titleLabel, scroll, empty, footerDivider, filter] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
@@ -158,14 +147,10 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
             empty.trailingAnchor.constraint(lessThanOrEqualTo: titleLabel.trailingAnchor),
             footerDivider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: footer.topAnchor),
-            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 7),
-            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -7),
-            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 24),
+            footerDivider.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -24),
+            filter.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 7),
+            filter.centerYAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
             filter.widthAnchor.constraint(equalToConstant: 130),
-            clear.widthAnchor.constraint(equalToConstant: 23),
-            close.widthAnchor.constraint(equalToConstant: 23),
         ])
         reload()
     }
@@ -179,30 +164,77 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
 
     package func showDiagnostics() { show(.diagnostics) }
 
+    package func showOutput() { show(.output) }
+
+    package func focusResults() {
+        guard isViewLoaded, !view.isHiddenOrHasHiddenAncestor else { return }
+        view.window?.makeFirstResponder(table)
+    }
+
+    package func handleKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+              isViewLoaded, !view.isHiddenOrHasHiddenAncestor, let window = view.window, event.window === window,
+              window.attachedSheet == nil,
+              let focused = FieldEditorFocus.control(in: window), focused.isDescendant(of: view),
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if event.keyCode == 53, let onClose {
+            onClose()
+            return true
+        }
+        let switcherFocused = focused.isDescendant(of: rail)
+        guard focused === table || switcherFocused else { return false }
+        switch (event.keyCode, switcherFocused) {
+        case (123, _), (126, true): show(.diagnostics, moveSwitcherFocus: switcherFocused)
+        case (124, _), (125, true): show(.output, moveSwitcherFocus: switcherFocused)
+        default: return false
+        }
+        return true
+    }
+
     package func restoreActivity(_ log: ActivityLog) {
         activity = log
-        if isViewLoaded, section == .activity { reload() }
+        if isViewLoaded, section == .output { reload() }
     }
 
     package func log(_ message: String) {
         guard activity.append(message) else { return }
-        if isViewLoaded, section == .activity { reload() }
+        if isViewLoaded, section == .output { reload() }
     }
 
-    private func show(_ section: Section) {
-        guard section != self.section else { return }
-        self.section = section
-        filter.stringValue = ""
-        if isViewLoaded {
-            rail.select(section.rawValue)
-            reload()
+    package func clearActivityLog() {
+        activity = ActivityLog()
+        if isViewLoaded, section == .output { reload() }
+    }
+
+    private func show(_ section: Section, moveSwitcherFocus: Bool = false) {
+        let changed = section != self.section
+        if changed {
+            self.section = section
+            filter.stringValue = ""
+        }
+        guard isViewLoaded else { return }
+        rail.select(section.rawValue, moveFocus: moveSwitcherFocus)
+        if changed { reload() }
+    }
+
+    private func contextMenu(for row: Int) -> NSMenu? {
+        switch section {
+        case .diagnostics:
+            guard visibleDiagnostics.indices.contains(row) else { return nil }
+            return diagnosticMenu?(visibleDiagnostics[row], table)
+        case .output:
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let clear = WorkspaceMenuItem(title: L10n.text("Clear Activity Log")) { [weak self] in self?.clearActivityLog() }
+            clear.isEnabled = !activity.entries.isEmpty
+            menu.addItem(clear)
+            return menu
         }
     }
 
     private func reload() {
         let query = filter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        clear.isHidden = section != .activity
-        clear.isEnabled = !activity.entries.isEmpty
         switch section {
         case .diagnostics:
             titleLabel.stringValue = L10n.format("Diagnostics (%@, %@)", L10n.errorCount(errors), L10n.warningCount(warnings))
@@ -211,8 +243,8 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
             }
             empty.stringValue = query.isEmpty ? L10n.text("No workspace diagnostics.") : L10n.text("No matching diagnostics.")
             empty.isHidden = !visibleDiagnostics.isEmpty
-        case .activity:
-            titleLabel.stringValue = L10n.text("Activity Log")
+        case .output:
+            titleLabel.stringValue = L10n.text("Output")
             visibleActivity = activity.entries.filter { query.isEmpty || $0.message.localizedCaseInsensitiveContains(query) }
             empty.stringValue = query.isEmpty ? L10n.text("No recent activity.") : L10n.text("No matching events.")
             empty.isHidden = !visibleActivity.isEmpty
@@ -229,7 +261,7 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
     }
 
     package func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        if section == .activity {
+        if section == .output {
             let event = visibleActivity[row]
             let time = NSTextField(labelWithString: event.date.formatted(date: .omitted, time: .standard))
             time.font = Theme.lineNumFont
@@ -263,11 +295,6 @@ package final class BottomDrawerViewController: NSViewController, NSTableViewDat
         return row
     }
 
-    @objc private func closeDrawer() { onClose?() }
-    @objc private func clearActivity() {
-        activity = ActivityLog()
-        reload()
-    }
     @objc private func openClickedDiagnostic() { openDiagnostic(at: table.clickedRow) }
 
     private func openDiagnostic(at index: Int) {

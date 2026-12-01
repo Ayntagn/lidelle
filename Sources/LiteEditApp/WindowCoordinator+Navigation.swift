@@ -24,7 +24,6 @@ extension WindowCoordinator {
             }
             navigationHistory.record(.init(tab: tab, offset: offset))
         }
-        refreshHistoryButtons()
     }
 
     func recordJump(from origin: NavigationHistory.Location?) {
@@ -35,11 +34,6 @@ extension WindowCoordinator {
         } else {
             navigationHistory.updateCurrent(destination)
         }
-        refreshHistoryButtons()
-    }
-
-    func refreshHistoryButtons() {
-        tabBar.updateHistory(back: navigationHistory.canGoBack, forward: navigationHistory.canGoForward)
     }
 
     func navigateHistory(back: Bool) {
@@ -49,7 +43,6 @@ extension WindowCoordinator {
         selectTab(location.tab, in: editorLayout.focusedPaneID)
         if case .document = location.tab { editorVC.restoreNavigationOffset(location.offset) }
         traversingHistory = false
-        refreshHistoryButtons()
     }
 
     func revealSidebar() {
@@ -67,7 +60,33 @@ extension WindowCoordinator {
         }
     }
 
+    private var canShowTextFind: Bool {
+        !showsMediaPreview && editorLayout.focusedDocumentID != nil && acceptsFindCommand
+    }
+
+    private var acceptsFindCommand: Bool {
+        window?.attachedSheet == nil && (window?.firstResponder as? NSTextView)?.hasMarkedText() != true
+    }
+
+    var canShowFind: Bool {
+        guard acceptsFindCommand else { return false }
+        if showsMediaPreview { return mediaPreview?.canSearch == true }
+        return canShowTextFind
+    }
+
+    var canShowReplace: Bool {
+        canShowTextFind &&
+            (editorVC.acceptsEditorCommands || (workspaceVC.isFindVisible && findBar?.showsReplacement == true))
+    }
+
+    var canNavigateFind: Bool {
+        canShowTextFind && !showingDiff && findBar?.searchField.stringValue.isEmpty == false
+    }
+
+    var canToggleFindOptions: Bool { canShowTextFind }
+
     func showFind() {
+        guard canShowFind else { return }
         if showsMediaPreview {
             mediaPreview?.focusSearch()
             return
@@ -75,6 +94,48 @@ extension WindowCoordinator {
         setDiffVisible(false)
         workspaceVC.setFindBarVisible(true)
         findBar?.activate()
+    }
+
+    func showReplace() {
+        guard canShowReplace else { return }
+        setDiffVisible(false)
+        let opening = !workspaceVC.isFindVisible
+        if opening { workspaceVC.setFindBarVisible(true) }
+        findBar?.toggleReplacement(forceOpen: opening)
+    }
+
+    func findNext() {
+        if canNavigateFind { findBar?.navigate(backwards: false) }
+    }
+
+    func findPrevious() {
+        if canNavigateFind { findBar?.navigate(backwards: true) }
+    }
+
+    func toggleFindCase() {
+        guard canToggleFindOptions else { return }
+        if !workspaceVC.isFindVisible { showFind() }
+        findBar?.toggleCase()
+    }
+
+    func toggleFindRegex() {
+        guard canToggleFindOptions else { return }
+        if !workspaceVC.isFindVisible { showFind() }
+        findBar?.toggleRegex()
+    }
+
+    func handleFindShortcut(_ event: NSEvent) -> Bool {
+        guard workspaceVC.isFindVisible, window?.attachedSheet == nil, let findBar, findBar.hasFocus else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == [.command, .option] {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "f" where canShowReplace: showReplace(); return true
+            case "c" where canToggleFindOptions: toggleFindCase(); return true
+            case "r" where canToggleFindOptions: toggleFindRegex(); return true
+            default: break
+            }
+        }
+        return findBar.handleFieldKey(event)
     }
 
     func showGoToLine() {
@@ -131,15 +192,16 @@ extension WindowCoordinator {
     }
 
     func showCommandPalette() {
-        guard !isClosing, let w = window, let intent = floatingPickers.begin(in: w) else { return }
+        guard !isClosing, let parent = commandReviewWindow ?? window else { return }
         if let commandPalette, commandPalette.isVisible {
             commandPalette.dismiss()
             return
         }
-        let palette = commandPalette ?? QuickOpenPanel(relativeTo: w, source: .commands(commands))
+        guard let intent = floatingPickers.begin(in: parent) else { return }
+        let palette = commandPalette ?? QuickOpenPanel(relativeTo: parent, source: .commands(commands))
         commandPalette = palette
         palette.surfaceMode = settings.glassSurfaceMode
-        floatingPickers.present(palette, in: w, intent: intent)
+        floatingPickers.present(palette, in: parent, intent: intent)
     }
 
     // MARK: - Store events
@@ -163,11 +225,13 @@ extension WindowCoordinator {
         workspaceVC.setFindBarVisible(false)
         editorVC.focus()
     }
-    func findBarMatchCount(_ text: String, caseSensitive: Bool, regex: Bool) -> Int {
+    func findBarMatchPosition(_ text: String, caseSensitive: Bool, regex: Bool) -> (current: Int, total: Int, selection: NSRange?) {
         for pane in workspaceVC.splitContainer.panes.values where pane.id != editorLayout.focusedPaneID {
             pane.editor.clearOverviewFind()
         }
-        return showingDiff ? 0 : editorVC.countOverviewFind(text, caseSensitive: caseSensitive, regex: regex)
+        guard !showingDiff else { return (0, 0, nil) }
+        let position = editorVC.overviewFindPosition(text, caseSensitive: caseSensitive, regex: regex)
+        return (position.current, position.total, position.current > 0 ? editorVC.selectedUTF16Range : nil)
     }
 
     // MARK: - Session persistence
