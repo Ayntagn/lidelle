@@ -54,7 +54,7 @@ extension CommandID {
 
     package var requiresLanguageServer: Bool {
         switch self {
-        case .goToDefinition, .findReferences, .hoverDocumentation, .renameSymbol, .codeActions,
+        case .goToDefinition, .findReferences, .renameSymbol, .codeActions,
              .workspaceSymbols, .signatureHelp, .completeCode:
             return true
         case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes,

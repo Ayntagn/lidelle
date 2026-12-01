@@ -235,6 +235,7 @@
 "No definition found." = "未找到定义。";
 "No document symbols." = "文档中没有符号。";
 "No documentation available." = "没有可用的文档。";
+"Peek" = "小窗查看";
 "No hierarchy at the selected position." = "所选位置没有层级信息。";
 "No matching commands." = "没有匹配的命令。";
 "No matching diagnostics." = "没有匹配的诊断结果。";
@@ -599,6 +600,9 @@
 "Git branch %@. Switch branch." = "Git 分支 %@。切换分支。";
 "Git" = "Git";
 "Inline Git Blame" = "行内 Git 追溯";
+"Inline Code Prediction" = "行内代码预测";
+"Toggle Inline Code Prediction" = "切换行内代码预测";
+"Accept Prediction" = "接受预测";
 "Toggle Inline Git Blame" = "切换行内 Git 追溯";
 "Inspect Inline Blame Commit" = "查看行内追溯的提交";
 "Show Welcome / Recent Projects" = "显示欢迎页／最近项目";

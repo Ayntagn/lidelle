@@ -14,6 +14,7 @@ package protocol LanguageSupportPlugin: EditorPlugin {
     func peekDefinition(in editor: EditorViewController, offset: Int)
     func refreshInspector()
     func documentSymbols(for document: Document) -> [DocumentSymbol]?
+    func hoverIfReady(_ request: EditorHoverRequest) async -> EditorHoverInfo?
     func cursorMoved()
     func dismissPicker()
     func updatePickerSurface()

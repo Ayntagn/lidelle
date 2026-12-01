@@ -34,6 +34,8 @@ package final class SyntaxService {
         var previousHighlightRevision: Int?
         var snapshot: SyntaxSnapshot?
         var fallbackDamage: NSRange?
+        var isParsing: Bool
+        var keepsTreeSitterColors = false
         var retainedBytes = 0
 
         func matches(_ document: Document) -> Bool {
@@ -77,21 +79,25 @@ package final class SyntaxService {
     ) -> NSRange? {
         let previous = states[document.id]
         guard previous?.matches(document) != true else { return nil }
+        let supportsParsing = SyntaxWorker.supports(document.language)
         var state = State(revision: document.revision, language: document.language,
                           usesTSX: document.usesTSXGrammar,
                           onFoldRegions: onFoldRegions,
                           previousHighlightRevision: previous?.previousHighlightRevision,
+                          isParsing: supportsParsing,
                           retainedBytes: previous?.retainedBytes ?? 0)
         foldRequests.removeValue(forKey: document.id)?.cancel()
         fallbackFolds[document.id] = nil
-        let semanticDamage = semantics.remove(document.id)
+        let semanticDamage = semantics.remove(document.id).map { damage in edit?.translating(damage) ?? damage }
         let syntaxDamage = previous?.fallbackDamage
         if let edit, let previous, previous.revision + 1 == document.revision {
-            state.fallbackDamage = syntaxDamage.map(edit.translating)
+            state.fallbackDamage = union(syntaxDamage.map(edit.translating), semanticDamage)
+            state.keepsTreeSitterColors = previous.language == document.language && previous.usesTSX == state.usesTSX
+                && (previous.snapshot?.tree != nil || previous.keepsTreeSitterColors)
         }
         states[document.id] = state
 
-        guard SyntaxWorker.supports(document.language) else {
+        guard supportsParsing else {
             if let previous, SyntaxWorker.supports(previous.language) { worker.remove(document.id, owner: workerOwner) }
             return semanticDamage
         }
@@ -100,6 +106,7 @@ package final class SyntaxService {
         worker.update(document, owner: workerOwner, edit: edit,
                       previousHighlightRevision: state.previousHighlightRevision) { [weak self, id = document.id] result in
             guard let self, var current = self.states[id], current.id == request else { return }
+            current.isParsing = false
             switch result {
             case let .success(parsed):
                 var damage = parsed.damage
@@ -113,10 +120,11 @@ package final class SyntaxService {
                 }
                 onTreeSitter(damage)
             case let .failure(error):
+                self.states[id] = current
                 NSLog("LiteEdit syntax: %@", error.localizedDescription)
             }
         }
-        return edit.flatMap { replacement in semanticDamage.map(replacement.translating) } ?? semanticDamage
+        return semanticDamage
     }
 
     package func invalidate(_ id: DocumentID) {
@@ -234,8 +242,61 @@ package final class SyntaxService {
         return symbols
     }
 
+    package func hoverDeclarations(for document: Document,
+                                   reference: LocalSymbolHoverResolver.Reference) async -> [LocalSymbolHoverResolver.Declaration] {
+        guard LocalSymbolHoverResolver.supports(document.language) else { return [] }
+        let request = states[document.id]?.id
+        let tree: TreeSitterHighlightSnapshot?
+        if let cached = snapshot(for: document) {
+            tree = cached
+        } else if LanguageRegistry.supports(document.language) {
+            tree = await worker.treeSnapshot(for: document, owner: workerOwner)
+        } else {
+            tree = nil
+        }
+        guard !Task.isCancelled, request == nil || states[document.id]?.id == request else { return [] }
+        let lookup = Task.detached(priority: .userInitiated) {
+            if let tree {
+                return tree.hoverDeclarations(for: reference, at: document.fileURL, language: document.language,
+                                              near: reference.range.location)
+            }
+            return LocalSymbolHoverResolver.parse(document.content, url: document.fileURL, language: document.language,
+                                                  reference: reference, deadline: .now + .milliseconds(70))
+        }
+        let declarations = await withTaskCancellationHandler {
+            await lookup.value
+        } onCancel: {
+            lookup.cancel()
+        }
+        guard !Task.isCancelled, request == nil || states[document.id]?.id == request else { return [] }
+        return declarations
+    }
+
     package func stickyHeaders(for document: Document, at offset: Int) -> [StickyScopeHeader] {
-        snapshot(for: document)?.stickyHeaders(at: offset) ?? []
+        readyStickyHeaders(for: document, at: offset) ?? []
+    }
+
+    /// An unavailable snapshot keeps the current overlay until the new tree arrives.
+    package func readyStickyHeaders(for document: Document, at offset: Int) -> [StickyScopeHeader]? {
+        if offset == 0 { return [] }
+        if let tree = snapshot(for: document) { return tree.stickyHeaders(at: offset) }
+        return isAwaitingTreeSitter(for: document) ? nil : []
+    }
+
+    package func isAwaitingTreeSitter(for document: Document) -> Bool {
+        guard LanguageRegistry.supports(document.language) else { return false }
+        guard let state = states[document.id], state.matches(document) else { return true }
+        return state.isParsing
+    }
+
+    package func shouldHoldTreeSitterColors(for document: Document) -> Bool {
+        guard let state = states[document.id], state.matches(document) else { return false }
+        return state.snapshot == nil && state.keepsTreeSitterColors
+    }
+
+    package func readyEnclosingSymbols(for document: Document, at offset: Int) -> [DocumentSymbol]? {
+        if let tree = snapshot(for: document) { return tree.enclosingDocumentSymbol(at: offset).map { [$0] } ?? [] }
+        return isAwaitingTreeSitter(for: document) ? nil : []
     }
 
     package func bracketTokens(for document: Document, in range: NSRange) -> [BracketTokenSpan] {

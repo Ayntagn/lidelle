@@ -79,6 +79,7 @@ extension WindowCoordinator {
 
     func windowDidResignKey(_ notification: Notification) {
         recentTabSwitcher?.dismiss()
+        for pane in panes.values { pane.editor.dismissHoverIfWindowResigned() }
     }
 
     func prepareForTermination() async {
@@ -337,6 +338,12 @@ extension WindowCoordinator {
     func updateTabs(for document: Document) {
         let item = tabItem(document)
         for pane in workspaceVC.splitContainer.panes.values { pane.tabBar.updateTab(item) }
+    }
+
+    func updateTabModifications(for document: Document) {
+        let id = TabID.document(document.id)
+        let modified = document.isModified && !document.isStreaming
+        for pane in panes.values { pane.tabBar.updateModification(for: id, isModified: modified) }
     }
 
     func documentTitle(_ document: Document) -> String {

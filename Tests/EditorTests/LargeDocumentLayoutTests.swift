@@ -61,6 +61,59 @@ final class LargeDocumentLayoutTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
+    func testRapidTypingPreservesSparseViewportAtTopMiddleAndBottomWithAndWithoutWrapping() async throws {
+        let prefix = "    var val"
+        let row = prefix + "ue = " + String(repeating: "0 + ", count: 40) + "0\n"
+        let header = "func region() {\n"
+        let block = header + row + "}\n"
+        let blockCount = 800
+        let source = String(repeating: block, count: blockCount)
+
+        for wraps in [true, false] {
+            let fixture = try open(source, name: "typing-\(wraps).go")
+            defer { fixture.window.close() }
+            let editor = fixture.editor
+            editor.setTextSettings(.init(wrapsLines: wraps))
+            let text = try XCTUnwrap(editor.textView as? EditorTextView)
+            let layout = try XCTUnwrap(text.layoutManager)
+            let clip = editor.scrollView.contentView
+            let deadline = ContinuousClock.now + .seconds(3)
+            while editor.paneFolds.regions.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(editor.paneFolds.regions.count, blockCount)
+
+            // Move from the bottom up so earlier edits cannot change a later test offset.
+            for index in [blockCount - 1, blockCount / 2, 0] {
+                let offset = index * block.utf16.count + header.utf16.count + prefix.utf16.count
+                XCTAssertTrue(editor.selectUTF16Range(NSRange(location: offset, length: 0)))
+                try render(editor.view)
+                let initialOrigin = clip.bounds.origin
+                let initialFragment = try visibleFragment(at: offset, in: editor)
+                let initialScreenY = initialFragment.minY - clip.convert(clip.bounds, to: text).minY
+                let scenario = "block \(index), wrapping \(wraps)"
+
+                for character in "testing" {
+                    text.insertText(String(character), replacementRange: editor.selectedUTF16Range)
+                    XCTAssertEqual(clip.bounds.origin.x, initialOrigin.x, accuracy: 0.5, scenario)
+                    let fragment = try visibleFragment(at: offset, in: editor)
+                    XCTAssertEqual(fragment.minY - clip.convert(clip.bounds, to: text).minY,
+                                   initialScreenY, accuracy: 0.5, scenario)
+                    XCTAssertEqual(fragment.height, initialFragment.height, accuracy: 0.5, scenario)
+                }
+                await nextTurn()
+                try render(editor.view)
+                XCTAssertEqual(editor.selectedUTF16Range.location, offset + 7, scenario)
+                XCTAssertEqual(clip.bounds.origin.x, initialOrigin.x, accuracy: 0.5, scenario)
+                let fragment = try visibleFragment(at: offset, in: editor)
+                XCTAssertEqual(fragment.minY - clip.convert(clip.bounds, to: text).minY,
+                               initialScreenY, accuracy: 0.5, scenario)
+                XCTAssertTrue(layout.allowsNonContiguousLayout, scenario)
+            }
+        }
+    }
+
+    @MainActor
     func testFoldWrapFindAndEditsAtDistantLines() async throws {
         let midLine = 50_000
         let longLine = 99_500
@@ -155,9 +208,9 @@ final class LargeDocumentLayoutTests: TemporaryDirectoryTestCase {
     }
 
     @MainActor
-    private func open(_ source: String) throws -> Fixture {
+    private func open(_ source: String, name: String = "large.txt") throws -> Fixture {
         _ = NSApplication.shared
-        let url = directory.appendingPathComponent("large.txt")
+        let url = directory.appendingPathComponent(name)
         try source.write(to: url, atomically: true, encoding: .utf8)
         let events = EventBus()
         let documents = DocumentStore(events: events)

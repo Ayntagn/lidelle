@@ -1,10 +1,59 @@
 import AppKit
 import XCTest
 import LiteEditCore
-import LiteEditSyntax
+@testable import LiteEditSyntax
 @testable import LiteEditEditor
 
 final class SyntaxPipelineTests: TemporaryDirectoryTestCase {
+    @MainActor
+    func testTypingKeepsTreeSitterColorAndExactParagraphUntilReparse() async throws {
+        let (editor, _, _) = try makeEditor("package sample\nvar value = `prefix\nreturn 42\nsuffix`\n")
+        let input = try XCTUnwrap(editor.textView)
+        let storage = try XCTUnwrap(input.textStorage)
+        await waitForColor(Theme.string, token: "return 42", in: storage)
+        let paragraph = try XCTUnwrap(input.defaultParagraphStyle)
+        let end = NSMaxRange((storage.string as NSString).range(of: "return 42"))
+        input.setSelectedRange(NSRange(location: end, length: 0))
+        input.insertText("0", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(color(of: "return", in: storage), Theme.string)
+        XCTAssertEqual(input.typingAttributes[.font] as? NSFont, Theme.editorFont)
+        XCTAssertEqual(input.typingAttributes[.paragraphStyle] as? NSParagraphStyle, paragraph)
+        input.insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(input.typingAttributes[.font] as? NSFont, Theme.editorFont)
+        XCTAssertEqual(input.typingAttributes[.paragraphStyle] as? NSParagraphStyle, paragraph)
+        XCTAssertEqual(storage.attribute(.paragraphStyle, at: end + 1, effectiveRange: nil) as? NSParagraphStyle,
+                       paragraph)
+    }
+
+    @MainActor
+    func testForegroundDiffSkipsIdenticalAttributesAndPreservesOverlapPrecedence() {
+        let storage = NSTextStorage(string: "abcdefghi", attributes: [.foregroundColor: Theme.foreground])
+        let renderer = DecorationRenderer()
+        let range = NSRange(location: 0, length: storage.length)
+        let syntax: [SyntaxTokenSpan] = [
+            .init(range: NSRange(location: 1, length: 7), role: .string),
+            .init(range: NSRange(location: 2, length: 4), role: .plain),
+            .init(range: NSRange(location: 4, length: 3), role: .number),
+        ]
+        let semantic: [SemanticTokenSpan] = [.init(range: NSRange(location: 5, length: 2), role: .type)]
+        let batch = SyntaxHighlightBatch(range: range, stage: .treeSitter, syntax: syntax, semantic: semantic)
+        let edits = AttributeEditRecorder()
+        storage.delegate = edits
+        renderer.render(in: storage, highlights: batch)
+        XCTAssertEqual(edits.ranges.count, 1)
+        let expected = [Theme.foreground, Theme.string, Theme.foreground, Theme.foreground, Theme.number,
+                        Theme.type, Theme.type, Theme.string, Theme.foreground]
+        for (index, color) in expected.enumerated() {
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor, color)
+        }
+        edits.ranges.removeAll()
+        renderer.render(in: storage, highlights: batch)
+        XCTAssertTrue(edits.ranges.isEmpty)
+        renderer.render(in: storage, highlights: SyntaxHighlightBatch(range: range, stage: .treeSitter,
+                                                                     syntax: syntax, semantic: []))
+        XCTAssertEqual(edits.ranges, [semantic[0].range])
+    }
+
     @MainActor
     func testStorageEditsRefreshMultilineSyntaxThroughTheNormalEditorEntryPoint() async throws {
         let (editor, documents, id) = try makeEditor(
@@ -154,5 +203,15 @@ final class SyntaxPipelineTests: TemporaryDirectoryTestCase {
         let range = (storage.string as NSString).range(of: token)
         guard range.length > 0 else { return nil }
         return storage.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
+    }
+}
+
+@MainActor
+private final class AttributeEditRecorder: NSObject, @preconcurrency NSTextStorageDelegate {
+    var ranges: [NSRange] = []
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        if editedMask.contains(.editedAttributes) { ranges.append(editedRange) }
     }
 }

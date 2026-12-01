@@ -77,6 +77,7 @@ package final class SignatureHelpPanel: NSPanel {
             observeViewport(in: window, editor: editor)
         }
         orderFront(nil)
+        editor.setInlinePredictionSignatureHelpVisible(true)
         return true
     }
 
@@ -133,6 +134,7 @@ package final class SignatureHelpPanel: NSPanel {
         let center = NotificationCenter.default
         for observation in observations { center.removeObserver(observation) }
         observations.removeAll()
+        editor?.setInlinePredictionSignatureHelpVisible(false)
         editor = nil
         parent?.removeChildWindow(self)
         orderOut(nil)

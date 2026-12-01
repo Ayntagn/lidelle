@@ -1,5 +1,6 @@
 import CTreeSitter
 import Foundation
+import LiteEditCore
 
 package struct StickyScopeHeader: Equatable, Sendable {
     package let line: Int
@@ -10,11 +11,21 @@ package struct StickyScopeHeader: Equatable, Sendable {
 package struct BracketTokenSpan: Equatable, Sendable {
     package let range: NSRange
     package let depth: Int
+
+    package init(range: NSRange, depth: Int) {
+        self.range = range
+        self.depth = depth
+    }
 }
 
 package struct BracketPairMatch: Equatable, Sendable {
     package let opening: NSRange
     package let closing: NSRange
+
+    package init(opening: NSRange, closing: NSRange) {
+        self.opening = opening
+        self.closing = closing
+    }
 }
 
 extension TreeSitterHighlightSnapshot {
@@ -75,6 +86,40 @@ extension TreeSitterHighlightSnapshot {
             } while ts_tree_cursor_goto_parent(&cursor)
             return Array(headers.reversed())
         }
+    }
+
+    func enclosingDocumentSymbol(at offset: Int) -> DocumentSymbol? {
+        guard offset >= 0, offset < length else { return nil }
+        return lock.withLock {
+            var cursor = ts_tree_cursor_new(ts_tree_root_node(tree))
+            defer { ts_tree_cursor_delete(&cursor) }
+            descend(&cursor, to: UInt32(offset * 2))
+            repeat {
+                let node = ts_tree_cursor_current_node(&cursor)
+                let type = String(cString: ts_node_type(node))
+                guard let symbol = Self.symbol(for: node, type: type) else { continue }
+                let kind: Int
+                switch symbol.kind {
+                case .type: kind = 5
+                case .function: kind = 12
+                case .method: kind = 6
+                case .namespace where type != "package_clause": kind = 3
+                default: continue
+                }
+                guard let name = Self.nameNodes(for: node, field: symbol.field).first else { continue }
+                return DocumentSymbol(name: text.substring(with: utf16Range(of: name)), detail: nil, kind: kind,
+                                      range: Self.navigationRange(of: node), selectionRange: Self.navigationRange(of: name),
+                                      children: nil)
+            } while ts_tree_cursor_goto_parent(&cursor)
+            return nil
+        }
+    }
+
+    private static func navigationRange(of node: TSNode) -> NavigationRange {
+        let start = ts_node_start_point(node)
+        let end = ts_node_end_point(node)
+        return NavigationRange(start: .init(line: Int(start.row), character: Int(start.column) / 2),
+                               end: .init(line: Int(end.row), character: Int(end.column) / 2))
     }
 
     func bracketPair(at offset: Int) -> BracketPairMatch? {

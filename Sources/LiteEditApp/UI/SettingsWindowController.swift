@@ -17,6 +17,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     private let invisibleCharacters = NSPopUpButton()
     private var viewportButtons: [ViewportAid: NSButton] = [:]
     private let inlineBlame = NSButton(checkboxWithTitle: L10n.text("Inline Git Blame"), target: nil, action: nil)
+    private let inlinePrediction = NSButton(checkboxWithTitle: L10n.text("Inline Code Prediction"), target: nil, action: nil)
     private let formatterTool = NSPopUpButton()
     private let formatterPath = NSTextField()
     private var formatterIndex = 0
@@ -121,6 +122,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
             button.state = settings.isViewportAidEnabled(aid) ? .on : .off
         }
         inlineBlame.state = settings.inlineBlameEnabled ? .on : .off
+        inlinePrediction.state = settings.inlinePredictionEnabled ? .on : .off
         invisibleCharacters.selectItem(at: InvisibleCharactersMode.allCases.firstIndex(of: settings.invisibleCharactersMode) ?? 0)
         if formatterPath.currentEditor() == nil { populateFormatterPath() }
         inlayHints.state = settings.inlayHintsEnabled ? .on : .off
@@ -270,7 +272,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         whitespaceRow.spacing = 8
         inlineBlame.target = self
         inlineBlame.action = #selector(toggleInlineBlame)
-        let editor = section(L10n.text("Editor"), views: aidRows + [inlineBlame, whitespaceRow])
+        inlinePrediction.target = self
+        inlinePrediction.action = #selector(toggleInlinePrediction)
+        let editor = section(L10n.text("Editor"), views: aidRows + [inlineBlame, inlinePrediction, whitespaceRow])
         formatterTool.addItems(withTitles: ExternalFormatterService.Tool.allCases.map(\.rawValue))
         formatterTool.target = self
         formatterTool.action = #selector(changeFormatterTool)
@@ -455,6 +459,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
 
     @objc private func toggleInlineBlame(_ sender: NSButton) {
         settings.inlineBlameEnabled = sender.state == .on
+    }
+
+    @objc private func toggleInlinePrediction(_ sender: NSButton) {
+        settings.inlinePredictionEnabled = sender.state == .on
     }
 
     private func populateFormatterPath() {

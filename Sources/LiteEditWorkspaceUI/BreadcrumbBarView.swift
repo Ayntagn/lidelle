@@ -74,6 +74,8 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate,
     private var path: [Segment] = []
     private var documentID: DocumentID?
     private var fileURL: URL?
+    private var documentLanguage: DocumentLanguage?
+    private var documentRevision: Int?
     private var symbolRevision: Int?
     private var coordinates: TextCoordinateMap?
     private var symbols: [DocumentSymbol] = []
@@ -213,11 +215,13 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate,
     @objc private func previewTable() { onPreviewTable?() }
 
     package func showDocument(_ document: Document?) {
-        if documentID != document?.id || fileURL != document?.fileURL || symbolRevision != document?.revision {
+        if documentID != document?.id || fileURL != document?.fileURL || documentLanguage != document?.language {
             clearSymbols()
         }
         documentID = document?.id
         fileURL = document?.fileURL
+        documentLanguage = document?.language
+        documentRevision = document?.revision
         guard let document else { setPath([]); return }
         guard let url = document.fileURL?.standardizedFileURL else {
             setPath([.context(document.displayName, "doc.text")])
@@ -240,17 +244,27 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate,
     package func showDiff(_ title: String) {
         documentID = nil
         fileURL = nil
+        documentLanguage = nil
+        documentRevision = nil
         clearSymbols()
         setPath([.context(L10n.text("Source Control"), "arrow.triangle.branch"), .context(title, "arrow.left.arrow.right")])
     }
 
     package func updateSymbols(_ symbols: [DocumentSymbol], for document: Document, offset: Int) {
-        guard documentID == document.id, fileURL == document.fileURL, fileURL != nil else { return }
-        setActiveSymbol(nil)
+        guard documentID == document.id, fileURL == document.fileURL, fileURL != nil,
+              document.revision == documentRevision else { return }
         self.symbols = symbols
         symbolRevision = document.revision
         coordinates = symbols.isEmpty ? nil : TextCoordinateMap(lspText: document.content)
-        updateCursor(offset: offset)
+        let cursor = coordinates?.exactPosition(atUTF16Offset: offset)
+        let active = cursor.flatMap {
+            documentSymbol(containing: NavigationPosition($0), in: symbols)
+        }
+        setActiveSymbol(active)
+    }
+
+    package func advanceDocumentRevision(id: DocumentID, revision: Int) {
+        if documentID == id { documentRevision = revision }
     }
 
     package func clearSymbols() {
@@ -260,11 +274,17 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate,
         setActiveSymbol(nil)
     }
 
-    package func updateCursor(offset: Int) {
-        guard let position = coordinates?.exactPosition(atUTF16Offset: offset) else {
-            setActiveSymbol(nil)
+    package func updateCursor(offset: Int, localSymbols: (() -> [DocumentSymbol]?)? = nil) {
+        guard let coordinates, symbolRevision == documentRevision else {
+            if fileURL != nil, let local = localSymbols?() {
+                self.coordinates = nil
+                symbols = local
+                symbolRevision = documentRevision
+                setActiveSymbol(local.first)
+            }
             return
         }
+        guard let position = coordinates.exactPosition(atUTF16Offset: offset) else { setActiveSymbol(nil); return }
         let cursor = NavigationPosition(line: position.line, character: position.utf16Column)
         if let activeSymbol, activeSymbol.children?.isEmpty != false,
            activeSymbol.range.start <= cursor, cursor < activeSymbol.range.end { return }
@@ -272,10 +292,9 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate,
     }
 
     private func setActiveSymbol(_ symbol: DocumentSymbol?) {
-        guard activeSymbol?.range != symbol?.range || activeSymbol?.name != symbol?.name
-                || activeSymbol?.kind != symbol?.kind else { return }
+        let appearanceChanged = activeSymbol?.name != symbol?.name || activeSymbol?.kind != symbol?.kind
         activeSymbol = symbol
-        needsLayout = true
+        if appearanceChanged { needsLayout = true }
     }
 
     private func setPath(_ segments: [Segment]) {

@@ -229,6 +229,8 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     private var syntaxIsActive = false
     private var painted = IndexSet()
     private var pendingPaint = IndexSet()
+    private var fallbackHighlight: DispatchWorkItem?
+    private var allowsPendingFallback = false
     private var renderer: DecorationRenderer
 
     private struct CapturedViewport {
@@ -240,8 +242,11 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         weak var origin: EditorViewController?
         var viewports: [CapturedViewport] = []
         var edits: [EditorTextEdit]?
-        var syntaxEdit: SyntaxEdit?
-        var editCount = 0
+        var storageEdits: [SyntaxEdit] = []
+        var originalLineCount: Int?
+
+        var syntaxEdit: SyntaxEdit? { storageEdits.count == 1 ? storageEdits[0] : nil }
+        var editCount: Int { storageEdits.count }
     }
 
     private final class UndoEntry {
@@ -267,7 +272,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         self.paragraph = textSettings.paragraph
         self.registry = registry
         renderer = DecorationRenderer(palette: palette)
-        storage = NSTextStorage(string: document.content, attributes: [
+        storage = EditorTextStorage(document.content, attributes: [
             .font: Theme.editorFont, .foregroundColor: palette?.foreground ?? Theme.foreground, .paragraphStyle: paragraph,
         ])
         super.init()
@@ -291,6 +296,8 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     }
 
     func hibernateSyntax() {
+        fallbackHighlight?.cancel()
+        fallbackHighlight = nil
         if syntaxIsActive {
             syntaxIsActive = false
             syntax.invalidate(document.id)
@@ -331,7 +338,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         let editors = attachedEditors
         let editRanges = edits?.map(\.range)
         for editor in editors {
-            editor.prepareViewportAidsForEdit()
+            editor.prepareViewportAidsForEdit(at: edits?.count == 1 ? edits?.first?.range.location : nil)
             if let editRanges, editor.paneFolds.hasHiddenText {
                 editor.paneFolds.unfold(intersecting: editRanges, in: editor.textView, includingBoundary: true)
             }
@@ -350,6 +357,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     ) {
         guard editedMask.contains(.editedCharacters), !closed else { return }
         let oldLength = editedRange.length - delta
+        let oldLineCount = coordinateMap?.lineCount
         let start = coordinateMap?.lfPosition(atUTF16Offset: editedRange.location)
         let oldEnd = coordinateMap?.lfPosition(atUTF16Offset: NSMaxRange(editedRange) - delta)
         coordinateMap?.update(textStorage.string, editedRange: editedRange, changeInLength: delta)
@@ -362,13 +370,9 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         }
 
         if pending == nil { pending = PendingEdit(origin: nil) }
-        if pending?.editCount == 0, oldLength >= 0 {
-            pending?.syntaxEdit = SyntaxEdit(oldRange: NSRange(location: editedRange.location, length: oldLength),
-                                             newRange: editedRange, points: points)
-        } else {
-            pending?.syntaxEdit = nil
-        }
-        pending?.editCount += 1
+        if pending?.editCount == 0 { pending?.originalLineCount = oldLineCount }
+        pending?.storageEdits.append(SyntaxEdit(oldRange: NSRange(location: editedRange.location, length: oldLength),
+                                               newRange: editedRange, points: points))
     }
 
     func finishNativeEdit(from editor: EditorViewController) {
@@ -384,6 +388,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         let current = storage.string as NSString
         let edits = editsForTransaction(pending, previous: previous, current: current)
         guard !edits.isEmpty else {
+            for editor in attachedEditors { editor.rebaseBracketDecorations(through: pending.storageEdits) }
             pending.origin?.finishDocumentEdit()
             for editor in attachedEditors where editor !== pending.origin { editor.syntaxViewportChanged() }
             painted.removeAll()
@@ -448,13 +453,14 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         let live = EditorTextEdit.difference(from: storage.string as NSString, to: current)
         pending = nil
         prepareEdit(origin: nil)
-        if let live { storage.replaceCharacters(in: live.range, with: live.newText) }
+        if let live { replaceCharacters(with: live) }
         let changedLanguage = document.language != updated.language || document.usesTSXGrammar != updated.usesTSXGrammar
         document = updated
-        if var pending {
+        if let pending {
             self.pending = nil
-            if changedLanguage || !canRebasePaint { pending.syntaxEdit = nil }
-            completeChange(pending, edits: live.map { [$0] } ?? [], baseRevision: baseRevision, rebasingCachedWith: committed)
+            completeChange(pending, edits: live.map { [$0] } ?? [], baseRevision: baseRevision,
+                           rebasingCachedWith: committed, rebasePaint: canRebasePaint && !changedLanguage,
+                           resetSyntaxAids: changedLanguage)
         }
     }
 
@@ -469,6 +475,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         }
         updateSyntax()
         for editor in attachedEditors {
+            editor.resetSyntaxViewportAids()
             editor.refreshLanguageDecorations()
             editor.syntaxViewportChanged()
         }
@@ -485,8 +492,23 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     private func completeChange(
         _ pending: PendingEdit, edits: [EditorTextEdit], baseRevision: Int,
-        rebasingCachedWith committed: [EditorTextEdit]? = nil
+        rebasingCachedWith committed: [EditorTextEdit]? = nil, rebasePaint: Bool = true,
+        resetSyntaxAids: Bool = false
     ) {
+        let editors = attachedEditors
+        // NSTextStorage can expand its notification range to cover an entire
+        // paragraph while fixing attributes. The validated transaction describes
+        // the character changes, in original coordinates.
+        let bracketEdits = edits.reversed().map { edit in
+            SyntaxEdit(oldRange: edit.range,
+                       newRange: NSRange(location: edit.range.location, length: edit.newText.utf16.count))
+        }
+        for editor in editors {
+            editor.rebaseBracketDecorations(through: bracketEdits)
+            if resetSyntaxAids { editor.resetSyntaxViewportAids() }
+        }
+        let syntaxEdit = rebasePaint ? pending.syntaxEdit : nil
+        let semanticDamage = updateSyntax(edit: syntaxEdit)
         let text = storage.string as NSString
         registry?.rebaseViewports(for: document, from: baseRevision, through: committed ?? edits, in: text)
         for viewport in pending.viewports {
@@ -495,11 +517,14 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
             state.rebase(through: edits, in: text)
             editor.restoreViewportAfterMutation(state)
         }
-        for editor in attachedEditors { editor.finishDocumentEdit() }
+        let lineCountChanged = pending.originalLineCount == nil || pending.originalLineCount != coordinateMap?.lineCount
+        for editor in editors where editor.documentPresentation === self {
+            editor.finishDocumentEdit(editedRange: pending.syntaxEdit?.newRange, lineCountChanged: lineCountChanged)
+        }
 
-        let semanticDamage = updateSyntax(edit: pending.syntaxEdit)
-        for editor in attachedEditors { editor.refreshFolds() }
-        if let edit = pending.syntaxEdit, document.language != .markdown {
+        if syntax.shouldHoldTreeSitterColors(for: document) {
+            scheduleFallbackHighlight()
+        } else if let edit = syntaxEdit, document.language != .markdown {
             highlightVisible(damage: [edit.newRange] + (semanticDamage.map { [$0] } ?? []))
         } else {
             highlightVisible()
@@ -524,10 +549,22 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         prepareEdit(origin: nil, proposed: edits)
         applying = true
         storage.beginEditing()
-        for edit in edits.reversed() { storage.replaceCharacters(in: edit.range, with: edit.newText) }
+        for edit in edits.reversed() { replaceCharacters(with: edit) }
         storage.endEditing()
         applying = false
         finishEdit(actionName: actionName)
+    }
+
+    private func replaceCharacters(with edit: EditorTextEdit) {
+        guard storage.length == 0, !edit.newText.isEmpty else {
+            storage.replaceCharacters(in: edit.range, with: edit.newText)
+            return
+        }
+        let inserted = NSAttributedString(string: edit.newText, attributes: [
+            .font: Theme.editorFont, .foregroundColor: renderer.palette?.foreground ?? Theme.foreground,
+            .paragraphStyle: paragraph,
+        ])
+        storage.replaceCharacters(in: edit.range, with: inserted)
     }
 
     func breakUndoCoalescing(for editor: EditorViewController? = nil) {
@@ -583,6 +620,9 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     @discardableResult
     private func updateSyntax(edit: SyntaxEdit? = nil) -> NSRange? {
         guard syntaxIsActive else { return nil }
+        fallbackHighlight?.cancel()
+        fallbackHighlight = nil
+        allowsPendingFallback = false
         pendingPaint.removeAll()
         if let edit {
             let start = edit.oldRange.location
@@ -617,7 +657,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     func highlight(_ requestedRange: NSRange) {
         guard !closed, pending?.editCount ?? 0 == 0, requestedRange.fitsUTF16(in: storage.length),
-              storage.length > 0 else { return }
+              storage.length > 0, allowsPendingFallback || !syntax.shouldHoldTreeSitterColors(for: document) else { return }
         let range = (storage.string as NSString).lineRange(for: requestedRange)
         var requested = IndexSet(integersIn: range.location..<NSMaxRange(range))
         requested.subtract(painted)
@@ -656,8 +696,23 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         for range in visibleRanges(damage: damage).rangeView { highlight(NSRange(range)) }
     }
 
+    private func scheduleFallbackHighlight() {
+        let revision = document.revision
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.document.revision == revision,
+                  self.syntax.shouldHoldTreeSitterColors(for: self.document) else { return }
+            self.fallbackHighlight = nil
+            self.allowsPendingFallback = true
+            self.highlightVisible()
+        }
+        fallbackHighlight = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
+    }
+
     private func treeSitterReady(damage: [NSRange]) {
         guard !closed, syntaxIsActive, pending?.editCount ?? 0 == 0 else { return }
+        fallbackHighlight?.cancel()
+        fallbackHighlight = nil
         let editors = attachedEditors
         guard !editors.isEmpty else {
             registry?.trimInactivePresentations()
@@ -665,7 +720,10 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
             return
         }
         let document = self.document
-        for editor in editors { editor.syntaxViewportChanged() }
+        for editor in editors {
+            editor.syntaxViewportChanged()
+            editor.onSyntaxDocumentChanged?()
+        }
         let invalidated = coverage(of: damage)
         painted.subtract(invalidated)
         let visibleDamage = visibleRanges().intersection(invalidated)

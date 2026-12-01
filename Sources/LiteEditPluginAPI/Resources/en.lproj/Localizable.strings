@@ -235,6 +235,7 @@
 "No definition found." = "No definition found.";
 "No document symbols." = "No document symbols.";
 "No documentation available." = "No documentation available.";
+"Peek" = "Peek";
 "No hierarchy at the selected position." = "No hierarchy at the selected position.";
 "No matching commands." = "No matching commands.";
 "No matching diagnostics." = "No matching diagnostics.";
@@ -599,6 +600,9 @@
 "Git branch %@. Switch branch." = "Git branch %@. Switch branch.";
 "Git" = "Git";
 "Inline Git Blame" = "Inline Git Blame";
+"Inline Code Prediction" = "Inline Code Prediction";
+"Toggle Inline Code Prediction" = "Toggle Inline Code Prediction";
+"Accept Prediction" = "Accept Prediction";
 "Toggle Inline Git Blame" = "Toggle Inline Git Blame";
 "Inspect Inline Blame Commit" = "Inspect Inline Blame Commit";
 "Show Welcome / Recent Projects" = "Show Welcome / Recent Projects";

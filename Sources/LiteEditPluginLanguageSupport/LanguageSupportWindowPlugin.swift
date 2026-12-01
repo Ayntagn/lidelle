@@ -182,6 +182,11 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
 
     package func shutdownIdleServers() { module?.shutdownIdleServers() }
 
+    package func hoverIfReady(_ request: EditorHoverRequest) async -> EditorHoverInfo? {
+        guard host?.isValid == true else { return nil }
+        return await module?.hoverIfReady(request)
+    }
+
     package func run(_ command: CommandID, offset: Int?, pickerIntent: FloatingPickerCoordinator.Intent? = nil) {
         guard host?.isValid == true else { return }
         if command == .formatDocument { _ = formatCurrentDocument() }

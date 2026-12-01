@@ -1,20 +1,43 @@
 import AppKit
+import LiteEditCore
 
 @MainActor
 final class EditorTextView: NSTextView {
     var definitionClick: ((Int) -> Bool)?
     var peekDefinitionClick: ((Int) -> Bool)?
     var onInsertIndent: (() -> Bool)?
+    var onAcceptInlinePrediction: ((Bool) -> Bool)?
+    var onDismissInlinePrediction: (() -> Bool)?
+    private var inlinePredictionLine = NSRect.zero
+    var inlinePrediction: InlinePrediction? {
+        didSet {
+            guard inlinePrediction != oldValue else { return }
+            let old = inlinePredictionLine
+            inlinePredictionLine = inlinePrediction == nil ? .zero : currentLineBand().intersection(visibleRect)
+            if !old.isEmpty { setNeedsDisplay(old) }
+            if !inlinePredictionLine.isEmpty, inlinePredictionLine != old { setNeedsDisplay(inlinePredictionLine) }
+        }
+    }
     var onMultiInsert: ((String) -> Bool)?
     var onBeginComposition: (() -> Void)?
     var onSelectColumn: ((NSPoint, NSPoint) -> Void)?
     weak var foldState: PaneFoldState?
     var onUnfold: ((Int) -> Void)?
     var secondaryCarets: [NSRange] = [] {
-        didSet { if secondaryCarets != oldValue { setNeedsDisplay(visibleRect) } }
+        didSet {
+            guard secondaryCarets != oldValue else { return }
+            for rect in drawnSecondaryCarets.values { invalidateDecoration(rect) }
+            drawnSecondaryCarets.removeAll(keepingCapacity: true)
+            for range in secondaryCarets {
+                if let rect = secondaryCaretRect(at: range.location) { invalidateDecoration(rect) }
+            }
+        }
     }
+    private var drawnSecondaryCarets: [NSRange: NSRect] = [:]
     private var columnAnchor: NSPoint?
     private var foldPills: [Int: NSRect] = [:]
+    private var guideSelectionColumn = 0
+    private var whitespaceSelections: [NSRange] = []
     var whitespace = EditorViewportWhitespace() {
         didSet { if whitespace != oldValue { setNeedsDisplay(visibleRect) } }
     }
@@ -25,9 +48,22 @@ final class EditorTextView: NSTextView {
     var onBreakUndoCoalescing: (() -> Void)?
     var onTypeCharacter: ((String) -> Void)?
     var onCancelLanguageHelp: (() -> Bool)?
-    var inlineBlame: InlineBlameDecoration? {
-        didSet { if inlineBlame != oldValue { setNeedsDisplay(visibleRect) } }
+    var onDismissHover: (() -> Bool)?
+    var onHoverOffset: ((Int?) -> Void)? {
+        didSet { if (oldValue == nil) != (onHoverOffset == nil) { updateTrackingAreas() } }
     }
+    var presentedPassiveHoverRange: NSRange?
+    private var symbolHoverTracking: NSTrackingArea?
+    private var lastHoverScreenPoint: NSPoint?
+    var inlineBlame: InlineBlameDecoration? {
+        didSet {
+            guard inlineBlame != oldValue else { return }
+            invalidateDecoration(drawnInlineBlame)
+            drawnInlineBlame = .zero
+            if let rect = inlineBlameDrawing()?.rect { invalidateDecoration(rect) }
+        }
+    }
+    private var drawnInlineBlame = NSRect.zero
     var onInlineBlameClick: (() -> Void)?
     var inlineBlameMenu: (() -> NSMenu?)?
     private var compositionDepth = 0
@@ -51,6 +87,7 @@ final class EditorTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         guard isEditable else { return }
+        _ = onDismissHover?()
         let commitsComposition = isComposing
         let previousRange = selectedRange()
         if !commitsComposition, replacementRange.location == NSNotFound,
@@ -60,7 +97,9 @@ final class EditorTextView: NSTextView {
         if let text = string as? String, let first = text.first {
             isTypingInsertion = !commitsComposition && text.count == 1 && !first.isNewline && first != "\t"
         }
+        preserveTypingMetrics()
         super.insertText(string, replacementRange: replacementRange)
+        preserveTypingMetrics()
         let typedCharacter = isTypingInsertion && selectedRange() != previousRange ? string as? String : nil
         isTypingInsertion = false
         if commitsComposition {
@@ -72,10 +111,12 @@ final class EditorTextView: NSTextView {
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         guard isEditable else { return }
+        _ = onDismissHover?()
         if !isComposing { onBeginComposition?() }
         compositionDepth += 1
         onBreakUndoCoalescing?()
         onCompositionChange?()
+        preserveTypingMetrics()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         compositionDepth -= 1
         onCompositionChange?()
@@ -85,11 +126,29 @@ final class EditorTextView: NSTextView {
         compositionDepth += 1
         super.unmarkText()
         compositionDepth -= 1
+        preserveTypingMetrics()
         onCompositionChange?()
     }
 
+    func preserveTypingMetrics() {
+        guard let paragraph = defaultParagraphStyle else { return }
+        var attributes = typingAttributes
+        guard (attributes[.font] as? NSFont) != Theme.editorFont ||
+            (attributes[.paragraphStyle] as? NSParagraphStyle) != paragraph else { return }
+        attributes[.font] = Theme.editorFont
+        attributes[.paragraphStyle] = paragraph
+        typingAttributes = attributes
+    }
+
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, !isComposing, onDismissInlinePrediction?() == true { return }
+        if !isComposing, inlinePrediction != nil {
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if event.keyCode == 124, modifiers == .option, onAcceptInlinePrediction?(true) == true { return }
+        }
         if event.keyCode == 53, !isComposing, onCancelLanguageHelp?() == true { return }
+        let dismissedHover = onDismissHover?() == true
+        if event.keyCode == 53, !isComposing, dismissedHover { return }
         if event.modifierFlags.contains(.command) || event.characters?.unicodeScalars.allSatisfy({
             CharacterSet.controlCharacters.contains($0) || (0xF700...0xF8FF).contains($0.value)
         }) != false {
@@ -129,10 +188,19 @@ final class EditorTextView: NSTextView {
     private var lastDrawnCurrentLine = NSRect.zero
     var themePalette: ThemePalette?
     var activeBrackets: [NSRange] = [] {
-        didSet { setNeedsDisplay(visibleRect) }
+        didSet {
+            guard activeBrackets != oldValue else { return }
+            for rect in drawnBracketRects.values { invalidateDecoration(rect) }
+            drawnBracketRects.removeAll(keepingCapacity: true)
+            for range in activeBrackets {
+                if let rect = bracketOutlineRect(at: range.location) { invalidateDecoration(rect.insetBy(dx: -1, dy: -1)) }
+            }
+        }
     }
+    private var drawnBracketRects: [NSRange: NSRect] = [:]
 
     override func insertTab(_ sender: Any?) {
+        if !isComposing, inlinePrediction != nil, onAcceptInlinePrediction?(false) == true { return }
         if onInsertIndent?() != true { super.insertTab(sender) }
     }
 
@@ -151,16 +219,20 @@ final class EditorTextView: NSTextView {
     }
 
     func invalidateCurrentLine() {
-        setNeedsDisplay(lastDrawnCurrentLine)
-        setNeedsDisplay(currentLineBand())
+        let band = currentLineBand()
+        guard band != lastDrawnCurrentLine else { return }
+        invalidateDecoration(lastDrawnCurrentLine)
+        invalidateDecoration(band)
     }
 
     func currentLineBand() -> NSRect {
-        guard isEditable, let layout = layoutManager, let container = textContainer,
-              let storage = textStorage else { return .zero }
-        let offset = selectedRange().location
-        guard offset <= storage.length else { return .zero }
+        guard isEditable, let fragment = laidOutLineFragment(at: selectedRange().location) else { return .zero }
+        return NSRect(x: bounds.minX, y: fragment.minY, width: bounds.width, height: fragment.height)
+    }
 
+    func laidOutLineFragment(at offset: Int) -> NSRect? {
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage,
+              (0...storage.length).contains(offset) else { return nil }
         let fragment: NSRect
         if offset == storage.length, layout.extraLineFragmentTextContainer === container {
             fragment = layout.extraLineFragmentRect
@@ -168,12 +240,25 @@ final class EditorTextView: NSTextView {
             fragment = NSRect(x: 0, y: 0, width: 1, height: layout.defaultLineHeight(for: Theme.editorFont))
         } else {
             let character = min(offset, storage.length - 1)
-            guard hasViewportLayout(at: character) else { return .zero }
+            guard hasViewportLayout(at: character) else { return nil }
             let glyph = layout.glyphIndexForCharacter(at: character)
             fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
         }
-        return NSRect(x: bounds.minX, y: fragment.minY + textContainerOrigin.y,
-                      width: bounds.width, height: fragment.height)
+        return fragment.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    private func invalidateDecoration(_ rect: NSRect) {
+        let damage = rect.intersection(visibleRect)
+        if !damage.isEmpty { setNeedsDisplay(damage) }
+    }
+
+    private func bracketOutlineRect(at offset: Int) -> NSRect? {
+        anchorRect(atUTF16Offset: offset, requiringViewportLayout: true)?.insetBy(dx: -0.5, dy: 1)
+    }
+
+    private func secondaryCaretRect(at offset: Int) -> NSRect? {
+        guard let rect = anchorRect(atUTF16Offset: offset, requiringViewportLayout: true) else { return nil }
+        return NSRect(x: rect.minX.rounded(), y: rect.minY, width: 1, height: rect.height)
     }
 
     func setInlayHints(_ hints: [EditorInlayHint]) {
@@ -197,13 +282,22 @@ final class EditorTextView: NSTextView {
         if let dirtyCharacters { drawSecondaryCarets(in: dirtyRect, characters: dirtyCharacters) }
         inlayHints.draw(in: dirtyRect, textView: self, palette: themePalette)
         if let blame = inlineBlameDrawing(), blame.rect.intersects(dirtyRect) {
+            drawnInlineBlame = blame.rect
             blame.text.draw(with: blame.rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+        if let prediction = inlinePredictionDrawing(), prediction.rect.intersects(dirtyRect) {
+            inlinePredictionLine = prediction.rect.insetBy(dx: -1, dy: -1).intersection(visibleRect)
+            NSGraphicsContext.saveGraphicsState()
+            prediction.rect.intersection(dirtyRect).clip()
+            prediction.text.draw(at: prediction.rect.origin)
+            NSGraphicsContext.restoreGraphicsState()
         }
         if let characters = dirtyCharacters, !activeBrackets.isEmpty {
             (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.7).setStroke()
             for range in activeBrackets where NSIntersectionRange(characters, range).length > 0 {
-                guard let rect = anchorRect(atUTF16Offset: range.location, requiringViewportLayout: true) else { continue }
-                let outline = NSBezierPath(roundedRect: rect.insetBy(dx: -0.5, dy: 1), xRadius: 2, yRadius: 2)
+                guard let rect = bracketOutlineRect(at: range.location) else { continue }
+                drawnBracketRects[range] = rect.insetBy(dx: -1, dy: -1)
+                let outline = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
                 outline.lineWidth = 1
                 outline.stroke()
             }
@@ -214,7 +308,12 @@ final class EditorTextView: NSTextView {
         inlineBlame?.drawing(in: self)
     }
 
+    func inlinePredictionDrawing() -> (rect: NSRect, text: NSAttributedString)? {
+        inlinePrediction.flatMap { InlinePredictionDecoration.drawing($0, in: self) }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        _ = onDismissHover?()
         onBreakUndoCoalescing?()
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let point = convert(event.locationInWindow, from: nil)
@@ -252,6 +351,73 @@ final class EditorTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if onHoverOffset != nil, symbolHoverTracking == nil {
+            let area = NSTrackingArea(rect: .zero,
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            symbolHoverTracking = area
+            lastHoverScreenPoint = NSEvent.mouseLocation
+        } else if onHoverOffset == nil, let area = symbolHoverTracking {
+            removeTrackingArea(area)
+            symbolHoverTracking = nil
+            lastHoverScreenPoint = nil
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if let onHoverOffset, let window {
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            let previous = lastHoverScreenPoint
+            lastHoverScreenPoint = point
+            let moved = previous.map { abs($0.x - point.x) > 0.25 || abs($0.y - point.y) > 0.25 } ?? true
+            if moved || event.deltaX != 0 || event.deltaY != 0 {
+                onHoverOffset(hoveredCharacter(for: event))
+            }
+        }
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        // AppKit sends entry when a newly key or resized window covers the
+        // stationary pointer. Only movement starts a new symbol dwell.
+        if onHoverOffset != nil, let window {
+            lastHoverScreenPoint = window.convertPoint(toScreen: event.locationInWindow)
+            if let range = presentedPassiveHoverRange, let offset = hoveredCharacter(for: event),
+               NSLocationInRange(offset, range) {
+                onHoverOffset?(offset)
+            }
+        }
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverOffset?(nil)
+        super.mouseExited(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        _ = onDismissHover?()
+        super.scrollWheel(with: event)
+    }
+
+    private func hoveredCharacter(for event: NSEvent) -> Int? {
+        guard !isComposing, let layout = layoutManager, let container = textContainer else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        let origin = textContainerOrigin
+        let textPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+        let probe = NSRect(origin: textPoint, size: NSSize(width: 1, height: 1))
+        let available = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: probe, in: container)
+        guard visibleRect.contains(point), available.length > 0 else { return nil }
+        let glyph = layout.glyphIndex(for: textPoint, in: container)
+        guard NSLocationInRange(glyph, available),
+              layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(textPoint) else {
+            return nil
+        }
+        return layout.characterIndexForGlyph(at: glyph)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         if inlineBlameDrawing()?.rect.contains(point) == true, let menu = inlineBlameMenu?() { return menu }
@@ -272,7 +438,20 @@ final class EditorTextView: NSTextView {
     }
 
     func invalidateWhitespaceSelection() {
-        if whitespace.mode == .selection || whitespace.showsGuides { setNeedsDisplay(visibleRect) }
+        var changed = false
+        if whitespace.showsGuides, let storage = textStorage, selectedRange().location <= storage.length {
+            let text = storage.string as NSString
+            let line = text.lineRange(for: NSRange(location: selectedRange().location, length: 0))
+            let column = min(256, whitespace.indentation(in: text, line: line)) / whitespace.indentWidth
+            changed = column != guideSelectionColumn
+            guideSelectionColumn = column
+        }
+        if whitespace.mode == .selection {
+            let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
+            changed = changed || ranges != whitespaceSelections
+            whitespaceSelections = ranges
+        }
+        if changed { setNeedsDisplay(visibleRect) }
     }
 
     private func dirtyCharacterRange(in dirtyRect: NSRect) -> NSRange? {
@@ -290,9 +469,10 @@ final class EditorTextView: NSTextView {
         (themePalette?.cursor ?? Theme.cursor).setFill()
         for caret in secondaryCarets where NSLocationInRange(caret.location, characters) ||
             caret.location == textStorage?.length && caret.location == NSMaxRange(characters) {
-            guard let rect = anchorRect(atUTF16Offset: caret.location, requiringViewportLayout: true),
+            guard let rect = secondaryCaretRect(at: caret.location),
                   rect.intersects(dirtyRect) else { continue }
-            NSRect(x: rect.minX.rounded(), y: rect.minY, width: 1, height: rect.height).fill()
+            drawnSecondaryCarets[caret] = rect
+            rect.fill()
         }
     }
 

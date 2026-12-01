@@ -19,8 +19,18 @@ extension WindowCoordinator {
             pane.breadcrumbs.showDocument(document)
             if let document, let symbols = languageSupport?.documentSymbols(for: document) {
                 pane.breadcrumbs.updateSymbols(symbols, for: document, offset: pane.editor.selectedUTF16Range.location)
+            } else {
+                updateBreadcrumbCursor(in: pane)
             }
         }
+    }
+
+    func updateBreadcrumbCursor(in pane: EditorPaneViewController) {
+        guard !pane.showingDiff else { return }
+        let editor = pane.editor
+        guard editor.presentedDocumentID == editorLayout.activeDocumentID(in: pane.id) else { return }
+        let offset = editor.selectedUTF16Range.location
+        pane.breadcrumbs.updateCursor(offset: offset) { editor.localEnclosingSymbols(at: offset) }
     }
 
     func refreshSplitButton() {

@@ -214,6 +214,7 @@ extension WindowCoordinator {
     }
 
     func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
+        if command == .hoverDocumentation { showHoverDocumentation(at: offset); return }
         guard Builtins.canRunLanguageCommand(command, in: self) else { return }
         if command == .formatDocument { _ = formatCurrentDocument(); return }
         if command == .stopLanguageServer || command == .restartLanguageServer {

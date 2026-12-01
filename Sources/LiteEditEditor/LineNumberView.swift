@@ -59,6 +59,9 @@ final class LineNumberView: NSView {
     private static let blameFontSize = Theme.lineNumFont.pointSize
     private var palette: ThemePalette?
     private(set) var drawsBackground = true
+    private var selectedLine: Int?
+    private var drawnSelectionBand = NSRect.zero
+    private var editBand: NSRect?
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { drawsBackground }
@@ -93,6 +96,49 @@ final class LineNumberView: NSView {
         needsDisplay = true
     }
 
+    func invalidateSelectionChange() {
+        guard let offset = textView?.selectedRange().location else { return }
+        let line = lineNumberAtOffset(offset)
+        guard line != selectedLine else { return }
+        selectedLine = line
+        invalidateBand(drawnSelectionBand)
+        if let band = lineBand(at: offset, includesWraps: false) { invalidateBand(band) }
+    }
+
+    func captureEditBand(at offset: Int?) {
+        editBand = offset.flatMap { lineBand(at: $0, includesWraps: true) }
+    }
+
+    func invalidateEdit(at offset: Int?, lineCountChanged: Bool) {
+        let previous = editBand
+        editBand = nil
+        invalidateSelectionChange()
+        guard !lineCountChanged, let offset else { needsDisplay = true; return }
+        let current = lineBand(at: offset, includesWraps: true)
+        if let previous, let current, previous != current {
+            let start = min(previous.minY, current.minY)
+            invalidateBand(NSRect(x: bounds.minX, y: start, width: bounds.width, height: max(0, bounds.maxY - start)))
+        } else if let band = current ?? previous {
+            invalidateBand(band)
+        }
+    }
+
+    private func lineBand(at offset: Int, includesWraps: Bool) -> NSRect? {
+        guard let view = textView as? EditorTextView, let storage = view.textStorage,
+              (0...storage.length).contains(offset) else { return nil }
+        var start = 0
+        var end = 0
+        (storage.string as NSString).getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: offset, length: 0))
+        guard let first = view.laidOutLineFragment(at: start) else { return nil }
+        let last = includesWraps ? view.laidOutLineFragment(at: max(start, end - 1)) ?? first : first
+        return NSRect(x: bounds.minX, y: first.minY - scrollOffset, width: bounds.width, height: last.maxY - first.minY)
+    }
+
+    private func invalidateBand(_ band: NSRect) {
+        let damage = bounds.intersection(band)
+        if !damage.isEmpty { setNeedsDisplay(damage) }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = dirtyRect.intersection(bounds)
         guard !rect.isEmpty else { return }
@@ -125,15 +171,10 @@ final class LineNumberView: NSView {
 
         let selectedRange = tv.selectedRange()
         guard let sv = tv.enclosingScrollView else { return }
-        func strip(in visible: NSRect) -> NSRect {
-            NSRect(x: visible.minX - containerOrigin.x, y: rect.minY + visible.minY - containerOrigin.y,
-                   width: visible.width, height: rect.height)
-        }
-        // The gutter can draw just before the native text view. Lay out only
-        // the damaged rows at the current scroll position in that case.
-        lm.ensureLayout(forBoundingRect: strip(in: sv.contentView.bounds), in: tc)
-        let yOffset = sv.contentView.bounds.minY
-        let viewportStrip = strip(in: sv.contentView.bounds)
+        let visible = sv.contentView.bounds
+        let yOffset = visible.minY
+        let viewportStrip = NSRect(x: visible.minX - containerOrigin.x, y: rect.minY + yOffset - containerOrigin.y,
+                                   width: visible.width, height: rect.height)
         let glyphRange = lm.glyphRange(forBoundingRectWithoutAdditionalLayout: viewportStrip, in: tc)
         let hasExtraLine = lm.extraLineFragmentTextContainer === tc
         var gi = glyphRange.location
@@ -159,6 +200,10 @@ final class LineNumberView: NSView {
             if first {
                 let atEnd = !hasExtraLine && selectedRange.location == string.length && NSMaxRange(lr) == string.length
                 let active = NSLocationInRange(selectedRange.location, lr) || atEnd
+                if active {
+                    selectedLine = number
+                    drawnSelectionBand = NSRect(x: bounds.minX, y: y, width: bounds.width, height: fragRect.height)
+                }
                 drawNumber(number, y: y, active: active)
                 drawDiagnostic(on: number, y: y, height: fragRect.height)
                 drawBlame(on: number, y: y, height: fragRect.height)
@@ -171,7 +216,12 @@ final class LineNumberView: NSView {
             let y = fragment.minY + containerOrigin.y - yOffset
             if y + fragment.height > rect.minY, y < rect.maxY {
                 let line = lineNumberAtOffset(string.length)
-                drawNumber(line, y: y, active: selectedRange.location == string.length)
+                let active = selectedRange.location == string.length
+                if active {
+                    selectedLine = line
+                    drawnSelectionBand = NSRect(x: bounds.minX, y: y, width: bounds.width, height: fragment.height)
+                }
+                drawNumber(line, y: y, active: active)
                 drawDiagnostic(on: line, y: y, height: fragment.height)
                 drawLineChange(on: line, y: y, height: fragment.height, firstFragment: true)
             }

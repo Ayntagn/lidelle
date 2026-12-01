@@ -90,22 +90,195 @@ final class N6LanguageInterfaceTests: XCTestCase {
     }
 
     @MainActor
-    func testHoverStartsLanguageServerOnDemand() async throws {
+    func testHoverUsesLocalSymbolsUntilAnExplicitlyStartedServerIsReady() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
-        let executable = try fixture.installServer()
+        let executable = try fixture.installServer(definitionLines: [4])
         let coordinator = fixture.coordinator
         coordinator.settings.languageServerConfigurations[.python] = .init(executablePath: executable.path)
-        try fixture.open("sample.py", source: "def local_name():\n    return 42\n")
-
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertNil(coordinator.languageSupport)
-        XCTAssertFalse(fixture.serverMethods.contains("initialize"))
+        let source = "def local_name():\n    \"\"\"Local documentation.\"\"\"\n    return 42\n\nlocal_name()\n"
+        try "def remote() -> int:\n    return 42\n".write(
+            to: fixture.directory.appendingPathComponent("definitions.py"), atomically: true, encoding: .utf8)
+        try fixture.open("sample.py", source: source)
+        let editor = coordinator.activeEditor
+        let offset = (source as NSString).range(of: "local_name", options: .backwards).location
+        try await waitUntil { editor.caretScreenRect(at: offset) != nil }
+        XCTAssertTrue(editor.selectUTF16Range(NSRange(location: offset, length: 0)))
         XCTAssertTrue(fixture.commands.execute(.hoverDocumentation))
-        try await waitUntil { fixture.serverMethods.contains("textDocument/hover") }
+        try await waitUntil(details: {
+            "Card \(String(describing: editor.displayedHoverInfo)), anchor \(String(describing: editor.caretScreenRect(at: offset)))"
+        }) { editor.displayedHoverInfo?.documentation == "Local documentation." }
+        XCTAssertEqual(editor.displayedHoverInfo?.definitionLocations.first?.line, 1)
+        XCTAssertNil(coordinator.languageSupport)
+        XCTAssertNil(fixture.serverPID)
+        XCTAssertTrue(fixture.serverMethods.isEmpty)
+
+        XCTAssertTrue(fixture.commands.execute(.startLanguageServer))
+        try await waitUntil {
+            coordinator.languageSupport?.activeLanguageServerStatus == "custom.python"
+                && fixture.serverMethods.contains("textDocument/didOpen")
+        }
+        XCTAssertTrue(editor.selectUTF16Range(NSRange(location: offset, length: 0)))
+        XCTAssertTrue(fixture.commands.execute(.hoverDocumentation))
+        try await waitUntil(details: {
+            "\(fixture.serverMethods) and card \(String(describing: editor.displayedHoverInfo))"
+        }) { editor.displayedHoverInfo?.documentation == "Server documentation." }
+        XCTAssertEqual(editor.displayedHoverInfo?.signature, "def remote() -> int")
+        XCTAssertEqual(editor.displayedHoverInfo?.definitionLocations.first?.url.lastPathComponent, "definitions.py")
+        XCTAssertTrue(fixture.serverMethods.contains("textDocument/hover"))
+        XCTAssertTrue(fixture.serverMethods.contains("textDocument/definition"))
         XCTAssertEqual(fixture.serverMethods.filter { $0 == "initialize" }.count, 1)
-        XCTAssertTrue(coordinator.languageSupport?.canStopLanguageServer == true)
         await coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testGoMouseDwellShowsLocalSignatureAndJumpRecordsHistory() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let coordinator = fixture.coordinator
+        coordinator.settings.lspStartupMode = .onDemand
+        coordinator.settings.goplsPath = try fixture.installServer().path
+        let destination = "package memberlist\n// Probe checks the peer.\nfunc Probe(peer string) {}\n"
+        try destination.write(to: fixture.directory.appendingPathComponent("definition.go"), atomically: true, encoding: .utf8)
+        let source = "package memberlist\nfunc use() { Probe(\"member\") }\n"
+        try fixture.open("main.go", source: source)
+        let editor = coordinator.activeEditor
+        let call = (source as NSString).range(of: "Probe")
+        XCTAssertTrue(editor.selectUTF16Range(NSRange(location: call.location + 1, length: 0)))
+        try hoverMouse(at: call.location, in: editor)
+        XCTAssertNil(editor.displayedHoverInfo)
+        try await waitUntil { editor.displayedHoverInfo?.signature == "func Probe(peer string)" }
+        XCTAssertEqual(editor.displayedHoverInfo?.documentation, "Probe checks the peer.")
+        XCTAssertEqual(editor.displayedHoverInfo?.locationSummary, "definition.go:3")
+        XCTAssertNil(fixture.serverPID)
+        XCTAssertNil(coordinator.languageSupport)
+        XCTAssertTrue(fixture.serverMethods.isEmpty)
+
+        try button("Go to Definition", in: editor).performClick(nil)
+        XCTAssertNil(editor.displayedHoverInfo)
+        XCTAssertEqual(coordinator.documents.activeDocument?.fileURL?.lastPathComponent, "definition.go")
+        XCTAssertEqual(editor.selectedUTF16Range, (destination as NSString).range(of: "Probe", options: .backwards))
+        XCTAssertTrue(coordinator.navigationHistory.canGoBack)
+        coordinator.navigateHistory(back: true)
+        XCTAssertEqual(coordinator.documents.activeDocument?.fileURL?.lastPathComponent, "main.go")
+        XCTAssertEqual(editor.selectedUTF16Range.location, call.location + 1)
+        await coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testStationaryPointerEnteringAnEditorWaitsForActualMovement() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let source = "package sample\nfunc Probe() {}\nfunc use() { Probe() }\n"
+        try fixture.open("main.go", source: source)
+        let editor = fixture.coordinator.activeEditor
+        let call = (source as NSString).range(of: "Probe", options: .backwards)
+        try await waitUntil { editor.caretScreenRect(at: call.location) != nil }
+
+        try hoverMouse(at: call.location, in: editor, eventType: .mouseEntered)
+        try hoverMouse(at: call.location, in: editor)
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertNil(editor.displayedHoverInfo)
+
+        try hoverMouse(at: call.location + 1, in: editor)
+        try await waitUntil { editor.displayedHoverInfo?.signature == "func Probe()" }
+        await fixture.coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testMouseCrossesPopoverGapAndPeekOpensTheDefinition() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        fixture.coordinator.settings.lspStartupMode = .disabled
+        let source = "package sample\n// Probe checks the peer.\nfunc Probe() {}\nfunc use() { Probe() }\n"
+        try fixture.open("main.go", source: source)
+        let editor = fixture.coordinator.activeEditor
+        let call = (source as NSString).range(of: "Probe", options: .backwards)
+        let definition = NSRange(location: (source as NSString).range(of: "func Probe").location + 5, length: 5)
+        try hoverMouse(at: call.location, in: editor)
+        try await waitUntil { editor.displayedHoverInfo != nil }
+        let card = try XCTUnwrap(editor.hoverCardView)
+        let input = try XCTUnwrap(editor.textView as? EditorTextView)
+        let exited = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: input.window?.windowNumber ?? 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        input.mouseExited(with: exited)
+        try await Task.sleep(for: .milliseconds(80))
+        let entered = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: card.window?.windowNumber ?? 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        card.mouseEntered(with: entered)
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertTrue(editor.hoverCardView === card)
+        card.mouseExited(with: exited)
+        try hoverMouse(at: call.location, in: editor, eventType: .mouseEntered)
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertTrue(editor.hoverCardView === card)
+        input.mouseExited(with: exited)
+        try await waitUntil { editor.displayedHoverInfo == nil }
+        try hoverMouse(at: call.location + 1, in: editor)
+        try await waitUntil { editor.displayedHoverInfo != nil }
+        try button("Peek", in: editor).performClick(nil)
+        XCTAssertNil(editor.displayedHoverInfo)
+        try await waitUntil {
+            (fixture.coordinator.reviewWindow as? ReviewWindowModule)?.panels.last?.visibleEditor?.selectedUTF16Range
+                == definition
+        }
+        XCTAssertEqual(fixture.coordinator.documents.activeDocument?.fileURL?.lastPathComponent, "main.go")
+        XCTAssertNil(fixture.coordinator.languageSupport)
+        await fixture.coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    func testPassiveHoverIgnoresUnknownTextAndDismissesOnTypingAndScroll() async throws {
+        let fixture = try Fixture()
+        defer { fixture.close() }
+        let preamble = "package sample\nfunc Probe() {}\nfunc use() { Probe(); missingSymbol() }\n"
+        let source = preamble + String(repeating: "// more\n", count: 300)
+        try fixture.open("main.go", source: source)
+        let editor = fixture.coordinator.activeEditor
+        let call = (preamble as NSString).range(of: "Probe", options: .backwards)
+        let missing = (preamble as NSString).range(of: "missingSymbol")
+        try hoverMouse(at: 7, in: editor)
+        try await Task.sleep(for: .milliseconds(420))
+        XCTAssertNil(editor.displayedHoverInfo)
+        try hoverMouse(at: missing.location, in: editor)
+        try await Task.sleep(for: .milliseconds(480))
+        XCTAssertNil(editor.displayedHoverInfo)
+
+        try hoverMouse(at: call.location, in: editor)
+        try await waitUntil { editor.displayedHoverInfo != nil }
+        editor.textView.insertText(" ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertNil(editor.displayedHoverInfo)
+        let updatedCall = (editor.displayedText as NSString).range(of: "Probe", options: .backwards)
+        try hoverMouse(at: updatedCall.location + 1, in: editor)
+        try await waitUntil { editor.displayedHoverInfo != nil }
+        let clip = try XCTUnwrap(editor.viewportClipView)
+        clip.scroll(to: NSPoint(x: 0, y: 320))
+        XCTAssertNil(editor.displayedHoverInfo)
+        XCTAssertNil(fixture.coordinator.languageSupport)
+        await fixture.coordinator.prepareForTermination()
+    }
+
+    @MainActor
+    private func hoverMouse(at offset: Int, in editor: EditorViewController, eventType: NSEvent.EventType = .mouseMoved) throws {
+        let input = try XCTUnwrap(editor.textView as? EditorTextView)
+        input.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: offset, length: 1))
+        let anchor = try XCTUnwrap(input.anchorRect(atUTF16Offset: offset))
+        let location = input.convert(NSPoint(x: anchor.midX, y: anchor.midY), to: nil)
+        let windowNumber = input.window?.windowNumber ?? 0
+        if eventType == .mouseEntered {
+            let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+            input.mouseEntered(with: event)
+        } else {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+            input.mouseMoved(with: event)
+        }
+    }
+
+    @MainActor
+    private func button(_ title: String, in editor: EditorViewController) throws -> NSButton {
+        try XCTUnwrap(editor.hoverCardView?.subviews.compactMap { $0 as? NSButton }.first { $0.title == L10n.text(title) })
     }
 
     @MainActor
@@ -477,6 +650,8 @@ final class N6LanguageInterfaceTests: XCTestCase {
                         if request["params"]["position"]["line"] in \#(definitionLines):
                             result = {"uri": Path(__file__).with_name("definitions.py").as_uri(),
                                 "range": span(pos(0,4), pos(0,10))}
+                    elif method == "textDocument/hover":
+                        result = {"contents": {"kind": "markdown", "value": "```python\ndef remote() -> int\n```\n\n**Server documentation.**"}}
                     elif method == "textDocument/documentSymbol":
                         result = [{"name": "Server symbol", "kind": 12, "range": span(pos(0,0), pos(1,13)),
                             "selectionRange": span(pos(0,4), pos(0,14))}]

@@ -51,7 +51,7 @@ final class TreeSitterPerformanceTests: XCTestCase {
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: Theme.editorFont, .foregroundColor: Theme.foreground, .paragraphStyle: NSParagraphStyle.default,
                 ]
-                let storage = NSTextStorage(string: text, attributes: attributes)
+                let storage = EditorTextStorage(text, attributes: attributes)
                 let (_, paintTime) = timed {
                     let batch = SyntaxHighlightBatch(range: viewport, stage: .treeSitter,
                                                      syntax: snapshot.tokens(in: viewport), semantic: [])
@@ -77,7 +77,7 @@ final class TreeSitterPerformanceTests: XCTestCase {
                     _ = snapshot.bracketPair(at: middle)
                     _ = EditorOverviewBarView.bins(count: 960, lineCount: 100_000, changes: [], diagnostics: [:])
                 }
-                let fallbackStorage = NSTextStorage(string: text, attributes: attributes)
+                let fallbackStorage = EditorTextStorage(text, attributes: attributes)
                 let (_, fallbackTime) = timed {
                     renderer.render(in: fallbackStorage, highlights: service.highlights(for: document, in: viewport))
                 }
@@ -86,7 +86,7 @@ final class TreeSitterPerformanceTests: XCTestCase {
                 for i in modes.indices {
                     let index = (i + sample) % modes.count
                     let renderer = modeRenderers[index]
-                    let themedStorage = NSTextStorage(string: text, attributes: attributes)
+                    let themedStorage = EditorTextStorage(text, attributes: attributes)
                     let (_, modeTime) = timed {
                         let batch = SyntaxHighlightBatch(range: viewport, stage: .treeSitter,
                                                          syntax: snapshot.tokens(in: viewport), semantic: [])

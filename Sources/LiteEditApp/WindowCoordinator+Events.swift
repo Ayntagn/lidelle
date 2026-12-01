@@ -46,10 +46,10 @@ extension WindowCoordinator {
         case let .documentEditabilityChanged(id):
             if let document = documents.document(id: id) { updateTabs(for: document) }
             refreshCommands()
-        case let .documentContentChanged(id, _):
-            if let document = documents.document(id: id) { updateTabs(for: document) }
+        case let .documentContentChanged(id, revision):
+            if let document = documents.document(id: id) { updateTabModifications(for: document) }
             for pane in panes.values where editorLayout.activeDocumentID(in: pane.id) == id {
-                pane.breadcrumbs.clearSymbols()
+                pane.breadcrumbs.advanceDocumentRevision(id: id, revision: revision)
             }
             if id == documents.activeDocumentID { refreshInspectorFile(after: .milliseconds(180)) }
         case let .documentSaved(id, _, _), let .documentFileURLChanged(id):
@@ -182,6 +182,11 @@ extension WindowCoordinator {
     }
 
     func installEditorPreferenceCommands() {
+        commands.register(.init(id: CommandID("editor.toggle.inlinePrediction"),
+                                title: "Toggle Inline Code Prediction", category: "Editor")) { [weak self] in
+            guard let settings = self?.settings else { return }
+            settings.inlinePredictionEnabled.toggle()
+        }
         for aid in ViewportAid.allCases {
             let id = CommandID("editor.toggle.\(aid.rawValue)")
             commands.register(.init(id: id, title: "Toggle \(aid.title)", category: "Editor")) { [weak self] in

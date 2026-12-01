@@ -3,6 +3,7 @@ import LiteEditBuiltins
 import LiteEditCore
 import LiteEditEditor
 import LiteEditPluginAPI
+import LiteEditSyntax
 import LiteEditWorkspaceUI
 
 
@@ -101,6 +102,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     }
     var traversingHistory = false
     var languageServerActivity: String?
+    lazy var localHoverResolver = LocalSymbolHoverResolver()
     var restoredMediaStates: [EditorTabID: SessionMediaViewState] = [:]
     var activeEditor: EditorViewController { editorVC }
     var isClosing: Bool { terminating || approvedWindowClose || confirmingClose }
@@ -127,6 +129,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         w.titleVisibility = .hidden
         w.toolbarStyle = .unified
         w.isReleasedWhenClosed = false
+        w.acceptsMouseMovedEvents = true
         if !w.setFrameUsingName("MainWindow") { w.center() }
         w.setFrameAutosaveName("MainWindow")
         w.backgroundColor = .windowBackgroundColor
@@ -173,6 +176,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         loadCustomThemes()
         installPlugins(pluginDescriptors(self))
         installEditorPreferenceCommands()
+        installHoverCommand()
         installPaneCommands()
         installRecentNavigationCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
@@ -370,7 +374,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
 
     private func makePane(_ id: PaneID, events: EventBus) -> EditorPaneViewController {
         let editor = EditorViewController(documents: documents, events: events, paneID: id,
-                                          presentations: presentations, themeManager: themeManager, settings: settings)
+                                          presentations: presentations, themeManager: themeManager, settings: settings,
+                                          acceptPredictionActionName: L10n.text("Accept Prediction"))
         let pane = EditorPaneViewController(id: id, editor: editor, workspace: workspace)
         editor.delegate = self
         editor.onFocus = { [weak self] in
@@ -384,8 +389,12 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
             editor.jumpToScope(at: offset)
             self.recordJump(from: origin)
         }
+        editor.onSyntaxDocumentChanged = { [weak self, weak pane] in
+            if let pane { self?.updateBreadcrumbCursor(in: pane) }
+        }
         configureReviewCallbacks(for: pane)
         configureLanguageCallbacks(for: pane)
+        configureHover(for: pane)
         pane.breadcrumbs.onOpenFile = { [weak self] url in
             self?.focusPane(id, moveResponder: false)
             self?.openFile(url)
@@ -634,7 +643,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     func editorCursorMoved(_ vc: EditorViewController, line: Int, col: Int) {
         guard let workspaceVC, !reconcilingPanes else { return }
         if let pane = workspaceVC.splitContainer.panes.values.first(where: { $0.editor === vc }) {
-            pane.breadcrumbs.updateCursor(offset: vc.selectedUTF16Range.location)
+            updateBreadcrumbCursor(in: pane)
             if !pane.showingDiff, let tab = editorLayout.activeDocumentID(in: pane.id).map(TabID.document),
                !traversingHistory {
                 let location = NavigationHistory.Location(tab: tab, offset: vc.navigationOffset)

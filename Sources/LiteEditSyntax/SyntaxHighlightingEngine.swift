@@ -1,6 +1,6 @@
 import Foundation
 
-package enum SyntaxTokenRole: Hashable, Sendable {
+package enum SyntaxTokenRole: UInt8, Hashable, Sendable {
     case plain, keyword, string, comment, number, type, function
     case escape, boolean, property, constant, attribute, operatorToken, punctuation, variable, parameter
 }

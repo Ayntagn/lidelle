@@ -3,7 +3,7 @@ import LiteEditPluginSourceControl
 import LiteEditWorkspaceUI
 import AppKit
 import LiteEditCore
-import LiteEditEditor
+@testable import LiteEditEditor
 import LiteEditLSP
 @testable import LiteEditApp
 import XCTest
@@ -96,6 +96,48 @@ final class EditorChromeTests: XCTestCase {
         XCTAssertEqual(bar.segmentTitles, [root.lastPathComponent, "renamed.go"])
         bar.showDiff("Working Tree")
         XCTAssertEqual(bar.segmentTitles, [L10n.text("Source Control"), "Working Tree"])
+    }
+
+    @MainActor
+    func testTypingRetainsEnclosingBreadcrumbUntilTheNewSyntaxRevision() async throws {
+        _ = NSApplication.shared
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Breadcrumb-\(UUID()).go")
+        let source = "package main\nfunc retained() {\n    println(1)\n}\n"
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let suite = "EditingBreadcrumbs.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let window = WindowCoordinator(commands: CommandRegistry(), defaults: defaults)
+        defer { window.deactivateSidebarModules(); window.window?.close() }
+        window.settings.lspStartupMode = .disabled
+        window.openFile(url)
+        let editor = window.activeEditor
+        _ = editor.view
+        let bar = window.focusedPane.breadcrumbs
+        let document = try XCTUnwrap(window.documents.activeDocument)
+        let symbol = DocumentSymbol(name: "retained", detail: nil, kind: 12,
+            range: NavigationRange(start: .init(line: 1, character: 0), end: .init(line: 3, character: 1)),
+            selectionRange: NavigationRange(start: .init(line: 1, character: 5), end: .init(line: 1, character: 13)),
+            children: nil)
+        let input = try XCTUnwrap(editor.textView)
+        let caret = (source as NSString).range(of: "println").location + 1
+        XCTAssertTrue(editor.selectUTF16Range(NSRange(location: caret, length: 0)))
+        bar.updateSymbols([symbol], for: document, offset: caret)
+        XCTAssertEqual(bar.segmentTitles.last, "retained")
+
+        input.insertText("r", replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        XCTAssertEqual(bar.segmentTitles.last, "retained")
+        window.refreshBreadcrumbs()
+        XCTAssertEqual(bar.segmentTitles.last, "retained")
+        let name = (input.string as NSString).range(of: "retained")
+        input.insertText("updated", replacementRange: name)
+        XCTAssertEqual(bar.segmentTitles.last, "retained")
+        for _ in 0..<200 where bar.segmentTitles.last != "updated" {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(bar.segmentTitles.last, "updated")
     }
 
     @MainActor

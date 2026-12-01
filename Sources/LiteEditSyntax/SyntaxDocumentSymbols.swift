@@ -14,7 +14,7 @@ package struct SyntaxDocumentSymbol: Equatable, Sendable {
 }
 
 extension TreeSitterHighlightSnapshot {
-    func documentSymbols() -> [SyntaxDocumentSymbol] {
+    func documentSymbols(cancellation: SyntaxCancellation? = nil) -> [SyntaxDocumentSymbol] {
         if let ready = lock.withLock({ cachedSymbols }) { return ready }
         guard let copy = lock.withLock({ ts_tree_copy(tree) }) else { return [] }
         defer { ts_tree_delete(copy) }
@@ -26,7 +26,7 @@ extension TreeSitterHighlightSnapshot {
         var visited = 0
         while true {
             visited += 1
-            if visited & 2047 == 0, Task.isCancelled { return [] }
+            if visited & 2047 == 0, Task.isCancelled || cancellation?.isCancelled == true { return [] }
             let node = ts_tree_cursor_current_node(&cursor)
             let kind = Self.nodeType(node)
             if let entry = Self.symbol(for: node, type: kind) {
@@ -42,7 +42,7 @@ extension TreeSitterHighlightSnapshot {
             if Self.canContainDeclarations(kind), ts_tree_cursor_goto_first_child(&cursor) { continue }
             while !ts_tree_cursor_goto_next_sibling(&cursor) {
                 guard ts_tree_cursor_goto_parent(&cursor) else {
-                    if !Task.isCancelled {
+                    if !Task.isCancelled, cancellation?.isCancelled != true {
                         lock.withLock {
                             cachedSymbols = result
                             cachedSymbolNameBytes = nameBytes
@@ -54,12 +54,180 @@ extension TreeSitterHighlightSnapshot {
         }
     }
 
+    func hoverDeclarations(for reference: LocalSymbolHoverResolver.Reference, at url: URL?, language: DocumentLanguage,
+                           near offset: Int?, cancellation: SyntaxCancellation? = nil) -> [LocalSymbolHoverResolver.Declaration] {
+        let symbols = documentSymbols(cancellation: cancellation)
+        guard !Task.isCancelled, cancellation?.isCancelled != true,
+              let copy = lock.withLock({ ts_tree_copy(tree) }) else { return [] }
+        defer { ts_tree_delete(copy) }
+        var matches: [(rank: Int, distance: Int, declaration: LocalSymbolHoverResolver.Declaration)] = []
+        for (index, symbol) in symbols.enumerated() {
+            if index.isMultiple(of: 512), Task.isCancelled || cancellation?.isCancelled == true { break }
+            guard symbol.name == reference.name, symbol.kind != .heading, symbol.kind != .section else { continue }
+            let root = ts_tree_root_node(copy)
+            var node = ts_node_named_descendant_for_byte_range(root, UInt32(symbol.range.location * 2),
+                                                               UInt32(NSMaxRange(symbol.range) * 2))
+            while !ts_node_is_null(node) {
+                if let entry = Self.symbol(for: node, type: Self.nodeType(node)), entry.kind == symbol.kind,
+                   Self.nameNodes(for: node, field: entry.field).contains(where: { utf16Range(of: $0) == symbol.range }) {
+                    break
+                }
+                node = ts_node_parent(node)
+            }
+            guard !ts_node_is_null(node), let signature = hoverSignature(for: node, symbol: symbol) else { continue }
+            let rank: Int
+            if let offset, NSLocationInRange(offset, symbol.range) {
+                rank = 0
+            } else if let qualifier = reference.qualifier, hoverQualifier(qualifier, matches: node, signature: signature.text) {
+                rank = 1
+            } else {
+                rank = 2
+            }
+            let distance = offset.map { abs(symbol.range.location - $0) } ?? symbol.range.location
+            let lineStart = text.lineRange(for: NSRange(location: symbol.range.location, length: 0)).location
+            let column = symbol.range.location - lineStart
+            let navigation = NavigationRange(start: .init(line: symbol.line - 1, character: column),
+                                             end: .init(line: symbol.line - 1, character: column + symbol.range.length))
+            let declaration = LocalSymbolHoverResolver.Declaration(
+                name: symbol.name, kind: symbol.kind, signature: signature.text,
+                documentation: leadingHoverComment(before: signature.start) ?? pythonDocstring(in: signature.body, language: language),
+                url: url, range: symbol.range, line: symbol.line, navigationRange: navigation)
+            matches.append((rank, distance, declaration))
+            matches.sort { ($0.rank, $0.distance) < ($1.rank, $1.distance) }
+            if matches.count > 8 { matches.removeLast() }
+        }
+        return matches.map(\.declaration)
+    }
+
+    private func hoverSignature(for node: TSNode, symbol: SyntaxDocumentSymbol) -> (text: String, start: Int, body: TSNode)? {
+        let type = Self.nodeType(node)
+        let parent = ts_node_parent(node)
+        let parentType = Self.nodeType(parent)
+        var start = Int(ts_node_start_byte(node)) / 2
+        if parentType == "export_statement" || parentType == "lexical_declaration" || parentType == "variable_declaration" {
+            start = Int(ts_node_start_byte(parent)) / 2
+        } else if parentType == "type_declaration" {
+            let outer = Int(ts_node_start_byte(parent)) / 2
+            if start - outer <= 20, !text.substring(with: NSRange(location: outer, length: start - outer)).contains("(") {
+                start = outer
+            }
+        }
+        var body = Self.field("body", of: node)
+        if type == "type_spec" {
+            let value = Self.field("type", of: node)
+            if ["struct_type", "interface_type"].contains(Self.nodeType(value)) {
+                let range = utf16Range(of: value)
+                let brace = text.range(of: "{", options: .literal, range: range)
+                if brace.location != NSNotFound {
+                    return hoverSignatureText(from: start, to: brace.location).map { ($0, start, body) }
+                }
+            }
+        }
+        if ts_node_is_null(body) {
+            let value = Self.field("value", of: node)
+            body = Self.field("body", of: value)
+        }
+        if ts_node_is_null(body) {
+            for index in 0..<ts_node_named_child_count(node) {
+                let child = ts_node_named_child(node, index)
+                if ["function_body", "class_body", "enum_class_body", "protocol_body", "interface_body",
+                    "field_declaration_list", "enum_variant_list", "declaration_list"].contains(Self.nodeType(child)) {
+                    body = child
+                    break
+                }
+            }
+        }
+        let end = ts_node_is_null(body) ? Int(ts_node_end_byte(node)) / 2 : Int(ts_node_start_byte(body)) / 2
+        guard end >= NSMaxRange(symbol.range), let signature = hoverSignatureText(from: start, to: end) else { return nil }
+        return (signature, start, body)
+    }
+
+    private func hoverSignatureText(from start: Int, to end: Int) -> String? {
+        guard end > start else { return nil }
+        var limit = start
+        for _ in 0..<6 where limit < end {
+            limit = NSMaxRange(text.lineRange(for: NSRange(location: limit, length: 0)))
+        }
+        limit = min(limit, start + 1_200, end)
+        if limit < length, (0xDC00...0xDFFF).contains(text.character(at: limit)) { limit -= 1 }
+        let signature = text.substring(with: NSRange(location: start, length: limit - start))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !signature.isEmpty else { return nil }
+        return limit < end ? signature + "…" : signature
+    }
+
+    private func hoverQualifier(_ qualifier: String, matches node: TSNode, signature: String) -> Bool {
+        if Self.nodeType(node) == "method_declaration", signature.hasPrefix("func ("),
+           let close = signature.firstIndex(of: ")"),
+           signature[..<close].split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" }).contains(Substring(qualifier)) {
+            return true
+        }
+        var parent = ts_node_parent(node)
+        while !ts_node_is_null(parent) {
+            let name = Self.field("name", of: parent)
+            if !ts_node_is_null(name), text.substring(with: utf16Range(of: name)) == qualifier { return true }
+            parent = ts_node_parent(parent)
+        }
+        return false
+    }
+
+    private func leadingHoverComment(before start: Int) -> String? {
+        var previous = text.lineRange(for: NSRange(location: start, length: 0)).location
+        var comments: [String] = []
+        for _ in 0..<24 where previous > 0 {
+            let line = text.lineRange(for: NSRange(location: previous - 1, length: 1))
+            guard line.length <= 2_048 else { break }
+            let value = text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
+            previous = line.location
+            if value.hasPrefix("//") {
+                comments.append(value.drop(while: { $0 == "/" || $0 == "!" }).trimmingCharacters(in: .whitespaces))
+            } else if comments.isEmpty, value.hasSuffix("*/") {
+                let lower = max(0, NSMaxRange(line) - 8_192)
+                let search = NSRange(location: lower, length: NSMaxRange(line) - lower)
+                let opening = text.range(of: "/*", options: .backwards, range: search)
+                guard opening.location != NSNotFound else { break }
+                let firstLine = text.lineRange(for: NSRange(location: opening.location, length: 0)).location
+                let prefix = text.substring(with: NSRange(location: firstLine, length: opening.location - firstLine))
+                guard prefix.trimmingCharacters(in: .whitespaces).isEmpty else { break }
+                let block = text.substring(with: NSRange(location: opening.location, length: NSMaxRange(line) - opening.location))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return Self.nonEmptyHoverDoc(block.dropFirst(2).dropLast(2).components(separatedBy: .newlines).map {
+                    $0.trimmingCharacters(in: .whitespaces).drop(while: { $0 == "*" }).trimmingCharacters(in: .whitespaces)
+                }.joined(separator: "\n"))
+            } else {
+                break
+            }
+        }
+        return Self.nonEmptyHoverDoc(comments.reversed().joined(separator: "\n"))
+    }
+
+    private func pythonDocstring(in body: TSNode, language: DocumentLanguage) -> String? {
+        guard language == .python, !ts_node_is_null(body) else { return nil }
+        let first = ts_node_named_child(body, 0)
+        let literal = Self.nodeType(first) == "expression_statement" ? ts_node_named_child(first, 0) : first
+        guard Self.nodeType(literal) == "string" else { return nil }
+        let range = utf16Range(of: literal)
+        guard range.length <= 8_192 else { return nil }
+        let value = text.substring(with: range).drop(while: { $0.isLetter })
+        for quote in ["\"\"\"", "'''", "\"", "'"] where value.hasPrefix(quote) && value.hasSuffix(quote) {
+            return Self.nonEmptyHoverDoc(value.dropFirst(quote.count).dropLast(quote.count).components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n"))
+        }
+        return nil
+    }
+
+    private static func nonEmptyHoverDoc(_ value: String) -> String? {
+        let result = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? nil : result
+    }
+
     private static func nodeType(_ node: TSNode) -> String {
         ts_node_is_null(node) ? "" : String(cString: ts_node_type(node))
     }
 
     private static func field(_ name: StaticString, of node: TSNode) -> TSNode {
-        name.withUTF8Buffer { bytes in
+        guard !ts_node_is_null(node) else { return node }
+        return name.withUTF8Buffer { bytes in
             bytes.withMemoryRebound(to: CChar.self) {
                 ts_node_child_by_field_name(node, $0.baseAddress, UInt32($0.count))
             }
@@ -84,7 +252,7 @@ extension TreeSitterHighlightSnapshot {
         }
     }
 
-    private static func symbol(
+    static func symbol(
         for node: TSNode, type: String
     ) -> (kind: SyntaxDocumentSymbol.Kind, field: StaticString)? {
         let kind: SyntaxDocumentSymbol.Kind
@@ -134,7 +302,7 @@ extension TreeSitterHighlightSnapshot {
         return (kind, name)
     }
 
-    private static func nameNodes(for node: TSNode, field fieldName: StaticString) -> [TSNode] {
+    static func nameNodes(for node: TSNode, field fieldName: StaticString) -> [TSNode] {
         let fieldNode = field(fieldName, of: node)
         if !ts_node_is_null(fieldNode) {
             let kind = nodeType(fieldNode)

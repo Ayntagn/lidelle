@@ -77,6 +77,50 @@ final class ViewportAidsTests: XCTestCase {
     }
 
     @MainActor
+    func testTypingKeepsStickyScrollBracketAttributesAndFoldColumnWhileParsing() async throws {
+        _ = NSApplication.shared
+        let events = EventBus()
+        let documents = DocumentStore(events: events)
+        let doc = documents.newDocument()
+        documents.setLanguage(.go, for: doc.id)
+        let body = (1...60).map { "    println(\($0))\n" }.joined()
+        documents.updateContent(id: doc.id, content: "package p\nfunc keep() {\n" + body + "}\n")
+        let editor = EditorViewController(documents: documents, events: events)
+        editor.view.frame = NSRect(x: 0, y: 0, width: 480, height: 180)
+        editor.view.layoutSubtreeIfNeeded()
+        let input = try XCTUnwrap(editor.textView as? EditorTextView)
+        let layout = try XCTUnwrap(input.layoutManager)
+        let offset = (input.string as NSString).range(of: "(31)").location
+        for _ in 0..<200 where editor.paneFolds.regions.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        editor.scrubOverview(to: 0.5)
+        input.setSelectedRange(NSRange(location: offset, length: 0))
+        editor.syntaxViewportChanged()
+        editor.view.layoutSubtreeIfNeeded()
+        let overlay = try XCTUnwrap(editor.stickyOverlay)
+        let height = try XCTUnwrap(editor.stickyHeight?.constant)
+        let width = try XCTUnwrap(editor.lineNumbers?.requestedWidth)
+        let pair = try XCTUnwrap(editor.bracketPair)
+        XCTAssertGreaterThan(width, 48)
+        XCTAssertNotNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: offset, effectiveRange: nil))
+
+        input.insertText("x", replacementRange: NSRange(location: offset, length: 0))
+
+        // The worker's callback is delivered on the main actor. No await
+        // occurs between the native edit and these pending-revision assertions.
+        XCTAssertTrue(editor.stickyOverlay === overlay)
+        XCTAssertTrue(overlay.superview === editor.view)
+        XCTAssertEqual(editor.stickyHeight?.constant, height)
+        XCTAssertEqual(editor.lineNumbers?.requestedWidth, width)
+        XCTAssertEqual(editor.bracketPair?.opening.location, pair.opening.location + 1)
+        XCTAssertEqual(editor.bracketPair?.closing.location, pair.closing.location + 1)
+        XCTAssertNotNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: offset + 1, effectiveRange: nil))
+        XCTAssertNotNil(layout.temporaryAttribute(.backgroundColor, atCharacterIndex: offset + 1, effectiveRange: nil))
+        XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: offset, effectiveRange: nil))
+    }
+
+    @MainActor
     func testScrubbingLargeDocumentDoesNotMoveCaretAndFindUsesPixelBins() async {
         let events = EventBus()
         let documents = DocumentStore(events: events)

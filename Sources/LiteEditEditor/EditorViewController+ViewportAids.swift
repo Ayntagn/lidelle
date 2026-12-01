@@ -51,19 +51,73 @@ extension EditorViewController {
         syntaxViewportChanged()
     }
 
-    func prepareViewportAidsForEdit() {
+    func prepareViewportAidsForEdit(at offset: Int?) {
         clearOccurrenceHighlight()
-        if !bracketTokens.isEmpty { clearBracketViewport() }
-        if bracketPair != nil { clearBracketPair() }
+        lineNumbers?.captureEditBand(at: offset)
+    }
+
+    func rebaseBracketDecorations(through edits: [SyntaxEdit]) {
+        guard !edits.isEmpty, !bracketTokens.isEmpty || bracketPair != nil else { return }
+        // TextKit already shifted its temporary attributes as it processed
+        // these replacements. Keep their bookkeeping in the same coordinates.
+        func preserved(_ range: NSRange) -> NSRange? {
+            var range = range
+            for edit in edits {
+                if NSMaxRange(range) <= edit.oldRange.location { continue }
+                guard range.location >= NSMaxRange(edit.oldRange) else { return nil }
+                range.location += edit.newRange.length - edit.oldRange.length
+            }
+            return range
+        }
+        bracketTokens = bracketTokens.compactMap { token in
+            preserved(token.range).map { BracketTokenSpan(range: $0, depth: token.depth) }
+        }
+        // A batched edit can discard temporary attributes on the untouched
+        // text between its replacements. Restore only missing bracket colors.
+        if edits.count > 1, let layout = textView.layoutManager {
+            let colors = Theme.bracketColors
+            for token in bracketTokens where layout.temporaryAttribute(
+                .foregroundColor, atCharacterIndex: token.range.location, effectiveRange: nil) == nil {
+                layout.addTemporaryAttribute(.foregroundColor, value: colors[token.depth % colors.count],
+                                             forCharacterRange: token.range)
+            }
+        }
+        guard let pair = bracketPair else { return }
+        let opening = preserved(pair.opening)
+        let closing = preserved(pair.closing)
+        if let opening, let closing {
+            bracketPair = BracketPairMatch(opening: opening, closing: closing)
+            if edits.count > 1, let layout = textView.layoutManager {
+                let color = (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.13)
+                for range in [opening, closing] where layout.temporaryAttribute(
+                    .backgroundColor, atCharacterIndex: range.location, effectiveRange: nil) == nil {
+                    layout.addTemporaryAttribute(.backgroundColor, value: color, forCharacterRange: range)
+                }
+            }
+            (textView as? EditorTextView)?.activeBrackets = [opening, closing]
+        } else {
+            for range in [opening, closing].compactMap({ $0 }) {
+                textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+            }
+            bracketPair = nil
+            (textView as? EditorTextView)?.activeBrackets = []
+        }
     }
 
     func resetViewportAids() {
+        overviewWork?.cancel()
+        overviewWork = nil
         overviewFind = nil
         clearLineChanges()
+        resetSyntaxViewportAids()
+    }
+
+    func resetSyntaxViewportAids() {
         clearBracketViewport()
         clearBracketPair()
         removeStickyOverlay()
         stickyOffset = nil
+        lineNumbers?.showsFolds = false
     }
 
     func syntaxViewportChanged() {
@@ -82,19 +136,24 @@ extension EditorViewController {
         if !brackets { clearBracketViewport(); clearBracketPair() }
         guard (sticky || brackets), let presentation = documentPresentation, !presentation.hasPendingText,
               (textView as? EditorTextView)?.isComposing != true else { return }
-        // Also clear the previous revision while the worker is parsing.
         let range = visible ?? visibleCharacters()
         let viewportHeight = scrollView.contentView.bounds.height
-        if sticky && (stickyOffset != range?.location || range == nil || stickyViewportHeight != viewportHeight) {
-            stickyOffset = range?.location
-            stickyViewportHeight = viewportHeight
-            let headers = range.map { presentation.syntax.stickyHeaders(for: presentation.document, at: $0.location) } ?? []
-            setStickyHeaders(headers, viewportHeight: viewportHeight)
+        if sticky {
+            if presentation.storage.length == 0 || range?.location == 0 ||
+                scrollView.documentVisibleRect.minY <= textView.textContainerOrigin.y {
+                removeStickyOverlay()
+                stickyOffset = 0
+            } else if let offset = range?.location, stickyOffset != offset || stickyViewportHeight != viewportHeight,
+                      let headers = presentation.syntax.readyStickyHeaders(for: presentation.document, at: offset) {
+                stickyOffset = offset
+                stickyViewportHeight = viewportHeight
+                setStickyHeaders(headers, viewportHeight: viewportHeight)
+            }
         }
-        if brackets {
-            if range != bracketViewport {
+        if brackets, !presentation.syntax.isAwaitingTreeSitter(for: presentation.document) {
+            if let range, range != bracketViewport {
                 bracketViewport = range
-                let parts = range.map { paneFolds.hasHiddenText ? paneFolds.visibleParts(of: $0) : [$0] } ?? []
+                let parts = paneFolds.hasHiddenText ? paneFolds.visibleParts(of: range) : [range]
                 let tokens = parts.compactMap(bracketRange).flatMap {
                     presentation.syntax.bracketTokens(for: presentation.document, in: $0)
                 }
@@ -152,31 +211,36 @@ extension EditorViewController {
 
     func updateBracketCaret() {
         guard aidEnabled(.bracketColorization), let presentation = documentPresentation, !presentation.hasPendingText,
-              (textView as? EditorTextView)?.isComposing != true else { return }
+              !isTypingInsertion, (textView as? EditorTextView)?.isComposing != true,
+              !presentation.syntax.isAwaitingTreeSitter(for: presentation.document) else { return }
         let selection = selectedUTF16Range
         let caret = selection.length == 0 ? selection.location : -1
+        if caret < 0 { clearBracketPair(); return }
         guard bracketCaret != caret else { return }
-        let match = presentation.syntax.bracketPair(for: presentation.document, at: caret)
-        if match != bracketPair { clearBracketPair() }
         bracketCaret = caret
-        guard let match, match != bracketPair, let layout = textView.layoutManager else { return }
-        bracketPair = match
-        for range in [match.opening, match.closing] {
-            layout.addTemporaryAttribute(.backgroundColor, value: (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.13),
-                                         forCharacterRange: range)
-        }
-        (textView as? EditorTextView)?.activeBrackets = [match.opening, match.closing]
+        paintBracketPair(presentation.syntax.bracketPair(for: presentation.document, at: caret))
     }
 
     func clearBracketPair() {
-        if let pair = bracketPair, let layout = textView.layoutManager, let length = textView.textStorage?.length {
-            for range in [pair.opening, pair.closing] where NSMaxRange(range) <= length {
+        paintBracketPair(nil)
+        bracketCaret = nil
+    }
+
+    private func paintBracketPair(_ pair: BracketPairMatch?) {
+        guard pair != bracketPair else { return }
+        let old = bracketPair.map { [$0.opening, $0.closing] } ?? []
+        let new = pair.map { [$0.opening, $0.closing] } ?? []
+        if let layout = textView.layoutManager, let length = textView.textStorage?.length {
+            for range in old where NSMaxRange(range) <= length && !new.contains(range) {
                 layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
             }
+            let color = (themePalette?.cursor ?? Theme.cursor).withAlphaComponent(0.13)
+            for range in new where !old.contains(range) {
+                layout.addTemporaryAttribute(.backgroundColor, value: color, forCharacterRange: range)
+            }
         }
-        if bracketPair != nil { (textView as? EditorTextView)?.activeBrackets = [] }
-        bracketPair = nil
-        bracketCaret = nil
+        bracketPair = pair
+        (textView as? EditorTextView)?.activeBrackets = new
     }
 
     private func setStickyHeaders(_ candidates: [StickyScopeHeader], viewportHeight: CGFloat) {
@@ -239,11 +303,27 @@ extension EditorViewController {
         }
     }
 
-    package func clearLineChanges() {
+    package func clearLineChanges(refreshOverview: Bool = true) {
         lineChangeRevision = nil
         guard lineNumbers?.lineChanges.isEmpty == false else { return }
         lineNumbers?.lineChanges = []
-        rebuildOverview()
+        if refreshOverview { rebuildOverview() }
+    }
+
+    func scheduleOverviewRebuild() {
+        overviewWork?.cancel()
+        guard overviewBar != nil else { overviewWork = nil; return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.overviewWork = nil
+            if let find = self.overviewFind {
+                _ = self.countOverviewFind(find.query, caseSensitive: find.caseSensitive, regex: find.regex)
+            } else {
+                self.rebuildOverview()
+            }
+        }
+        overviewWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
     }
 
     func rebuildOverview() {

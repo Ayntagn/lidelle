@@ -26,7 +26,6 @@ package final class LanguageSupportModule: EditorModule {
         Action(.goToDefinition, "Go to Definition", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: []),
         Action(.peekDefinition, "Peek Definition", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .option),
         Action(.findReferences, "Find References", String(UnicodeScalar(NSF12FunctionKey)!), modifiers: .shift),
-        Action(.hoverDocumentation, "Hover Documentation", " ", modifiers: .option),
         Action(.showOutline, "Document Outline"),
         Action(.documentSymbolPicker, "Go to Symbol in Editor", "O", modifiers: [.command, .shift]),
         Action(.signatureHelp, "Signature Help", " ", modifiers: [.command, .shift]),
@@ -186,6 +185,99 @@ package final class LanguageSupportModule: EditorModule {
     private func isReady(_ id: DocumentID) -> Bool {
         guard let route = openedRoutes[id], wantedRoutes[id] == route, case .ready = statuses[route.key] else { return false }
         return true
+    }
+
+    func hoverIfReady(_ request: EditorHoverRequest) async -> EditorHoverInfo? {
+        let document = request.document
+        guard !request.isPassive || request.reference != nil,
+              settings.lspStartupMode != .disabled, isReady(document.id), let session,
+              let route = openedRoutes[document.id], let token = sessionTokens[route.key] else { return nil }
+        func isStillReady() -> Bool {
+            guard !Task.isCancelled, pluginHost?.isValid != false, settings.lspStartupMode != .disabled,
+                  openedRoutes[document.id] == route, sessionTokens[route.key] == token, isReady(document.id),
+                  let current = context?.documents.document(id: document.id) else { return false }
+            return current.revision == document.revision && current.language == document.language && current.fileURL == document.fileURL
+        }
+        await syncTask?.value
+        guard isStillReady() else { return nil }
+        recordActivity(for: route.key)
+        let offset = request.reference.flatMap { NSMaxRange($0.range) == request.offset ? $0.range.location : nil } ?? request.offset
+        async let hover = try? session.hover(document: document, offset: offset)
+        async let definition = try? session.definition(document: document, offset: offset)
+        let (contents, locations) = await (hover, definition)
+        guard isStillReady() else { return nil }
+        let open = context?.documents.documents ?? []
+        let result = await Task.detached(priority: .userInitiated) {
+            var info = Self.hoverContent(contents)
+            info.definitionLocations = (locations ?? []).prefix(8).compactMap {
+                Self.hoverTarget($0, openDocuments: open)
+            }
+            return info
+        }.value
+        guard isStillReady(), !result.isEmpty else { return nil }
+        return result
+    }
+
+    private nonisolated static func hoverContent(_ hover: LSPHover?) -> EditorHoverInfo {
+        guard let hover else { return .init() }
+        let raw = String(hover.text.prefix(16_000)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return .init() }
+        var signature: String?
+        var documentation = raw
+        if let fence = raw.range(of: "```"),
+           let firstLine = raw[fence.upperBound...].firstIndex(of: "\n"),
+           let closing = raw.range(of: "```", range: raw.index(after: firstLine)..<raw.endIndex) {
+            signature = String(raw[raw.index(after: firstLine)..<closing.lowerBound])
+            documentation = String(raw[..<fence.lowerBound]) + String(raw[closing.upperBound...])
+        } else if case .string? = hover.contents["language"] {
+            signature = raw
+            documentation = ""
+        } else if let firstLine = raw.split(separator: "\n").first,
+                  firstLine.contains("(") && firstLine.contains(")") {
+            signature = String(firstLine)
+            documentation = String(raw.dropFirst(firstLine.count))
+        }
+        signature = signature.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap {
+            $0.isEmpty ? nil : String($0.prefix(1_200))
+        }
+        documentation = documentation.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleaned = try? AttributedString(markdown: documentation, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            documentation = String(cleaned.characters)
+        }
+        let kind: SyntaxDocumentSymbol.Kind?
+        if signature?.hasPrefix("func (") == true { kind = .method }
+        else if let word = signature?.split(whereSeparator: \.isWhitespace).first(where: {
+            ["func", "fn", "function", "def", "type", "interface", "class", "struct", "enum", "var", "const"].contains($0)
+        }) {
+            switch word {
+            case "func", "fn", "function", "def": kind = .function
+            case "type", "interface", "class", "struct", "enum": kind = .type
+            case "var": kind = .variable
+            default: kind = .constant
+            }
+        } else { kind = nil }
+        return .init(signature: signature, symbolKind: kind, documentation: documentation.isEmpty ? nil : documentation)
+    }
+
+    private nonisolated static func hoverTarget(_ location: DocumentLocation, openDocuments: [Document]) -> EditorHoverTarget? {
+        guard let url = FileDocumentURI.decode(location.uri) else { return nil }
+        let source: String
+        if let open = openDocuments.first(where: { $0.isContentLoaded && $0.fileURL.map(FileDocumentURI.encode) == location.uri }) {
+            source = open.content
+        } else {
+            guard let stat = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  stat.isRegularFile == true, (stat.fileSize ?? Int.max) <= 16 * 1024 * 1024,
+                  let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            source = text
+        }
+        let map = TextCoordinateMap(lspText: source)
+        guard let literalRange = location.range.utf16Range(using: map) else { return nil }
+        let line = location.range.start.line + 1
+        let preview = map.lineRange(forOneBasedLine: line).map {
+            (source as NSString).substring(with: NSRange(location: $0.location, length: min($0.length, 300)))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } ?? ""
+        return .init(url: url, utf16Range: literalRange, line: line, preview: preview, navigationRange: location.range)
     }
     private var signatureTriggers: Set<String> {
         guard let key = activeRoute?.key, let capabilities = capabilities[key] else { return [] }
@@ -1122,6 +1214,10 @@ package final class LanguageSupportModule: EditorModule {
             requestSignatureHelp()
         case .completeCode:
             showCompletions(intent: pickerIntent)
+        case .hoverDocumentation:
+            guard let editor else { return }
+            editor.requestHoverDocumentation(atUTF16Offset: offset ?? editor.selectedUTF16Range.location,
+                                             emptyMessage: L10n.text("No documentation available."))
         default:
             guard isEditorVisible(), let editor, let document = context?.documents.activeDocument,
                   requestServer(for: document) else {
@@ -1254,12 +1350,6 @@ package final class LanguageSupportModule: EditorModule {
             controller?.setItems(rows, for: .references, emptyMessage: L10n.text("No references found."))
         case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
             try await showHierarchy(command, session: session, token: token, document: document, offset: offset)
-        case .hoverDocumentation:
-            let hover = try await session.hover(document: document, offset: offset)
-            guard isCurrent(document, token: token) else { return }
-            let diagnostics = diagnosticsAt(selection, in: document)
-            let text = ([hover?.text].compactMap { $0 } + diagnostics.map(\.message)).joined(separator: "\n\n")
-            editor.showHover(text.isEmpty ? L10n.text("No documentation available.") : text, atUTF16Offset: offset)
         case .renameSymbol:
             let name = await prompt(title: L10n.text("Rename Symbol"), button: L10n.text("Rename"), placeholder: L10n.text("New name"))
             guard let name, !name.isEmpty, isCurrent(document, token: token), let context else { return }
@@ -1538,7 +1628,9 @@ package final class LanguageSupportModule: EditorModule {
         }
         dismissSignatureHelp()
         let panel = QuickOpenPanel(relativeTo: window, source: source)
-        panel.onDismiss = { [weak self, weak panel] _ in
+        let completionEditor = command == .completeCode ? editor : nil
+        panel.onDismiss = { [weak self, weak panel, weak completionEditor] _ in
+            completionEditor?.setInlinePredictionCompletionVisible(false)
             guard let self, self.picker === panel else { return }
             self.pickerTask?.cancel()
             self.pickerTask = nil
@@ -1549,6 +1641,7 @@ package final class LanguageSupportModule: EditorModule {
         guard floatingPickers.present(panel, in: window, intent: intent) else { return nil }
         picker = panel
         pickerCommand = command
+        completionEditor?.setInlinePredictionCompletionVisible(true)
         return panel
     }
 

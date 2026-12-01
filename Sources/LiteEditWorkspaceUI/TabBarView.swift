@@ -106,8 +106,8 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     package required init?(coder: NSCoder) { fatalError() }
 
     package func updateHistory(back: Bool, forward: Bool) {
-        backButton.isEnabled = back
-        forwardButton.isEnabled = forward
+        if backButton.isEnabled != back { backButton.isEnabled = back }
+        if forwardButton.isEnabled != forward { forwardButton.isEnabled = forward }
     }
 
     package func updateSplit(label: String?, active: Bool) {
@@ -192,6 +192,10 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
     }
 
     package func updateTab(_ item: TabItem) { track.updateTab(item) }
+
+    package func updateModification(for id: TabID, isModified: Bool) {
+        track.updateModification(for: id, isModified: isModified)
+    }
 
     fileprivate func activateTab(_ id: TabID) {
         onSelect?(id)
@@ -375,6 +379,12 @@ private final class TabStripCanvasView: NSView, NSViewToolTipOwner {
         tabs[index] = tab
         invalidate(tab.id)
         if let pair = elements?[tab.id] { updateLabels(for: tab, pair: pair) }
+    }
+
+    func updateModification(for id: TabID, isModified: Bool) {
+        guard let index = indices[id], tabs[index].isModified != isModified else { return }
+        let current = tabs[index]
+        updateTab(TabItem(id: id, title: current.title, isModified: isModified, icon: current.icon))
     }
 
     func updateGeometry(tabWidth: CGFloat, height: CGFloat) {

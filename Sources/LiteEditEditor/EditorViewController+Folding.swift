@@ -13,16 +13,20 @@ final class PaneFoldState: NSObject, @preconcurrency NSLayoutManagerDelegate {
     private var language: DocumentLanguage?
     private var tabWidth: Int?
 
-    func refresh(_ regions: [FoldRegion], document: Document, tabWidth: Int, in view: NSTextView) {
-        guard revision != document.revision || language != document.language || self.tabWidth != tabWidth else { return }
+    var hasCurrentStructure: Bool { revision != nil }
+
+    func refresh(_ regions: [FoldRegion], document: Document, tabWidth: Int, in view: NSTextView) -> Bool {
+        guard revision != document.revision || language != document.language || self.tabWidth != tabWidth else { return false }
         let languageChanged = language != document.language
         revision = document.revision
         language = document.language
         self.tabWidth = tabWidth
-        self.regions = Dictionary(regions.map { ($0.startLine, $0) }, uniquingKeysWith: {
+        let newRegions = Dictionary(regions.map { ($0.startLine, $0) }, uniquingKeysWith: {
             $0.endUTF16 >= $1.endUTF16 ? $0 : $1
         })
-        guard !collapsed.isEmpty else { return }
+        let indicatorsChanged = self.regions.count != newRegions.count || self.regions.keys.contains { newRegions[$0] == nil }
+        self.regions = newRegions
+        guard !collapsed.isEmpty else { return indicatorsChanged }
         let source = view.string as NSString
         let byBodyStart = Dictionary(self.regions.values.map { (body(of: $0, in: source).location, $0) },
                                      uniquingKeysWith: { first, _ in first })
@@ -34,7 +38,9 @@ final class PaneFoldState: NSObject, @preconcurrency NSLayoutManagerDelegate {
                 }
             }
         }
+        let collapsedChanged = next != collapsed
         replaceCollapsed(next, in: view)
+        return indicatorsChanged || collapsedChanged
     }
 
     func discardStaleLanguage(_ document: Document, in view: NSTextView) {
@@ -57,13 +63,14 @@ final class PaneFoldState: NSObject, @preconcurrency NSLayoutManagerDelegate {
 
     func toggle(_ line: Int, in view: NSTextView, unfoldingOnly: Bool = false) {
         var next = collapsed
-        if next.removeValue(forKey: line) == nil, !unfoldingOnly, let region = regions[line] {
+        if next.removeValue(forKey: line) == nil, !unfoldingOnly, hasCurrentStructure, let region = regions[line] {
             next[line] = body(of: region, in: view.string as NSString)
         }
         install(next, in: view)
     }
 
     func collapseAll(in view: NSTextView) {
+        guard hasCurrentStructure else { return }
         let source = view.string as NSString
         install(regions.mapValues { body(of: $0, in: source) }, in: view)
     }
@@ -111,7 +118,9 @@ final class PaneFoldState: NSObject, @preconcurrency NSLayoutManagerDelegate {
 
     func rebase(through edits: [EditorTextEdit], in view: NSTextView) {
         guard !edits.isEmpty else { return }
-        invalidateStructure()
+        // Keep the gutter's fold indicators until the next snapshot is ready.
+        // Pending regions are used for drawing only, not for collapsing text.
+        revision = nil
         guard !collapsed.isEmpty else { return }
         let source = view.string as NSString
         var moved: [Int: NSRange] = [:]
@@ -223,11 +232,10 @@ extension EditorViewController {
         guard aidEnabled(.codeFolding), let presentation = documentPresentation, !presentation.hasPendingText else { return }
         let document = presentation.document
         paneFolds.discardStaleLanguage(document, in: textView)
-        if let regions = presentation.syntax.availableFoldRegions(for: document, tabWidth: textSettings.tabWidth) {
-            paneFolds.refresh(regions, document: document, tabWidth: textSettings.tabWidth, in: textView)
-        }
+        guard let regions = presentation.syntax.availableFoldRegions(for: document, tabWidth: textSettings.tabWidth) else { return }
+        let indicatorsChanged = paneFolds.refresh(regions, document: document, tabWidth: textSettings.tabWidth, in: textView)
         lineNumbers?.showsFolds = !paneFolds.regions.isEmpty
-        lineNumbers?.needsDisplay = true
+        if indicatorsChanged { lineNumbers?.needsDisplay = true }
     }
 
     func toggleFold(at line: Int? = nil, unfoldingOnly: Bool = false) {

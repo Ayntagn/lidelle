@@ -103,6 +103,7 @@ package final class ModuleSettingsStore {
         case viewportAid(ViewportAid)
         case invisibleCharacters
         case inlineBlame
+        case inlinePrediction
     }
 
     private let defaults: UserDefaults
@@ -279,6 +280,15 @@ package final class ModuleSettingsStore {
             guard newValue != inlineBlameEnabled else { return }
             defaults.set(newValue, forKey: "LiteEdit.Editor.InlineBlame")
             events.emit(.moduleSettingsChanged(.inlineBlame))
+        }
+    }
+
+    package var inlinePredictionEnabled: Bool {
+        get { defaults.object(forKey: "LiteEdit.InlinePredictionEnabled") as? Bool ?? true }
+        set {
+            guard newValue != inlinePredictionEnabled else { return }
+            defaults.set(newValue, forKey: "LiteEdit.InlinePredictionEnabled")
+            events.emit(.moduleSettingsChanged(.inlinePrediction))
         }
     }
 

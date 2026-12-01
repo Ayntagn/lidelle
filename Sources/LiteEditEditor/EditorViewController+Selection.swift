@@ -8,6 +8,7 @@ extension EditorViewController {
         guard !ranges.isEmpty else { return }
         for range in ranges { revealFold(for: range) }
         multiEditCursors = ranges.count > 1 ? ranges : []
+        if !multiEditCursors.isEmpty { dismissInlinePrediction() }
         primaryMultiSelection = ranges.count > 1 ? primary : nil
         isInstallingEditingSelections = true
         defer { isInstallingEditingSelections = false }

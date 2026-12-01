@@ -30,7 +30,7 @@ extension TreeSitterPerformanceTests {
                 try autoreleasepool {
                     let start = sample * lineLength
                     let viewport = file.lineRange(for: NSRange(location: start - 3000, length: 40 * lineLength + 6000))
-                    let storage = NSTextStorage(string: text, attributes: attributes)
+                    let storage = EditorTextStorage(text, attributes: attributes)
                     let (tokens, duration) = n5Timed {
                         let tokens = snapshot.tokens(in: viewport)
                         let batch = SyntaxHighlightBatch(range: viewport, stage: .resumableLexer,

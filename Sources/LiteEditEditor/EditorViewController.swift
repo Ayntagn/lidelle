@@ -47,9 +47,13 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     package var onPeekDefinitionClick: ((Int) -> Bool)?
     package var onTypeLanguageCharacter: ((String) -> Void)?
     package var onCancelLanguageHelp: (() -> Bool)?
+    package var onResolveSymbolHover: ((EditorHoverRequest) async -> EditorHoverPresentation?)? {
+        didSet { if isViewLoaded { configureHoverTracking() } }
+    }
     package var onResignEditorFocus: (() -> Void)?
     package var onFocus: (() -> Void)?
     package var onExplicitDocumentEdit: ((Document, Int, [EditorTextEdit]) -> Void)?
+    package var onSyntaxDocumentChanged: (() -> Void)?
     package weak var findHUD: NSView? {
         didSet {
             guard findHUD !== oldValue else { return }
@@ -104,6 +108,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private(set) var effectiveLineEnding: String?
 
     let settings: ModuleSettingsStore?
+    let acceptPredictionActionName: String
+    var inlinePredictionCompletionVisible = false
+    var inlinePredictionSignatureHelpVisible = false
+    var inlinePredictionTabs: InlinePredictionTabLookup?
+    var openPredictionDocuments: [Document] { documents.documents }
     var enabledViewportAids = Set(ViewportAid.allCases)
     package var onScopeJump: ((Int) -> Void)?
     package var onLineChangeClick: ((Int) -> Void)?
@@ -111,6 +120,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     var stickyOverlay: StickyScrollOverlayView?
     var stickyHeight: NSLayoutConstraint?
     var overviewBar: EditorOverviewBarView?
+    var overviewWork: DispatchWorkItem?
     var scrollTrailing: NSLayoutConstraint?
     var bracketViewport: NSRange?
     var bracketTokens: [BracketTokenSpan] = []
@@ -130,12 +140,13 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     private var suppressAutoIndent = false
     private var displayedDiagnostics: [EditorDiagnostic] = []
     private var displaysInlayHints = false
-    private var hoverPopover: NSPopover?
+    var symbolHover: SymbolHoverInteraction?
 
     package init(
         documents: DocumentStore, events: EventBus, paneID: PaneID? = nil,
         presentations: EditorPresentationRegistry? = nil, themeManager: ThemeManager? = nil,
-        settings: ModuleSettingsStore? = nil, usesExplicitBinding: Bool = false
+        settings: ModuleSettingsStore? = nil, usesExplicitBinding: Bool = false,
+        acceptPredictionActionName: String = "Accept Prediction"
     ) {
         self.documents = documents
         self.events = events
@@ -144,6 +155,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         self.presentations = presentations ?? EditorPresentationRegistry(documents: documents, events: events)
         self.themeManager = themeManager
         self.settings = settings
+        self.acceptPredictionActionName = acceptPredictionActionName
         super.init(nibName: nil, bundle: nil)
         self.presentations.register(self)
         subscription = events.subscribe { [weak self] event in self?.handle(event) }
@@ -220,7 +232,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         input?.onResignFocus = { [weak self] in
             guard let self else { return }
             self.finishMarkedText()
-            self.dismissHover()
+            self.symbolHover?.editorResignedFocus()
+            self.dismissInlinePrediction()
             self.onResignEditorFocus?()
             self.documentPresentation?.breakUndoCoalescing(for: self)
         }
@@ -230,8 +243,16 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             return true
         }
         input?.onBeginComposition = { [weak self] in self?.exitMultiEdit() }
-        input?.onTypeCharacter = { [weak self] in self?.onTypeLanguageCharacter?($0) }
+        input?.onTypeCharacter = { [weak self] character in
+            guard let self else { return }
+            self.updateInlinePrediction(afterTyping: character)
+            self.onTypeLanguageCharacter?(character)
+        }
+        input?.onAcceptInlinePrediction = { [weak self] step in self?.acceptInlinePrediction(step: step) == true }
+        input?.onDismissInlinePrediction = { [weak self] in self?.handleInlinePredictionEscape() == true }
         input?.onCancelLanguageHelp = { [weak self] in self?.onCancelLanguageHelp?() == true }
+        input?.onDismissHover = { [weak self] in self?.dismissHoverOnEscape() == true }
+        configureHoverTracking()
         input?.onSelectColumn = { [weak self] anchor, point in self?.selectColumn(from: anchor, to: point) }
         input?.foldState = paneFolds
         input?.onUnfold = { [weak self] line in self?.toggleFold(at: line, unfoldingOnly: true) }
@@ -244,6 +265,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         input?.onCompositionChange = { [weak self] in
             guard let self else { return }
             if (self.textView as? EditorTextView)?.isComposing == true {
+                self.dismissInlinePrediction()
                 self.documentPresentation?.prepareEdit(origin: self)
             } else {
                 self.publishTextChange()
@@ -272,8 +294,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         scrollTrailing = scrollView.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
         lineNumbers?.onDiagnosticClick = { [weak self] line in self?.showDiagnostics(on: line) }
 
-        wrapper.addSubview(lineNumbers!)
         wrapper.addSubview(scrollView)
+        wrapper.addSubview(lineNumbers!)
         NSLayoutConstraint.activate([
             lineNumbers!.topAnchor.constraint(equalTo: wrapper.topAnchor),
             lineNumbers!.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
@@ -342,11 +364,17 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     @objc private func boundsChanged(_ n: Notification) {
+        let bounds = scrollView.contentView.bounds
+        guard lastViewportBounds != bounds else { return }
+        lastViewportBounds = bounds
+        dismissHover()
         lineNumbers?.needsDisplay = true
         updateOverviewScroll()
         scheduleScrollHighlight()
         scheduleOccurrenceHighlight()
     }
+
+    private var lastViewportBounds: NSRect?
 
     func scheduleScrollHighlight() {
         scrollHighlightItem?.cancel()
@@ -446,10 +474,18 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             if isViewLoaded { configureViewportAids() }
         case .moduleSettingsChanged(.inlineBlame):
             if settings?.inlineBlameEnabled != true { clearInlineBlame() }
+        case .moduleSettingsChanged(.inlinePrediction):
+            if settings?.inlinePredictionEnabled == false {
+                dismissInlinePrediction()
+                inlinePredictionTabs = nil
+            }
+        case let .documentLanguageChanged(id) where presentedDocumentID == id:
+            dismissInlinePrediction()
         case let .documentEditabilityChanged(id), let .documentContentChanged(id, _):
             if isViewLoaded, documentPresentation?.document.id == id,
                let document = documents.document(id: id) {
                 textView.isEditable = !isReadOnly && !document.isStreaming && !document.isAssetPlaceholder
+                if !textView.isEditable { dismissInlinePrediction() }
             }
         case let .documentClosed(id):
             savedFolds[id] = nil
@@ -462,7 +498,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package func makeBoundEditor() -> EditorViewController {
         EditorViewController(documents: documents, events: events, presentations: presentations,
-                             themeManager: themeManager, settings: settings, usesExplicitBinding: true)
+                             themeManager: themeManager, settings: settings, usesExplicitBinding: true,
+                             acceptPredictionActionName: acceptPredictionActionName)
     }
 
     package func bindReviewDocument(_ document: Document?, snapshot: Bool = false, firstLine: Int = 1) {
@@ -492,7 +529,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     package func setReviewReadOnly(_ readOnly: Bool) {
         precondition(usesExplicitBinding)
-        if readOnly { finishMarkedText() }
+        if readOnly {
+            finishMarkedText()
+            dismissInlinePrediction()
+        }
         isReadOnly = readOnly || snapshotPresentation
         if let document = boundDocument {
             textView.isEditable = !isReadOnly && !document.isStreaming && !document.isAssetPlaceholder
@@ -555,6 +595,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         // Finish marked text before detaching its NSTextView from the shared document.
         finishMarkedText()
         dismissHover()
+        dismissInlinePrediction()
+        inlinePredictionTabs = nil
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         scrollHighlightItem?.cancel()
@@ -690,24 +732,22 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         emitCursor()
     }
 
-    func finishDocumentEdit() {
+    func finishDocumentEdit(editedRange: NSRange? = nil, lineCountChanged: Bool = false) {
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         enableSparseLayoutIfNeeded()
         dismissHover()
+        if !isTypingInsertion { dismissInlinePrediction() }
         clearInlineBlame()
         refreshLanguageDecorations()
         if let document = boundDocument, lineChangeRevision != document.revision || document.isModified {
-            clearLineChanges()
+            clearLineChanges(refreshOverview: false)
         }
         syntaxViewportChanged()
         scheduleOccurrenceHighlight()
-        if let find = overviewFind {
-            _ = countOverviewFind(find.query, caseSensitive: find.caseSensitive, regex: find.regex)
-        } else {
-            rebuildOverview()
-        }
-        lineNumbers?.needsDisplay = true
+        scheduleOverviewRebuild()
+        lineNumbers?.invalidateEdit(at: editedRange?.location, lineCountChanged: lineCountChanged)
+        (textView as? EditorTextView)?.invalidateWhitespaceSelection()
         emitCursor()
     }
 
@@ -840,8 +880,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
                 severities[line] = diagnostic.severity
             }
         }
-        lineNumbers?.diagnosticSeverities = severities
-        rebuildOverview()
+        if lineNumbers?.diagnosticSeverities != severities {
+            lineNumbers?.diagnosticSeverities = severities
+            scheduleOverviewRebuild()
+        }
     }
 
     private func displayInlayHints(_ values: [EditorInlayHint]) {
@@ -850,39 +892,24 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         displaysInlayHints = !values.isEmpty
     }
 
-    package func showHover(_ text: String, atUTF16Offset offset: Int) {
-        guard !text.isEmpty, let view = textView as? EditorTextView, view.window != nil,
-              let anchor = view.anchorRect(atUTF16Offset: offset, requiringViewportLayout: true),
-              anchor.intersects(view.visibleRect) else { return }
+    func makeHoverRequest(at offset: Int, isPassive: Bool) -> EditorHoverRequest? {
+        guard let document = boundDocument, let text = textView as? EditorTextView, !text.isComposing,
+              !text.isHiddenOrHasHiddenAncestor else { return nil }
+        let reference = LocalSymbolHoverResolver.reference(in: document.content as NSString, at: offset, allowEnd: !isPassive)
+        let matches = displayedDiagnostics.filter { $0.range.location == offset || NSLocationInRange(offset, $0.range) }
+        guard !isPassive || reference != nil || !matches.isEmpty else { return nil }
+        return EditorHoverRequest(document: document, offset: offset, reference: reference,
+                                  diagnostics: matches.map(\.message), isPassive: isPassive)
+    }
 
-        let width: CGFloat = 440
-        let font = NSFont.systemFont(ofSize: 12)
-        let measured = (text as NSString).boundingRect(
-            with: NSSize(width: width - 24, height: 6_000), options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        )
-        let height = min(280, max(42, ceil(measured.height) + 22))
-        let scroll = NSTextView.scrollableTextView()
-        scroll.hasVerticalScroller = measured.height + 22 > height
-        scroll.autohidesScrollers = true
-        if let body = scroll.documentView as? NSTextView {
-            body.isEditable = false
-            body.isSelectable = true
-            body.font = font
-            body.textColor = .labelColor
-            body.drawsBackground = false
-            body.textContainerInset = NSSize(width: 10, height: 9)
-            body.string = text
-        }
-        let content = NSViewController()
-        content.view = scroll
-        let popover = NSPopover()
-        popover.contentSize = NSSize(width: width, height: height)
-        popover.contentViewController = content
-        popover.behavior = .transient
-        hoverPopover?.close()
-        hoverPopover = popover
-        popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
+    func diagnosticHoverRange(at offset: Int) -> NSRange? {
+        displayedDiagnostics.first { $0.range.location == offset || NSLocationInRange(offset, $0.range) }?.range
+    }
+
+    private func configureHoverTracking() {
+        guard let input = textView as? EditorTextView else { return }
+        input.onHoverOffset = onResolveSymbolHover == nil ? nil : { [weak self] offset in self?.hoverPointerMoved(to: offset) }
+        if onResolveSymbolHover == nil { dismissHover() }
     }
 
     package func caretScreenRect(at offset: Int) -> NSRect? {
@@ -898,13 +925,19 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         return await documentPresentation.syntax.documentSymbols(for: document)
     }
 
-    package func finishMarkedText() {
-        if textView?.hasMarkedText() == true { textView.unmarkText() }
+    package func localEnclosingSymbols(at offset: Int) -> [DocumentSymbol]? {
+        guard let presentation = documentPresentation, !presentation.hasPendingText else { return nil }
+        return presentation.syntax.readyEnclosingSymbols(for: presentation.document, at: offset)
     }
 
-    package func dismissHover() {
-        hoverPopover?.close()
-        hoverPopover = nil
+    package func localHoverDeclarations(for request: EditorHoverRequest) async -> [LocalSymbolHoverResolver.Declaration] {
+        guard let reference = request.reference, boundDocument?.id == request.document.id,
+              let documentPresentation else { return [] }
+        return await documentPresentation.syntax.hoverDeclarations(for: request.document, reference: reference)
+    }
+
+    package func finishMarkedText() {
+        if textView?.hasMarkedText() == true { textView.unmarkText() }
     }
 
     @discardableResult
@@ -987,8 +1020,12 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
     }
 
     package func textViewDidChangeSelection(_ n: Notification) {
-        lineNumbers?.needsDisplay = true
-        (textView as? EditorTextView)?.invalidateCurrentLine()
+        validateInlinePredictionSelection()
+        lineNumbers?.invalidateSelectionChange()
+        if let input = textView as? EditorTextView {
+            if !input.isComposing { input.preserveTypingMetrics() }
+            input.invalidateCurrentLine()
+        }
         if let view = textView as? EditorTextView, let blame = view.inlineBlame,
            !NSLocationInRange(view.selectedRange().location, blame.range),
            view.selectedRange().location != blame.contentEnd {

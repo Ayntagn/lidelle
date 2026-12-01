@@ -226,11 +226,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let languageItem = NSMenuItem()
         let languageMenu = NSMenu(title: L10n.text("Language"))
+        languageMenu.addItem(commandItem(.hoverDocumentation, "Hover Documentation", " ", category: "Language",
+                                         keywords: ["signature", "definition", "documentation"], modifiers: .option) {
+            $0.showHoverDocumentation()
+        })
         addLanguageActions(Builtins.languageActions(.main), to: languageMenu)
         for (title, actions) in [
             (L10n.text("Show Call Hierarchy"), Builtins.languageActions(.callHierarchy)),
             (L10n.text("Show Type Hierarchy"), Builtins.languageActions(.typeHierarchy)),
         ] {
+            guard !actions.isEmpty else { continue }
             let submenu = NSMenu(title: L10n.text(title))
             addLanguageActions(actions, to: submenu)
             let item = NSMenuItem(title: L10n.text(title), action: nil, keyEquivalent: "")
@@ -238,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             languageMenu.addItem(item)
         }
         languageItem.submenu = languageMenu
-        if !Builtins.languageActions(.main).isEmpty { main.addItem(languageItem) }
+        main.addItem(languageItem)
 
         // Window menu
         let winItem = NSMenuItem()
@@ -309,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return controller.showsMediaPreview ? controller.mediaPreview?.canSearch == true
                 : controller.editorLayout.focusedDocumentID != nil
         case .goToLine: return !controller.showsMediaPreview && controller.editorLayout.focusedDocumentID != nil
+        case .hoverDocumentation: return controller.canShowHoverDocumentation
         case .closeTab: return controller.hasSelectedTab
         case .quickOpen, .commandPalette: return controller.window?.attachedSheet == nil
         default: return true
