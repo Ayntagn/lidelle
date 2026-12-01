@@ -82,7 +82,9 @@ package enum L10n {
 
     package static func command(_ descriptor: CommandDescriptor) -> CommandDescriptor {
         let english = descriptor.title
-        let title = if let language = selectionLanguage(descriptor.id) {
+        let title = if descriptor.id.rawValue.hasPrefix("ext.") {
+            english
+        } else if let language = selectionLanguage(descriptor.id) {
             format("Set Language to %@", languageName(language))
         } else {
             text(english)

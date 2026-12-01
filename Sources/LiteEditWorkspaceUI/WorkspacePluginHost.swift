@@ -28,6 +28,7 @@ package protocol WorkspacePluginHost: AnyObject {
     var drawerDiagnosticMenu: BottomDrawerViewController.DiagnosticMenu? { get set }
     var floatingPickers: FloatingPickerCoordinator { get }
     var canStopLanguageServer: Bool { get }
+    var canInspectInlineBlame: Bool { get }
 
     var canShowReviewWindow: Bool { get }
     func showReview(_ request: ReviewRequest, from source: NSView?)
@@ -53,6 +54,9 @@ package protocol WorkspacePluginHost: AnyObject {
     func logActivity(_ message: String)
     func recordJump(from origin: NavigationHistory.Location?)
     func showSidebarPanel(_ panel: SidebarPanel)
+    func runGitCommand(_ command: CommandID)
+    func runLanguageCommand(_ command: CommandID, offset: Int?)
+    func runStructuredDataCommand(_ command: CommandID)
     func refreshCommands()
     func scheduleSessionSave()
     func hideFindBar()

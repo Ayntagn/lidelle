@@ -27,8 +27,17 @@ package final class SourceControlModule: EditorModule, SourceControlPlugin {
     package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
         var commands = actions + [.inlineBlameToggle, .inlineBlameInspect]
         commands.append(CommandDescriptor(id: .toggleGitBlame, title: "Git Blame", category: "Git"))
-        return PluginDescriptor(id: panel.id.rawValue, title: panel.title, keywords: ["Git", "diff", "blame"],
-                                menuCommands: commands, triggers: [.sidebar(panel.id)]) { [weak window] in
+        return PluginDescriptor(id: panel.id.rawValue, title: panel.title,
+                                summary: "Review Git changes, history, and blame.",
+                                keywords: ["Git", "diff", "blame"], menuCommands: commands, triggers: [.sidebar(panel.id)],
+                                commandAvailability: { [weak window] command in
+            guard let window else { return false }
+            switch command {
+            case .gitSwitchBranch: return window.workspace.rootURL != nil || window.documents.activeDocument?.fileURL != nil
+            case .inspectInlineBlame: return window.canInspectInlineBlame
+            default: return true
+            }
+        }, commandDispatch: { [weak window] in window?.runGitCommand($0) }) { [weak window] in
             SourceControlModule(window: window)
         }
     }

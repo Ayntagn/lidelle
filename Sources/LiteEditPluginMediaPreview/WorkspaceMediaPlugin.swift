@@ -22,13 +22,22 @@ package final class WorkspaceMediaPlugin: MediaPreviewPlugin {
     }
 
     package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
-        PluginDescriptor(id: ModuleID.mediaPreview.rawValue, title: L10n.text("Media Preview"),
+        PluginDescriptor(id: ModuleID.mediaPreview.rawValue, title: "Media & Preview",
+            summary: "Preview images, PDFs, Markdown, and tables, and format JSON.",
             keywords: ["image", "SVG", "PDF", "CSV", "Markdown", "JSON"],
             menuCommands: [StructuredDataCommands.pretty, StructuredDataCommands.minify, StructuredDataCommands.table],
             triggers: [.pane(.editorPane), .command(.toggleMarkdownPreview), .command(.openSVGSource),
                        .command(.openSVGPreview), .uniformType(UTType.image.identifier), .uniformType(UTType.svg.identifier),
                        .uniformType(UTType.pdf.identifier), .uniformType(UTType.commaSeparatedText.identifier),
-                       .uniformType(UTType.tabSeparatedText.identifier)]) { [weak window] in
+                       .uniformType(UTType.tabSeparatedText.identifier)],
+            commandAvailability: { [weak window] command in
+                guard let window else { return false }
+                if command == .previewTable {
+                    return !window.showingDiff && !window.showsMediaPreview &&
+                        window.documents.activeDocument?.fileURL.flatMap(Self.route)?.isTable == true
+                }
+                return window.canSaveCurrentDocument && window.documents.activeDocument?.language == .json
+            }, commandDispatch: { [weak window] in window?.runStructuredDataCommand($0) }) { [weak window] in
             WorkspaceMediaPlugin(window: window)
         }
     }

@@ -25,7 +25,8 @@ package final class WorkspaceExplorerPlugin: ExplorerPlugin, SidebarDelegate {
                 return !command.needsItem && window.workspace.rootURL != nil && window.window?.attachedSheet == nil
             }
         }
-        return PluginDescriptor(id: pluginID, title: SidebarPanel.explorer.title, keywords: ["explorer", "files"],
+        return PluginDescriptor(id: pluginID, title: "Explorer",
+                                summary: "Browse, create, and organize workspace files.", keywords: ["explorer", "files"],
                                 menuCommands: commands, triggers: [.sidebar(SidebarPanel.explorer.id)]) { [weak window] in
             return WorkspaceExplorerPlugin(window: window)
         }

@@ -172,6 +172,8 @@ package final class LanguageSupportModule: EditorModule {
         return isRunning(key)
     }
 
+    var hasRunningLanguageServers: Bool { statuses.keys.contains(where: isRunning) }
+
     private func isRunning(_ key: LanguageServerSessionKey) -> Bool {
         switch statuses[key] {
         case .starting, .ready: return true

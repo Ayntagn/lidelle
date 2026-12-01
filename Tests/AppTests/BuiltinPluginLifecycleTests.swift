@@ -15,6 +15,9 @@ final class BuiltinPluginLifecycleTests: XCTestCase {
         defer { window.window?.close() }
         let ids: Set<ModuleID> = [.explorer, .sourceControl, .search, .languageSupport, .mediaPreview, .shell, .reviewWindow]
         XCTAssertEqual(Set(window.modules.descriptors.map(\.id)), Set(ids.map(\.rawValue)))
+        XCTAssertTrue(window.modules.snapshots().allSatisfy {
+            $0.kind == .builtin && $0.version == "1.0.0" && !$0.summary.isEmpty && $0.supportsIdleUnload && $0.state == .cold
+        })
         XCTAssertTrue(ids.allSatisfy { !window.modules.isActive(id: $0.rawValue) })
 
         window.restoreSession()
@@ -59,6 +62,8 @@ final class BuiltinPluginLifecycleTests: XCTestCase {
         let id = ModuleID.mediaPreview.rawValue
         let plugin = try await window.modules.activate(id: id)
         XCTAssertNotNil(window.focusedPane.mediaPreview)
+        window.handleMemoryPressure(critical: true)
+        XCTAssertTrue(window.modules.isActive(id: id))
         window.saveSession()
         window.settings.setEnabled(false, for: .mediaPreview)
         XCTAssertFalse(window.modules.isActive(id: id))

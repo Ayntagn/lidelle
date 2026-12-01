@@ -59,10 +59,12 @@ package struct ReviewDiffContent {
 package enum ReviewRequest {
     case source([ReviewLocation], selected: Int, anchor: NSRect? = nil)
     case diff(title: String, subtitle: String?, load: @MainActor () async throws -> ReviewDiffContent)
+    case text(title: String, contents: String)
 }
 
 @MainActor
 package protocol ReviewWindowPlugin: EditorPlugin {
+    var hasOpenPanels: Bool { get }
     func show(_ request: ReviewRequest, from source: NSView?)
     func closeAll()
     func editor(in panel: NSWindow) -> EditorViewController?

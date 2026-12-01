@@ -91,6 +91,7 @@ package struct LanguageServerConfiguration: Codable, Hashable, Sendable {
 package final class ModuleSettingsStore {
     package enum Change: Equatable, Sendable {
         case enabled(ModuleID, Bool)
+        case pluginEnabled(String, Bool)
         case inlayHints
         case goplsPath
         case languageServers
@@ -132,6 +133,20 @@ package final class ModuleSettingsStore {
 
     package func isEnabled(_ module: ModuleID, defaultValue: Bool) -> Bool {
         defaults.object(forKey: key(for: module)) as? Bool ?? defaultValue
+    }
+
+    package func isPluginEnabled(_ id: String, defaultValue: Bool = true) -> Bool {
+        if let module = ModuleID(rawValue: id) { return isEnabled(module, defaultValue: defaultValue) }
+        return defaults.object(forKey: "LiteEdit.Plugin.External.\(id)") as? Bool ?? defaultValue
+    }
+
+    package func setPluginEnabled(_ enabled: Bool, for id: String, defaultValue: Bool = true) {
+        if let module = ModuleID(rawValue: id) {
+            setEnabled(enabled, for: module, defaultValue: defaultValue)
+        } else if enabled != isPluginEnabled(id, defaultValue: defaultValue) {
+            defaults.set(enabled, forKey: "LiteEdit.Plugin.External.\(id)")
+            events.emit(.moduleSettingsChanged(.pluginEnabled(id, enabled)))
+        }
     }
 
     package var languageMode: AppLanguageMode {

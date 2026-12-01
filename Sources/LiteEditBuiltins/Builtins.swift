@@ -46,7 +46,7 @@ package enum Builtins {
         result.append(SourceControlModule.descriptor(for: window))
         #endif
         #if LiteEditPluginLanguageSupport
-        result.append(LanguageSupportWindowPlugin.descriptor(for: window))
+        result.append(LanguageSupportWindowPlugin.descriptor(for: window, includesReview: reviewAction != nil))
         #endif
         #if LiteEditPluginReviewWindow
         result.append(ReviewWindowModule.descriptor(for: window))

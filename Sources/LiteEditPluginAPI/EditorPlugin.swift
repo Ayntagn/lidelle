@@ -70,20 +70,43 @@ package enum PluginTrigger: Hashable, Sendable {
     }
 }
 
+package enum PluginKind: Equatable, Hashable, Sendable {
+    case builtin
+    case external(URL)
+}
+
 package struct PluginDescriptor {
     package let id: String
     package let title: String
+    package let version: String
+    package let summary: String
+    package let kind: PluginKind
+    package let requires: [String]
+    package let supportsIdleUnload: Bool
     package let keywords: [String]
     package let menuCommands: [CommandDescriptor]
     package let triggers: [PluginTrigger]
     package let enabledByDefault: Bool
+    package let commandAvailability: (@MainActor (CommandID) -> Bool)?
+    package let commandDispatch: (@MainActor (CommandID) -> Void)?
+    package let commandsAvailableWhenDisabled: Set<CommandID>
     let factory: @MainActor () -> any EditorPlugin
 
-    package init(id: String, title: String, keywords: [String] = [], menuCommands: [CommandDescriptor] = [],
+    package init(id: String, title: String, version: String = "1.0.0", summary: String = "",
+                 kind: PluginKind = .builtin, requires: [String] = [], supportsIdleUnload: Bool = true,
+                 keywords: [String] = [], menuCommands: [CommandDescriptor] = [],
                  triggers: [PluginTrigger] = [], enabledByDefault: Bool = true,
+                 commandAvailability: (@MainActor (CommandID) -> Bool)? = nil,
+                 commandDispatch: (@MainActor (CommandID) -> Void)? = nil,
+                 commandsAvailableWhenDisabled: Set<CommandID> = [],
                  factory: @escaping @MainActor () -> any EditorPlugin) {
         self.id = id
-        self.title = L10n.text(title)
+        self.version = version
+        self.kind = kind
+        self.requires = requires
+        self.supportsIdleUnload = supportsIdleUnload
+        self.title = kind == .builtin ? L10n.text(title) : title
+        self.summary = kind == .builtin && !summary.isEmpty ? L10n.text(summary) : summary
         self.keywords = keywords.flatMap { keyword in
             let localized = L10n.text(keyword)
             return localized == keyword ? [keyword] : [keyword, localized]
@@ -91,6 +114,9 @@ package struct PluginDescriptor {
         self.menuCommands = menuCommands
         self.triggers = triggers
         self.enabledByDefault = enabledByDefault
+        self.commandAvailability = commandAvailability
+        self.commandDispatch = commandDispatch
+        self.commandsAvailableWhenDisabled = commandsAvailableWhenDisabled
         self.factory = factory
     }
 

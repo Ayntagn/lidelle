@@ -21,8 +21,12 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     private let formatterTool = NSPopUpButton()
     private let formatterPath = NSTextField()
     private var formatterIndex = 0
-    private var pluginModules: Set<ModuleID>
-    private var moduleButtons: [ModuleID: NSButton] = [:]
+    private weak var plugins: PluginRegistry?
+    private let commands: CommandRegistry?
+    private let pluginList = NSStackView()
+    private var pluginOrder: [String] = []
+    private var pluginRows: [String: PluginRow] = [:]
+    private let markdownPreview = NSButton(checkboxWithTitle: L10n.text("Markdown Preview"), target: nil, action: nil)
     private let inlayHints = NSButton(checkboxWithTitle: L10n.text("Show Inlay Hints"), target: nil, action: nil)
     private let lspStartupMode = NSPopUpButton()
     private let serverLanguage = NSPopUpButton()
@@ -48,8 +52,9 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     private var catalogBusy = false
 
     init(settings: ModuleSettingsStore, themeManager: ThemeManager, themeCatalog: ThemeCatalog,
-         workspaceWindow: NSWindow? = nil, pluginModules: Set<ModuleID> = Set(ModuleID.allCases)) {
-        self.pluginModules = pluginModules
+         workspaceWindow: NSWindow? = nil, plugins: PluginRegistry? = nil, commands: CommandRegistry? = nil) {
+        self.plugins = plugins
+        self.commands = commands
         self.settings = settings
         self.themeManager = themeManager
         self.themeCatalog = themeCatalog
@@ -115,9 +120,8 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         let themes = themeCatalog.themes
         populate(lightTheme, with: themes.filter { $0.appearance == .light }, selected: settings.lightThemeID)
         populate(darkTheme, with: themes.filter { $0.appearance == .dark }, selected: settings.darkThemeID)
-        for (module, button) in moduleButtons {
-            button.state = settings.isEnabled(module) ? .on : .off
-        }
+        refreshPlugins()
+        markdownPreview.state = settings.isEnabled(.markdownPreview) ? .on : .off
         for (aid, button) in viewportButtons {
             button.state = settings.isViewportAidEnabled(aid) ? .on : .off
         }
@@ -206,18 +210,6 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
             themeStatus,
         ]
 
-        let modules: [(ModuleID, String)] = [
-            (.sourceControl, L10n.text("Source Control")), (.search, L10n.text("Project Search")),
-            (.languageSupport, L10n.text("Language Support")), (.markdownPreview, L10n.text("Markdown Preview")),
-            (.explorer, L10n.text("Explorer")), (.mediaPreview, L10n.text("Media Preview")), (.shell, L10n.text("Shell Integration")),
-            (.reviewWindow, L10n.text("Review Window")),
-        ]
-        let optionalModules = modules.filter { pluginModules.contains($0.0) }.map { module, title in
-            let button = NSButton(checkboxWithTitle: title, target: self, action: #selector(toggleModule(_:)))
-            moduleButtons[module] = button
-            return button
-        }
-
         inlayHints.target = self
         inlayHints.action = #selector(toggleHints)
         lspStartupMode.addItems(withTitles: LSPStartupMode.allCases.map { L10n.text($0.title) })
@@ -252,7 +244,17 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         ]
         let general = section(L10n.text("Appearance & Themes"), views: appearanceRows)
         for row in appearanceRows { row.widthAnchor.constraint(equalTo: general.widthAnchor).isActive = true }
-        let optional = section(L10n.text("Optional Modules"), views: optionalModules)
+        pluginList.orientation = .vertical
+        pluginList.alignment = .leading
+        pluginList.spacing = 9
+        let actions = NSStackView(views: [
+            pluginAction("Unload Idle", selector: #selector(unloadIdlePlugins)),
+            pluginAction("Reload External", selector: #selector(reloadExternalPlugins)),
+            pluginAction("Plugins Folder…", selector: #selector(openPluginsFolder)),
+        ])
+        actions.spacing = 6
+        let optional = section(L10n.text("Plugins"), views: [pluginList, actions])
+        pluginList.widthAnchor.constraint(equalTo: optional.widthAnchor).isActive = true
         let servers = section(L10n.text("Language Servers"), views: [inlayHints] + serverRows)
         for row in serverRows { row.widthAnchor.constraint(equalTo: servers.widthAnchor).isActive = true }
         let aids = ViewportAid.allCases.map { aid in
@@ -274,7 +276,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         inlineBlame.action = #selector(toggleInlineBlame)
         inlinePrediction.target = self
         inlinePrediction.action = #selector(toggleInlinePrediction)
-        let editor = section(L10n.text("Editor"), views: aidRows + [inlineBlame, inlinePrediction, whitespaceRow])
+        markdownPreview.target = self
+        markdownPreview.action = #selector(toggleMarkdownPreview)
+        let markdownOptions = plugins?.descriptor(for: ModuleID.mediaPreview.rawValue) == nil ? [] : [markdownPreview]
+        let editor = section(L10n.text("Editor"), views: aidRows + [inlineBlame, inlinePrediction, whitespaceRow] + markdownOptions)
         formatterTool.addItems(withTitles: ExternalFormatterService.Tool.allCases.map(\.rawValue))
         formatterTool.target = self
         formatterTool.action = #selector(changeFormatterTool)
@@ -309,7 +314,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         document.addSubview(stack)
         for view in [scroll, document, stack] { view.translatesAutoresizingMaskIntoConstraints = false }
         content.addSubview(scroll)
-        window.initialFirstResponder = moduleButtons[.sourceControl]
+        window.initialFirstResponder = language
 
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -484,10 +489,105 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         settings.formatterOverrides[tool] = path.isEmpty ? nil : path
     }
 
-    @objc private func toggleModule(_ sender: NSButton) {
-        guard let module = moduleButtons.first(where: { $0.value === sender })?.key else { return }
-        settings.setEnabled(sender.state == .on, for: module)
+    private struct PluginRow {
+        let view: NSStackView
+        let checkbox: NSButton
+        let summary: NSTextField
+        let status: NSTextField
     }
+
+    func refreshPlugins() {
+        guard let plugins else { return }
+        let snapshots = plugins.snapshots()
+        let ids = snapshots.map(\.id)
+        if ids != pluginOrder {
+            for view in pluginList.arrangedSubviews {
+                pluginList.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            pluginRows = pluginRows.filter { ids.contains($0.key) }
+            for plugin in snapshots {
+                let row = pluginRows[plugin.id] ?? makePluginRow(plugin.id)
+                pluginRows[plugin.id] = row
+                pluginList.addArrangedSubview(row.view)
+                row.view.widthAnchor.constraint(equalTo: pluginList.widthAnchor).isActive = true
+            }
+            pluginOrder = ids
+        }
+
+        for plugin in snapshots {
+            guard let row = pluginRows[plugin.id] else { continue }
+            row.checkbox.title = plugin.title
+            row.checkbox.state = plugin.state == .disabled ? .off : .on
+            row.checkbox.toolTip = switch plugin.kind {
+            case .builtin: plugin.version
+            case let .external(folder): "\(plugin.version) · \(folder.path)"
+            }
+            row.summary.stringValue = plugin.summary
+            row.summary.isHidden = plugin.summary.isEmpty
+            row.status.toolTip = nil
+            row.status.textColor = .secondaryLabelColor
+            switch plugin.state {
+            case .disabled: row.status.stringValue = L10n.text("Disabled")
+            case .cold: row.status.stringValue = L10n.text("Cold")
+            case .activating: row.status.stringValue = L10n.text("Activating…")
+            case let .active(milliseconds):
+                row.status.stringValue = L10n.format("Active (%.1f ms)", milliseconds)
+                row.status.textColor = .systemGreen
+            case let .failed(message):
+                row.status.stringValue = L10n.text("Failed")
+                row.status.toolTip = message
+                row.status.textColor = .systemRed
+            }
+        }
+    }
+
+    private func makePluginRow(_ id: String) -> PluginRow {
+        let checkbox = NSButton(checkboxWithTitle: "", target: self, action: #selector(togglePlugin(_:)))
+        checkbox.identifier = NSUserInterfaceItemIdentifier(id)
+        checkbox.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let summary = NSTextField(wrappingLabelWithString: "")
+        summary.font = Theme.uiFontSmall
+        summary.textColor = .secondaryLabelColor
+        let status = NSTextField(labelWithString: "")
+        status.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        let badge = NSView()
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 6
+        badge.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.10).cgColor
+        badge.addSubview(status)
+        status.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            status.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 6),
+            status.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -6),
+            status.topAnchor.constraint(equalTo: badge.topAnchor, constant: 2),
+            status.bottomAnchor.constraint(equalTo: badge.bottomAnchor, constant: -2),
+        ])
+        let header = NSStackView(views: [checkbox, NSView(), badge])
+        let row = NSStackView(views: [header, summary])
+        row.orientation = .vertical
+        row.alignment = .leading
+        row.spacing = 2
+        header.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
+        summary.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
+        return PluginRow(view: row, checkbox: checkbox, summary: summary, status: status)
+    }
+
+    private func pluginAction(_ title: String, selector: Selector) -> NSButton {
+        let button = NSButton(title: L10n.text(title), target: self, action: selector)
+        button.controlSize = .small
+        button.isEnabled = commands != nil
+        return button
+    }
+
+    @objc private func togglePlugin(_ sender: NSButton) {
+        if let id = sender.identifier?.rawValue { plugins?.setEnabled(sender.state == .on, id: id) }
+    }
+
+    @objc private func unloadIdlePlugins() { commands?.execute(.unloadIdlePlugins) }
+    @objc private func reloadExternalPlugins() { commands?.execute(.reloadExternalPlugins) }
+    @objc private func openPluginsFolder() { commands?.execute(.openPluginsFolder) }
+    @objc private func toggleMarkdownPreview() { settings.setEnabled(markdownPreview.state == .on, for: .markdownPreview) }
 
     @objc private func toggleHints() {
         settings.inlayHintsEnabled = inlayHints.state == .on

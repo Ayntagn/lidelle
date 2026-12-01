@@ -14,6 +14,7 @@ extension WindowCoordinator {
     var mediaPreview: (any MediaPreviewPlugin)? { modules.activePlugin(id: ModuleID.mediaPreview.rawValue) as? any MediaPreviewPlugin }
 
     var gitBranchPicker: QuickOpenPanel? { sourceControl?.gitBranchPicker }
+    var canInspectInlineBlame: Bool { sourceControl?.canInspectInlineBlame == true }
     var canToggleGitBlame: Bool {
         modules.isEnabled(id: ModuleID.sourceControl.rawValue) && !showingDiff && documents.activeDocument?.fileURL != nil
     }
@@ -36,18 +37,7 @@ extension WindowCoordinator {
     var isWatchingWorkspace: Bool { explorer?.isWatchingWorkspace == true }
 
     func installPlugins(_ descriptors: [PluginDescriptor]) {
-        for plugin in descriptors {
-            modules.register(plugin)
-            for var command in plugin.menuCommands {
-                if command.id == .peekDefinition && Builtins.reviewAction == nil { continue }
-                let commandID = command.id
-                let defaultEnabled = command.isEnabled
-                command.isEnabled = { [weak self] in
-                    self?.isPluginCommandEnabled(commandID, plugin: plugin.id, defaultEnabled: defaultEnabled) == true
-                }
-                commands.registerFallback(command) { [weak self] in self?.runPluginCommand(commandID, plugin: plugin.id) }
-            }
-        }
+        for descriptor in descriptors { installPlugin(descriptor) }
         for panel in SidebarPanel.allCases where modules.descriptor(for: panel.id.rawValue) != nil {
             var descriptor = panel.commandDescriptor
             descriptor.isEnabled = { [weak self] in self?.modules.isEnabled(id: panel.id.rawValue) == true }
@@ -58,45 +48,50 @@ extension WindowCoordinator {
         updateSidebarAvailability()
     }
 
+    @discardableResult
+    func installPlugin(_ descriptor: PluginDescriptor) -> Bool {
+        guard modules.register(descriptor) else { return false }
+        let pluginID = descriptor.id
+        for var command in descriptor.menuCommands {
+            let commandID = command.id
+            let defaultEnabled = command.isEnabled
+            command.isEnabled = { [weak self] in
+                self?.isPluginCommandEnabled(commandID, plugin: pluginID, defaultEnabled: defaultEnabled) == true
+            }
+            commands.registerFallback(command) { [weak self] in self?.runPluginCommand(commandID, plugin: pluginID) }
+        }
+        return true
+    }
+
     func isPluginCommandEnabled(_ id: CommandID, plugin: String,
                                 defaultEnabled: (@MainActor () -> Bool)?) -> Bool {
-        guard !isClosing, window?.attachedSheet == nil else { return false }
-        if id == .formatDocument || id == .documentSymbolPicker { return Builtins.canRunLanguageCommand(id, in: self) }
-        guard modules.isEnabled(id: plugin) else { return false }
-        switch id {
-        case .openReviewWindow: return canShowReviewWindow && !showingDiff && !showsMediaPreview && editorVC.presentedDocumentID != nil
-        case .gitSwitchBranch: return workspace.rootURL != nil || documents.activeDocument?.fileURL != nil
-        case .inspectInlineBlame: return sourceControl?.canInspectInlineBlame == true
-        case .prettyPrintJSON, .minifyJSON: return canSaveCurrentDocument && documents.activeDocument?.language == .json
-        case .previewTable: return canToggleTableSource && !showsMediaPreview
-        default:
-            if plugin == ModuleID.languageSupport.rawValue { return Builtins.canRunLanguageCommand(id, in: self) }
-            return defaultEnabled?() ?? true
-        }
+        guard !isClosing, window?.attachedSheet == nil, let descriptor = modules.descriptor(for: plugin),
+              modules.isEnabled(id: plugin) || descriptor.commandsAvailableWhenDisabled.contains(id) else { return false }
+        return (descriptor.commandAvailability?(id) ?? true) && (defaultEnabled?() ?? true)
     }
 
     func runPluginCommand(_ id: CommandID, plugin: String) {
-        switch ModuleID(rawValue: plugin) {
-        case .sourceControl: runGitCommand(id)
-        case .languageSupport: runLanguageCommand(id)
-        case .mediaPreview:
-            if id == .previewTable { toggleTableSource(showSource: false) }
-            else if id == .prettyPrintJSON || id == .minifyJSON {
-                let target = documents.activeDocument.map(PluginDocumentRevision.init)
-                let minify = id == .minifyJSON
-                if let mediaPreview {
-                    _ = mediaPreview.formatJSON(minify: minify)
-                } else {
-                    formatTask = Task { [weak self] in
-                        guard let self, let plugin = try? await self.modules.activate(id: plugin) as? any MediaPreviewPlugin,
-                              !Task.isCancelled, self.documents.activeDocument.map(PluginDocumentRevision.init) == target else { return }
-                        await plugin.formatJSON(minify: minify)?.value
-                    }
-                }
-            }
-        default:
+        if let dispatch = modules.descriptor(for: plugin)?.commandDispatch { dispatch(id) }
+        else {
             requestPlugin(id: plugin) { [weak self] in self?.commands.executeRegistered(id) }
         }
+    }
+
+    @discardableResult
+    func unloadIdlePlugins() -> [String] {
+        var protected: Set<String> = []
+        if isSidebarVisible { protected.insert(currentPanel.id.rawValue) }
+        if reviewWindow?.hasOpenPanels == true { protected.insert(ModuleID.reviewWindow.rawValue) }
+        if shellPlugin?.hasActiveWaitStreams == true { protected.insert(ModuleID.shell.rawValue) }
+        if languageSupport?.hasRunningLanguageServers == true { protected.insert(ModuleID.languageSupport.rawValue) }
+        if let mediaPreview {
+            if panes.values.contains(where: { $0.mediaPreview != nil || $0.hasMarkdownPreview }) {
+                protected.insert(ModuleID.mediaPreview.rawValue)
+            } else {
+                restoredMediaStates = mediaPreview.snapshot()
+            }
+        }
+        return modules.deactivateIdlePlugins(keeping: protected)
     }
 
     func requestPlugin(_ module: ModuleID, then action: (() -> Void)? = nil) {
@@ -395,6 +390,28 @@ extension WindowCoordinator {
 
     func toggleSVGSource(showSource: Bool) { mediaPreview?.toggleSVGSource(showSource: showSource) }
     func toggleTableSource(showSource: Bool) { mediaPreview?.toggleTableSource(showSource: showSource) }
+
+    func runStructuredDataCommand(_ command: CommandID) {
+        let target = documents.activeDocument.map(PluginDocumentRevision.init)
+        if command == .previewTable {
+            requestPlugin(.mediaPreview) { [weak self] in
+                guard let self, self.documents.activeDocument.map(PluginDocumentRevision.init) == target else { return }
+                self.toggleTableSource(showSource: false)
+            }
+            return
+        }
+        let minify = command == .minifyJSON
+        if let mediaPreview {
+            _ = mediaPreview.formatJSON(minify: minify)
+        } else {
+            formatTask = Task { [weak self] in
+                guard let self, let plugin = try? await self.modules.activate(id: ModuleID.mediaPreview.rawValue) as? any MediaPreviewPlugin,
+                      !Task.isCancelled, self.documents.activeDocument.map(PluginDocumentRevision.init) == target else { return }
+                await plugin.formatJSON(minify: minify)?.value
+            }
+        }
+    }
+
     func toggleMarkdownPreview() {
         guard canToggleMarkdownPreview else { return }
         let pane = editorLayout.focusedPaneID

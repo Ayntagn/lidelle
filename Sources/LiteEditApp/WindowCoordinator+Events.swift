@@ -7,6 +7,12 @@ import LiteEditWorkspaceUI
 
 extension WindowCoordinator {
     func handle(_ event: EditorEvent) {
+        if let settingsWindow {
+            switch event {
+            case .moduleActivated, .moduleDeactivated, .pluginStateChanged: settingsWindow.refreshPlugins()
+            default: break
+            }
+        }
         switch event {
         case let .workspaceOpened(url):
             dismissFloatingPickers(.superseded)

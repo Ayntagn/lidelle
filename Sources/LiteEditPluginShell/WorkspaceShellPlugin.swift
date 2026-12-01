@@ -14,6 +14,7 @@ package final class WorkspaceShellPlugin: ShellPlugin {
     package let attachments = CLIAttachments()
 
     package var id: String { Self.pluginID }
+    package var hasActiveWaitStreams: Bool { !sockets.isEmpty }
 
     private init(window: (any WorkspacePluginHost)?) {
         self.window = window
@@ -28,7 +29,9 @@ package final class WorkspaceShellPlugin: ShellPlugin {
     }
 
     package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
-        PluginDescriptor(id: pluginID, title: "Shell Integration", keywords: ["terminal", "lite"],
+        PluginDescriptor(id: pluginID, title: "Shell Integration",
+                         summary: "Open files and stream standard input with the lite command.",
+                         keywords: ["terminal", "lite"],
                          menuCommands: [installCommand(for: window)],
                          triggers: [.uniformType("com.lidelle.app.handoff"),
                                     .uniformType("com.liteedit.app.handoff")]) { [weak window] in

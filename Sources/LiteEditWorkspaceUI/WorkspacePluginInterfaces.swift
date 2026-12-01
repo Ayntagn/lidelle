@@ -4,6 +4,7 @@ import LiteEditPluginAPI
 
 @MainActor
 package protocol ShellPlugin: EditorPlugin {
+    var hasActiveWaitStreams: Bool { get }
     func accept(_ url: URL)
     func install()
     func reconcile(_ tree: EditorPaneTree)

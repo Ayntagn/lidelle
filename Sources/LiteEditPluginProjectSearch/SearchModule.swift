@@ -15,7 +15,8 @@ package final class SearchModule: EditorPlugin {
     private init(window: (any WorkspacePluginHost)?) { self.window = window }
 
     package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
-        PluginDescriptor(id: ModuleID.search.rawValue, title: L10n.text("Project Search"),
+        PluginDescriptor(id: ModuleID.search.rawValue, title: "Project Search",
+                         summary: "Find and replace text across workspace files.",
                          keywords: ["find", "replace"], triggers: [.sidebar(panel.id)]) { [weak window] in
             SearchModule(window: window)
         }

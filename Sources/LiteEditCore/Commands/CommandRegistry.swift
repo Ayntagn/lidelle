@@ -73,6 +73,11 @@ package final class CommandRegistry {
         if entries[descriptor.id] == nil { searchIndex[descriptor.id] = nil }
     }
 
+    package func unregisterFallback(_ id: CommandID) {
+        fallbacks[id] = nil
+        if entries[id] == nil { unregister(id) }
+    }
+
     package func hasBinding(for id: CommandID) -> Bool { entries[id] != nil }
 
     private func entry(for id: CommandID) -> Entry? { entries[id] ?? fallbacks[id] }

@@ -18,6 +18,7 @@ package enum EditorEvent: Equatable, Sendable {
     case repositoryWorktreeChanged
     case moduleActivated(String)
     case moduleDeactivated(String)
+    case pluginStateChanged(String)
     case moduleSettingsChanged(ModuleSettingsStore.Change)
 }
 

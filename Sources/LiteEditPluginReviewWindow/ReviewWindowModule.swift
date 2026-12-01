@@ -10,6 +10,7 @@ package final class ReviewWindowModule: ReviewWindowPlugin {
     private weak var workspace: (any WorkspacePluginHost)?
     private weak var activation: (any PluginHost)?
     package private(set) var panels: [ReviewPanelController] = []
+    package var hasOpenPanels: Bool { !panels.isEmpty }
 
     package static var openCommand: CommandDescriptor {
         CommandDescriptor(id: .openReviewWindow, title: "Open Review Window", shortcut: "r", category: "View",
@@ -44,21 +45,28 @@ package final class ReviewWindowModule: ReviewWindowPlugin {
             command.isEnabled = { false }
             return command
         }
-        return PluginDescriptor(id: ModuleID.reviewWindow.rawValue, title: "Review Window", menuCommands: commands,
-                                triggers: [.pane(.reviewWindow)]) { [weak workspace] in
+        return PluginDescriptor(id: ModuleID.reviewWindow.rawValue, title: "Review Window",
+                                summary: "Inspect source, diffs, and command output in a floating window.",
+                                menuCommands: commands, triggers: [.pane(.reviewWindow)],
+                                commandAvailability: { [weak workspace] id in
+            id == .openReviewWindow && workspace.map(Self.canOpenActiveDocument) == true
+        }) { [weak workspace] in
             ReviewWindowModule(workspace: workspace)
         }
     }
 
     private init(workspace: (any WorkspacePluginHost)?) { self.workspace = workspace }
 
+    private static func canOpenActiveDocument(in workspace: any WorkspacePluginHost) -> Bool {
+        workspace.canShowReviewWindow && workspace.activeEditor.presentedDocumentID != nil
+            && !workspace.showsMediaPreview && !workspace.showingDiff
+    }
+
     package func activate(in host: any PluginHost) async throws {
         activation = host
         var command = Self.openCommand
         command.isEnabled = { [weak workspace] in
-            guard let workspace else { return false }
-            return workspace.canShowReviewWindow && workspace.activeEditor.presentedDocumentID != nil
-                && !workspace.showsMediaPreview && !workspace.showingDiff
+            workspace.map(Self.canOpenActiveDocument) == true
         }
         host.registerCommand(command) { [weak workspace] in workspace?.reviewActiveDocument() }
         for var command in Self.panelCommands {

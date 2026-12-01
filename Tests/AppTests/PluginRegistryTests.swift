@@ -5,6 +5,121 @@ import XCTest
 
 @MainActor
 final class PluginRegistryTests: XCTestCase {
+    func testExternalEnablementPersistsAcrossRegistries() throws {
+        let suite = "PluginRegistryTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let context = makeContext()
+        let settings = ModuleSettingsStore(defaults: defaults, events: context.events)
+        let id = "com.example.disabled"
+        let descriptor = PluginDescriptor(id: id, title: "External") { Probe(id: id) { _ in } }
+        let first = PluginRegistry(context: context, settings: settings)
+        first.register(descriptor)
+        first.setEnabled(false, id: id)
+        let reopened = PluginRegistry(context: context, settings: settings)
+        reopened.register(descriptor)
+        XCTAssertFalse(reopened.isEnabled(id: id))
+        XCTAssertEqual(defaults.object(forKey: "LiteEdit.Plugin.External.\(id)") as? Bool, false)
+    }
+
+    func testDependenciesActivateInOrderAndDisablingOneInvalidatesItsDependents() async throws {
+        let context = makeContext()
+        let registry = PluginRegistry(context: context)
+        var order: [String] = []
+        var events: [EditorEvent] = []
+        context.events.subscribe { events.append($0) }
+        for (id, requires) in [("a", ["b"]), ("b", ["c"]), ("c", [])] {
+            registry.register(PluginDescriptor(id: id, title: id, requires: requires) {
+                Probe(id: id) { _ in order.append(id) }
+            })
+        }
+
+        _ = try await registry.activate(id: "a")
+        XCTAssertEqual(order, ["c", "b", "a"])
+        XCTAssertEqual(events.compactMap {
+            if case let .moduleActivated(id) = $0 { return id }
+            return nil
+        }, ["c", "b", "a"])
+
+        registry.setEnabled(false, id: "c")
+        XCTAssertEqual(registry.snapshots().map(\.state), [.cold, .cold, .disabled])
+        XCTAssertEqual(events.compactMap {
+            if case let .moduleDeactivated(id) = $0 { return id }
+            return nil
+        }, ["a", "b", "c"])
+        do {
+            _ = try await registry.activate(id: "a")
+            XCTFail("A disabled transitive dependency must block activation")
+        } catch let error as PluginRegistry.ActivationError {
+            XCTAssertEqual(error, .disabledDependency(plugin: "b", dependency: "c"))
+        }
+    }
+
+    func testMissingDependencyAndCycleAreRejectedBeforeAnyFactoryRuns() async throws {
+        let registry = PluginRegistry(context: makeContext())
+        var factories = 0
+        for (id, requires) in [("a", ["b"]), ("b", ["a"]), ("c", ["a", "d"]), ("e", ["d"])] {
+            registry.register(PluginDescriptor(id: id, title: id, requires: requires) {
+                factories += 1
+                return Probe(id: id) { _ in }
+            })
+        }
+        for (id, expected) in [("c", PluginRegistry.ActivationError.dependencyCycle(["a", "b", "a"])),
+                                ("e", .missingDependency(plugin: "e", dependency: "d"))] {
+            do {
+                _ = try await registry.activate(id: id)
+                XCTFail("Invalid dependency graph activated")
+            } catch let error as PluginRegistry.ActivationError {
+                XCTAssertEqual(error, expected)
+                guard case let .failed(message)? = registry.snapshot(for: id)?.state else {
+                    return XCTFail("Expected a failed lifecycle state for \(id)")
+                }
+                XCTAssertFalse(message.isEmpty)
+            }
+        }
+        XCTAssertEqual(factories, 0)
+        registry.setEnabled(false, id: "e")
+        registry.setEnabled(true, id: "e")
+        XCTAssertEqual(registry.snapshot(for: "e")?.state, .cold)
+    }
+
+    func testIdleUnloadKeepsProtectedPluginsAndTheirRequirements() async throws {
+        let registry = PluginRegistry(context: makeContext())
+        for (id, requires, supportsIdleUnload) in [
+            ("panel", ["shared"], true), ("shared", [], true), ("idle", [], true), ("resident", [], false),
+        ] {
+            registry.register(PluginDescriptor(id: id, title: id, version: "2.1.0", summary: "Summary",
+                                               requires: requires, supportsIdleUnload: supportsIdleUnload) {
+                Probe(id: id) { _ in }
+            })
+        }
+        XCTAssertEqual(registry.snapshot(for: "panel")?.state, .cold)
+        let idle = try await registry.activate(id: "idle")
+        _ = try await registry.activate(id: "panel")
+        _ = try await registry.activate(id: "resident")
+        let snapshot = try XCTUnwrap(registry.snapshot(for: "panel"))
+        XCTAssertEqual(snapshot.version, "2.1.0")
+        XCTAssertEqual(snapshot.summary, "Summary")
+        XCTAssertEqual(snapshot.requires, ["shared"])
+        guard case let .active(milliseconds) = snapshot.state else { return XCTFail("Expected active panel") }
+        XCTAssertGreaterThanOrEqual(milliseconds, 0)
+
+        XCTAssertEqual(registry.deactivateIdlePlugins(keeping: ["panel"]), ["idle"])
+        XCTAssertTrue(registry.isActive(id: "panel"))
+        XCTAssertTrue(registry.isActive(id: "shared"))
+        XCTAssertTrue(registry.isActive(id: "resident"))
+        XCTAssertTrue(registry.isEnabled(id: "idle"))
+        XCTAssertEqual(registry.snapshot(for: "idle")?.state, .cold)
+        let restarted = try await registry.activate(id: "idle")
+        XCTAssertFalse(restarted === idle)
+        registry.unloadToCold(id: "shared")
+        XCTAssertEqual(registry.snapshot(for: "shared")?.state, .cold)
+        XCTAssertEqual(registry.snapshot(for: "panel")?.state, .cold)
+        registry.unregister(id: "idle")
+        XCTAssertNil(registry.snapshot(for: "idle"))
+        XCTAssertFalse(registry.isActive(id: "idle"))
+    }
+
     func testColdDescriptorsAndRequestsCoalesceWithinEachScope() async throws {
         let context = makeContext()
         let registry = PluginRegistry(context: context)
@@ -87,6 +202,7 @@ final class PluginRegistryTests: XCTestCase {
         })
         let activation = Task { try await registry.activate(id: "feature") }
         await started.wait()
+        XCTAssertEqual(registry.snapshot(for: "feature")?.state, .activating)
         context.events.emit(.repositoryCommitted)
         XCTAssertTrue(received)
         XCTAssertFalse(displayed)
@@ -132,6 +248,7 @@ final class PluginRegistryTests: XCTestCase {
         context.events.emit(.repositoryCommitted)
         XCTAssertEqual(receivedEvents, 0)
         XCTAssertFalse(registry.isActive(id: "feature"))
+        guard case .failed? = registry.snapshot(for: "feature")?.state else { return XCTFail("Expected failure state") }
         _ = try await registry.activate(id: "feature")
         XCTAssertNotNil(context.commands.descriptor(for: command))
         XCTAssertEqual(context.panels.descriptors.map(\.id), [panel])

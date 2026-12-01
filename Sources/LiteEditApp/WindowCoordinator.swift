@@ -75,6 +75,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     let panels = PanelRegistry()
     let modules: PluginRegistry
     let settings: ModuleSettingsStore
+    let externalPluginDirectory: URL
+    var externalPlugins: [String: ExternalPluginLoader.Entry] = [:]
     let themeManager: ThemeManager
     let themeCatalog: ThemeCatalog
     typealias CloseConfirmation = (Document, NSWindow, @escaping (NSApplication.ModalResponse) -> Void) -> Void
@@ -119,6 +121,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     init(commands: CommandRegistry, defaults: UserDefaults = .standard,
          themeCatalog: ThemeCatalog = ThemeCatalog(), startsWithWelcome: Bool = false,
          confirmClose: CloseConfirmation? = nil,
+         externalPluginDirectory: URL = ExternalPluginLoader.defaultDirectory,
          pluginDescriptors: @MainActor (any WorkspacePluginHost) -> [PluginDescriptor] = { Builtins.descriptors(for: $0) }) {
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
@@ -148,6 +151,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         self.confirmClose = confirmClose ?? Self.showCloseConfirmation
         let settings = ModuleSettingsStore(defaults: defaults, events: events)
         self.settings = settings
+        self.externalPluginDirectory = externalPluginDirectory
         self.themeCatalog = themeCatalog
         themeManager = ThemeManager(settings: settings, catalog: themeCatalog)
         presentations = EditorPresentationRegistry(documents: documents, events: events, themeManager: themeManager)
@@ -183,6 +187,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         installWorkspaceChromeCommands()
         installWorkspaceNavigationCommands()
         installRecentNavigationCommands()
+        installPluginManagementCommands()
+        reloadExternalPlugins(reportIssues: false)
         events.subscribe { [weak self] event in self?.handle(event) }
         if startsWithWelcome {
             let snapshot = sessions.load()
@@ -381,7 +387,10 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         commands.clearSearchCache()
         if let localHoverResolver { Task { await localHoverResolver.clearCache() } }
         mediaPreview?.releaseTransientMemory()
-        if critical, settings.lspStartupMode == .onDemand { languageSupport?.shutdownIdleServers() }
+        if critical {
+            if settings.lspStartupMode == .onDemand { languageSupport?.shutdownIdleServers() }
+            unloadIdlePlugins()
+        }
     }
 
     private func makePane(_ id: PaneID, events: EventBus) -> EditorPaneViewController {

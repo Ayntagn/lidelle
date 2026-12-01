@@ -15,11 +15,19 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
 
     private init(window: (any WorkspacePluginHost)?) { self.window = window }
 
-    package static func descriptor(for window: any WorkspacePluginHost) -> PluginDescriptor {
-        PluginDescriptor(id: ModuleID.languageSupport.rawValue, title: L10n.text("Language Support"),
+    package static func descriptor(for window: any WorkspacePluginHost, includesReview: Bool) -> PluginDescriptor {
+        PluginDescriptor(id: ModuleID.languageSupport.rawValue, title: "Language Support",
+                         summary: "Navigate symbols, format code, and connect to language servers.",
                          keywords: ["LSP", L10n.text("Document Outline")],
-                         menuCommands: LanguageSupportModule.allActions.map(\.descriptor),
-                         triggers: [.pane(.inspector(LanguageSupportModule.panelID))]) { [weak window] in
+                         menuCommands: LanguageSupportModule.allActions.map(\.descriptor)
+                            .filter { includesReview || $0.id != .peekDefinition },
+                         triggers: [.pane(.inspector(LanguageSupportModule.panelID))],
+                         commandAvailability: { [weak window] command in
+            guard let window else { return false }
+            return Self.canRun(command, in: window)
+        }, commandDispatch: { [weak window] in
+            window?.runLanguageCommand($0, offset: nil)
+        }, commandsAvailableWhenDisabled: [.formatDocument, .documentSymbolPicker]) { [weak window] in
             LanguageSupportWindowPlugin(window: window)
         }
     }
@@ -178,6 +186,7 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
     }
 
     package var canStopLanguageServer: Bool { module?.canStopLanguageServer == true }
+    package var hasRunningLanguageServers: Bool { module?.hasRunningLanguageServers == true }
     package var activeLanguageServerStatus: String? { module?.activeLanguageServerStatus }
 
     package func shutdownIdleServers() { module?.shutdownIdleServers() }

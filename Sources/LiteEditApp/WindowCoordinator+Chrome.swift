@@ -261,8 +261,7 @@ extension WindowCoordinator {
     func showSettings() {
         let controller = settingsWindow ?? SettingsWindowController(settings: settings, themeManager: themeManager,
                                                                     themeCatalog: themeCatalog, workspaceWindow: window,
-                                                                    pluginModules: Set(modules.descriptors.compactMap { ModuleID(rawValue: $0.id) }
-                                                                        + (modules.descriptor(for: ModuleID.mediaPreview.rawValue) == nil ? [] : [.markdownPreview])))
+                                                                    plugins: modules, commands: commands)
         settingsWindow = controller
         controller.showStartupThemeErrors(startupThemeErrors)
         startupThemeErrors.removeAll()

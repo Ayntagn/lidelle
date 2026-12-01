@@ -203,6 +203,15 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
             loadVisit()
         case let .diff(title, _, load):
             showDiff(title: title, load: load)
+        case let .text(title, contents):
+            resetContent()
+            // Command output is independent of the workspace's documents and review locations.
+            visitIndex = -1
+            visits.removeAll()
+            panel.title = title
+            showSource(Document(content: contents, language: .plainText),
+                       location: ReviewLocation(url: nil), snapshotFirstLine: 1)
+            refreshTitle()
         }
         panel.makeKeyAndOrderFront(nil)
         root.layoutSubtreeIfNeeded()
@@ -279,7 +288,8 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
                 if let document = self.liveDocument(for: target) {
                     self.showSource(document, location: target)
                 } else {
-                    self.showSource(Document(fileURL: url, content: snapshot.text), location: target, snapshot: snapshot)
+                    self.showSource(Document(fileURL: url, content: snapshot.text), location: target,
+                                    snapshotFirstLine: snapshot.firstLine)
                 }
             } catch {
                 if !Task.isCancelled { self?.showStatus(L10n.text("Review source is unavailable.")) }
@@ -287,7 +297,7 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         }
     }
 
-    private func showSource(_ document: Document, location: ReviewLocation, snapshot: ReviewSnapshot? = nil) {
+    private func showSource(_ document: Document, location: ReviewLocation, snapshotFirstLine: Int? = nil) {
         guard let workspace else { return }
         status.removeFromSuperview()
         let editor = self.editor ?? workspace.activeEditor.makeBoundEditor()
@@ -302,9 +312,9 @@ package final class ReviewPanelController: NSWindowController, NSWindowDelegate 
         }
         rootController.addChild(editor)
         install(editor.view, in: body)
-        currentLiveDocumentID = snapshot == nil ? document.id : nil
-        firstLine = snapshot?.firstLine ?? 1
-        editor.bindReviewDocument(document, snapshot: snapshot != nil, firstLine: firstLine)
+        currentLiveDocumentID = snapshotFirstLine == nil ? document.id : nil
+        firstLine = snapshotFirstLine ?? 1
+        editor.bindReviewDocument(document, snapshot: snapshotFirstLine != nil, firstLine: firstLine)
         editor.setViewportState(location.resolvedViewport(in: document, firstLine: firstLine), for: document.id)
         if panel.isKeyWindow { editor.focus() }
     }

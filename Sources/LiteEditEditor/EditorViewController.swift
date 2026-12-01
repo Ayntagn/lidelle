@@ -836,6 +836,10 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         return selectedUTF16Range.location
     }
 
+    package var navigationPosition: (line: Int, column: Int) {
+        coordinates().uiPosition(atUTF16Offset: navigationOffset)
+    }
+
     @discardableResult
     package func selectUTF16Range(_ range: NSRange) -> Bool {
         guard selectNavigationRange(range) else { return false }
@@ -1077,7 +1081,7 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
     private func emitCursor() {
         guard !suppressTextChange, isViewLoaded, delegate != nil else { return }
-        let position = coordinates().uiPosition(atUTF16Offset: navigationOffset)
+        let position = navigationPosition
         delegate?.editorCursorMoved(self, line: position.line, col: position.column)
     }
 

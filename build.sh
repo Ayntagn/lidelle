@@ -29,6 +29,7 @@ done
 
 for language in en zh-Hans; do
   cp -R "Sources/LiteEditPluginAPI/Resources/${language}.lproj" "${BUNDLE}/Contents/Resources/"
+  plutil -convert binary1 "${BUNDLE}/Contents/Resources/${language}.lproj/Localizable.strings"
 done
 
 mkdir -p "${BUNDLE}/Contents/Resources/Licenses"
@@ -131,6 +132,7 @@ cat > "${BUNDLE}/Contents/Info.plist" << 'PLIST'
 </dict>
 </plist>
 PLIST
+plutil -convert binary1 "${BUNDLE}/Contents/Info.plist"
 
 # Keep debug and local symbols in the SwiftPM products for development.
 # Strip the packaged copies before applying their final signatures.
