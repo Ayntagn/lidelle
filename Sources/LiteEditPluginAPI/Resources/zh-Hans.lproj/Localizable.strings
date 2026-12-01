@@ -7,6 +7,7 @@
 "%@ in %@" = "%@，分布于 %@";
 "%@ is not a UTF-8 text file." = "%@ 不是 UTF-8 文本文件。";
 "%@ · Show Source Control" = "%@ · 显示源代码管理";
+"%@ · Standby" = "%@ · 待机";
 "%@, %@. Show diagnostics." = "%@，%@。显示诊断。";
 "%@, modified" = "%@，已修改";
 "%ld command" = "%ld 条命令";
@@ -36,6 +37,7 @@
 "App" = "应用";
 "Appearance" = "外观";
 "Appearance & Themes" = "外观与主题";
+"Automatic" = "自动启动";
 "Automatic discovery" = "自动查找";
 "Binary file" = "二进制文件";
 "Bracket Colorization" = "括号着色";
@@ -556,6 +558,14 @@
 "%@ · %@" = "%@ · %@";
 "Language Support" = "语言支持";
 "Language Servers" = "语言服务器";
+"Startup Mode" = "启动模式";
+"Language Server Startup Mode" = "语言服务器启动模式";
+"On Demand (Recommended)" = "按需启动（推荐）";
+"Disabled" = "关闭";
+"Start Language Server" = "启动语言服务器";
+"Stop Language Server" = "停止语言服务器";
+"Stop %@" = "停止 %@";
+"Restart %@" = "重启 %@";
 "Enable Language Server" = "启用语言服务器";
 "Language Server Language" = "语言服务器的语言";
 "Language Server Preset" = "语言服务器预设";

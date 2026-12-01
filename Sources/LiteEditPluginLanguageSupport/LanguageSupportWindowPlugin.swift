@@ -29,21 +29,39 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
         return LanguageServerManager.supports(document, configuration: settings.languageServerConfigurations[language])
     }
 
+    package static func serverName(for document: Document, settings: ModuleSettingsStore) -> String? {
+        let language = LanguageServerManager.effectiveLanguage(for: document)
+        let configuration = settings.languageServerConfigurations[language]
+        guard LanguageServerManager.supports(document, configuration: configuration) else { return nil }
+        let legacyPath = language == .go && configuration == nil ? settings.goplsPath : nil
+        if let path = (configuration?.executablePath ?? legacyPath)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !path.isEmpty {
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        let presets = LanguageServerPreset.presets(for: language)
+        return (presets.first { $0.rawValue == configuration?.presetID } ?? presets.first)?.rawValue
+    }
+
     package static func canRun(_ command: CommandID, in window: any WorkspacePluginHost) -> Bool {
         guard !window.isClosing else { return false }
         if command == .formatDocument { return canFormatCurrentDocument(in: window) }
+        if command == .documentSymbolPicker {
+            return window.documents.activeDocument != nil && !window.showingDiff && !window.showsMediaPreview
+        }
         guard window.settings.isEnabled(.languageSupport) else { return false }
         if command == .peekDefinition {
             return window.canShowReviewWindow && !window.showingDiff && !window.showsMediaPreview
                 && window.activeEditor.presentedDocumentID != nil
         }
-        if command == .documentSymbolPicker {
-            return window.documents.activeDocument != nil && !window.showingDiff && !window.showsMediaPreview
-        }
         if !command.requiresLanguageServer { return true }
-        guard !window.showingDiff, !window.showsMediaPreview, window.window?.attachedSheet == nil,
-              let document = window.documents.activeDocument else { return false }
-        return shouldActivate(for: document, settings: window.settings)
+        guard window.settings.lspStartupMode != .disabled, !window.showingDiff, !window.showsMediaPreview,
+              window.window?.attachedSheet == nil, let document = window.documents.activeDocument,
+              shouldActivate(for: document, settings: window.settings) else { return false }
+        switch command {
+        case .startLanguageServer: return !window.canStopLanguageServer
+        case .stopLanguageServer, .restartLanguageServer: return window.canStopLanguageServer
+        default: return true
+        }
     }
 
     package static func canFormatCurrentDocument(in window: any WorkspacePluginHost) -> Bool {
@@ -55,7 +73,9 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
     private static func canFormat(_ document: Document, in window: any WorkspacePluginHost) -> Bool {
         guard document.allowsLanguageAutomation else { return false }
         return !ExternalFormatterService.tools(for: document.language).isEmpty ||
-            (window.settings.isEnabled(.languageSupport) && shouldActivate(for: document, settings: window.settings))
+            (window.settings.isEnabled(.languageSupport) && window.settings.lspStartupMode != .disabled &&
+             (window.settings.lspStartupMode == .automatic || window.canStopLanguageServer) &&
+             shouldActivate(for: document, settings: window.settings))
     }
 
     package static func canFormatReviewDocument(in editor: EditorViewController, workspace: any WorkspacePluginHost) -> Bool {
@@ -158,6 +178,11 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
         await module?.waitForShutdown()
     }
 
+    package var canStopLanguageServer: Bool { module?.canStopLanguageServer == true }
+    package var activeLanguageServerStatus: String? { module?.activeLanguageServerStatus }
+
+    package func shutdownIdleServers() { module?.shutdownIdleServers() }
+
     package func run(_ command: CommandID, offset: Int?, pickerIntent: FloatingPickerCoordinator.Intent? = nil) {
         guard host?.isValid == true else { return }
         if command == .formatDocument { _ = formatCurrentDocument() }
@@ -204,7 +229,8 @@ package final class LanguageSupportWindowPlugin: LanguageSupportPlugin {
         let id = pane.id
         pane.editor.onDefinitionClick = { [weak self] offset in
             guard let self, self.host?.isValid == true, let window = self.window,
-                  window.settings.isEnabled(.languageSupport), let documentID = window.editorLayout.activeDocumentID(in: id),
+                  window.settings.isEnabled(.languageSupport), window.settings.lspStartupMode != .disabled,
+                  let documentID = window.editorLayout.activeDocumentID(in: id),
                   let document = window.documents.document(id: documentID),
                   Self.shouldActivate(for: document, settings: window.settings) else { return false }
             window.focusPane(id, moveResponder: true)

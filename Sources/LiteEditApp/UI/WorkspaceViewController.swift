@@ -10,8 +10,8 @@ final class WorkspaceViewController: NSViewController {
     let statusBar = StatusBarView()
     let drawerItem: NSSplitViewItem
     let splitContainer: SplitContainerViewController
-    let editorBackdrop = NSVisualEffectView()
-    let editorScrim = AppearanceBackgroundView(fillColor: Theme.background)
+    private(set) var editorBackdrop: NSVisualEffectView?
+    private(set) var editorScrim: AppearanceBackgroundView?
     var tabBar: TabBarView { focusedPane.tabBar }
     var breadcrumbs: BreadcrumbBarView { focusedPane.breadcrumbs }
     var focusedPane: EditorPaneViewController { splitContainer.panes[focusedPaneID]! }
@@ -41,22 +41,10 @@ final class WorkspaceViewController: NSViewController {
         editorHost.view = NSView()
         editorHost.addChild(splitContainer)
         let center = splitContainer.view
-        editorBackdrop.material = .underWindowBackground
-        editorBackdrop.blendingMode = .behindWindow
-        editorBackdrop.state = .followsWindowActiveState
-        editorBackdrop.isHidden = true
         statusBar.translatesAutoresizingMaskIntoConstraints = false
         editorHost.view.addSubview(statusBar)
-        for layer in [editorBackdrop, editorScrim, center] {
-            layer.translatesAutoresizingMaskIntoConstraints = false
-            editorHost.view.addSubview(layer)
-            NSLayoutConstraint.activate([
-                layer.topAnchor.constraint(equalTo: editorHost.view.topAnchor),
-                layer.leadingAnchor.constraint(equalTo: editorHost.view.leadingAnchor),
-                layer.trailingAnchor.constraint(equalTo: editorHost.view.trailingAnchor),
-                layer.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
-            ])
-        }
+        editorHost.view.addSubview(center)
+        constrainEditorSurface(center)
         NSLayoutConstraint.activate([
             statusBar.leadingAnchor.constraint(equalTo: editorHost.view.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: editorHost.view.trailingAnchor),
@@ -206,13 +194,46 @@ final class WorkspaceViewController: NSViewController {
         let appearance = isViewLoaded ? view.effectiveAppearance : editorHost.view.effectiveAppearance
         let palette = themeManager.palette(for: appearance)
         let translucent = themeManager.usesTranslucentEditor
-        editorBackdrop.isHidden = !translucent
-        editorScrim.fillColor = palette.background.withAlphaComponent(themeManager.effectiveScrimOpacity(for: appearance))
+        if translucent {
+            mountTranslucentEditorSurface()
+            editorScrim?.fillColor = palette.background.withAlphaComponent(themeManager.effectiveScrimOpacity(for: appearance))
+        } else {
+            editorScrim?.removeFromSuperview()
+            editorScrim = nil
+            editorBackdrop?.removeFromSuperview()
+            editorBackdrop = nil
+        }
         if isViewLoaded { (view as? AppearanceBackgroundView)?.fillColor = translucent ? .clear : palette.background }
         (splitContainer.view as? AppearanceBackgroundView)?.fillColor = .clear
         for pane in splitContainer.panes.values { pane.applyPalette(palette, translucent: translucent) }
         findSurface.surfaceMode = themeManager.surfaceMode
         welcome?.surfaceMode = themeManager.surfaceMode
+    }
+
+    private func constrainEditorSurface(_ surface: NSView) {
+        let host = editorHost.view
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            surface.topAnchor.constraint(equalTo: host.topAnchor),
+            surface.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            surface.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
+        ])
+    }
+
+    private func mountTranslucentEditorSurface() {
+        guard editorBackdrop == nil else { return }
+        let backdrop = NSVisualEffectView()
+        backdrop.material = .underWindowBackground
+        backdrop.blendingMode = .behindWindow
+        backdrop.state = .followsWindowActiveState
+        let scrim = AppearanceBackgroundView()
+        editorBackdrop = backdrop
+        editorScrim = scrim
+        for surface in [backdrop, scrim] {
+            editorHost.view.addSubview(surface, positioned: .below, relativeTo: splitContainer.view)
+            constrainEditorSurface(surface)
+        }
     }
 
     func showWelcome(projects: [URL], canReturn: Bool, onAction: @escaping (WelcomeView.Action) -> Void) {

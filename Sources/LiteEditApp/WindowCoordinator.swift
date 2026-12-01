@@ -47,6 +47,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var startupThemeErrors: [ThemeFileError] = []
     var terminating = false
     var delayingPluginDemand = false
+    var startupSessionSnapshot: SessionSnapshot?
     var deferredRestore: Task<Void, Never>?
     var restoringLayout = false
     var pluginActivationTasks: [String: Task<Void, Never>] = [:]
@@ -56,6 +57,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
     var pluginActions: [PluginInstance: [DocumentID: [WorkspaceAction]]] = [:]
 
     let documents: DocumentStore
+    private let presentations: EditorPresentationRegistry
     let workspace: WorkspaceService
     let events: EventBus
     let commands: CommandRegistry
@@ -109,7 +111,7 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         let w = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false
+            backing: .buffered, defer: startsWithWelcome
         )
         w.minSize = NSSize(width: 640, height: 420)
         w.title = "LiteEdit"
@@ -123,7 +125,9 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         let events = EventBus()
         self.events = events
         delayingPluginDemand = startsWithWelcome
-        documents = DocumentStore(events: events)
+        let documents = DocumentStore(events: events)
+        self.documents = documents
+        presentations = EditorPresentationRegistry(documents: documents, events: events)
         workspace = WorkspaceService(events: events)
         self.commands = commands
         recentDefaults = defaults
@@ -163,7 +167,15 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         installPaneCommands()
         installRecentNavigationCommands()
         events.subscribe { [weak self] event in self?.handle(event) }
-        if startsWithWelcome { updateWelcome() } else { newDocument() }
+        if startsWithWelcome {
+            updateWelcome()
+            let snapshot = sessions.load()
+            startupSessionSnapshot = snapshot
+            // The content controller can resize the window as it is installed.
+            if snapshot.windowZoomed { Self.applyRestoredZoom(to: w) }
+        } else {
+            newDocument()
+        }
         installKeyMonitor()
     }
 
@@ -222,9 +234,8 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         sidebarHost = SidebarPanelHost()
         sidebarHost.onSelect = { [weak self] panel in self?.commands.execute(panel.command) }
 
-        let presentations = EditorPresentationRegistry(documents: documents, events: events)
         workspaceVC = WorkspaceViewController(tree: editorLayout, drawer: drawerVC, themeManager: themeManager) { [unowned self] id in
-            self.makePane(id, events: events, presentations: presentations)
+            self.makePane(id, events: events)
         }
         workspaceVC.splitContainer.onRatioChanged = { [weak self] path, ratio in
             self?.documents.updatePaneTree { $0.setRatio(ratio, forSplitAt: path) }
@@ -235,9 +246,10 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         statusBar.onSwitchGitBranch = { [weak self] in self?.runGitCommand(.gitSwitchBranch) }
         statusBar.onToggleDrawer = { [weak self] in self?.toggleUtilityDrawer() }
         statusBar.onShowDiagnostics = { [weak self] in self?.showDiagnostics() }
+        statusBar.onLanguageServerClick = { [weak self] button in self?.showLanguageServerActions(from: button) }
         drawerVC.onClose = { [weak self] in self?.setDrawerVisible(false) }
         drawerVC.onNavigate = { [weak self] in self?.openLanguageLocation($0) }
-        inspectorVC.onSectionChange = { [weak self] _ in self?.refreshInspector() }
+        inspectorVC.onSectionChange = { [weak self] section in self?.inspectorSectionChanged(section) }
         inspectorVC.onShowReferences = { [weak self] offset in
             self?.runLanguageCommand(.findReferences, offset: offset)
         }
@@ -350,8 +362,13 @@ final class WindowCoordinator: NSWindowController, NSWindowDelegate, EditorViewC
         return panes[(index + 1) % panes.count].id
     }
 
-    private func makePane(_ id: PaneID, events: EventBus, presentations: EditorPresentationRegistry)
-        -> EditorPaneViewController {
+    func handleMemoryPressure(critical: Bool) {
+        presentations.trimInactivePresentations(keepingRecentInactive: 0)
+        WorkspaceIconBadge.clearCache()
+        if critical, settings.lspStartupMode == .onDemand { languageSupport?.shutdownIdleServers() }
+    }
+
+    private func makePane(_ id: PaneID, events: EventBus) -> EditorPaneViewController {
         let editor = EditorViewController(documents: documents, events: events, paneID: id,
                                           presentations: presentations, themeManager: themeManager, settings: settings)
         let pane = EditorPaneViewController(id: id, editor: editor, workspace: workspace)

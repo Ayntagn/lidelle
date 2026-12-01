@@ -104,6 +104,7 @@ extension WindowCoordinator {
         if showsGitBlame { sourceControl?.updateContext(force: false) }
         updateToolbarTitle()
         refreshInspector()
+        refreshLanguageServerBadge()
         sourceControl?.updateContext(force: false)
     }
 
@@ -147,5 +148,6 @@ extension WindowCoordinator {
         } else {
             statusBar.updateLanguage(showingDiff ? .plainText : documents.activeDocument?.language ?? .plainText)
         }
+        refreshLanguageServerBadge()
     }
 }

@@ -5,6 +5,29 @@ import XCTest
 
 final class SyntaxWorkerCoalescingTests: XCTestCase {
     @MainActor
+    func testInvalidatingOneServiceKeepsAnotherServicesQueuedParse() async {
+        let queue = DispatchQueue(label: "SyntaxWorkerCoalescingTests.shared")
+        let worker = SyntaxWorker(registry: .shared, queue: queue)
+        let first = SyntaxService(worker: worker)
+        let second = SyntaxService(worker: worker)
+        let document = Document(content: "package p\n", language: .go)
+        let resumed = expectation(description: "hibernated service reparsed")
+        let uninterrupted = expectation(description: "other service parsed")
+
+        queue.suspend()
+        first.update(document) { _ in XCTFail("Invalidated parse was published") }
+        second.update(document) { _ in uninterrupted.fulfill() }
+        first.invalidate(document.id)
+        first.update(document) { _ in resumed.fulfill() }
+        queue.resume()
+
+        await fulfillment(of: [uninterrupted, resumed], timeout: 3)
+        let viewport = NSRange(location: 0, length: 9)
+        XCTAssertEqual(first.highlights(for: document, in: viewport).stage, .treeSitter)
+        XCTAssertEqual(second.highlights(for: document, in: viewport).stage, .treeSitter)
+    }
+
+    @MainActor
     func testQueuedEditsPublishOnlyTheLatestSnapshot() async throws {
         try await verifyBurst(replaceLastLine: false)
     }

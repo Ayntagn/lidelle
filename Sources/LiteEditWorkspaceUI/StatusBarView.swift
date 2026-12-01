@@ -7,20 +7,20 @@ package final class StatusBarView: AppearanceBackgroundView {
     private let langLabel = NSTextField(labelWithString: L10n.text("Plain Text"))
     private let errorCount = NSTextField(labelWithString: "0")
     private let warningCount = NSTextField(labelWithString: "0")
-    private let lspLabel = NSTextField(labelWithString: "")
     private let errorIcon = NSImageView()
     private let warningIcon = NSImageView()
     private let diagnostics = NSView()
     package let branchButton = NSButton(title: "", target: nil, action: nil)
     package let diagnosticsButton = NSButton(title: "", target: nil, action: nil)
+    package let languageServerButton = NSButton(title: "", target: nil, action: nil)
     package let drawerButton = ChromeIconButton("rectangle.bottomthird.inset.filled", label: L10n.text("Toggle Utility Drawer (⌘⇧Y)"))
     package var onSwitchGitBranch: (() -> Void)?
     package var onShowDiagnostics: (() -> Void)?
+    package var onLanguageServerClick: ((NSButton) -> Void)?
     package var onToggleDrawer: (() -> Void)?
 
     package override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
         fillColor = .windowBackgroundColor
         setup()
     }
@@ -44,6 +44,16 @@ package final class StatusBarView: AppearanceBackgroundView {
         branchButton.action = #selector(switchGitBranch)
         branchButton.isHidden = true
 
+        languageServerButton.isBordered = false
+        languageServerButton.bezelStyle = .inline
+        languageServerButton.font = .systemFont(ofSize: 11)
+        languageServerButton.contentTintColor = .secondaryLabelColor
+        languageServerButton.lineBreakMode = .byTruncatingTail
+        languageServerButton.setContentCompressionResistancePriority(.init(230), for: .horizontal)
+        languageServerButton.target = self
+        languageServerButton.action = #selector(showLanguageServerActions(_:))
+        languageServerButton.isHidden = true
+
         errorIcon.image = symbol("xmark.circle.fill")
         warningIcon.image = symbol("exclamationmark.triangle.fill")
         for icon in [errorIcon, warningIcon] {
@@ -54,19 +64,16 @@ package final class StatusBarView: AppearanceBackgroundView {
         let warnings = NSStackView(views: [warningIcon, warningCount])
         errors.spacing = 3
         warnings.spacing = 3
-        let counters = NSStackView(views: [errors, warnings, lspLabel])
+        let counters = NSStackView(views: [errors, warnings])
         counters.spacing = 7
         counters.translatesAutoresizingMaskIntoConstraints = false
-        lspLabel.lineBreakMode = .byTruncatingTail
-        lspLabel.setContentCompressionResistancePriority(.init(230), for: .horizontal)
-        counters.setVisibilityPriority(.init(300), for: lspLabel)
 
-        for label in [lineColLabel, langLabel, errorCount, warningCount, lspLabel] {
+        for label in [lineColLabel, langLabel, errorCount, warningCount] {
             label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             label.textColor = .secondaryLabelColor
         }
         for label in [lineColLabel, langLabel] { label.lineBreakMode = .byTruncatingTail }
-        for label in [errorCount, warningCount, lspLabel] { label.setAccessibilityElement(false) }
+        for label in [errorCount, warningCount] { label.setAccessibilityElement(false) }
 
         diagnosticsButton.isBordered = false
         diagnosticsButton.target = self
@@ -82,12 +89,13 @@ package final class StatusBarView: AppearanceBackgroundView {
         let divider = NSBox()
         divider.boxType = .separator
         let row = NSStackView(views: [
-            branchButton, diagnostics, NSView(), langLabel, lineColLabel, divider, drawerButton,
+            branchButton, diagnostics, languageServerButton, NSView(), langLabel, lineColLabel, divider, drawerButton,
         ])
         row.alignment = .centerY
         row.spacing = 8
         row.detachesHiddenViews = true
         row.setVisibilityPriority(.init(600), for: langLabel)
+        row.setVisibilityPriority(.init(300), for: languageServerButton)
         row.setClippingResistancePriority(.defaultHigh, for: .horizontal)
         lineColLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         for child in [row, separator] {
@@ -101,7 +109,8 @@ package final class StatusBarView: AppearanceBackgroundView {
             drawerButton.heightAnchor.constraint(equalToConstant: 22),
             branchButton.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
             lineColLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
-            diagnostics.widthAnchor.constraint(lessThanOrEqualToConstant: 205),
+            languageServerButton.widthAnchor.constraint(lessThanOrEqualToConstant: 176),
+            languageServerButton.heightAnchor.constraint(equalToConstant: 22),
             counters.leadingAnchor.constraint(equalTo: diagnostics.leadingAnchor, constant: 4),
             counters.trailingAnchor.constraint(equalTo: diagnostics.trailingAnchor, constant: -4),
             counters.centerYAnchor.constraint(equalTo: diagnostics.centerYAnchor),
@@ -148,11 +157,10 @@ package final class StatusBarView: AppearanceBackgroundView {
         langLabel.toolTip = langLabel.stringValue
     }
 
-    package func updateLanguageServer(_ status: String?, errors: Int, warnings: Int) {
-        diagnostics.isHidden = status == nil && errors == 0 && warnings == 0
+    package func updateLanguageServer(_ status: String?, errors: Int, warnings: Int, showsDiagnostics: Bool = true) {
+        updateLanguageServerBadge(status)
+        diagnostics.isHidden = (!showsDiagnostics || status == nil) && errors == 0 && warnings == 0
         diagnosticsButton.isHidden = diagnostics.isHidden
-        lspLabel.stringValue = status ?? ""
-        lspLabel.isHidden = status == nil
         errorCount.stringValue = String(errors)
         warningCount.stringValue = String(warnings)
         errorIcon.contentTintColor = errors > 0 ? .systemRed : .secondaryLabelColor
@@ -163,8 +171,17 @@ package final class StatusBarView: AppearanceBackgroundView {
         diagnosticsButton.setAccessibilityLabel(description)
     }
 
+    package func updateLanguageServerBadge(_ title: String?) {
+        guard languageServerButton.title != (title ?? "") || languageServerButton.isHidden != (title == nil) else { return }
+        languageServerButton.title = title ?? ""
+        languageServerButton.isHidden = title == nil
+        languageServerButton.toolTip = title
+        languageServerButton.setAccessibilityLabel(title)
+    }
+
     @objc private func switchGitBranch() { onSwitchGitBranch?() }
     @objc private func showDiagnostics() { onShowDiagnostics?() }
+    @objc private func showLanguageServerActions(_ sender: NSButton) { onLanguageServerClick?(sender) }
     @objc private func toggleDrawer() { onToggleDrawer?() }
 
     package func setDrawerVisible(_ visible: Bool) {

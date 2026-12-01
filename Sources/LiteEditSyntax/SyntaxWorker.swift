@@ -26,8 +26,17 @@ enum SyntaxSnapshot: Sendable {
     }
 }
 
-final class SyntaxWorker: Sendable {
+package final class SyntaxWorker: Sendable {
+    package static let shared = SyntaxWorker(registry: .shared)
+
     typealias Completion = @MainActor @Sendable (Result<ParsedSyntax, Error>) -> Void
+
+    // Independent services can display the same document or a review snapshot.
+    // One service may invalidate its parse while the other continues using it.
+    private struct SessionKey: Hashable, Sendable {
+        let documentID: DocumentID
+        let owner: UUID?
+    }
 
     private struct Request {
         let id = UUID()
@@ -54,7 +63,7 @@ final class SyntaxWorker: Sendable {
 
     private let queue: DispatchQueue
     private let worker: Worker
-    private let pending = OSAllocatedUnfairLock(initialState: [DocumentID: Request]())
+    private let pending = OSAllocatedUnfairLock(initialState: [SessionKey: Request]())
 
     init(registry: LanguageRegistry, queue: DispatchQueue = DispatchQueue(label: "LiteEdit.Syntax", qos: .userInitiated)) {
         self.queue = queue
@@ -66,43 +75,45 @@ final class SyntaxWorker: Sendable {
     }
 
     func update(
-        _ document: Document, edit: SyntaxEdit?, previousHighlightRevision: Int?,
+        _ document: Document, owner: UUID? = nil, edit: SyntaxEdit?, previousHighlightRevision: Int?,
         completion: @escaping Completion
     ) {
-        let id = document.id
+        let key = SessionKey(documentID: document.id, owner: owner)
         pending.withLock { requests in
-            if requests[id] != nil {
-                requests[id]?.append(document, edit: edit, previousHighlightRevision: previousHighlightRevision,
+            if requests[key] != nil {
+                requests[key]?.append(document, edit: edit, previousHighlightRevision: previousHighlightRevision,
                                      completion: completion)
                 return
             }
             let request = Request(baseRevision: document.revision - 1, document: document, edit: edit,
                                   previousHighlightRevision: previousHighlightRevision, completion: completion)
-            requests[id] = request
+            requests[key] = request
             queue.async { [self, ticket = request.id] in
                 let next = pending.withLock { requests in
-                    requests[id]?.id == ticket ? requests.removeValue(forKey: id) : nil
+                    requests[key]?.id == ticket ? requests.removeValue(forKey: key) : nil
                 }
                 guard let next else { return }
                 let outcome = Result {
-                    try worker.update(next.document, edit: next.edit, baseRevision: next.baseRevision,
+                    try worker.update(next.document, key: key, edit: next.edit, baseRevision: next.baseRevision,
                                       previousHighlightRevision: next.previousHighlightRevision)
                 }
-                DispatchQueue.main.async { next.completion(outcome) }
+                DispatchQueue.main.async { [completion = next.completion] in completion(outcome) }
             }
         }
     }
 
-    func remove(_ id: DocumentID) {
+    func remove(_ id: DocumentID, owner: UUID? = nil) {
+        let key = SessionKey(documentID: id, owner: owner)
         pending.withLock { requests in
-            requests[id] = nil
-            queue.async { [worker] in worker.remove(id) }
+            requests[key] = nil
+            queue.async { [worker] in worker.remove(key) }
         }
     }
 
-    func treeSnapshot(for document: Document) async -> TreeSitterHighlightSnapshot? {
-        await withCheckedContinuation { reply in
-            queue.async { [worker] in reply.resume(returning: worker.treeSnapshot(for: document)) }
+    func treeSnapshot(for document: Document, owner: UUID? = nil) async -> TreeSitterHighlightSnapshot? {
+        let key = SessionKey(documentID: document.id, owner: owner)
+        return await withCheckedContinuation { reply in
+            queue.async { [worker] in reply.resume(returning: worker.treeSnapshot(for: document, key: key)) }
         }
     }
 
@@ -166,30 +177,30 @@ final class SyntaxWorker: Sendable {
         }
 
         private let registry: LanguageRegistry
-        private var entries: [DocumentID: Entry] = [:]
+        private var entries: [SessionKey: Entry] = [:]
 
         init(registry: LanguageRegistry) {
             self.registry = registry
         }
 
-        func update(_ document: Document, edit: SyntaxEdit?, baseRevision: Int,
+        func update(_ document: Document, key: SessionKey, edit: SyntaxEdit?, baseRevision: Int,
                     previousHighlightRevision: Int?) throws -> ParsedSyntax {
             let prepareFolds = document.content.utf8.count < SyntaxService.backgroundFoldThreshold
-            if let edit, var entry = entries[document.id], entry.session.matchesLanguage(of: document),
+            if let edit, var entry = entries[key], entry.session.matchesLanguage(of: document),
                entry.session.revision == baseRevision {
                 do {
                     let previousDamage = previousHighlightRevision == entry.session.revision
                         ? [] : entry.damage.map(edit.translating)
                     let damage = try entry.session.apply(edit, document: document, baseRevision: baseRevision)
                     entry.damage = merge(previousDamage + damage)
-                    entries[document.id] = entry
+                    entries[key] = entry
                     return ParsedSyntax(snapshot: entry.session.snapshot(prepareFolds: prepareFolds), damage: entry.damage)
                 } catch TreeSitterError.invalidEdit {
                     // Coalesced edits or missed revisions can require a full scan.
                 }
             }
 
-            entries[document.id] = nil
+            entries[key] = nil
             let session: Session
             if let lexer = ResumableLexerSession(language: document.language, content: document.content,
                                                   revision: document.revision) {
@@ -200,16 +211,16 @@ final class SyntaxWorker: Sendable {
                                                                    usesTSX: document.usesTSXGrammar))
             }
             let damage = [NSRange(location: 0, length: document.content.utf16.count)]
-            entries[document.id] = Entry(session: session, damage: damage)
+            entries[key] = Entry(session: session, damage: damage)
             return ParsedSyntax(snapshot: session.snapshot(prepareFolds: prepareFolds), damage: damage)
         }
 
-        func remove(_ id: DocumentID) {
-            entries[id] = nil
+        func remove(_ key: SessionKey) {
+            entries[key] = nil
         }
 
-        func treeSnapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
-            if let session = entries[document.id]?.session, session.revision == document.revision,
+        func treeSnapshot(for document: Document, key: SessionKey) -> TreeSitterHighlightSnapshot? {
+            if let session = entries[key]?.session, session.revision == document.revision,
                session.matchesLanguage(of: document), case let .treeSitter(tree) = session {
                 return tree.snapshot()
             }

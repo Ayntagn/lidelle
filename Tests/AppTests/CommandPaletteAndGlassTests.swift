@@ -96,7 +96,7 @@ final class CommandPaletteAndGlassTests: XCTestCase {
     }
 
     @MainActor
-    func testSurfaceModesReuseOneStationaryEditorBackdropAcrossSplits() async throws {
+    func testOnlyTranslucentModeMountsOneStationaryEditorBackdropAcrossSplits() async throws {
         _ = NSApplication.shared
         let name = "EditorBackdrop.\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
@@ -107,16 +107,24 @@ final class CommandPaletteAndGlassTests: XCTestCase {
         let workspace = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceViewController)
         window.setContentSize(NSSize(width: 1100, height: 720))
         split.view.layoutSubtreeIfNeeded()
-        XCTAssertTrue(workspace.editorBackdrop.isHidden)
+        XCTAssertNil(workspace.editorBackdrop)
+        XCTAssertNil(workspace.editorScrim)
         coordinator.settings.glassSurfaceMode = .opaqueEditor
         XCTAssertTrue(workspace.findSurface.isOpaqueSurface)
+        XCTAssertNil(workspace.editorBackdrop)
+        XCTAssertNil(workspace.editorScrim)
         coordinator.settings.glassSurfaceMode = .translucentGlass
-        let backdrop = workspace.editorBackdrop
-        let scrim = workspace.editorScrim
-        let parent = backdrop.superview
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            XCTAssertNil(workspace.editorBackdrop)
+            XCTAssertNil(workspace.editorScrim)
+            return
+        }
+        let backdrop = try XCTUnwrap(workspace.editorBackdrop)
+        let scrim = try XCTUnwrap(workspace.editorScrim)
+        let parent = try XCTUnwrap(backdrop.superview)
         XCTAssertEqual(backdrop.material, .underWindowBackground)
         XCTAssertEqual(backdrop.blendingMode, .behindWindow)
-        XCTAssertEqual(backdrop.isHidden, NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+        XCTAssertFalse(backdrop.isHidden)
         XCTAssertEqual(window.alphaValue, 1)
         XCTAssertTrue(coordinator.splitPane(.sideBySide))
         XCTAssertTrue(workspace.editorBackdrop === backdrop)
@@ -126,8 +134,13 @@ final class CommandPaletteAndGlassTests: XCTestCase {
             XCTAssertFalse(backdrop.isDescendant(of: pane.view))
         }
         coordinator.settings.glassSurfaceMode = .chromeGlass
-        XCTAssertTrue(backdrop.isHidden)
-        XCTAssertEqual(scrim.fillColor.alphaComponent, 1)
+        XCTAssertNil(workspace.editorBackdrop)
+        XCTAssertNil(workspace.editorScrim)
+        XCTAssertNil(backdrop.superview)
+        XCTAssertNil(scrim.superview)
+        coordinator.settings.glassSurfaceMode = .translucentGlass
+        XCTAssertTrue(try XCTUnwrap(workspace.editorBackdrop).superview === parent)
+        XCTAssertTrue(try XCTUnwrap(workspace.editorScrim).superview === parent)
     }
 
     @MainActor

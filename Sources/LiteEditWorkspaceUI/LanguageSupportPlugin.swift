@@ -4,6 +4,9 @@ import LiteEditPluginAPI
 
 @MainActor
 package protocol LanguageSupportPlugin: EditorPlugin {
+    var canStopLanguageServer: Bool { get }
+    var activeLanguageServerStatus: String? { get }
+    func shutdownIdleServers()
     func run(_ command: CommandID, offset: Int?, pickerIntent: FloatingPickerCoordinator.Intent?)
     func formatCurrentDocument() -> Task<Void, Never>?
     func formatReviewDocument(in editor: EditorViewController)

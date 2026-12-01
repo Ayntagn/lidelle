@@ -60,6 +60,10 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
     private let headerLabel = NSTextField(labelWithString: "")
 
     private let source: Source
+    var presentsDocumentSymbols: Bool {
+        if case .documentSymbols = source { return true }
+        return false
+    }
     private var filtered: [Match] = []
     private var localResults: [Result]?
     private var searchTask: Task<Void, Never>?
@@ -85,6 +89,24 @@ package final class QuickOpenPanel: NSPanel, NSTextFieldDelegate, NSTableViewDat
         becomesKeyOnlyIfNeeded = false
 
         buildUI()
+    }
+
+    package static func localDocumentSymbolResults(for document: Document, in editor: EditorViewController,
+                                                    open: @escaping (NSRange) -> Void) async -> [Result] {
+        let symbols = await editor.localDocumentSymbols(for: document)
+        return symbols.map { symbol in
+            let icon: String
+            switch symbol.kind {
+            case .type: icon = "cube"
+            case .method, .function: icon = "function"
+            case .heading, .section: icon = "number"
+            case .namespace: icon = "shippingbox"
+            default: icon = "textformat"
+            }
+            return Result(title: symbol.name, detail: L10n.format("Line %ld", symbol.line), icon: .init(symbol: icon)) {
+                open(symbol.range)
+            }
+        }
     }
 
     private static func frame(relativeTo parent: NSWindow) -> NSRect {

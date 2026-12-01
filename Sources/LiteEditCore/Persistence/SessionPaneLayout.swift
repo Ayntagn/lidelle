@@ -70,9 +70,6 @@ package struct SessionMediaViewState: Codable, Equatable, Sendable {
 }
 
 package struct SessionPaneLayout: Codable, Sendable {
-    private static let eagerFileLimit = 15
-    private static let eagerByteLimit = 8 * 1024 * 1024
-
     private struct Tab: Codable, Sendable {
         let id: EditorTabID
         let fileIndex: Int
@@ -152,8 +149,7 @@ package struct SessionPaneLayout: Codable, Sendable {
     fileprivate func restore(asset: (URL) -> Document?) -> Restoration? {
         guard let panes = validatedPanes() else { return nil }
         let rootIndex = nodes.count - 1
-        let activeFileIndices = panes.compactMap { pane in pane.tabs.first { $0.id == pane.activeTabID }?.fileIndex }
-        let fileIndices = activeFileIndices + panes.flatMap { $0.tabs.map(\.fileIndex) }
+        let fileIndices = panes.flatMap { $0.tabs.map(\.fileIndex) }
         let byIndex = restoreFiles(from: fileIndices, asset: asset)
 
         var offsets: CaretOffsets = [:]
@@ -205,29 +201,27 @@ package struct SessionPaneLayout: Codable, Sendable {
     }
 
     private func restoreFiles(from fileIndices: [Int], asset: (URL) -> Document?) -> [Int: Document] {
-        var urls: [Int: URL] = [:]
+        var restored: [Int: Document] = [:]
+        var documents: [URL: Document] = [:]
+        var seen: Set<Int> = []
         var attempted: Set<URL> = []
-        var eligible: [URL] = []
-        var remainingBudget = Self.eagerByteLimit
-        for index in fileIndices where files.indices.contains(index) && urls[index] == nil {
+        for index in fileIndices where files.indices.contains(index) && seen.insert(index).inserted {
             guard files[index].hasPrefix("/") else { continue }
             let url = URL(fileURLWithPath: files[index]).standardizedFileURL
-            urls[index] = url
-            guard attempted.insert(url).inserted,
-                  let properties = try? url.resolvingSymlinksInPath().resourceValues(
-                    forKeys: [.isRegularFileKey, .isReadableKey, .fileSizeKey]),
-                  properties.isRegularFile == true, properties.isReadable == true else { continue }
-            eligible.append(url)
-            if remainingBudget >= 0 {
-                remainingBudget -= min(properties.fileSize ?? 0, remainingBudget + 1)
+            if attempted.insert(url).inserted {
+                documents[url] = Self.restoreFile(at: url, asset: asset)
             }
+            restored[index] = documents[url]
         }
-        let deferInactive = eligible.count > Self.eagerFileLimit || remainingBudget < 0
-        var opened: [URL: Document] = [:]
-        for url in eligible {
-            opened[url] = asset(url) ?? (deferInactive ? Document(deferredFileURL: url) : try? Document.open(url: url))
-        }
-        return urls.compactMapValues { opened[$0] }
+        return restored
+    }
+
+    fileprivate static func restoreFile(at url: URL, asset: (URL) -> Document?) -> Document? {
+        guard let properties = try? url.resolvingSymlinksInPath().resourceValues(
+            forKeys: [.isRegularFileKey, .isReadableKey]),
+              properties.isRegularFile == true, properties.isReadable == true else { return nil }
+        // The store materializes only the final active text tab in each pane.
+        return asset(url) ?? Document(deferredFileURL: url)
     }
 
     private func validatedPanes() -> [Pane]? {
@@ -297,7 +291,7 @@ extension DocumentStore {
         var seen: Set<URL> = []
         let restored = snapshot.files.compactMap { file -> Document? in
             guard seen.insert(file.standardizedFileURL).inserted else { return nil }
-            return asset(file) ?? (try? Document.open(url: file))
+            return SessionPaneLayout.restoreFile(at: file, asset: asset)
         }
         guard !restored.isEmpty else { return [:] }
         let activeFile = snapshot.restoredActiveFile(among: restored.compactMap(\.fileURL))
@@ -305,11 +299,12 @@ extension DocumentStore {
         let activeTab = zip(restored, tabs).first { $0.0.fileURL == activeFile }?.1
         let pane = PaneState(id: paneTree.focusedPaneID, tabs: tabs, activeTabID: activeTab?.id)
         let tree = EditorPaneTree(root: .leaf(pane), focusedPaneID: pane.id)
-        let offsets = restored.reduce(into: [DocumentID: Int]()) { offsets, document in
-            guard let path = document.fileURL?.path, let offset = snapshot.cursors[path] else { return }
-            offsets[document.id] = TextCoordinateMap.clampToCharacterBoundary(offset, in: document.content as NSString)
-        }
         guard installRestoredLayout(tree, with: restored) else { return [:] }
+        let offsets = documents.reduce(into: [DocumentID: Int]()) { offsets, document in
+            guard let path = document.fileURL?.path, let offset = snapshot.cursors[path] else { return }
+            offsets[document.id] = document.isContentLoaded
+                ? TextCoordinateMap.clampToCharacterBoundary(offset, in: document.content as NSString) : max(0, offset)
+        }
         return [pane.id: offsets]
     }
 }

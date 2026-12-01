@@ -2,21 +2,24 @@ import AppKit
 import LiteEditPluginAPI
 import LiteEditSyntax
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--check-syntax-queries"]) {
+let arguments = CommandLine.arguments.dropFirst()
+let checkResources = arguments.elementsEqual(["--check-resources"])
+
+if checkResources || arguments.elementsEqual(["--check-syntax-queries"]) {
     do {
         let timings = try validateBundledSyntaxQueries()
         print("Go, Swift, Rust, TypeScript (TS and TSX) and Python queries compiled.")
         for (grammar, nanoseconds) in timings {
             print(String(format: "%@ LZFSE decode %.3f ms", grammar, Double(nanoseconds) / 1_000_000))
         }
-        exit(EXIT_SUCCESS)
     } catch {
         FileHandle.standardError.write(Data("LiteEdit: \(error.localizedDescription)\n".utf8))
         exit(EXIT_FAILURE)
     }
+    if !checkResources { exit(EXIT_SUCCESS) }
 }
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--check-localizations"]) {
+if checkResources || arguments.elementsEqual(["--check-localizations"]) {
     let english = L10n.Catalog(mode: .english)
     let chinese = L10n.Catalog(mode: .simplifiedChinese)
     guard english.keys.contains("Open Source"), english.keys == chinese.keys,

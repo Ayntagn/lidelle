@@ -11,7 +11,9 @@ final class TreeSitterDocumentSession {
     private let parser: OpaquePointer
     private var tree: OpaquePointer
     private var buffer: UTF16Buffer
-    private var content: String
+    // Snapshots share this immutable bridge instead of converting the full
+    // Swift String on every snapshot of the same revision.
+    private var content: NSString
 
     init(language: DocumentLanguage, content: String, revision: Int, registry: LanguageRegistry, usesTSX: Bool = false) throws {
         guard let grammar = try registry.grammar(for: language, usesTSX: usesTSX) else {
@@ -33,7 +35,7 @@ final class TreeSitterDocumentSession {
         self.parser = parser
         self.tree = tree
         self.buffer = buffer
-        self.content = content
+        self.content = content as NSString
         self.revision = revision
     }
 
@@ -79,7 +81,7 @@ final class TreeSitterDocumentSession {
         let newDependencies = dependentCaptures(in: newTree, length: buffer.count, touching: editedRanges)
         ts_tree_delete(tree)
         tree = newTree
-        self.content = content
+        self.content = updated
         self.revision = revision
         return editedRanges + oldDependencies.map(edit.translating) + newDependencies
     }

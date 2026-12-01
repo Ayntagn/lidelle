@@ -6,6 +6,11 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
 extension WindowCoordinator {
+    static func applyRestoredZoom(to window: NSWindow) {
+        guard let frame = (window.screen ?? NSScreen.main)?.visibleFrame, window.frame != frame else { return }
+        window.setFrame(frame, display: false, animate: false)
+    }
+
     func scheduleSessionSave() {
         guard hasRestoredSession, !terminating else { return }
         sessionSaveTask?.cancel()
@@ -61,7 +66,11 @@ extension WindowCoordinator {
             delayingPluginDemand = false
             updateVisiblePlugins()
         }
-        let snapshot = sessions.load()
+        let snapshot = startupSessionSnapshot ?? sessions.load()
+        if startupSessionSnapshot == nil, snapshot.windowZoomed, let window {
+            Self.applyRestoredZoom(to: window)
+        }
+        startupSessionSnapshot = nil
         if let folder = snapshot.folder {
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue {
@@ -88,8 +97,5 @@ extension WindowCoordinator {
         for url in documents.documents.compactMap(\.fileURL) { RecentItems.addFile(url) }
         focusEditorResponder()
         hasRestoredSession = true
-        if snapshot.windowZoomed, let window, !window.isZoomed {
-            DispatchQueue.main.async { [weak window] in window?.zoom(nil) }
-        }
     }
 }

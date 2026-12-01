@@ -35,6 +35,7 @@ final class SymbolInspectorTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let events = EventBus()
         let settings = ModuleSettingsStore(defaults: defaults, events: events)
+        settings.lspStartupMode = .automatic
         settings.goplsPath = try isolatedLauncher(for: gopls, in: folder).path
         let documents = DocumentStore(events: events)
         let workspace = WorkspaceService(events: events)

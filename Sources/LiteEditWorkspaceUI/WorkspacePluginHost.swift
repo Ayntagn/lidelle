@@ -27,6 +27,7 @@ package protocol WorkspacePluginHost: AnyObject {
     var isInspectorVisible: Bool { get }
     var drawerVC: BottomDrawerViewController { get }
     var floatingPickers: FloatingPickerCoordinator { get }
+    var canStopLanguageServer: Bool { get }
 
     var canShowReviewWindow: Bool { get }
     func showReview(_ request: ReviewRequest, from source: NSView?)

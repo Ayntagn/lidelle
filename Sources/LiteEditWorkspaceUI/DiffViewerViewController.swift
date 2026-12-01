@@ -536,7 +536,6 @@ private final class DiffHunkCell: AppearanceBackgroundView {
 
     init(background: NSColor) {
         super.init(frame: .zero)
-        wantsLayer = true
         fillColor = background
         label.font = Theme.lineNumFont
         label.textColor = Theme.gutterActiveText

@@ -37,6 +37,8 @@ package final class LanguageSupportModule: EditorModule {
         Action(.codeActions, "Code Actions…", "."),
         Action(.toggleInlayHints, "Toggle Inlay Hints"),
         Action(.configureGopls, "Configure gopls Path…"),
+        Action(.startLanguageServer, "Start Language Server"),
+        Action(.stopLanguageServer, "Stop Language Server"),
     ]
     package static let callHierarchyActions = [
         Action(.showIncomingCalls, "Incoming Calls"),
@@ -72,6 +74,7 @@ package final class LanguageSupportModule: EditorModule {
     private let log: (String) -> Void
     private let canReview: () -> Bool
     private let showReview: (ReviewRequest, NSView?) -> Void
+    private let idleTimeout: TimeInterval
 
     private struct Route: Equatable {
         let key: LanguageServerSessionKey
@@ -81,12 +84,18 @@ package final class LanguageSupportModule: EditorModule {
 
     private struct LSPServerEventEnvelope: Sendable {
         let key: LanguageServerSessionKey
+        let token: UUID
         let event: LSPServerEvent
     }
 
-    private struct Opening {
+    private struct SessionWork {
         let token: UUID
         let task: Task<Void, Never>
+    }
+
+    private struct Demand {
+        let date: Date
+        let sequence: UInt64
     }
 
     private enum ServerStatus {
@@ -115,8 +124,15 @@ package final class LanguageSupportModule: EditorModule {
     private var capabilities: [LanguageServerSessionKey: LSPServerCapabilities] = [:]
     private var wantedRoutes: [DocumentID: Route] = [:]
     private var openedRoutes: [DocumentID: Route] = [:]
-    private var opening: [DocumentID: Opening] = [:]
+    private var opening: [DocumentID: SessionWork] = [:]
+    private var stopping: [LanguageServerSessionKey: SessionWork] = [:]
     private var diagnostics: [String: [LSPDiagnostic]] = [:]
+    private var pendingDemand: [DocumentID: Demand] = [:]
+    private var demandSequence: UInt64 = 0
+    private var discardDemandThrough: [LanguageServerSessionKey: UInt64] = [:]
+    private var lastLSPActivityDate: [LanguageServerSessionKey: Date] = [:]
+    private var manuallyStopped: Set<LanguageServerSessionKey> = []
+    private var idleTask: Task<Void, Never>?
 
     private var pendingContextUpdate = false
     private var sessionTask: Task<Void, Never>?
@@ -131,6 +147,7 @@ package final class LanguageSupportModule: EditorModule {
     private var presentedDocumentID: DocumentID?
     private var commandTask: Task<Void, Never>?
     private var peekTask: Task<Void, Never>?
+    private var peekDocumentID: DocumentID?
     private var shutdownTask: Task<Void, Never>?
     private var pickerTask: Task<Void, Never>?
     private var signatureTask: Task<Void, Never>?
@@ -145,8 +162,29 @@ package final class LanguageSupportModule: EditorModule {
     private var root: URL? { activeRoute?.key.root ?? context?.workspace.rootURL }
     private var sessionToken: UUID? { activeRoute.flatMap { sessionTokens[$0.key] } }
     private var ready: Bool {
-        guard let id = context?.documents.activeDocumentID, let route = openedRoutes[id],
-              route == activeRoute, case .ready = statuses[route.key] else { return false }
+        context?.documents.activeDocumentID.map(isReady) ?? false
+    }
+
+    package var canStopLanguageServer: Bool {
+        guard let key = activeRoute?.key else { return false }
+        return isRunning(key)
+    }
+
+    private func isRunning(_ key: LanguageServerSessionKey) -> Bool {
+        switch statuses[key] {
+        case .starting, .ready: return true
+        default: return false
+        }
+    }
+
+    package var activeLanguageServerStatus: String? {
+        guard let route = activeRoute, let status = statuses[route.key] else { return nil }
+        if case .ready = status { return route.key.serverID }
+        return L10n.format("%@ · %@", route.key.serverID, status.label)
+    }
+
+    private func isReady(_ id: DocumentID) -> Bool {
+        guard let route = openedRoutes[id], wantedRoutes[id] == route, case .ready = statuses[route.key] else { return false }
         return true
     }
     private var signatureTriggers: Set<String> {
@@ -166,7 +204,8 @@ package final class LanguageSupportModule: EditorModule {
          updateDiagnostics: @escaping (String?, [BottomDrawerViewController.Diagnostic], Int, Int) -> Void,
          floatingPickers: FloatingPickerCoordinator? = nil, log: @escaping (String) -> Void = { _ in },
          canReview: @escaping () -> Bool = { false },
-         showReview: @escaping (ReviewRequest, NSView?) -> Void = { _, _ in }) {
+         showReview: @escaping (ReviewRequest, NSView?) -> Void = { _, _ in },
+         idleTimeout: TimeInterval = 300) {
         focusedEditor = editor
         self.window = window
         self.settings = settings
@@ -183,6 +222,7 @@ package final class LanguageSupportModule: EditorModule {
         self.log = log
         self.canReview = canReview
         self.showReview = showReview
+        self.idleTimeout = idleTimeout
     }
 
     package func activate(context: ModuleContext) async throws {
@@ -203,7 +243,9 @@ package final class LanguageSupportModule: EditorModule {
             self?.showReview(.source(locations, selected: selected), source)
         }
         outline.onModeChange = { [weak self] mode in
-            if mode == .outline { self?.scheduleDecorations() }
+            guard mode == .outline, let self else { return }
+            if let document = self.context?.documents.activeDocument { self.requestServer(for: document) }
+            self.scheduleDecorations()
         }
         controller = outline
         let panel = PanelDescriptor(id: Self.panelID, placement: .auxiliary,
@@ -212,15 +254,15 @@ package final class LanguageSupportModule: EditorModule {
         else { context.panels.register(panel) }
         let (events, continuation) = AsyncStream<LSPServerEventEnvelope>.makeStream()
         eventTask = Task { [weak self] in
-            for await message in events { self?.receive(message.event, from: message.key) }
+            for await message in events { self?.receive(message.event, from: message.key, token: message.token) }
         }
-        session = LanguageServerManager(onSessionEvent: { key, event in
-            continuation.yield(.init(key: key, event: event))
-        }, applySessionEdit: { [weak self] key, edit in
+        session = LanguageServerManager(onSessionEvent: { key, token, event in
+            continuation.yield(.init(key: key, token: token, event: event))
+        }, applySessionEdit: { [weak self] key, token, edit in
             guard let self else {
                 return LSPApplyEditResult(applied: false, failureReason: L10n.text("The editor has closed."))
             }
-            return await self.applyServerEdit(edit, from: key)
+            return await self.applyServerEdit(edit, from: key, token: token)
         })
         if let pluginHost { subscription = pluginHost.subscribe { [weak self] in self?.handle($0) } }
         else { subscription = context.events.subscribe { [weak self] in self?.handle($0) } }
@@ -236,7 +278,9 @@ package final class LanguageSupportModule: EditorModule {
             if let subscription { context?.events.unsubscribe(subscription) }
             context?.panels.unregister(Self.panelID)
         }
-        clearEditorDecorations()
+        for id in wantedRoutes.keys {
+            if let document = context?.documents.document(id: id) { clearEditorDecorations(for: document) }
+        }
         presentedEditor?.dismissHover()
         presentedEditor = nil
         presentedPaneID = nil
@@ -251,12 +295,16 @@ package final class LanguageSupportModule: EditorModule {
         decorationsTask?.cancel()
         syncTask?.cancel()
         sessionTask?.cancel()
+        idleTask?.cancel()
+        idleTask = nil
         pendingContextUpdate = false
         let running = session
         session = nil
         let openings = opening.values.map(\.task)
         openings.forEach { $0.cancel() }
         opening.removeAll()
+        let stops = stopping.values.map(\.task)
+        stopping.removeAll()
         eventTask?.cancel()
         eventTask = nil
         wantedRoutes.removeAll()
@@ -265,6 +313,10 @@ package final class LanguageSupportModule: EditorModule {
         capabilities.removeAll()
         sessionTokens.removeAll()
         diagnostics.removeAll()
+        pendingDemand.removeAll()
+        discardDemandThrough.removeAll()
+        lastLSPActivityDate.removeAll()
+        manuallyStopped.removeAll()
         clearDocumentSymbols()
         clearSymbolInspection()
         publishDiagnostics()
@@ -274,6 +326,7 @@ package final class LanguageSupportModule: EditorModule {
             await running?.shutdown()
             await reconciling?.value
             for task in openings { await task.value }
+            for task in stops { await task.value }
         }
     }
 
@@ -310,6 +363,20 @@ package final class LanguageSupportModule: EditorModule {
             scheduleDecorations()
         case .moduleSettingsChanged(.goplsPath), .moduleSettingsChanged(.languageServers):
             scheduleContextUpdate()
+        case .moduleSettingsChanged(.lspStartupMode):
+            manuallyStopped.removeAll()
+            switch settings.lspStartupMode {
+            case .disabled:
+                pendingDemand.removeAll()
+                discardDemandThrough.removeAll()
+                stopServers(Set(lastLSPActivityDate.keys))
+                scheduleIdleCheck()
+            case .onDemand:
+                shutdownIdleServers()
+            case .automatic:
+                scheduleIdleCheck()
+            }
+            scheduleContextUpdate()
         case .workspaceOpened, .documentOpened:
             scheduleContextUpdate()
         case .documentClosed(let id):
@@ -342,6 +409,9 @@ package final class LanguageSupportModule: EditorModule {
         case let .documentContentChanged(id, revision):
             guard let document = context.documents.document(id: id), document.revision == revision,
                   document.isContentLoaded else { return }
+            if let route = openedRoutes[id] ?? wantedRoutes[id] {
+                recordActivity(for: route.key)
+            }
             if let uri = openedRoutes[id]?.uri {
                 if diagnostics.removeValue(forKey: uri) != nil { publishDiagnostics() }
                 controller?.invalidateHierarchy()
@@ -355,10 +425,11 @@ package final class LanguageSupportModule: EditorModule {
             if id == context.documents.activeDocumentID { scheduleDecorations() }
         case let .documentSaved(id, _, languageChanged):
             if languageChanged, id == context.documents.activeDocumentID { invalidateFocusedLanguage() }
-            if let document = context.documents.document(id: id), let uri = openedRoutes[id]?.uri {
+            if let document = context.documents.document(id: id), let route = openedRoutes[id] {
+                recordActivity(for: route.key)
                 enqueueSync { module, server in
                     do {
-                        guard module.openedRoutes[id]?.uri == uri else { return }
+                        guard module.openedRoutes[id] == route else { return }
                         try await server.save(document)
                     } catch {
                         module.reportBackground(error)
@@ -414,6 +485,9 @@ package final class LanguageSupportModule: EditorModule {
             defer { self.sessionTask = nil }
             while self.pendingContextUpdate, !Task.isCancelled, let context = self.context {
                 self.pendingContextUpdate = false
+                guard self.settings.lspStartupMode != .disabled,
+                      self.settings.lspStartupMode == .automatic ||
+                        !self.pendingDemand.isEmpty || !self.lastLSPActivityDate.isEmpty else { return }
                 let active = context.documents.activeDocumentID
                 let workspace = context.workspace.rootURL
                 let configurations = self.settings.languageServerConfigurations
@@ -456,72 +530,204 @@ package final class LanguageSupportModule: EditorModule {
         return nil
     }
 
-    private func reconcileRoutes(_ routes: [DocumentID: Route], workspace: URL?) async {
+    @discardableResult
+    private func requestServer(for document: Document) -> Bool {
+        let configuration = configuration(for: LanguageServerManager.effectiveLanguage(for: document))
+        guard context?.documents.document(id: document.id) != nil,
+              settings.isEnabled(.languageSupport), settings.lspStartupMode != .disabled,
+              LanguageServerManager.supports(document, configuration: configuration) else { return false }
+        if let route = wantedRoutes[document.id], route.configuration == configuration, isRunning(route.key),
+           !pendingContextUpdate, openedRoutes[document.id] != nil || opening[document.id] != nil {
+            recordActivity(for: route.key)
+            return true
+        }
+        demandSequence += 1
+        pendingDemand[document.id] = Demand(date: Date(), sequence: demandSequence)
+        scheduleContextUpdate()
+        return true
+    }
+
+    private func recordActivity(for key: LanguageServerSessionKey) {
+        guard lastLSPActivityDate[key] != nil else { return }
+        lastLSPActivityDate[key] = Date()
+        if idleTask == nil { scheduleIdleCheck() }
+    }
+
+    private func scheduleIdleCheck() {
+        idleTask?.cancel()
+        idleTask = nil
+        guard settings.lspStartupMode == .onDemand, let oldest = lastLSPActivityDate.values.min() else { return }
+        let delay = max(0, oldest.addingTimeInterval(idleTimeout).timeIntervalSinceNow)
+        idleTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.shutdownIdleServers()
+        }
+    }
+
+    package func shutdownIdleServers() {
+        guard settings.lspStartupMode == .onDemand else { return }
+        let cutoff = Date().addingTimeInterval(-idleTimeout)
+        let idle = lastLSPActivityDate.filter { $0.value <= cutoff }.keys
+        stopServers(Set(idle))
+        scheduleIdleCheck()
+    }
+
+    private func stopActiveServer() {
+        if let id = context?.documents.activeDocumentID { pendingDemand[id] = nil }
+        guard let key = activeRoute?.key else { return }
+        if !pendingDemand.isEmpty { discardDemandThrough[key] = demandSequence }
+        if settings.lspStartupMode == .automatic { manuallyStopped.insert(key) }
+        stopServers([key])
+        scheduleIdleCheck()
+    }
+
+    private func stopServers(_ keys: Set<LanguageServerSessionKey>) {
+        guard !keys.isEmpty, let session else { return }
+        if let key = peekDocumentID.flatMap({ wantedRoutes[$0]?.key }), keys.contains(key) {
+            peekTask?.cancel()
+        }
+        if let key = activeRoute?.key, keys.contains(key) {
+            commandTask?.cancel()
+            decorationsTask?.cancel()
+            if pickerCommand != .documentSymbolPicker { dismissPicker() }
+            dismissSignatureHelp()
+            editor?.dismissHover()
+            clearDocumentSymbols()
+            clearSymbolInspection()
+            controller?.setItems([], for: .outline, emptyMessage: L10n.text("Open a file to see its symbols."))
+            controller?.setItems([], for: .references, emptyMessage: L10n.text("No references found."))
+            controller?.setHierarchy([], title: "", emptyMessage: L10n.text("Choose a call or type hierarchy from the Language menu."))
+        }
+        for (id, route) in Array(wantedRoutes) where keys.contains(route.key) {
+            wantedRoutes[id] = nil
+            openedRoutes[id] = nil
+            opening.removeValue(forKey: id)?.task.cancel()
+            diagnostics[route.uri] = nil
+            if let document = context?.documents.document(id: id) { clearEditorDecorations(for: document) }
+        }
+        for key in keys {
+            let hadSession = sessionTokens.removeValue(forKey: key) != nil
+            lastLSPActivityDate[key] = nil
+            statuses[key] = nil
+            capabilities[key] = nil
+            guard hadSession else { continue }
+            let token = UUID()
+            stopping[key] = SessionWork(token: token, task: Task { [weak self] in
+                await session.stop(key)
+                if self?.stopping[key]?.token == token { self?.stopping[key] = nil }
+            })
+        }
+        publishDiagnostics()
+    }
+
+    private func reconcileRoutes(_ candidates: [DocumentID: Route], workspace: URL?) async {
         await syncTask?.value
-        guard let session, !Task.isCancelled, !pendingContextUpdate else { return }
+        guard let session, !Task.isCancelled, !pendingContextUpdate, settings.lspStartupMode != .disabled else { return }
+        let candidateKeys = Set(candidates.values.map(\.key))
+        let reconfigured = Set(wantedRoutes.compactMap { id, previous -> LanguageServerSessionKey? in
+            guard let candidate = candidates[id], candidate.key == previous.key,
+                  candidate.configuration != previous.configuration else { return nil }
+            return candidate.key
+        })
+
+        var demandByKey: [LanguageServerSessionKey: Date] = [:]
+        for (id, demand) in pendingDemand {
+            guard let key = candidates[id]?.key, demand.sequence > discardDemandThrough[key, default: 0] else { continue }
+            demandByKey[key] = max(demand.date, demandByKey[key] ?? demand.date)
+        }
+        pendingDemand.removeAll()
+        discardDemandThrough.removeAll()
+        let retries = demandByKey.keys.filter { key in
+            switch statuses[key] {
+            case .unavailable, .disconnected: return true
+            default: return false
+            }
+        }
+        let activityToRestore = lastLSPActivityDate.filter { reconfigured.contains($0.key) }
+        let retired = Set(lastLSPActivityDate.keys).subtracting(candidateKeys).union(reconfigured).union(retries)
+        stopServers(retired)
+        lastLSPActivityDate.merge(activityToRestore, uniquingKeysWith: max)
+        lastLSPActivityDate.merge(demandByKey, uniquingKeysWith: max)
+        manuallyStopped.formIntersection(candidateKeys)
+        manuallyStopped.subtract(demandByKey.keys)
+        if settings.lspStartupMode == .automatic {
+            let now = Date()
+            for key in candidateKeys.subtracting(manuallyStopped) where lastLSPActivityDate[key] == nil {
+                lastLSPActivityDate[key] = now
+            }
+        }
+
+        let routes = candidates.filter { lastLSPActivityDate[$0.value.key] != nil }
         let previous = wantedRoutes
         wantedRoutes = routes
-        let wantedKeys = Set(routes.values.map(\.key))
-        let previousKeys = Set(previous.values.map(\.key))
-        let oldConfigurations = Dictionary(grouping: previous.values, by: \.key)
-        let newConfigurations = Dictionary(grouping: routes.values, by: \.key)
-        let reconfigured = previousKeys.intersection(wantedKeys).filter { key in
-            let old = Set((oldConfigurations[key] ?? []).map(\.configuration))
-            let new = Set((newConfigurations[key] ?? []).map(\.configuration))
-            return old != new
-        }
-        let retired = previousKeys.subtracting(wantedKeys).union(reconfigured)
-        for (id, route) in previous where routes[id] != route || retired.contains(route.key) {
+        scheduleIdleCheck()
+        for (id, route) in previous where routes[id] != route {
             opening.removeValue(forKey: id)?.task.cancel()
             do { try await closeDocument(id, on: session) }
             catch { reportBackground(error) }
         }
-        for key in retired {
-            statuses[key] = nil
-            capabilities[key] = nil
-            sessionTokens[key] = nil
-            await session.stop(key)
-        }
-        publishDiagnostics()
-        guard self.session === session, !Task.isCancelled else { return }
-        for (id, route) in routes where openedRoutes[id] == nil && opening[id] == nil {
+        guard self.session === session, !Task.isCancelled, !pendingContextUpdate else { return }
+        for (id, route) in wantedRoutes where openedRoutes[id] == nil && opening[id] == nil {
             if case .unavailable = statuses[route.key] { continue }
             if case .disconnected = statuses[route.key] { continue }
             if sessionTokens[route.key] == nil { sessionTokens[route.key] = UUID() }
+            guard let sessionToken = sessionTokens[route.key] else { continue }
+            if statuses[route.key] == nil { statuses[route.key] = .starting }
+            let priorStop = stopping[route.key]?.task
             let token = UUID()
             let task = Task { [weak self] in
+                await priorStop?.value
                 guard let self else { return }
-                await self.openDocument(id, route: route, workspace: workspace, on: session)
+                await self.openDocument(id, route: route, workspace: workspace, on: session, token: sessionToken)
                 if self.opening[id]?.token == token { self.opening[id] = nil }
             }
-            opening[id] = Opening(token: token, task: task)
+            opening[id] = SessionWork(token: token, task: task)
         }
+        publishDiagnostics()
         scheduleDecorations()
     }
 
-    private func openDocument(_ id: DocumentID, route: Route, workspace: URL?, on server: LanguageServerManager) async {
-        guard !Task.isCancelled, let document = context?.documents.document(id: id) else { return }
+    private func openDocument(_ id: DocumentID, route: Route, workspace: URL?, on server: LanguageServerManager,
+                              token: UUID) async {
+        guard !Task.isCancelled, sessionTokens[route.key] == token, wantedRoutes[id] == route,
+              let document = context?.documents.document(id: id) else { return }
         do {
-            let key = try await server.open(document, workspace: workspace, configuration: route.configuration)
-            guard session === server, !Task.isCancelled else { return }
+            let key = try await server.open(document, workspace: workspace, configuration: route.configuration,
+                                            expectedSession: (route.key, token))
+            guard session === server, sessionTokens[key] == token, !Task.isCancelled else { return }
             guard let latest = context?.documents.document(id: id), latest.language == document.language,
                   latest.fileURL == document.fileURL, route.key == key else {
                 try await server.close(id)
                 return
             }
-            guard let capabilities = await server.capabilities(for: document),
-                  self.session === server, wantedRoutes[id] == route, !Task.isCancelled else { return }
+            let capabilities = await server.capabilities(for: document)
+            guard session === server, sessionTokens[key] == token, wantedRoutes[id] == route,
+                  isRunning(key), !Task.isCancelled else { return }
+            guard let capabilities else {
+                receive(.disconnected, from: key, token: token)
+                return
+            }
             self.capabilities[key] = capabilities
             openedRoutes[id] = route
             if let latest = context?.documents.document(id: id), latest.revision != document.revision {
                 await server.change(latest)
             }
+            guard sessionTokens[key] == token, isRunning(key), !Task.isCancelled else { return }
             if case .ready = statuses[key] { publishDiagnostics() }
             else { updateStatus(.ready, for: key) }
             if context?.documents.activeDocumentID == id { scheduleDecorations() }
         } catch {
-            guard !Task.isCancelled, session === server else { return }
-            reportBackground(error, serverID: route.key.serverID)
+            guard !Task.isCancelled, session === server, sessionTokens[route.key] == token else { return }
+            switch error {
+            case LSPConnectionError.disconnected:
+                receive(.disconnected, from: route.key, token: token)
+            case LSPConnectionError.staleDocument:
+                scheduleContextUpdate()
+            default:
+                reportBackground(error, serverID: route.key.serverID)
+            }
         }
     }
 
@@ -549,8 +755,8 @@ package final class LanguageSupportModule: EditorModule {
         return filePath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
     }
 
-    private func receive(_ event: LSPServerEvent, from key: LanguageServerSessionKey) {
-        guard pluginHost?.isValid != false, sessionTokens[key] != nil, let context else { return }
+    private func receive(_ event: LSPServerEvent, from key: LanguageServerSessionKey, token: UUID) {
+        guard pluginHost?.isValid != false, sessionTokens[key] == token, let context else { return }
         switch event {
         case let .diagnostics(report):
             guard let url = LSPFileURI.decode(report.uri), Self.contains(url, in: key.root) else { return }
@@ -561,12 +767,15 @@ package final class LanguageSupportModule: EditorModule {
             diagnostics[uri] = report.diagnostics.isEmpty ? nil : report.diagnostics
             publishDiagnostics()
         case .starting:
+            guard case .starting = statuses[key] else { return }
             updateStatus(.starting, for: key)
         case .ready:
+            guard case .starting = statuses[key] else { return }
             updateStatus(.ready, for: key)
         case let .unavailable(detail):
             updateStatus(.unavailable(detail), for: key)
         case .disconnected:
+            guard isRunning(key) else { return }
             capabilities[key] = nil
             for (id, route) in Array(openedRoutes) where route.key == key {
                 openedRoutes[id] = nil
@@ -612,12 +821,7 @@ package final class LanguageSupportModule: EditorModule {
                                   file: file, message: diagnostic.message, severity: diagnostic.severity))
             }
         }
-        let status = activeRoute.flatMap { route -> String? in
-            guard let status = statuses[route.key] else { return nil }
-            if case .ready = status { return route.key.serverID }
-            return L10n.format("%@ · %@", route.key.serverID, status.label)
-        }
-        updateDiagnostics(status, rows, errors, warnings)
+        updateDiagnostics(activeLanguageServerStatus, rows, errors, warnings)
         showActiveDiagnostics()
     }
 
@@ -646,10 +850,6 @@ package final class LanguageSupportModule: EditorModule {
             }
             editor?.setDiagnostics(diagnostics, for: document.id, revision: document.revision)
         }
-    }
-
-    private func clearEditorDecorations() {
-        for document in context?.documents.documents ?? [] { clearEditorDecorations(for: document) }
     }
 
     private func clearEditorDecorations(for document: Document) {
@@ -721,6 +921,7 @@ package final class LanguageSupportModule: EditorModule {
             catch { return }
             await sync?.value
             guard let self, self.isCurrent(document, token: token), self.isSymbolInspectorVisible() else { return }
+            if let key = self.activeRoute?.key { self.recordActivity(for: key) }
 
             let result = try? await session.hover(document: document, offset: offset)
             let symbols = self.documentSymbols(for: document) ?? []
@@ -851,22 +1052,14 @@ package final class LanguageSupportModule: EditorModule {
         return token == nil || sessionToken == token
     }
 
-    private func readySession() async throws -> LanguageServerManager {
-        guard pluginHost?.isValid != false else { throw CancellationError() }
-        if !ready {
-            if let key = activeRoute?.key, let session, case .disconnected = statuses[key] {
-                statuses[key] = nil
-                sessionTokens[key] = nil
-                await session.stop(key)
-            }
-            if sessionTask == nil { scheduleContextUpdate() }
-            await sessionTask?.value
-            if let id = context?.documents.activeDocumentID { await opening[id]?.task.value }
-        }
+    private func readySession(for id: DocumentID) async throws -> LanguageServerManager {
+        guard pluginHost?.isValid != false, settings.lspStartupMode != .disabled else { throw CancellationError() }
+        await sessionTask?.value
+        await opening[id]?.task.value
         await syncTask?.value
         try Task.checkCancellation()
-        guard ready, let session else {
-            if let key = activeRoute?.key, case let .unavailable(detail) = statuses[key] {
+        guard isReady(id), let session else {
+            if let key = wantedRoutes[id]?.key, case let .unavailable(detail) = statuses[key] {
                 throw Failure(message: L10n.format("%@ · %@", key.serverID, detail))
             }
             throw Failure(message: L10n.text("Open a file with an enabled language server."))
@@ -875,21 +1068,21 @@ package final class LanguageSupportModule: EditorModule {
     }
 
     package func formattingProvider(for document: Document, allowsBackground: Bool = false) -> DocumentFormatter.ServerProvider? {
-        guard settings.isEnabled(.languageSupport),
+        guard settings.isEnabled(.languageSupport), settings.lspStartupMode != .disabled,
+              settings.lspStartupMode == .automatic || isReady(document.id),
               LanguageServerManager.supports(document, configuration: configuration(for: LanguageServerManager.effectiveLanguage(for: document))) else { return nil }
         return { [weak self] in
             guard let self else { return nil }
-            let session: LanguageServerManager?
+            let session = try? await self.readySession(for: document.id)
             if allowsBackground {
-                session = try? await self.reviewServer(for: document)
                 guard let current = self.context?.documents.document(id: document.id),
                       current.revision == document.revision, current.fileURL == document.fileURL else { return nil }
             } else {
-                session = try? await self.readySession()
-                guard self.isCurrent(document), self.ready else { return nil }
+                guard self.isCurrent(document) else { return nil }
             }
             try Task.checkCancellation()
             guard let session else { return nil }
+            if let key = self.wantedRoutes[document.id]?.key { self.recordActivity(for: key) }
             guard let edits = try await session.formatIfAvailable(document: document) else { return nil }
             return try await Task.detached(priority: .userInitiated) {
                 let validated = try LSPTextEditApplier.resolve(textEdits: edits, in: document.content)
@@ -907,10 +1100,17 @@ package final class LanguageSupportModule: EditorModule {
     package func run(_ command: CommandID, offset: Int? = nil,
                      pickerIntent: FloatingPickerCoordinator.Intent? = nil) {
         switch command {
+        case .startLanguageServer, .restartLanguageServer:
+            guard let document = context?.documents.activeDocument else { return }
+            if command == .restartLanguageServer { stopActiveServer() }
+            requestServer(for: document)
+        case .stopLanguageServer:
+            stopActiveServer()
         case .showOutline:
             revealPanel()
             controller?.show(.outline)
         case .toggleInlayHints:
+            if let key = activeRoute?.key { recordActivity(for: key) }
             settings.inlayHintsEnabled.toggle()
         case .configureGopls:
             configurePath()
@@ -924,7 +1124,7 @@ package final class LanguageSupportModule: EditorModule {
             showCompletions(intent: pickerIntent)
         default:
             guard isEditorVisible(), let editor, let document = context?.documents.activeDocument,
-                  LanguageServerManager.supports(document, configuration: configuration(for: LanguageServerManager.effectiveLanguage(for: document))) else {
+                  requestServer(for: document) else {
                 report(Failure(message: L10n.text("Open a file with an enabled language server.")))
                 return
             }
@@ -945,7 +1145,7 @@ package final class LanguageSupportModule: EditorModule {
             commandTask = Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let session = try await self.readySession()
+                    let session = try await self.readySession(for: document.id)
                     guard self.isCurrent(document), let token = self.sessionToken else { return }
                     try await self.perform(command, session: session, token: token, document: document,
                                            editor: editor, selection: selection)
@@ -971,20 +1171,31 @@ package final class LanguageSupportModule: EditorModule {
         guard canReview(), let document = editor.reviewDocument, let source = editor.view.window else { return }
         let anchor = editor.caretScreenRect(at: offset)
         peekTask?.cancel()
+        peekDocumentID = document.id
+        let serverWasReady = isReady(document.id)
+        if serverWasReady, let route = openedRoutes[document.id] { recordActivity(for: route.key) }
         peekTask = Task { [weak self, weak editor, weak source] in
-            guard let self else { return }
+            guard let self, let editor, let source else { return }
+            @MainActor
+            func sourceIsCurrent() -> Bool {
+                editor.view.window === source && self.isReviewSourceCurrent(editor, document)
+            }
+
+            guard sourceIsCurrent() else { return }
             var locations: [ReviewLocation] = []
-            if let server = try? await self.reviewServer(for: document) {
+            if !serverWasReady {
+                locations = await Self.localDefinitions(in: editor, document: document, offset: offset)
+            }
+            guard sourceIsCurrent() else { return }
+            if locations.isEmpty, serverWasReady || self.requestServer(for: document),
+               let server = try? await self.readySession(for: document.id) {
                 locations = (try? await server.definition(document: document, offset: offset))?
                     .compactMap { ReviewLocation($0) } ?? []
             }
-            guard let editor, let source, editor.view.window === source,
-                  self.isReviewSourceCurrent(editor, document) else { return }
-            if locations.isEmpty {
+            if serverWasReady, locations.isEmpty, sourceIsCurrent() {
                 locations = await Self.localDefinitions(in: editor, document: document, offset: offset)
             }
-            guard editor.view.window === source, self.isReviewSourceCurrent(editor, document),
-                  NSApp.keyWindow == nil || NSApp.keyWindow === source else { return }
+            guard sourceIsCurrent(), NSApp.keyWindow == nil || NSApp.keyWindow === source else { return }
             if locations.isEmpty {
                 editor.showHover(L10n.text("No definition found."), atUTF16Offset: offset)
             } else {
@@ -997,22 +1208,6 @@ package final class LanguageSupportModule: EditorModule {
         guard !Task.isCancelled, pluginHost?.isValid != false, canReview(), let current = editor.reviewDocument else { return false }
         return current.id == original.id && current.revision == original.revision
             && current.fileURL == original.fileURL && current.language == original.language
-    }
-
-    private func reviewServer(for document: Document) async throws -> LanguageServerManager {
-        guard context?.documents.document(id: document.id) != nil,
-              LanguageServerManager.supports(document, configuration: configuration(for: LanguageServerManager.effectiveLanguage(for: document)))
-        else { throw CancellationError() }
-        if openedRoutes[document.id] == nil {
-            if sessionTask == nil { scheduleContextUpdate() }
-            await sessionTask?.value
-            await opening[document.id]?.task.value
-        }
-        await syncTask?.value
-        try Task.checkCancellation()
-        guard let route = openedRoutes[document.id], route == wantedRoutes[document.id],
-              case .ready = statuses[route.key], let session else { throw CancellationError() }
-        return session
     }
 
     private static func localDefinitions(in editor: EditorViewController, document: Document,
@@ -1111,12 +1306,12 @@ package final class LanguageSupportModule: EditorModule {
         guard canReview(), let context,
               let document = context.documents.documents.first(where: { $0.fileURL.map(FileDocumentURI.encode) == location.uri }),
               let editor, let selection = location.range.utf16Range(in: document.content),
-              !document.isAssetPlaceholder else { return }
+              requestServer(for: document) else { return }
         commandTask?.cancel()
         commandTask = Task { [weak self, weak source] in
             guard let self else { return }
             do {
-                let server = try await self.reviewServer(for: document)
+                let server = try await self.readySession(for: document.id)
                 let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
                 let snapshot = applier.snapshot()
                 let actions = try await server.codeActions(document: document, range: location.range,
@@ -1178,8 +1373,8 @@ package final class LanguageSupportModule: EditorModule {
         }
     }
 
-    private func applyServerEdit(_ edit: LSPWorkspaceEdit, from key: LanguageServerSessionKey) async -> LSPApplyEditResult {
-        guard let token = sessionTokens[key], let session, let context, let editor else {
+    private func applyServerEdit(_ edit: LSPWorkspaceEdit, from key: LanguageServerSessionKey, token: UUID) async -> LSPApplyEditResult {
+        guard sessionTokens[key] == token, let session, let context, let editor else {
             return LSPApplyEditResult(applied: false, failureReason: L10n.text("The language server workspace has changed."))
         }
         let applier = WorkspaceEditApplier(documents: context.documents, editor: editor)
@@ -1249,6 +1444,7 @@ package final class LanguageSupportModule: EditorModule {
             }
             await self.syncTask?.value
             try Task.checkCancellation()
+            if let key = self.activeRoute?.key { self.recordActivity(for: key) }
             let items = try await loadRelated(session, symbol)
             guard self.sessionToken == token else { throw CancellationError() }
             return items.map {
@@ -1258,10 +1454,10 @@ package final class LanguageSupportModule: EditorModule {
     }
 
     private func showWorkspaceSymbols(intent: FloatingPickerCoordinator.Intent?) {
-        guard let document = context?.documents.activeDocument else { return }
+        guard let document = context?.documents.activeDocument, requestServer(for: document) else { return }
         _ = presentPicker(.symbols { [weak self] query in
-            guard let self else { throw CancellationError() }
-            let server = try await self.readySession()
+            guard let self, self.isCurrent(document), self.requestServer(for: document) else { throw CancellationError() }
+            let server = try await self.readySession(for: document.id)
             let token = self.sessionToken
             let symbols = try await server.workspaceSymbols(query: query, document: document)
             guard self.isCurrent(document, token: token) else { throw CancellationError() }
@@ -1279,28 +1475,22 @@ package final class LanguageSupportModule: EditorModule {
         pickerTask = Task { [weak self, weak panel, weak editor] in
             guard let self, let panel, let editor else { return }
             let coordinates = TextCoordinateMap(lspText: document.content)
+            if self.ready, let key = self.activeRoute?.key { self.recordActivity(for: key) }
             if let symbols = self.documentSymbols(for: document) {
                 panel.setLocalResults(self.symbolResults(symbols, for: document, coordinates: coordinates))
                 return
             }
             let server = self.ready ? self.session : nil
+            let token = self.sessionToken
             let sync = self.syncTask
             async let remote = Self.requestDocumentSymbols(server, sync: sync, document: document)
-            let local = await editor.localDocumentSymbols(for: document)
+            let local = await QuickOpenPanel.localDocumentSymbolResults(for: document, in: editor) { [weak self] range in
+                guard let self, self.isCurrent(document) else { return }
+                self.navigateInDocument(document.id, range)
+            }
             guard self.isCurrent(document), self.picker === panel else { return }
-            panel.setLocalResults(local.map { symbol in
-                let icon: String
-                switch symbol.kind {
-                case .type: icon = "cube"
-                case .method, .function: icon = "function"
-                case .heading, .section: icon = "number"
-                case .namespace: icon = "shippingbox"
-                default: icon = "textformat"
-                }
-                return self.symbolResult(name: symbol.name, icon: icon, line: symbol.line,
-                                         range: symbol.range, document: document)
-            })
-            if let symbols = await remote, self.isCurrent(document), self.picker === panel {
+            panel.setLocalResults(local)
+            if let symbols = await remote, self.isCurrent(document, token: token), self.picker === panel {
                 panel.setLocalResults(self.symbolResults(symbols, for: document, coordinates: coordinates))
             }
         }
@@ -1363,13 +1553,14 @@ package final class LanguageSupportModule: EditorModule {
     }
 
     private func showCompletions(intent: FloatingPickerCoordinator.Intent?) {
-        guard isEditorVisible(), let editor, let document = context?.documents.activeDocument else { return }
+        guard isEditorVisible(), let editor, let document = context?.documents.activeDocument,
+              requestServer(for: document) else { return }
         let selection = editor.selectedUTF16Range
         guard let panel = presentPicker(.completions, command: .completeCode, intent: intent) else { return }
         pickerTask = Task { [weak self, weak panel] in
             guard let self, let panel else { return }
             do {
-                let server = try await self.readySession()
+                let server = try await self.readySession(for: document.id)
                 let items = try await server.completion(document: document, offset: selection.location)
                 guard self.isCurrent(document), self.picker === panel else { return }
                 panel.setLocalResults(items.filter { $0.insertTextFormat != 2 }.map { item in
@@ -1452,7 +1643,8 @@ package final class LanguageSupportModule: EditorModule {
 
     package func requestSignatureHelp(trigger: String? = nil) {
         guard isEditorVisible(), let document = context?.documents.activeDocument, let editor,
-              trigger == nil || (ready && signatureTriggers.contains(trigger ?? "")) else { return }
+              trigger.map({ ready && signatureTriggers.contains($0) }) ?? true,
+              requestServer(for: document) else { return }
         let offset = editor.selectedUTF16Range.location
         let opener = SignatureCallScope.opener(in: document.content, before: offset)
         let previous = signatureCall?.documentID == document.id && signatureCall?.opener == opener ? signatureContext : nil
@@ -1462,7 +1654,7 @@ package final class LanguageSupportModule: EditorModule {
             guard let self, let editor else { return }
             defer { if !Task.isCancelled { self.signatureTask = nil } }
             do {
-                let server = try await self.readySession()
+                let server = try await self.readySession(for: document.id)
                 let caps = await server.capabilities(for: document)
                 guard !Task.isCancelled else { return }
                 guard caps?.supports(.signatureHelp) == true else {

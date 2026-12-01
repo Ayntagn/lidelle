@@ -2,6 +2,15 @@ import LiteEditPluginAPI
 import AppKit
 
 package struct WorkspaceIconBadge: Equatable {
+    private struct CacheKey: Hashable {
+        let symbol: String
+        let size: CGFloat
+        let colored: Bool
+        let colorKey: NSColor?
+    }
+
+    @MainActor private static var images: [CacheKey: NSImage] = [:]
+
     package let symbol: String
     package var color: NSColor
 
@@ -13,16 +22,27 @@ package struct WorkspaceIconBadge: Equatable {
     package static let document = Self(symbol: "doc.text")
     package static let folder = Self(symbol: "folder.fill", color: .systemBlue)
 
+    @MainActor
     package func image(size: CGFloat = 12, colored: Bool = false) -> NSImage? {
+        let key = CacheKey(symbol: symbol, size: size, colored: colored, colorKey: colored ? color : nil)
+        if let image = Self.images[key] { return image }
+
         let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration)
-        guard colored else { return image }
-        let coloredImage = image?.withSymbolConfiguration(.init(paletteColors: [color]))
-        coloredImage?.isTemplate = false
-        return coloredImage
+        guard var image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return nil }
+        if colored {
+            guard let coloredImage = image.withSymbolConfiguration(.init(paletteColors: [color])) else { return nil }
+            coloredImage.isTemplate = false
+            image = coloredImage
+        }
+        Self.images[key] = image
+        return image
     }
 
+    @MainActor
+    package static func clearCache() { images.removeAll() }
+
+    @MainActor
     package func apply(to view: NSImageView, size: CGFloat = 12) {
         view.image = image(size: size)
         view.contentTintColor = color

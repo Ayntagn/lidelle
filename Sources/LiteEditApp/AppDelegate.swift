@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private let commands = CommandRegistry(present: L10n.command)
     private var recentMenu: NSMenu!
     private var waitingForTermination = false
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     @discardableResult
     private func ensureWindowControllerReady() -> WindowCoordinator {
@@ -30,7 +31,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         buildMenu()
         _ = ensureWindowControllerReady()
+        observeMemoryPressure()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func observeMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        memoryPressureSource = source
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let pressure = self.memoryPressureSource?.data else { return }
+                self.windowController?.handleMemoryPressure(critical: pressure.contains(.critical))
+            }
+        }
+        source.resume()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -57,6 +71,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         windowController?.deactivateSidebarModules()
     }
 

@@ -3,7 +3,7 @@ import AppKit
 import LiteEditCore
 import LiteEditEditor
 
-package final class DiskChangeBanner: NSView {
+package final class DiskChangeBanner: AppearanceBackgroundView {
     package enum Action: Int, CaseIterable {
         case reload, compare, keep
 
@@ -27,7 +27,6 @@ package final class DiskChangeBanner: NSView {
 
     package init() {
         super.init(frame: .zero)
-        wantsLayer = true
         clipsToBounds = true
         message.font = Theme.uiFontSmall
         message.lineBreakMode = .byTruncatingTail
@@ -66,7 +65,7 @@ package final class DiskChangeBanner: NSView {
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
             actionWidthConstraint,
         ])
-        updateAppearance()
+        updateFillColor()
     }
 
     @available(*, unavailable)
@@ -94,19 +93,19 @@ package final class DiskChangeBanner: NSView {
 
     package override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
+        updateFillColor()
+    }
+
+    private func updateFillColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            fillColor = NSColor.systemOrange.withAlphaComponent(0.13)
+        }
     }
 
     private func updateControls() {
         let compact = bounds.width < 2 * rowInset + message.fittingSize.width + rowSpacing + actionWidth
         buttons.isHidden = !showsActions || compact
         compactActions.isHidden = !showsActions || !compact
-    }
-
-    private func updateAppearance() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.13).cgColor
-        }
     }
 
     @objc private func performAction(_ sender: NSButton) {

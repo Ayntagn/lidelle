@@ -25,7 +25,7 @@ package func validateBundledSyntaxQueries() throws -> [(grammar: String, decodeN
 package final class SyntaxService {
     nonisolated static let backgroundFoldThreshold = 65_536
 
-    private struct State {
+    private struct State: Sendable {
         let revision: Int
         let language: DocumentLanguage
         let usesTSX: Bool
@@ -51,13 +51,21 @@ package final class SyntaxService {
         }
     }
 
-    private let manager = SyntaxWorker(registry: .shared)
+    let worker: SyntaxWorker
+    private let workerOwner = UUID()
     private let semantics = SemanticHighlightStore()
     private var states: [DocumentID: State] = [:]
     private var fallbackFolds: [DocumentID: FallbackFoldCache] = [:]
     private var foldRequests: [DocumentID: Task<Void, Never>] = [:]
 
-    package init() {}
+    package init(worker: SyntaxWorker = .shared) {
+        self.worker = worker
+    }
+
+    deinit {
+        for task in foldRequests.values { task.cancel() }
+        for id in states.keys { worker.remove(id, owner: workerOwner) }
+    }
 
     /// Returns the area that lost its semantic overlay when the revision changed.
     @discardableResult
@@ -82,22 +90,23 @@ package final class SyntaxService {
         states[document.id] = state
 
         guard SyntaxWorker.supports(document.language) else {
-            if let previous, SyntaxWorker.supports(previous.language) { manager.remove(document.id) }
+            if let previous, SyntaxWorker.supports(previous.language) { worker.remove(document.id, owner: workerOwner) }
             return semanticDamage
         }
 
         let request = state.id
-        manager.update(document, edit: edit, previousHighlightRevision: state.previousHighlightRevision) { [weak self] result in
-            guard let self, var current = self.states[document.id], current.id == request else { return }
+        worker.update(document, owner: workerOwner, edit: edit,
+                      previousHighlightRevision: state.previousHighlightRevision) { [weak self, id = document.id] result in
+            guard let self, var current = self.states[id], current.id == request else { return }
             switch result {
             case let .success(parsed):
                 var damage = parsed.damage
                 if let fallbackDamage = current.fallbackDamage { damage.append(fallbackDamage) }
                 current.snapshot = parsed.snapshot
                 current.fallbackDamage = nil
-                self.states[document.id] = current
+                self.states[id] = current
                 if let tree = parsed.snapshot.tree, tree.readyFoldRegions == nil {
-                    self.prepareTreeFolds(tree, documentID: document.id, request: request)
+                    self.prepareTreeFolds(tree, documentID: id, request: request)
                 }
                 onTreeSitter(damage)
             case let .failure(error):
@@ -112,7 +121,7 @@ package final class SyntaxService {
         foldRequests.removeValue(forKey: id)?.cancel()
         fallbackFolds[id] = nil
         _ = semantics.remove(id)
-        manager.remove(id)
+        worker.remove(id, owner: workerOwner)
     }
 
     private func snapshot(for document: Document) -> TreeSitterHighlightSnapshot? {
@@ -190,7 +199,7 @@ package final class SyntaxService {
         let tree: TreeSitterHighlightSnapshot?
         if LanguageRegistry.supports(document.language) {
             if let cached = snapshot(for: document) { tree = cached }
-            else { tree = await manager.treeSnapshot(for: document) }
+            else { tree = await worker.treeSnapshot(for: document, owner: workerOwner) }
         } else {
             tree = nil
         }

@@ -91,6 +91,21 @@ private final class SidebarOutlineView: NSOutlineView {
 }
 
 private final class ExplorerRowView: NSTableRowView {
+    override var isSelected: Bool {
+        didSet { if isSelected != oldValue { needsDisplay = true } }
+    }
+
+    override var isEmphasized: Bool {
+        didSet { if isEmphasized != oldValue { needsDisplay = true } }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isSelected = false
+        isEmphasized = false
+        needsDisplay = true
+    }
+
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         guard isSelected else { return }
@@ -107,6 +122,9 @@ private final class ExplorerRowView: NSTableRowView {
 // MARK: - Sidebar
 
 package final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
+    private static let rowIdentifier = NSUserInterfaceItemIdentifier("ExplorerRowView")
+    private static let cellIdentifier = NSUserInterfaceItemIdentifier("ExplorerFileCell")
+
     package weak var sidebarDelegate: SidebarDelegate?
     package var onOperation: ((ExplorerCommand, FileItem?) -> Void)?
     package var onNewUntitled: (() -> Void)?
@@ -388,20 +406,32 @@ package final class SidebarViewController: NSViewController, NSOutlineViewDataSo
     // MARK: - Delegate
 
     package func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        ExplorerRowView()
+        let identifier = Self.rowIdentifier
+        if let row = outlineView.makeView(withIdentifier: identifier, owner: self) as? ExplorerRowView { return row }
+        let row = ExplorerRowView()
+        row.identifier = identifier
+        return row
     }
 
     package func outlineView(_ ov: NSOutlineView, viewFor col: NSTableColumn?, item: Any) -> NSView? {
         guard let fi = item as? FileItem else { return nil }
+        let cell = ov.makeView(withIdentifier: Self.cellIdentifier, owner: self) as? NSTableCellView ?? makeFileCell()
+        cell.textField?.stringValue = fi.name
+        if let icon = cell.imageView {
+            let badge = fi.isDirectory ? WorkspaceIconBadge.folder : workspaceFileIcon(fi.url)
+            badge.apply(to: icon)
+        }
+        return cell
+    }
 
+    private func makeFileCell() -> NSTableCellView {
         let cell = NSTableCellView()
+        cell.identifier = Self.cellIdentifier
         let iv = NSImageView()
         iv.translatesAutoresizingMaskIntoConstraints = false
-        let badge = fi.isDirectory ? WorkspaceIconBadge.folder : workspaceFileIcon(fi.url)
-        badge.apply(to: iv)
         iv.imageScaling = .scaleProportionallyDown
 
-        let tf = NSTextField(labelWithString: fi.name)
+        let tf = NSTextField(labelWithString: "")
         tf.font = Theme.uiFont
         tf.textColor = Theme.sidebarText
         tf.lineBreakMode = .byTruncatingTail

@@ -123,7 +123,6 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
 
 
     private static let fullHighlightThreshold = 100_000
-    private var highlightWorkItem: DispatchWorkItem?
     private var scrollHighlightItem: DispatchWorkItem?
 
     private var suppressTextChange = false
@@ -504,8 +503,11 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         guard document?.id != documentPresentation?.document.id else { return }
 
         captureViewport()
-        detachDocument()
-        guard let document else { return }
+        unbindDocument()
+        guard let document else {
+            presentations.trimInactivePresentations()
+            return
+        }
 
         suppressTextChange = true
         textSettings = effectiveSettings(for: document)
@@ -518,7 +520,9 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             ? DocumentPresentation(document, textSettings: textSettings, registry: presentations, palette: themePalette)
             : presentations.presentation(for: document, textSettings: textSettings, palette: themePalette)
         documentPresentation = presentation
+        presentations.trimInactivePresentations()
         attachLayout(to: presentation.storage)
+        presentation.activateSyntax()
         if !usesExplicitBinding || snapshot { presentation.setTabWidth(from: textSettings) }
         textView.isEditable = !isReadOnly && !document.isStreaming && !document.isAssetPlaceholder
         configureTextView()
@@ -528,17 +532,20 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         lineNumbers?.needsDisplay = true
         configureViewportAids()
         scheduleViewportRestore()
-        deferredHighlightVisible()
     }
 
     package func detachDocument() {
+        unbindDocument()
+        presentations.trimInactivePresentations()
+    }
+
+    private func unbindDocument() {
         guard isViewLoaded, let presentation = documentPresentation else { return }
         // Finish marked text before detaching its NSTextView from the shared document.
         finishMarkedText()
         dismissHover()
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
-        highlightWorkItem?.cancel()
         scrollHighlightItem?.cancel()
         occurrenceWork?.cancel()
         clearOccurrenceHighlight()
@@ -650,6 +657,8 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
             for range in state.selections { self.revealFold(for: range) }
             state.restore(textView: self.textView, scrollView: self.scrollView)
             if state.followsCaret || revealingSelection { self.revealRange(self.selectedUTF16Range) }
+            self.highlightVisible()
+            self.updateOverviewScroll()
             self.emitCursor()
         }
         restoreWorkItem = item
@@ -674,17 +683,6 @@ package final class EditorViewController: NSViewController, NSTextViewDelegate {
         }
         lineNumbers?.needsDisplay = true
         emitCursor()
-    }
-
-    /// Wait for the text container's geometry before choosing its viewport.
-    private func deferredHighlightVisible() {
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            for range in self.currentHighlightTargets() { self.documentPresentation?.highlight(range) }
-            self.updateOverviewScroll()
-        }
-        highlightWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: item)
     }
 
     private func highlightVisible() {

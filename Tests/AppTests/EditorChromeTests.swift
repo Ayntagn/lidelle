@@ -84,6 +84,10 @@ final class EditorChromeTests: XCTestCase {
     func testTabSelectionAndModificationReuseViewsAndDispatchTheirActions() async throws {
         _ = NSApplication.shared
         let bar = TabBarView(frame: NSRect(x: 0, y: 0, width: 400, height: 32))
+        let window = NSWindow(contentRect: bar.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = bar
+        defer { window.close() }
         let first = TabItem(id: .document(DocumentID()), title: "main.go", isModified: false)
         let second = TabItem(id: .diff, title: "Changes", isModified: false)
         let delegate = TabActions()
@@ -107,12 +111,15 @@ final class EditorChromeTests: XCTestCase {
         secondView.closeButton.performClick(nil)
         XCTAssertEqual(delegate.closed, second.id)
 
-        bar.appearance = NSAppearance(named: .aqua)
-        secondView.updateLayer()
-        let light = secondView.layer?.backgroundColor
-        bar.appearance = NSAppearance(named: .darkAqua)
-        secondView.updateLayer()
-        XCTAssertNotEqual(light, secondView.layer?.backgroundColor)
+        bar.layoutSubtreeIfNeeded()
+        func background(in appearance: NSAppearance.Name) throws -> NSColor {
+            bar.appearance = NSAppearance(named: appearance)
+            let bounds = secondView.bounds
+            let bitmap = try XCTUnwrap(secondView.bitmapImageRepForCachingDisplay(in: bounds))
+            secondView.cacheDisplay(in: bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.colorAt(x: 4, y: 4))
+        }
+        XCTAssertNotEqual(try background(in: .aqua), try background(in: .darkAqua))
         XCTAssertTrue(secondView.isSelected)
     }
 

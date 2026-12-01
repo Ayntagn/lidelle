@@ -48,13 +48,17 @@ extension CommandID {
     package static let codeActions = CommandID("language.codeActions")
     package static let toggleInlayHints = CommandID("language.toggleInlayHints")
     package static let configureGopls = CommandID("language.configureGopls")
+    package static let startLanguageServer = CommandID("language.startServer")
+    package static let stopLanguageServer = CommandID("language.stopServer")
+    package static let restartLanguageServer = CommandID("language.restartServer")
 
     package var requiresLanguageServer: Bool {
         switch self {
         case .goToDefinition, .findReferences, .hoverDocumentation, .renameSymbol, .codeActions,
              .workspaceSymbols, .signatureHelp, .completeCode:
             return true
-        case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes:
+        case .showIncomingCalls, .showOutgoingCalls, .showSupertypes, .showSubtypes,
+             .startLanguageServer, .stopLanguageServer, .restartLanguageServer:
             return true
         default:
             return false

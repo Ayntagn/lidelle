@@ -7,6 +7,7 @@
 "%@ in %@" = "%@ in %@";
 "%@ is not a UTF-8 text file." = "%@ is not a UTF-8 text file.";
 "%@ · Show Source Control" = "%@ · Show Source Control";
+"%@ · Standby" = "%@ · Standby";
 "%@, %@. Show diagnostics." = "%@, %@. Show diagnostics.";
 "%@, modified" = "%@, modified";
 "%ld command" = "%ld command";
@@ -36,6 +37,7 @@
 "App" = "App";
 "Appearance" = "Appearance";
 "Appearance & Themes" = "Appearance & Themes";
+"Automatic" = "Automatic";
 "Automatic discovery" = "Automatic discovery";
 "Binary file" = "Binary file";
 "Bracket Colorization" = "Bracket Colorization";
@@ -556,6 +558,14 @@
 "%@ · %@" = "%@ · %@";
 "Language Support" = "Language Support";
 "Language Servers" = "Language Servers";
+"Startup Mode" = "Startup Mode";
+"Language Server Startup Mode" = "Language Server Startup Mode";
+"On Demand (Recommended)" = "On Demand (Recommended)";
+"Disabled" = "Disabled";
+"Start Language Server" = "Start Language Server";
+"Stop Language Server" = "Stop Language Server";
+"Stop %@" = "Stop %@";
+"Restart %@" = "Restart %@";
 "Enable Language Server" = "Enable Language Server";
 "Language Server Language" = "Language Server Language";
 "Language Server Preset" = "Language Server Preset";

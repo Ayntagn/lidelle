@@ -45,10 +45,11 @@ package actor LanguageServerManager {
 
     private let environment: [String: String]
     private let onEvent: @Sendable (LSPServerEvent) -> Void
-    private let onSessionEvent: @Sendable (LanguageServerSessionKey, LSPServerEvent) -> Void
-    private let applyEdit: (@Sendable (LanguageServerSessionKey, LSPWorkspaceEdit) async -> LSPApplyEditResult)?
+    private let onSessionEvent: @Sendable (LanguageServerSessionKey, UUID, LSPServerEvent) -> Void
+    private let applyEdit: (@Sendable (LanguageServerSessionKey, UUID, LSPWorkspaceEdit) async -> LSPApplyEditResult)?
     private var sessions: [LanguageServerSessionKey: Session] = [:]
     private var startups: [LanguageServerSessionKey: Startup] = [:]
+    private var managedStartupIDs: [LanguageServerSessionKey: UUID] = [:]
     private var stops: [LanguageServerSessionKey: Shutdown] = [:]
     private var pendingOpens: [DocumentID: PendingOpen] = [:]
     private var routes: [DocumentID: Route] = [:]
@@ -58,15 +59,15 @@ package actor LanguageServerManager {
     package init(environment: [String: String] = ProcessInfo.processInfo.environment,
                  onEvent: @escaping @Sendable (LSPServerEvent) -> Void = { _ in },
                  applyEdit: (@Sendable (LSPWorkspaceEdit) async -> LSPApplyEditResult)? = nil,
-                 onSessionEvent: @escaping @Sendable (LanguageServerSessionKey, LSPServerEvent) -> Void = { _, _ in },
-                 applySessionEdit: (@Sendable (LanguageServerSessionKey, LSPWorkspaceEdit) async -> LSPApplyEditResult)? = nil) {
+                 onSessionEvent: @escaping @Sendable (LanguageServerSessionKey, UUID, LSPServerEvent) -> Void = { _, _, _ in },
+                 applySessionEdit: (@Sendable (LanguageServerSessionKey, UUID, LSPWorkspaceEdit) async -> LSPApplyEditResult)? = nil) {
         self.environment = environment
         self.onEvent = onEvent
         self.onSessionEvent = onSessionEvent
         if let applySessionEdit {
             self.applyEdit = applySessionEdit
         } else if let applyEdit {
-            self.applyEdit = { _, edit in await applyEdit(edit) }
+            self.applyEdit = { _, _, edit in await applyEdit(edit) }
         } else {
             self.applyEdit = nil
         }
@@ -116,7 +117,8 @@ package actor LanguageServerManager {
 
     package var sessionKeys: Set<LanguageServerSessionKey> { Set(sessions.keys) }
 
-    private func ensure(_ launch: LanguageServerLaunch, opening: PendingOpen? = nil) async throws -> Session {
+    private func ensure(_ launch: LanguageServerLaunch, opening: PendingOpen? = nil,
+                        sessionID: UUID? = nil) async throws -> Session {
         let key = launch.key
         while true {
             try Task.checkCancellation()
@@ -125,34 +127,43 @@ package actor LanguageServerManager {
             if let stopping = stops[key] {
                 await finish(stopping, for: key)
             } else if let startup = startups[key] {
-                if startup.launch.sameServer(as: launch) { return try await finish(startup) }
+                if (sessionID == nil || startup.id == sessionID), startup.launch.sameServer(as: launch) {
+                    return try await finish(startup)
+                }
                 await stopSession(key)
             } else if let current = sessions[key] {
                 let connected = await current.connection.isConnected
                 guard sessions[key]?.id == current.id else { continue }
-                if connected, current.launch.sameServer(as: launch) { return current }
+                if (sessionID == nil || current.id == sessionID), current.launch.sameServer(as: launch) {
+                    if connected { return current }
+                    if sessionID != nil { throw LSPConnectionError.disconnected(nil) }
+                }
                 await stopSession(key)
             } else {
                 break
             }
         }
 
-        let id = UUID()
+        let id = sessionID ?? UUID()
+        // One managed generation can launch only one process. Its owner must
+        // issue a new generation after a failure or disconnect.
+        if managedStartupIDs[key] == id { throw LSPConnectionError.disconnected(nil) }
+        managedStartupIDs[key] = sessionID
         let environment = self.environment
         let onEvent = self.onEvent
         let onSessionEvent = self.onSessionEvent
         let applyEdit = self.applyEdit
         let callback: (@Sendable (LSPWorkspaceEdit) async -> LSPApplyEditResult)?
-        if let applyEdit { callback = { edit in await applyEdit(key, edit) } }
+        if let applyEdit { callback = { edit in await applyEdit(key, id, edit) } }
         else { callback = nil }
         let startup = Startup(id: id, launch: launch, task: Task {
             try await Self.launch(launch, id: id, environment: environment, onEvent: { event in
                 onEvent(event)
-                onSessionEvent(key, event)
+                onSessionEvent(key, id, event)
             }, applyEdit: callback)
         })
         startups[key] = startup
-        onSessionEvent(key, .starting)
+        onSessionEvent(key, id, .starting)
         return try await finish(startup)
     }
 
@@ -160,10 +171,11 @@ package actor LanguageServerManager {
         let key = startup.launch.key
         do {
             let session = try await startup.task.value
+            guard await session.connection.isConnected else { throw LSPConnectionError.disconnected(nil) }
             if startups[key]?.id == startup.id {
                 sessions[key] = session
                 startups[key] = nil
-                onSessionEvent(key, .ready)
+                onSessionEvent(key, session.id, .ready)
             } else if sessions[key]?.id != session.id {
                 throw CancellationError()
             }
@@ -172,7 +184,7 @@ package actor LanguageServerManager {
         } catch {
             if startups[key]?.id == startup.id {
                 startups[key] = nil
-                if !(error is CancellationError) { onSessionEvent(key, .unavailable(error.localizedDescription)) }
+                if !(error is CancellationError) { onSessionEvent(key, startup.id, .unavailable(error.localizedDescription)) }
             }
             throw error
         }
@@ -225,6 +237,7 @@ package actor LanguageServerManager {
 
     package func stop(_ key: LanguageServerSessionKey) async {
         pendingOpens = pendingOpens.filter { $0.value.key != key }
+        managedStartupIDs[key] = nil
         if legacyGoKey == key { legacyGoKey = nil }
         await stopSession(key)
     }
@@ -254,6 +267,7 @@ package actor LanguageServerManager {
         }
         pendingOpens.removeAll()
         routes.removeAll()
+        managedStartupIDs.removeAll()
         legacyGoKey = nil
         let keys = Set(sessions.keys).union(startups.keys).union(stops.keys)
         let work = Shutdown(task: Task {
@@ -272,12 +286,13 @@ package actor LanguageServerManager {
     }
 
     @discardableResult
-    package func open(_ document: Document, workspace: URL?, configuration: LanguageServerConfiguration? = nil)
-    async throws -> LanguageServerSessionKey {
+    package func open(_ document: Document, workspace: URL?, configuration: LanguageServerConfiguration? = nil,
+                      expectedSession: (key: LanguageServerSessionKey, id: UUID)? = nil) async throws -> LanguageServerSessionKey {
         guard let launch = LanguageServerLaunch(document: document, workspace: workspace, configuration: configuration) else {
             throw LSPConnectionError.unsupportedDocument
         }
-        return try await open(document, launch: launch)
+        if let expectedSession, expectedSession.key != launch.key { throw LSPConnectionError.staleDocument }
+        return try await open(document, launch: launch, sessionID: expectedSession?.id)
     }
 
     package func open(_ document: Document) async throws {
@@ -289,7 +304,7 @@ package actor LanguageServerManager {
         }
     }
 
-    private func open(_ document: Document, launch: LanguageServerLaunch) async throws -> LanguageServerSessionKey {
+    private func open(_ document: Document, launch: LanguageServerLaunch, sessionID: UUID? = nil) async throws -> LanguageServerSessionKey {
         let key = launch.key
         let id = document.id
         let pending = PendingOpen(key: key, document: document)
@@ -297,7 +312,7 @@ package actor LanguageServerManager {
         defer {
             if pendingOpens[id]?.id == pending.id { pendingOpens[id] = nil }
         }
-        let session = try await ensure(launch, opening: pending)
+        let session = try await ensure(launch, opening: pending, sessionID: sessionID)
         try Task.checkCancellation()
         if let previous = routes[id]?.key, previous != key {
             try? await sessions[previous]?.connection.close(id)

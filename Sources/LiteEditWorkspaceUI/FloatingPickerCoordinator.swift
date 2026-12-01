@@ -56,6 +56,12 @@ package final class FloatingPickerCoordinator {
         panel?.dismiss(outcome)
     }
 
+    package func dismissDocumentSymbolPicker() -> Bool {
+        guard active?.presentsDocumentSymbols == true, active?.isVisible == true else { return false }
+        dismiss()
+        return true
+    }
+
     func didDismiss(_ panel: QuickOpenPanel) {
         guard panel === active else { return }
         active = nil

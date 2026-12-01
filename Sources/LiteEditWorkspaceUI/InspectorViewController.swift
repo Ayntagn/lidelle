@@ -60,7 +60,7 @@ package final class InspectorViewController: NSViewController {
     private let help = NSScrollView()
     private let details = NSStackView()
     private let helpDetails = NSStackView()
-    private let noOutline = NSTextField(wrappingLabelWithString: L10n.text("Open a Go file to see its outline and hierarchy."))
+    private let noOutline = NSTextField(wrappingLabelWithString: L10n.text("Open a file with an enabled language server."))
 
     package override func loadView() {
         view = AppearanceBackgroundView(fillColor: .clear)

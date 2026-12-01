@@ -4,6 +4,28 @@ import XCTest
 
 final class ModuleSettingsStoreTests: XCTestCase {
     @MainActor
+    func testLanguageServerStartupDefaultsToOnDemandAndPersistsChanges() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let events = EventBus()
+        var changes: [EditorEvent] = []
+        events.subscribe { changes.append($0) }
+        let settings = ModuleSettingsStore(defaults: defaults, events: events)
+        XCTAssertEqual(settings.lspStartupMode, .onDemand)
+
+        settings.lspStartupMode = .automatic
+        settings.lspStartupMode = .automatic
+        XCTAssertEqual(defaults.string(forKey: "LiteEdit.LSPStartupMode"), "automatic")
+        settings.lspStartupMode = .disabled
+        XCTAssertEqual(ModuleSettingsStore(defaults: defaults).lspStartupMode, .disabled)
+        XCTAssertEqual(changes, [.moduleSettingsChanged(.lspStartupMode), .moduleSettingsChanged(.lspStartupMode)])
+
+        defaults.set("unrecognized", forKey: "LiteEdit.LSPStartupMode")
+        XCTAssertEqual(ModuleSettingsStore(defaults: defaults).lspStartupMode, .onDemand)
+    }
+
+    @MainActor
     func testLanguageServerSettingsPreservePerLanguageArgumentsAndEnabledState() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

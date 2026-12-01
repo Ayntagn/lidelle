@@ -23,6 +23,18 @@ package enum GlassSurfaceMode: String, CaseIterable, Sendable {
     case opaqueEditor, chromeGlass, translucentGlass
 }
 
+package enum LSPStartupMode: String, CaseIterable, Sendable {
+    case onDemand, automatic, disabled
+
+    package var title: String {
+        switch self {
+        case .onDemand: return "On Demand (Recommended)"
+        case .automatic: return "Automatic"
+        case .disabled: return "Disabled"
+        }
+    }
+}
+
 package enum ViewportAid: String, CaseIterable, Sendable {
     case stickyScroll, gitGutterBars, bracketColorization, overviewBar, codeFolding, indentGuides
 
@@ -82,6 +94,7 @@ package final class ModuleSettingsStore {
         case inlayHints
         case goplsPath
         case languageServers
+        case lspStartupMode
         case languageMode
         case appearanceMode
         case glassSurfaceMode
@@ -97,6 +110,7 @@ package final class ModuleSettingsStore {
     // Keep existing Go preferences when upgrading from Phase 4.
     private static let inlayHintsKey = "LiteEdit.Go.InlayHints"
     package static let goplsPathKey = "LiteEdit.goplsPath"
+    private static let lspStartupModeKey = "LiteEdit.LSPStartupMode"
     private static let appearanceModeKey = "LiteEdit.AppearanceMode"
     private static let surfaceKey = "LiteEdit.GlassSurfaceMode"
     private static let opacityKey = "LiteEdit.EditorBackdropOpacity"
@@ -218,6 +232,15 @@ package final class ModuleSettingsStore {
             guard let data = try? JSONEncoder().encode(stored) else { return }
             defaults.set(data, forKey: "LiteEdit.LanguageServers")
             events.emit(.moduleSettingsChanged(.languageServers))
+        }
+    }
+
+    package var lspStartupMode: LSPStartupMode {
+        get { defaults.string(forKey: Self.lspStartupModeKey).flatMap(LSPStartupMode.init(rawValue:)) ?? .onDemand }
+        set {
+            guard newValue != lspStartupMode else { return }
+            defaults.set(newValue.rawValue, forKey: Self.lspStartupModeKey)
+            events.emit(.moduleSettingsChanged(.lspStartupMode))
         }
     }
 

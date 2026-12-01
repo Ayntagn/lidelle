@@ -10,6 +10,7 @@ extension WindowCoordinator {
     var shellPlugin: (any ShellPlugin)? { modules.activePlugin(id: ModuleID.shell.rawValue) as? any ShellPlugin }
     var sourceControl: (any SourceControlPlugin)? { modules.activePlugin(id: ModuleID.sourceControl.rawValue) as? any SourceControlPlugin }
     var languageSupport: (any LanguageSupportPlugin)? { modules.activePlugin(id: ModuleID.languageSupport.rawValue) as? any LanguageSupportPlugin }
+    var canStopLanguageServer: Bool { languageSupport?.canStopLanguageServer == true }
     var mediaPreview: (any MediaPreviewPlugin)? { modules.activePlugin(id: ModuleID.mediaPreview.rawValue) as? any MediaPreviewPlugin }
 
     var gitBranchPicker: QuickOpenPanel? { sourceControl?.gitBranchPicker }
@@ -61,7 +62,7 @@ extension WindowCoordinator {
     func isPluginCommandEnabled(_ id: CommandID, plugin: String,
                                 defaultEnabled: (@MainActor () -> Bool)?) -> Bool {
         guard !isClosing, window?.attachedSheet == nil else { return false }
-        if id == .formatDocument { return Builtins.canRunLanguageCommand(id, in: self) }
+        if id == .formatDocument || id == .documentSymbolPicker { return Builtins.canRunLanguageCommand(id, in: self) }
         guard modules.isEnabled(id: plugin) else { return false }
         switch id {
         case .openReviewWindow: return canShowReviewWindow && !showingDiff && !showsMediaPreview && editorVC.presentedDocumentID != nil
@@ -109,7 +110,8 @@ extension WindowCoordinator {
         if action == nil, pluginActivationTasks[id] != nil { return }
         let task = Task { [weak self] in
             guard let self else { return }
-            defer { if action == nil { self.pluginActivationTasks[id] = nil } }
+            defer { if action == nil, !Task.isCancelled { self.pluginActivationTasks[id] = nil } }
+            guard !Task.isCancelled else { return }
             do {
                 try await self.modules.activate(id: id)
                 guard !Task.isCancelled, !self.isClosing else { return }
@@ -131,6 +133,7 @@ extension WindowCoordinator {
 
     func updateVisiblePlugins() {
         guard !delayingPluginDemand, !restoringLayout, !isClosing else { return }
+        refreshLanguageServerBadge()
         if isSidebarVisible, workspace.rootURL != nil, requestedPanel == .explorer, explorer == nil {
             showSidebarPanel(.explorer)
         }
@@ -138,7 +141,10 @@ extension WindowCoordinator {
             if document.fileURL != nil && (settings.gitGutterBarsEnabled || settings.inlineBlameEnabled) {
                 requestPlugin(.sourceControl)
             }
-            if Builtins.supportsLanguageAutomation(document, settings: settings) { requestPlugin(.languageSupport) }
+            if settings.lspStartupMode == .automatic,
+               Builtins.supportsLanguageAutomation(document, settings: settings) {
+                requestPlugin(.languageSupport)
+            }
         }
         updateMediaPreviews()
     }
@@ -208,18 +214,29 @@ extension WindowCoordinator {
     }
 
     func runLanguageCommand(_ command: CommandID, offset: Int? = nil) {
+        guard Builtins.canRunLanguageCommand(command, in: self) else { return }
         if command == .formatDocument { _ = formatCurrentDocument(); return }
+        if command == .stopLanguageServer || command == .restartLanguageServer {
+            languageSupport?.run(command, offset: nil, pickerIntent: nil)
+            return
+        }
+        if command == .documentSymbolPicker, floatingPickers.dismissDocumentSymbolPicker() { return }
         let opensPicker = [.workspaceSymbols, .documentSymbolPicker, .completeCode].contains(command)
         let pickerIntent = opensPicker ? window.flatMap { floatingPickers.begin(in: $0) } : nil
         guard !opensPicker || pickerIntent != nil else { return }
+        if command == .documentSymbolPicker, let window, let pickerIntent,
+           languageSupport == nil || !modules.isEnabled(id: ModuleID.languageSupport.rawValue) {
+            showLocalDocumentSymbolPicker(in: window, intent: pickerIntent)
+            return
+        }
         let source = documents.activeDocument.map(PluginDocumentRevision.init)
         let pane = editorLayout.focusedPaneID
         requestPlugin(.languageSupport) { [weak self] in
-            guard let self else { return }
+            guard let self, Builtins.canRunLanguageCommand(command, in: self) else { return }
             if let pickerIntent {
                 guard let window = self.window, self.floatingPickers.isCurrent(pickerIntent, in: window) else { return }
             }
-            if offset != nil || opensPicker {
+            if offset != nil || opensPicker || command.requiresLanguageServer || command == .peekDefinition || command == .showOutline {
                 guard self.editorLayout.focusedPaneID == pane,
                       self.documents.activeDocument.map(PluginDocumentRevision.init) == source else { return }
             }
@@ -227,12 +244,38 @@ extension WindowCoordinator {
         }
     }
 
+    private func showLocalDocumentSymbolPicker(in window: NSWindow, intent: FloatingPickerCoordinator.Intent) {
+        guard let document = documents.activeDocument else { return }
+        let pane = editorLayout.focusedPaneID
+        let editor = editorVC
+        let panel = QuickOpenPanel(relativeTo: window, source: .documentSymbols)
+        panel.surfaceMode = settings.glassSurfaceMode
+        guard floatingPickers.present(panel, in: window, intent: intent) else { return }
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let self, self.editorLayout.focusedPaneID == pane, !self.showingDiff, !self.showsMediaPreview,
+                  let current = self.documents.activeDocument else { return false }
+            return current.id == document.id && current.revision == document.revision
+                && current.fileURL == document.fileURL && current.language == document.language
+        }
+        let task = Task { [weak self, weak panel, weak editor] in
+            guard let editor else { return }
+            let results = await QuickOpenPanel.localDocumentSymbolResults(for: document, in: editor) { [weak self, weak editor] range in
+                guard let self, let editor, isCurrent() else { return }
+                let origin = self.displayedLocation
+                if editor.selectUTF16Range(range) { self.recordJump(from: origin) }
+            }
+            guard !Task.isCancelled, isCurrent() else { return }
+            panel?.setLocalResults(results)
+        }
+        panel.onDismiss = { _ in task.cancel() }
+    }
+
     @discardableResult
     func formatCurrentDocument() -> Task<Void, Never>? {
         guard Builtins.canRunLanguageCommand(.formatDocument, in: self) else { return nil }
         if let languageSupport { return languageSupport.formatCurrentDocument() }
         let id = ModuleID.languageSupport.rawValue
-        guard modules.isEnabled(id: id), let document = documents.activeDocument,
+        guard settings.lspStartupMode == .automatic, modules.isEnabled(id: id), let document = documents.activeDocument,
               Builtins.supportsLanguageAutomation(document, settings: settings) else {
             return Builtins.formatCurrentDocument(in: self)
         }
@@ -252,6 +295,7 @@ extension WindowCoordinator {
         let paneID = pane.id
         pane.editor.onDefinitionClick = { [weak self] offset in
             guard let self, self.modules.isEnabled(id: ModuleID.languageSupport.rawValue),
+                  self.settings.lspStartupMode != .disabled,
                   let id = self.editorLayout.activeDocumentID(in: paneID), let document = self.documents.document(id: id),
                   Builtins.supportsLanguageAutomation(document, settings: self.settings) else { return false }
             self.focusPane(paneID)
@@ -261,9 +305,12 @@ extension WindowCoordinator {
     }
 
     func updateLanguageServer(_ status: String?, rows: [BottomDrawerViewController.Diagnostic], errors: Int, warnings: Int) {
-        statusBar.updateLanguageServer(status, errors: errors, warnings: warnings)
+        let previous = statusBar.languageServerButton.title
+        statusBar.updateLanguageServer(languageServerBadgeTitle, errors: errors, warnings: warnings,
+                                       showsDiagnostics: status != nil)
         drawerVC.update(rows, errors: errors, warnings: warnings)
         logLanguageServer(status, errors: errors, warnings: warnings)
+        if previous != statusBar.languageServerButton.title { refreshCommands() }
     }
 
     func openLanguageLocation(_ location: DocumentLocation) {

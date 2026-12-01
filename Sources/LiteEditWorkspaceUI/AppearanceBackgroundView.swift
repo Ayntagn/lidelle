@@ -1,7 +1,7 @@
 import LiteEditPluginAPI
 import AppKit
 
-/// Keeps layer-backed fills in sync with the view's effective appearance.
+/// Draws flat fills without requiring each view to allocate a layer.
 package class AppearanceBackgroundView: NSView {
     package var fillColor: NSColor = .clear { didSet { needsDisplay = true } }
     package var outlineColor: NSColor = .clear { didSet { needsDisplay = true } }
@@ -10,7 +10,13 @@ package class AppearanceBackgroundView: NSView {
     package convenience init(fillColor: NSColor) {
         self.init(frame: .zero)
         self.fillColor = fillColor
-        wantsLayer = true
+    }
+
+    package override func draw(_ dirtyRect: NSRect) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            fillColor.setFill()
+            dirtyRect.intersection(bounds).fill(using: .sourceOver)
+        }
     }
 
     package override var wantsUpdateLayer: Bool { true }

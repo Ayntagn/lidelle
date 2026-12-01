@@ -23,6 +23,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
     private var pluginModules: Set<ModuleID>
     private var moduleButtons: [ModuleID: NSButton] = [:]
     private let inlayHints = NSButton(checkboxWithTitle: L10n.text("Show Inlay Hints"), target: nil, action: nil)
+    private let lspStartupMode = NSPopUpButton()
     private let serverLanguage = NSPopUpButton()
     private let serverPreset = NSPopUpButton()
     private let serverPath = NSTextField()
@@ -123,6 +124,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         invisibleCharacters.selectItem(at: InvisibleCharactersMode.allCases.firstIndex(of: settings.invisibleCharactersMode) ?? 0)
         if formatterPath.currentEditor() == nil { populateFormatterPath() }
         inlayHints.state = settings.inlayHintsEnabled ? .on : .off
+        lspStartupMode.selectItem(at: LSPStartupMode.allCases.firstIndex(of: settings.lspStartupMode) ?? 0)
     }
 
     private func percent(_ opacity: Double, rounding: FloatingPointRoundingRule = .toNearestOrAwayFromZero) -> Int {
@@ -216,6 +218,10 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
 
         inlayHints.target = self
         inlayHints.action = #selector(toggleHints)
+        lspStartupMode.addItems(withTitles: LSPStartupMode.allCases.map { L10n.text($0.title) })
+        lspStartupMode.target = self
+        lspStartupMode.action = #selector(changeLSPStartupMode)
+        lspStartupMode.setAccessibilityLabel(L10n.text("Language Server Startup Mode"))
 
         serverLanguage.addItems(withTitles: serverLanguages.map(L10n.languageName))
         serverLanguage.selectItem(at: serverLanguages.firstIndex(of: .go) ?? 0)
@@ -235,6 +241,7 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
         let choose = NSButton(title: L10n.text("Choose…"), target: self, action: #selector(chooseExecutable))
         let apply = NSButton(title: L10n.text("Apply"), target: self, action: #selector(saveServerSettings))
         let serverRows = [
+            row(L10n.text("Startup Mode"), controls: [lspStartupMode]),
             row(L10n.text("Language"), controls: [serverLanguage, serverEnabled]),
             row(L10n.text("Preset"), controls: [serverPreset]),
             row(L10n.text("Executable Path"), controls: [serverPath, choose]),
@@ -476,6 +483,12 @@ final class SettingsWindowController: NSWindowController, NSTextFieldDelegate, N
 
     @objc private func toggleHints() {
         settings.inlayHintsEnabled = inlayHints.state == .on
+    }
+
+    @objc private func changeLSPStartupMode() {
+        let modes = LSPStartupMode.allCases
+        guard modes.indices.contains(lspStartupMode.indexOfSelectedItem) else { return }
+        settings.lspStartupMode = modes[lspStartupMode.indexOfSelectedItem]
     }
 
     private var selectedServerLanguage: DocumentLanguage? {

@@ -11,6 +11,34 @@ import XCTest
 
 final class WorkspaceWindowTests: XCTestCase {
     @MainActor
+    func testSavedZoomAppliesBeforeTheFirstFrame() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let autosaveKey = "NSWindow Frame MainWindow"
+        let savedFrame = UserDefaults.standard.object(forKey: autosaveKey)
+        UserDefaults.standard.removeObject(forKey: autosaveKey)
+        defer { UserDefaults.standard.set(savedFrame, forKey: autosaveKey) }
+        let sessions = SessionStore(defaults: defaults)
+        sessions.save(SessionSnapshot(folder: nil, files: [], activeFile: nil, cursors: [:], windowZoomed: true))
+
+        let coordinator = WindowCoordinator(commands: CommandRegistry(), defaults: defaults, startsWithWelcome: true,
+                                            pluginDescriptors: { _ in [] })
+        let window = try XCTUnwrap(coordinator.window)
+        window.setFrameAutosaveName("")
+        defer { window.close() }
+        let screen = try XCTUnwrap(window.screen ?? NSScreen.main)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(window.frame, screen.visibleFrame)
+        XCTAssertTrue(window.isZoomed)
+
+        coordinator.restoreSession()
+        coordinator.saveSession()
+        XCTAssertTrue(sessions.load().windowZoomed)
+    }
+
+    @MainActor
     func testNativeSplitItemsAndToolbarToggleTheWorkspacePanes() async throws {
         _ = NSApplication.shared
         let previousAppearance = NSApp.appearance

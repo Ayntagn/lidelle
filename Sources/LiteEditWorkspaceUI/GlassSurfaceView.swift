@@ -66,6 +66,7 @@ package final class GlassSurfaceView: NSView {
         let surface: NSView
         if opaque {
             let fill = AppearanceBackgroundView(fillColor: .windowBackgroundColor)
+            fill.wantsLayer = true
             fill.outlineColor = .separatorColor
             fill.layer?.borderWidth = 1
             fill.layer?.cornerRadius = cornerRadius

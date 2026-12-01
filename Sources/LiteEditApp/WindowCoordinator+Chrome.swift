@@ -6,7 +6,10 @@ import LiteEditPluginAPI
 import LiteEditWorkspaceUI
 
 extension WindowCoordinator {
-    func toggleInspector() { setInspectorVisible(!isInspectorVisible) }
+    func toggleInspector() {
+        setInspectorVisible(!isInspectorVisible)
+        startLanguageServerForVisibleOutline()
+    }
     func toggleUtilityDrawer() { setDrawerVisible(!isDrawerVisible) }
 
     func showDiagnostics() {
@@ -36,6 +39,7 @@ extension WindowCoordinator {
         } else if item === inspectorItem {
             wantsInspector = visible
             if visible { prefersInspectorInNarrowWindow = true }
+            startLanguageServerForVisibleOutline()
         } else {
             wantsDrawer = visible
         }
@@ -215,12 +219,21 @@ extension WindowCoordinator {
             if let outline = pluginViews.controller(in: .inspector(PanelID("outline")), for: editorLayout) {
                 inspectorVC.setOutline(outline)
             }
-            if languageSupport == nil { requestPlugin(.languageSupport) }
         case .information:
             refreshInspectorFile()
         case .quickHelp:
             fileDetailsTask?.cancel()
         }
+    }
+
+    func inspectorSectionChanged(_ section: InspectorViewController.Section) {
+        refreshInspector()
+        if section == .navigation { startLanguageServerForVisibleOutline() }
+    }
+
+    private func startLanguageServerForVisibleOutline() {
+        guard isInspectorVisible, inspectorVC.section == .navigation, !restoringLayout, !delayingPluginDemand else { return }
+        commands.execute(.startLanguageServer)
     }
 
     func refreshInspectorFile(after delay: Duration = .zero) {
@@ -251,6 +264,55 @@ extension WindowCoordinator {
         branch = name
         statusBar.updateBranch(name)
         updateToolbarTitle()
+    }
+
+    private var activeLanguageServerName: String? {
+        guard settings.lspStartupMode != .disabled, modules.isEnabled(id: ModuleID.languageSupport.rawValue),
+              !showingDiff, !showsMediaPreview, let document = documents.activeDocument else { return nil }
+        return Builtins.languageServerName(for: document, settings: settings)
+    }
+
+    var languageServerBadgeTitle: String? {
+        guard let name = activeLanguageServerName else { return nil }
+        return languageSupport?.activeLanguageServerStatus ?? L10n.format("%@ · Standby", name)
+    }
+
+    func refreshLanguageServerBadge() {
+        statusBar.updateLanguageServerBadge(languageServerBadgeTitle)
+    }
+
+    func showLanguageServerActions(from button: NSButton) {
+        guard let menu = makeLanguageServerMenu() else {
+            commands.execute(.startLanguageServer)
+            return
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+    }
+
+    func makeLanguageServerMenu() -> NSMenu? {
+        guard canStopLanguageServer, let name = activeLanguageServerName else { return nil }
+        let menu = NSMenu()
+        menu.addItem(WorkspaceMenuItem(title: L10n.format("Stop %@", name)) { [weak self] in
+            self?.commands.execute(.stopLanguageServer)
+        })
+        menu.addItem(WorkspaceMenuItem(title: L10n.format("Restart %@", name)) { [weak self] in
+            self?.runLanguageCommand(.restartLanguageServer)
+        })
+        menu.addItem(WorkspaceMenuItem(title: L10n.text("Show Diagnostics")) { [weak self] in
+            self?.showDiagnostics()
+        })
+        let mode = NSMenuItem(title: L10n.text("Startup Mode"), action: nil, keyEquivalent: "")
+        let modes = NSMenu()
+        for startup in LSPStartupMode.allCases {
+            let item = WorkspaceMenuItem(title: L10n.text(startup.title)) { [weak self] in
+                self?.settings.lspStartupMode = startup
+            }
+            item.state = settings.lspStartupMode == startup ? .on : .off
+            modes.addItem(item)
+        }
+        mode.submenu = modes
+        menu.addItem(mode)
+        return menu
     }
 
     func logLanguageServer(_ status: String?, errors: Int, warnings: Int) {

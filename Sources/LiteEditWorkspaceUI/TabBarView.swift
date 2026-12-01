@@ -74,7 +74,6 @@ package final class TabBarView: AppearanceBackgroundView, NSDraggingSource {
 
     package override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
         clipsToBounds = true
         fillColor = Theme.tabBarBg
         scroll.clipsToBounds = true
@@ -353,7 +352,6 @@ package final class TabStripItemView: AppearanceBackgroundView {
 
     package init(item: TabItem) {
         super.init(frame: .zero)
-        wantsLayer = true
 
         icon.contentTintColor = .secondaryLabelColor
         icon.imageScaling = .scaleProportionallyDown
@@ -369,6 +367,7 @@ package final class TabStripItemView: AppearanceBackgroundView {
         selectButton.setAccessibilityRole(.radioButton)
         closeButton.target = self
         closeButton.action = #selector(closeTab)
+        modifiedIndicator.wantsLayer = true
         modifiedIndicator.layer?.cornerRadius = 2.5
 
         for child in [icon, label, modifiedIndicator, edge, selectButton, closeButton] { addSubview(child) }

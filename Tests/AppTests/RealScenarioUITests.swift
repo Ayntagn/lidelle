@@ -5,6 +5,7 @@ import LiteEditPluginAPI
 import LiteEditPluginExplorer
 import LiteEditWorkspaceUI
 @testable import LiteEditApp
+import QuartzCore
 import XCTest
 
 final class RealScenarioUITests: XCTestCase {
@@ -210,6 +211,86 @@ final class RealScenarioUITests: XCTestCase {
     }
 
     @MainActor
+    func testExplorerClearsPreviouslySelectedRowsFromItsBackingLayers() throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["a.go", "b.go", "c.go"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+
+        let workspace = WorkspaceService(events: EventBus())
+        workspace.openFolder(folder)
+        let explorer = SidebarViewController(workspace: workspace)
+        let window = makeWindow(width: 240, height: 160)
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .aqua)
+        let background = AppearanceBackgroundView(fillColor: .white)
+        background.wantsLayer = true
+        window.contentView = background
+        explorer.view.frame = background.bounds
+        explorer.view.autoresizingMask = [.width, .height]
+        background.addSubview(explorer.view)
+        explorer.openFolder(folder)
+        background.layoutSubtreeIfNeeded()
+
+        let outline = try XCTUnwrap(explorer.outlineView)
+        XCTAssertEqual(outline.numberOfRows, 3)
+        let stripes = (0..<3).map { row -> NSRect in
+            let bounds = background.convert(outline.rect(ofRow: row), from: outline)
+            return NSRect(x: bounds.midX, y: bounds.minY + 4, width: 50, height: bounds.height - 8)
+        }
+        let unselected = try backingBitmap(of: background)
+        for row in 0..<3 {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            let rendered = try backingBitmap(of: background)
+            XCTAssertGreaterThan(changedPixels(unselected, rendered, in: stripes[row]), 0,
+                                 "The selected row must contain the accent fill.")
+            if row == 2 {
+                XCTAssertEqual(outline.selectedRowIndexes, IndexSet(integer: 2))
+                for previous in 0..<row {
+                    XCTAssertEqual(changedPixels(unselected, rendered, in: stripes[previous]), 0,
+                                   "Row \(previous) must have no highlight pixels after deselection.")
+                }
+            }
+        }
+        let row = try XCTUnwrap(outline.rowView(atRow: 2, makeIfNecessary: false))
+        let rowLayer = try XCTUnwrap(row.layer)
+        XCTAssertEqual(row.selectionHighlightStyle, .none)
+        XCTAssertTrue(row.isSelected)
+        XCTAssertFalse(rowLayer.needsDisplay())
+        row.isSelected = false
+        XCTAssertTrue(rowLayer.needsDisplay(), "Clearing selection must invalidate the row backing.")
+        rowLayer.displayIfNeeded()
+        XCTAssertFalse(rowLayer.needsDisplay())
+        row.isEmphasized.toggle()
+        XCTAssertTrue(rowLayer.needsDisplay(), "An emphasis change must invalidate the row backing.")
+        row.isSelected = true
+        row.isEmphasized = true
+        rowLayer.displayIfNeeded()
+        XCTAssertFalse(rowLayer.needsDisplay())
+        row.prepareForReuse()
+        XCTAssertFalse(row.isSelected)
+        XCTAssertFalse(row.isEmphasized)
+        XCTAssertTrue(rowLayer.needsDisplay())
+    }
+
+    @MainActor
+    func testWorkspaceSymbolImagesReuseTheirConfiguration() throws {
+        let badge = WorkspaceIconBadge(symbol: "folder.fill", color: .systemBlue)
+        let image = try XCTUnwrap(badge.image(size: 13, colored: true))
+        let second = try XCTUnwrap(badge.image(size: 13, colored: true))
+        let otherColor = WorkspaceIconBadge(symbol: badge.symbol, color: .systemPurple)
+        XCTAssertTrue(image === second)
+        XCTAssertFalse(image === otherColor.image(size: 13, colored: true))
+        XCTAssertFalse(image === badge.image(size: 14, colored: true))
+        XCTAssertFalse(image === badge.image(size: 13))
+        WorkspaceIconBadge.clearCache()
+        XCTAssertFalse(image === badge.image(size: 13, colored: true))
+    }
+
+    @MainActor
     private func assertScrollEndIsReachable(_ scroll: NSScrollView) throws {
         let document = try XCTUnwrap(scroll.documentView)
         let clip = scroll.contentView
@@ -268,6 +349,20 @@ final class RealScenarioUITests: XCTestCase {
         view.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
+    @MainActor
+    private func backingBitmap(of view: NSView) throws -> NSBitmapImageRep {
+        view.displayIfNeeded()
+        CATransaction.flush()
+        let layer = try XCTUnwrap(view.layer)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width),
+                                                  pixelsHigh: Int(view.bounds.height), bitsPerSample: 8,
+                                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        layer.render(in: context.cgContext)
         return bitmap
     }
 

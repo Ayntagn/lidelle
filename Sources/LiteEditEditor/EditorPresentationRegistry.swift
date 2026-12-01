@@ -10,6 +10,11 @@ package final class EditorPresentationRegistry {
     private let events: EventBus
     private var subscription: EventBus.Token?
     private var presentations: [DocumentID: DocumentPresentation] = [:]
+    // Copy-on-write model text lets a disk reload rebase saved viewports even
+    // after the inactive tab's TextKit storage was evicted.
+    private var evictedText: [DocumentID: (revision: Int, content: String)] = [:]
+    private var lastAccessedSequence: [DocumentID: UInt64] = [:]
+    private var accessSequence: UInt64 = 0
     private let editors = NSHashTable<EditorViewController>.weakObjects()
     private var diagnostics: [DocumentID: (Int, [EditorDiagnostic])] = [:]
     private var hints: [DocumentID: (Int, [EditorInlayHint])] = [:]
@@ -34,10 +39,43 @@ package final class EditorPresentationRegistry {
 
     func presentation(for document: Document, textSettings: EditorTextSettings = EditorTextSettings(),
                       palette: ThemePalette? = nil) -> DocumentPresentation {
+        recordAccess(to: document.id)
         if let presentation = presentations[document.id] { return presentation }
+        evictedText[document.id] = nil
         let presentation = DocumentPresentation(document, textSettings: textSettings, registry: self, palette: palette)
         presentations[document.id] = presentation
         return presentation
+    }
+
+    package func trimInactivePresentations(keepingRecentInactive: Int = 2) {
+        let attached = Set(liveEditors.compactMap(\.presentedDocumentID))
+        let inactive = presentations.keys.filter { !attached.contains($0) }.sorted {
+            lastAccessedSequence[$0, default: 0] > lastAccessedSequence[$1, default: 0]
+        }
+        let syntaxLimit = max(0, keepingRecentInactive)
+        let storageLimit = syntaxLimit == 0 ? 0 : max(4, syntaxLimit)
+        var cleanCount = 0
+        for (index, id) in inactive.enumerated() {
+            guard let presentation = presentations[id] else { continue }
+            if index >= syntaxLimit { presentation.hibernateSyntax() }
+            if presentation.canEvictStorage {
+                cleanCount += 1
+                if cleanCount > storageLimit {
+                    evictedText[id] = (presentation.document.revision, presentation.document.content)
+                    removePresentation(for: id)
+                }
+            }
+        }
+    }
+
+    private func recordAccess(to id: DocumentID) {
+        accessSequence += 1
+        lastAccessedSequence[id] = accessSequence
+    }
+
+    private func removePresentation(for id: DocumentID) {
+        lastAccessedSequence[id] = nil
+        presentations.removeValue(forKey: id)?.close()
     }
 
     @discardableResult
@@ -45,13 +83,17 @@ package final class EditorPresentationRegistry {
         _ edits: [EditorTextEdit], to id: DocumentID, revision: Int, actionName: String
     ) -> Bool {
         guard let document = documents.document(id: id), document.revision == revision,
-              !document.isStreaming, !document.isAssetPlaceholder else { return false }
+              document.isContentLoaded, !document.isStreaming, !document.isAssetPlaceholder else { return false }
+        defer { trimInactivePresentations() }
         return presentation(for: document).apply(edits, revision: revision, actionName: actionName)
     }
 
     /// Validate every presentation before mutating storage. Distribute the store
     /// changes after every TextKit transaction and its inverse have been registered.
     package func applyTextEditGroups(_ groups: [EditorTextEditGroup], actionName: String) -> Bool {
+        // Keep presentations stable until the full edit and its inverse have
+        // been installed, including edits to documents with no attached pane.
+        defer { trimInactivePresentations() }
         var seen: Set<DocumentID> = []
         var prepared: [(DocumentPresentation, [EditorTextEdit])] = []
         for group in groups {
@@ -97,7 +139,7 @@ package final class EditorPresentationRegistry {
         guard let document = documents.document(id: id), document.revision == revision, document.language == language else {
             return
         }
-        presentation(for: document).setSemanticTokens(tokens)
+        presentations[id]?.setSemanticTokens(tokens)
     }
 
     private func refreshDecorations(for id: DocumentID) {
@@ -106,13 +148,33 @@ package final class EditorPresentationRegistry {
         }
     }
 
+    fileprivate func rebaseViewports(for document: Document, from revision: Int, through edits: [EditorTextEdit],
+                                     in text: NSString) {
+        for editor in liveEditors {
+            editor.rebaseCachedViewport(for: document.id, through: edits, in: text)
+            editor.onExplicitDocumentEdit?(document, revision, edits)
+        }
+    }
+
     private func handle(_ event: EditorEvent) {
         switch event {
+        case let .activeDocumentChanged(id?):
+            if liveEditors.contains(where: { $0.presentedDocumentID == id }) {
+                recordAccess(to: id)
+                trimInactivePresentations()
+            }
         case let .documentContentChanged(id, revision):
             guard let document = documents.document(id: id), document.revision == revision else { return }
             if diagnostics[id]?.0 != revision { diagnostics[id] = nil }
             if hints[id]?.0 != revision { hints[id] = nil }
-            presentations[id]?.synchronize(with: document)
+            if let presentation = presentations[id] {
+                presentation.synchronize(with: document)
+            } else if let previous = evictedText[id], previous.revision != revision {
+                evictedText[id] = (revision, document.content)
+                let text = document.content as NSString
+                let edits = EditorTextEdit.difference(from: previous.content as NSString, to: text).map { [$0] } ?? []
+                rebaseViewports(for: document, from: previous.revision, through: edits, in: text)
+            }
         case let .documentSaved(id, _, languageChanged):
             if let document = documents.document(id: id) {
                 if languageChanged { invalidateDecorations(for: id) }
@@ -125,7 +187,8 @@ package final class EditorPresentationRegistry {
             }
         case let .documentClosed(id):
             invalidateDecorations(for: id)
-            presentations.removeValue(forKey: id)?.close()
+            evictedText[id] = nil
+            removePresentation(for: id)
         default:
             break
         }
@@ -150,6 +213,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
     private var publishing = false
     private var applying = false
     private var closed = false
+    private var syntaxIsActive = false
     private var painted = IndexSet()
     private var pendingPaint = IndexSet()
     private var renderer: DecorationRenderer
@@ -195,11 +259,30 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         ])
         super.init()
         storage.delegate = self
-        updateSyntax()
     }
 
     private var attachedEditors: [EditorViewController] {
         registry?.liveEditors.filter { $0.documentPresentation === self } ?? []
+    }
+
+    var canEvictStorage: Bool {
+        !document.isModified && !undo.canUndo && !undo.canRedo && !hasPendingText && !publishing && !applying
+    }
+
+    func activateSyntax() {
+        guard !closed, !syntaxIsActive else { return }
+        syntaxIsActive = true
+        updateSyntax()
+    }
+
+    func hibernateSyntax() {
+        if syntaxIsActive {
+            syntaxIsActive = false
+            syntax.invalidate(document.id)
+        }
+        coordinateMap = nil
+        painted.removeAll()
+        pendingPaint.removeAll()
     }
 
     func applyPalette(_ palette: ThemePalette?) {
@@ -381,7 +464,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         closed = true
         pending = nil
         undo.removeAllActions(withTarget: self)
-        syntax.invalidate(document.id)
+        hibernateSyntax()
         for editor in attachedEditors { editor.detachDocument() }
     }
 
@@ -390,11 +473,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         rebasingCachedWith committed: [EditorTextEdit]? = nil
     ) {
         let text = storage.string as NSString
-        let affectedID = document.id
-        for editor in registry?.liveEditors ?? [] {
-            editor.rebaseCachedViewport(for: affectedID, through: committed ?? edits, in: text)
-            editor.onExplicitDocumentEdit?(document, baseRevision, committed ?? edits)
-        }
+        registry?.rebaseViewports(for: document, from: baseRevision, through: committed ?? edits, in: text)
         for viewport in pending.viewports {
             guard let editor = viewport.editor, editor.documentPresentation === self else { continue }
             var state = viewport.state
@@ -488,6 +567,7 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
 
     @discardableResult
     private func updateSyntax(edit: SyntaxEdit? = nil) -> NSRange? {
+        guard syntaxIsActive else { return nil }
         pendingPaint.removeAll()
         if let edit {
             let start = edit.oldRange.location
@@ -509,8 +589,8 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         }
         let semanticDamage = syntax.update(document, edit: edit, onFoldRegions: { [weak self] in
             self?.attachedEditors.forEach { $0.syntaxViewportChanged() }
-        }) { [weak self, document] damage in
-            self?.treeSitterReady(for: document, damage: damage)
+        }) { [weak self] damage in
+            self?.treeSitterReady(damage: damage)
         }
         if let semanticDamage { painted.subtract(coverage(of: [semanticDamage])) }
         return semanticDamage
@@ -557,12 +637,9 @@ final class DocumentPresentation: NSObject, @preconcurrency NSTextStorageDelegat
         for range in visibleRanges(damage: damage).rangeView { highlight(NSRange(range)) }
     }
 
-    private func treeSitterReady(for document: Document, damage: [NSRange]) {
-        guard !closed, pending?.editCount ?? 0 == 0,
-              self.document.revision == document.revision, self.document.language == document.language,
-              self.document.usesTSXGrammar == document.usesTSXGrammar else {
-            return
-        }
+    private func treeSitterReady(damage: [NSRange]) {
+        guard !closed, syntaxIsActive, pending?.editCount ?? 0 == 0 else { return }
+        let document = self.document
         for editor in attachedEditors { editor.syntaxViewportChanged() }
         let invalidated = coverage(of: damage)
         painted.subtract(invalidated)

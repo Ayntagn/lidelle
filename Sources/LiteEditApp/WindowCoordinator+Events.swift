@@ -90,8 +90,10 @@ extension WindowCoordinator {
         case .moduleActivated(ModuleID.languageSupport.rawValue):
             for pane in panes.values { configureLanguageCallbacks(for: pane) }
             languageSupport?.refreshInspector()
+            refreshLanguageServerBadge()
         case .moduleDeactivated(ModuleID.languageSupport.rawValue):
             for pane in panes.values { configureLanguageCallbacks(for: pane) }
+            refreshLanguageServerBadge()
         case let .moduleDeactivated(id) where currentPanel.id.rawValue == id:
             sidebarHost.clear()
         case let .moduleSettingsChanged(change):
@@ -111,6 +113,9 @@ extension WindowCoordinator {
         }
         settingsWindow?.refresh()
         refreshCommands()
+        if change == .lspStartupMode, settings.lspStartupMode != .automatic {
+            pluginActivationTasks.removeValue(forKey: ModuleID.languageSupport.rawValue)?.cancel()
+        }
         if case let .enabled(module, enabled) = change {
             updateSidebarAvailability()
             if !enabled {
@@ -122,7 +127,9 @@ extension WindowCoordinator {
                 if module == .mediaPreview { fallBackToEditableSource() }
             }
             if enabled { updateVisiblePlugins() }
-        } else if change == .languageServers || change == .goplsPath || change == .inlineBlame || change == .viewportAid(.gitGutterBars) {
+            else if module == .languageSupport { refreshLanguageServerBadge() }
+        } else if change == .lspStartupMode || change == .languageServers || change == .goplsPath
+                    || change == .inlineBlame || change == .viewportAid(.gitGutterBars) {
             updateVisiblePlugins()
         }
         refreshSplitButton()

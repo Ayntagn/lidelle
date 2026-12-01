@@ -91,7 +91,6 @@ package final class BreadcrumbBarView: AppearanceBackgroundView, NSMenuDelegate 
     package init(workspace: WorkspaceService) {
         self.workspace = workspace
         super.init(frame: .zero)
-        wantsLayer = true
         clipsToBounds = true
         fillColor = Theme.background
 

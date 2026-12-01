@@ -78,6 +78,14 @@ package enum Builtins {
         #endif
     }
 
+    package static func languageServerName(for document: Document, settings: ModuleSettingsStore) -> String? {
+        #if LiteEditPluginLanguageSupport
+        return LanguageSupportWindowPlugin.serverName(for: document, settings: settings)
+        #else
+        return nil
+        #endif
+    }
+
     package static func formatCurrentDocument(in window: any WorkspacePluginHost) -> Task<Void, Never>? {
         #if LiteEditPluginLanguageSupport
         return LanguageSupportWindowPlugin.formatCurrentDocument(in: window)

@@ -236,6 +236,39 @@ extension SessionStoreTests {
     }
 
     @MainActor
+    func testNineTabSessionOnlyLoadsVisibleBuffersInBothFormats() async throws {
+        let source = DocumentStore(events: EventBus())
+        let files = (0..<9).map { directory.appendingPathComponent("tab-\($0).go") }
+        for file in files {
+            try "package test\n".write(to: file, atomically: true, encoding: .utf8)
+            try source.openFile(url: file, inNewTab: true)
+        }
+        let first = try XCTUnwrap(source.documents.first)
+        let active = try XCTUnwrap(source.activeDocument)
+        let layout = source.makeSessionLayout(caretOffsets: [source.paneTree.focusedPaneID: [first.id: 2, active.id: 3]])
+        for savedLayout in [layout, nil] {
+            let snapshot = SessionSnapshot(folder: directory, files: files, activeFile: files.last,
+                                           cursors: [files[0].path: 2, files[8].path: 3], windowZoomed: false,
+                                           layout: savedLayout)
+            let events = EventBus()
+            let restored = DocumentStore(events: events)
+            var opened: [DocumentID] = []
+            events.subscribe { if case let .documentOpened(id) = $0 { opened.append(id) } }
+            let carets = restored.restoreSessionLayout(snapshot)
+            let inactive = try XCTUnwrap(restored.documents.first)
+            let visible = try XCTUnwrap(restored.activeDocument)
+            XCTAssertEqual(restored.documents.map(\.fileURL), files)
+            XCTAssertEqual(restored.documents.filter(\.isContentLoaded).map(\.id), [visible.id])
+            XCTAssertEqual(opened, [visible.id])
+            XCTAssertEqual(carets[restored.paneTree.focusedPaneID], [inactive.id: 2, visible.id: 3])
+
+            restored.selectDocument(id: inactive.id)
+            XCTAssertEqual(restored.activeDocument?.content, "package test\n")
+            XCTAssertEqual(opened, [visible.id, inactive.id])
+        }
+    }
+
+    @MainActor
     func testUnreadableDeferredSelectionPrunesSharedTabsAndKeepsDirtyBuffer() async throws {
         let session = try makeLargeSession()
         let restored = DocumentStore(events: EventBus())

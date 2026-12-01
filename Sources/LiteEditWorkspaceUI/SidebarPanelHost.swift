@@ -65,7 +65,6 @@ package final class SidebarPanelHost: AppearanceBackgroundView {
 
     package override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
         switcher.onSelect = { [weak self] index in
             guard let panel = SidebarPanel(rawValue: index) else { return }
             self?.onSelect?(panel)

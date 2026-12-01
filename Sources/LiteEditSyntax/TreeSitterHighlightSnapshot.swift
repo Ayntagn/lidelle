@@ -14,10 +14,10 @@ final class TreeSitterHighlightSnapshot: @unchecked Sendable {
     var cachedSymbols: [SyntaxDocumentSymbol]?
     var foldImportSymbols: Set<TSSymbol> { grammar.foldImportSymbols }
 
-    init(tree: OpaquePointer, grammar: TreeSitterGrammar, content: String, length: Int) {
+    init(tree: OpaquePointer, grammar: TreeSitterGrammar, content: NSString, length: Int) {
         self.tree = tree
         self.grammar = grammar
-        self.text = content as NSString
+        self.text = content
         self.length = length
     }
 
