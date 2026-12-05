@@ -76,6 +76,37 @@ func TestStreamCRLFAtReadBoundary(t *testing.T) {
 	}
 }
 
+func TestStreamFoldedLiteralAtVectorBoundaries(t *testing.T) {
+	p, _ := CompileLiteral("search", false, false)
+	for _, at := range []int{0, 7, 8, 15, 16, 23, 24, 31, 32, 63, 64, blockSize - 1, blockSize + 1} {
+		source := strings.Repeat("x", at) + "SeArCh" + "SXXXXH" + strings.Repeat("x", 70)
+		var got []int
+		err := p.Scan(t.Context(), strings.NewReader(source), ScanOptions{}, func(m Match) bool {
+			got = append(got, m.Start)
+			return true
+		})
+		if err != nil || !reflect.DeepEqual(got, []int{at}) {
+			t.Fatalf("offset %d: hits %v, error %v", at, got, err)
+		}
+	}
+}
+
+func TestASCIITextRejectsNULAndHighBytes(t *testing.T) {
+	data := []byte(strings.Repeat("x", 131))
+	for _, at := range []int{0, 7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 130} {
+		for _, bad := range []byte{0, 0x80, 0xff} {
+			data[at] = bad
+			if isASCIIText(data) {
+				t.Fatalf("accepted byte %x at %d", bad, at)
+			}
+		}
+		data[at] = 0x7f
+	}
+	if !isASCIIText(data) {
+		t.Fatal("rejected ASCII text")
+	}
+}
+
 func TestStreamCancellationAndBinary(t *testing.T) {
 	literal, _ := CompileLiteral("needle", false, false)
 	ctx, stop := context.WithCancel(t.Context())

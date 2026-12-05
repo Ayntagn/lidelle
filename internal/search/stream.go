@@ -3,10 +3,8 @@ package search
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
-	"math/bits"
 	"sync"
 	"unicode"
 	"unicode/utf8"
@@ -133,7 +131,8 @@ func (p Literal) Scan(ctx context.Context, input io.Reader, opts ScanOptions, vi
 		if !eof {
 			valid = completeUTF8(data)
 		}
-		if !utf8.Valid(data[:valid]) || bytes.IndexByte(data[:valid], 0) >= 0 {
+		ascii := isASCIIText(data[:valid])
+		if !ascii && (!utf8.Valid(data[:valid]) || bytes.IndexByte(data[:valid], 0) >= 0) {
 			return ErrBinary
 		}
 		cut := valid
@@ -148,9 +147,8 @@ func (p Literal) Scan(ctx context.Context, input io.Reader, opts ScanOptions, vi
 			}
 		}
 
-		unicodeFold := p.anchor < 0 ||
-			p.foldK && bytes.Contains(data[:valid], []byte("K")) ||
-			p.foldS && bytes.Contains(data[:valid], []byte("ſ"))
+		unicodeFold := p.anchor < 0 || !ascii && (p.foldK && bytes.Contains(data[:valid], []byte("K")) ||
+			p.foldS && bytes.Contains(data[:valid], []byte("ſ")))
 		walk, at, lineStart := max(0, next-offset), 0, 0
 		for walk < cut {
 			start, end := p.index(data[walk:valid], unicodeFold)
@@ -315,27 +313,6 @@ func extendPrefix[T comparable](pattern []T, skips []int, matched int, next T) i
 	return matched
 }
 
-func indexFoldASCII(data []byte, letter byte) int {
-	const ones = 0x0101010101010101
-	const high = 0x8080808080808080
-	needle := uint64(letter) * ones
-	i := 0
-	for len(data)-i >= 8 {
-		v := binary.LittleEndian.Uint64(data[i:])
-		v = (v | 0x2020202020202020) ^ needle
-		if matches := (v - ones) &^ v & high; matches != 0 {
-			return i + bits.TrailingZeros64(matches)/8
-		}
-		i += 8
-	}
-	for ; i < len(data); i++ {
-		if data[i]|0x20 == letter {
-			return i
-		}
-	}
-	return -1
-}
-
 func (p Literal) index(data []byte, unicodeFold bool) (start, end int) {
 	if !p.fold {
 		start = bytes.Index(data, p.query)
@@ -356,12 +333,12 @@ func (p Literal) index(data []byte, unicodeFold bool) (start, end int) {
 	}
 	last, anchor := len(data)-len(p.query), p.query[p.anchor]
 	for start = 0; start <= last; start++ {
-		targets := data[start+p.anchor : last+p.anchor+1]
 		var skip int
 		if anchor >= 'a' && anchor <= 'z' {
-			skip = indexFoldASCII(targets, anchor)
+			tail := len(p.query) - 1
+			skip = indexFoldPair(data[start:], tail, anchor, p.query[tail])
 		} else {
-			skip = bytes.IndexByte(targets, anchor)
+			skip = bytes.IndexByte(data[start+p.anchor:last+p.anchor+1], anchor)
 		}
 		if skip < 0 {
 			break

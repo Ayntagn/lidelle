@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Case-insensitive literal search is faster in large logs on ARM64.
 - Large local files build their line index faster.
 - The welcome window opens with a smaller memory footprint.
 - Undo and redo task edits directly in Markdown Reading view while keeping the preview open.
