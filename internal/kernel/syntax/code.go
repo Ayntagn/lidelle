@@ -24,7 +24,7 @@ func analyzeCode(ctx context.Context, s text.Snapshot, a *Analysis) {
 		content := source[span.Start:span.End]
 		carry := state.rule.close != ""
 		var fragments []Token
-		fragments, state = lexLine(language, config, content, state)
+		fragments, state = lexLine(nil, language, config, content, state)
 		if carry {
 			previous := &a.Tokens[len(a.Tokens)-1]
 			end := span.End

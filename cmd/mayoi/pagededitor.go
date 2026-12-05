@@ -38,6 +38,23 @@ type pagedEditor struct {
 	lexVersion      uint64
 	lexFirst        int
 	lexLast         int
+	widths          [64]pagedLineWidth
+}
+
+type pagedLineWidth struct {
+	version uint64
+	line    int
+	tabs    int
+	columns int
+}
+
+func (s *pagedEditor) lineColumns(snap ui.TextSnapshot, line int) int {
+	hint := &s.widths[line%len(s.widths)]
+	tabs := tabWidth()
+	if hint.version != snap.Version() || hint.line != line+1 || hint.tabs != tabs {
+		*hint = pagedLineWidth{snap.Version(), line + 1, tabs, columns(snap.Line(line))}
+	}
+	return hint.columns
 }
 
 func (d *editor) closePagedView() {
@@ -64,17 +81,7 @@ func (d *editor) loadPagedWindow(offset int64) error {
 	if err != nil {
 		return err
 	}
-	line, col, err := d.paged.Position(ctx, window.Start)
-	if err != nil {
-		return err
-	}
-	var utf16Col int64
-	if col != 0 {
-		if _, utf16Col, err = d.paged.UTF16Position(ctx, window.Start); err != nil {
-			return err
-		}
-	}
-	start, err := d.paged.NormalizedOffset(ctx, window.Start)
+	line, col, utf16Col, start, err := d.paged.Coordinates(ctx, window.Start)
 	if err != nil {
 		return err
 	}
@@ -377,7 +384,7 @@ func (a *app) pagedEditorView(c *ui.Context, d *editor) {
 	width := view.W
 	if !wrap {
 		for line := first; line <= last; line++ {
-			width = max(width, d.textX+float32(columns(snap.Line(line)))*f.charW+textPadR)
+			width = max(width, d.textX+float32(s.lineColumns(snap, line))*f.charW+textPadR)
 		}
 	}
 	ui.ScrollHorizontal(c).TrackScroll(&d.hscroll).Fill().Background(p.editor).Children(func() {
@@ -728,6 +735,8 @@ func (a *app) pagedSyntax(d *editor, snap ui.TextSnapshot, first, last int) []ui
 	s.lexVersion, s.lexPal, s.lexFirst, s.lexLast = snap.Version(), a.pal, first, last
 	s.lex = s.lex[:0]
 	var state syntax.LineState
+	var tokenBuffer [64]syntax.Token
+	tokens := tokenBuffer[:0]
 	for line := range last + 1 {
 		start, end := snap.LineRange(line)
 		if end-start > highlight.MaxLineRunes {
@@ -735,8 +744,7 @@ func (a *app) pagedSyntax(d *editor, snap ui.TextSnapshot, first, last int) []ui
 			continue
 		}
 		value := snap.Slice(start, end)
-		tokens, next := syntax.LexLine(language, value, state)
-		state = next
+		tokens, state = syntax.AppendLineTokens(tokens[:0], language, value, state)
 		if line < first {
 			continue
 		}

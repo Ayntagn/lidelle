@@ -20,25 +20,27 @@ type LineState struct {
 // LexLine returns line-local UTF-8 ranges. Feed the returned state into the
 // next line in the same language to resume an open multiline token.
 func LexLine(language text.LanguageID, line string, state LineState) ([]Token, LineState) {
-	return lexLine(language, dialectFor(language), line, state)
+	return AppendLineTokens(nil, language, line, state)
 }
 
-func lexLine(language text.LanguageID, config dialect, line string, state LineState) ([]Token, LineState) {
-	var tokens []Token
+// AppendLineTokens appends the line-local tokens and returns the next line's state.
+func AppendLineTokens(tokens []Token, language text.LanguageID, line string, state LineState) ([]Token, LineState) {
+	return lexLine(tokens, language, dialectFor(language), line, state)
+}
+
+func lexLine(tokens []Token, language text.LanguageID, config dialect, line string, state LineState) ([]Token, LineState) {
+	i := 0
 	if state.rule.close != "" {
 		end, depth := scanDelimited(line, 0, state.rule, state.depth)
 		if end != 0 {
 			tokens = append(tokens, tokenAt(state.rule.kind, 0, end))
+			i = end
 		}
 		state.depth = depth
 		if depth != 0 {
 			return tokens, state
 		}
 		state.rule = delimiter{}
-	}
-	i := 0
-	if len(tokens) != 0 {
-		i = tokens[0].Span.End
 	}
 	for i < len(line) {
 		start := i

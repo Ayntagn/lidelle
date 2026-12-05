@@ -8,9 +8,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"mayoi/internal/kernel/text"
 	"mayoi/internal/pagedtext"
 )
+
+func TestPagedLineWidthsFollowTabSize(t *testing.T) {
+	old := tabCols.Load()
+	t.Cleanup(func() { tabCols.Store(old) })
+	view := pagedEditor{}
+	snap := ui.NewTextBuffer("a\tb").Snapshot()
+	tabCols.Store(4)
+	if got := view.lineColumns(snap, 0); got != 5 {
+		t.Fatalf("first tab size gave %d columns", got)
+	}
+	tabCols.Store(8)
+	if got := view.lineColumns(snap, 0); got != 9 {
+		t.Fatalf("new tab size gave %d columns", got)
+	}
+}
 
 func TestPagedLocalEligibilityKeepsJSONLinesTable(t *testing.T) {
 	for _, path := range []string{"rows.jsonl", "rows.NDJSON"} {

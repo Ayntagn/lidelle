@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Scrolling large files repeats less line measurement and highlighting work.
 - Saving small edits in large files is faster on filesystems that support cloning.
 - Case-insensitive literal search is faster in large logs on ARM64.
 - Large local files build their line index faster.

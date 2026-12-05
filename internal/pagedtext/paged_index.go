@@ -398,6 +398,13 @@ func (p *Paged) UTF16Position(ctx context.Context, off int64) (line, column int6
 	return point.lines, point.utf16 - start.utf16, err
 }
 
+// Coordinates returns the line, byte column, UTF-16 column and normalized
+// UTF-8 offset for a physical offset. It resolves the line start once.
+func (p *Paged) Coordinates(ctx context.Context, off int64) (line, column, utf16Column, normalized int64, err error) {
+	physical, start, point, err := p.position(ctx, off)
+	return point.lines, physical - start.bytes, point.utf16 - start.utf16, point.utf8, err
+}
+
 func (p *Paged) position(ctx context.Context, off int64) (int64, textMetrics, textMetrics, error) {
 	c, err := p.capture()
 	if err != nil {
