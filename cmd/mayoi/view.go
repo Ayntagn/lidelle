@@ -5,7 +5,6 @@ import (
 	"cmp"
 	_ "embed"
 	"fmt"
-	"image"
 	"image/png"
 	"math"
 	"os"
@@ -20,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
-	xdraw "golang.org/x/image/draw"
 
 	"mayoi/internal/git"
 	"mayoi/internal/remote"
@@ -1781,27 +1779,15 @@ func abs(n int) int {
 	return n
 }
 
-// iconArt is the app icon's art, which tools/icongen places on the
-// macOS icon grid.
-//
-//go:embed icon-art.png
-var iconArt []byte
+//go:embed welcome-logo.png
+var welcomeLogo []byte
 
-// iconFrame is the width of the art's own pixel tile border, which the
-// icon crops, in pixels of the 1254 px art; as in tools/icongen.
-const iconFrame = 52
-
-// logo is Mayoi's mark for the 52-point welcome artwork. Keep the Dock
-// crop and enough pixels for zoom and Retina without caching the full icon.
 var logo = sync.OnceValue(func() *ui.Bitmap {
-	art, err := png.Decode(bytes.NewReader(iconArt))
+	art, err := png.Decode(bytes.NewReader(welcomeLogo))
 	if err != nil {
 		panic(err)
 	}
-	const side = 256
-	thumbnail := image.NewNRGBA(image.Rect(0, 0, side, side))
-	xdraw.CatmullRom.Scale(thumbnail, thumbnail.Bounds(), art, art.Bounds().Inset(iconFrame), xdraw.Src, nil)
-	return ui.NewBitmap(thumbnail)
+	return ui.NewBitmap(art)
 })
 
 // welcome shows while no file is open: what to start with, and the

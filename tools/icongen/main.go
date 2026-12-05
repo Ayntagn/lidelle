@@ -4,6 +4,8 @@
 //
 //	go run ./tools/icongen
 //
+// Pass -welcome to update only the welcome artwork.
+//
 // With -amber, it places the art of the Amber icon, a tile already drawn
 // with rounder corners, on the same grid as cmd/mayoi/appicon-amber.png:
 //
@@ -19,6 +21,7 @@ import (
 	"os"
 
 	"github.com/egoist/mygo/ui"
+	xdraw "golang.org/x/image/draw"
 )
 
 // frame is the width of the art's own pixel tile border (a dark outline
@@ -27,6 +30,7 @@ const frame = 52
 
 func main() {
 	amber := flag.String("amber", "", "the art of the Amber icon")
+	welcome := flag.Bool("welcome", false, "regenerate only the welcome artwork")
 	flag.Parse()
 	if *amber != "" {
 		art := decode(*amber)
@@ -35,6 +39,15 @@ func main() {
 		return
 	}
 	art := decode("cmd/mayoi/icon-art.png")
+	// The welcome page shows the same crop at 52 points. Keep enough pixels
+	// for Retina and zoom without resampling the full icon at startup.
+	const side = 256
+	thumbnail := image.NewNRGBA(image.Rect(0, 0, side, side))
+	xdraw.CatmullRom.Scale(thumbnail, thumbnail.Bounds(), art, art.Bounds().Inset(frame), xdraw.Src, nil)
+	write("cmd/mayoi/welcome-logo.png", thumbnail)
+	if *welcome {
+		return
+	}
 	// macOS 26 shrinks an icon that does not fit its rounded tile onto a
 	// gray frame, and the art's tile has square, stepped corners. So the
 	// border is cropped off and the inside clipped to the tile instead.
@@ -102,7 +115,7 @@ func decode(path string) image.Image {
 	return img
 }
 
-func write(path string, img *image.RGBA) {
+func write(path string, img image.Image) {
 	out, err := os.Create(path)
 	if err != nil {
 		log.Fatal(err)

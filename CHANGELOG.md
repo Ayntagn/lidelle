@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- The welcome window opens with a smaller memory footprint.
 - Undo and redo task edits directly in Markdown Reading view while keeping the preview open.
 - The macOS title bar aligns its window controls within 38 pt.
 - Appearance shows Mayoi Dark, Mayoi Light and the three Lidelle themes first, with Sidebar Vibrancy below the gallery.
