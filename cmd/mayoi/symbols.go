@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
+	"mayoi/internal/bg"
 	"mayoi/internal/highlight"
+	"mayoi/internal/lsp"
 	"mayoi/internal/symbols"
 )
 
@@ -67,6 +71,105 @@ func (a *app) symbolsOf(d *editor) ([]symbols.Symbol, []string) {
 // documentSymbols returns the symbols of the document shown.
 func (a *app) documentSymbols() ([]symbols.Symbol, []string) {
 	return a.symbolsOf(a.activeEditor())
+}
+
+func (a *app) documentSymbolClient(d *editor) *lsp.Client {
+	client := a.lspRunningFor(d.document).live()
+	if client != nil && client.SupportsDocumentSymbols() {
+		return client
+	}
+	return nil
+}
+
+func (a *app) stepDeclaration(forward bool) {
+	d := a.activeEditor()
+	if d == nil || d.unread() || d.paged != nil || d.preview != nil {
+		return
+	}
+	snap, sel := d.buf.Snapshot(), d.sel
+	use := func(syms []symbols.Symbol) {
+		if a.activeEditor() != d || d.buf.Version() != snap.Version() || sel != d.sel {
+			return
+		}
+		if len(syms) == 0 {
+			syms, _ = a.symbolsOf(d)
+		}
+		caret, nearest := sel[1], -1
+		for _, sym := range syms {
+			if sym.Kind != "function" && sym.Kind != "method" {
+				continue
+			}
+			start, end := snap.LineRange(sym.Line)
+			at := min(start+sym.Col, end)
+			if forward && at > caret && (nearest < 0 || at < nearest) || !forward && at < caret && at > nearest {
+				nearest = at
+			}
+		}
+		if nearest >= 0 {
+			a.jumpWithinFile(d, nearest)
+		}
+	}
+	if s := a.inspector; s != nil && s.ready && s.page == inspectorOutline &&
+		s.key.tab == a.activeTab() && s.key.version == snap.Version() {
+		use(s.data.symbols)
+		return
+	}
+	client := a.documentSymbolClient(d)
+	if client == nil {
+		use(nil)
+		return
+	}
+	uri := serverURI(d.path)
+	bg.Go(func() {
+		defer recoverCrash()
+		ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
+		defer cancel()
+		got, _ := client.DocumentSymbols(ctx, uri)
+		syms := projectDocumentSymbols(snap, uri, got, nil, 0)
+		a.post(func() { use(syms) })
+	})
+}
+
+func (a *app) stepProblem(forward bool) {
+	d := a.activeEditor()
+	if d == nil || d.unread() || d.paged != nil || d.preview != nil {
+		return
+	}
+	snap, caret := d.buf.Snapshot(), d.sel[1]
+	nearest, wrap := -1, -1
+	for diagnostic := range d.diagnostics() {
+		at := posRune(snap, diagnostic.Range.Start)
+		if forward {
+			if wrap < 0 || at < wrap {
+				wrap = at
+			}
+			if at > caret && (nearest < 0 || at < nearest) {
+				nearest = at
+			}
+		} else {
+			wrap = max(wrap, at)
+			if at < caret {
+				nearest = max(nearest, at)
+			}
+		}
+	}
+	if nearest < 0 {
+		nearest = wrap
+	}
+	if nearest >= 0 && nearest != caret {
+		a.jumpWithinFile(d, nearest)
+	}
+}
+
+func (a *app) jumpWithinFile(d *editor, at int) {
+	if here := a.navHere(); here != nil {
+		a.navPush(here)
+	}
+	d.collapse()
+	d.selectRange(at, at, true)
+	d.lightLanding()
+	a.focusColumn()
+	a.invalidate()
 }
 
 // goToSymbol queues an edit of an editor that goes to a symbol: the line it

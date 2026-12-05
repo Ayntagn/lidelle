@@ -24,6 +24,7 @@ type blameState struct {
 	since   time.Time
 	phase   blamePhase
 	text    string // "" for a line not committed, or none read yet
+	commit  string
 	// tipped is whether the last frame offered the tip of a blame cut
 	// short, the pointer over it.
 	tipped bool
@@ -81,10 +82,69 @@ func (a *app) blameLine(d *editor, line int, version uint64, focused bool) strin
 			d.blame.phase = blameRead
 			if err == nil {
 				d.blame.text = blameText(bl, time.Now())
+				d.blame.commit = bl.Commit
 			}
 		})
 	})
 	return ""
+}
+
+func (a *app) blameCommit(d *editor, copyHash bool) {
+	if d == nil || d.path == "" || d.paged != nil || d.unread() {
+		return
+	}
+	g := a.repositoryForPath(d.path)
+	repo := g.git.repo
+	if repo == nil || !repo.Contains(d.path) {
+		return
+	}
+	path, snap := d.path, d.buf.Snapshot()
+	line := snap.LineAt(min(d.sel[1], snap.Len()))
+	use := func(hash string) {
+		switch {
+		case hash == "":
+			a.tell(note{message: locales.GitBlameUncommitted()})
+		case copyHash:
+			a.services.WriteClipboard(hash)
+		default:
+			g.showCommit(git.Commit{Hash: hash}, true)
+		}
+	}
+	if b := d.blame; b.phase == blameRead && b.line == line && b.version == snap.Version() && b.commit != "" {
+		use(b.commit)
+		return
+	}
+	if entry, ok := g.git.entries[path]; ok && entry.Untracked() {
+		use("")
+		return
+	}
+	bg.Go(func() {
+		defer recoverCrash()
+		bl, err := repo.BlameLine(path, line, snap.String())
+		a.post(func() {
+			if a.loadsClosed || d.path != path || d.buf.Version() != snap.Version() || a.editorColumn(d) == nil {
+				return
+			}
+			if err != nil {
+				a.gitFailed(err)
+			} else {
+				use(bl.Commit)
+			}
+		})
+	})
+}
+
+func (a *app) blameMenu(m *ui.Menu, d *editor) {
+	if d.path == "" || a.repositoryForPath(d.path).git.repo == nil {
+		return
+	}
+	m.Separator()
+	if m.Item(locales.CmdGitBlameCommit()).Chosen() {
+		a.post(func() { a.blameCommit(d, false) })
+	}
+	if m.Item(locales.CmdGitCopyBlameHash()).Chosen() {
+		a.post(func() { a.blameCommit(d, true) })
+	}
 }
 
 // blameTip shows all of a blame the view cuts short, over the part it

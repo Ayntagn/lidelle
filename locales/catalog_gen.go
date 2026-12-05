@@ -36,6 +36,706 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
+// CmdGoWorkspaceSymbol says "Search Workspace Symbols…"
+// in the language the app shows.
+func CmdGoWorkspaceSymbol() string { return In(i18n.Locale()).CmdGoWorkspaceSymbol() }
+
+// CmdGoWorkspaceSymbol says "Search Workspace Symbols…"
+// in the language of msgs.
+func (msgs Messages) CmdGoWorkspaceSymbol() string {
+	return Catalog.Format(msgs.locale, "cmdGoWorkspaceSymbol", nil)
+}
+
+// WorkspaceSymbolQuery says "Enter a symbol name."
+// in the language the app shows.
+func WorkspaceSymbolQuery() string { return In(i18n.Locale()).WorkspaceSymbolQuery() }
+
+// WorkspaceSymbolQuery says "Enter a symbol name."
+// in the language of msgs.
+func (msgs Messages) WorkspaceSymbolQuery() string {
+	return Catalog.Format(msgs.locale, "workspaceSymbolQuery", nil)
+}
+
+// WorkspaceSymbolNoServer says "No running language server supports workspace symbols."
+// in the language the app shows.
+func WorkspaceSymbolNoServer() string { return In(i18n.Locale()).WorkspaceSymbolNoServer() }
+
+// WorkspaceSymbolNoServer says "No running language server supports workspace symbols."
+// in the language of msgs.
+func (msgs Messages) WorkspaceSymbolNoServer() string {
+	return Catalog.Format(msgs.locale, "workspaceSymbolNoServer", nil)
+}
+
+// InspectorCharacters says "Characters"
+// in the language the app shows.
+func InspectorCharacters() string { return In(i18n.Locale()).InspectorCharacters() }
+
+// InspectorCharacters says "Characters"
+// in the language of msgs.
+func (msgs Messages) InspectorCharacters() string {
+	return Catalog.Format(msgs.locale, "inspectorCharacters", nil)
+}
+
+// CmdGoNextMethod says "Next Method"
+// in the language the app shows.
+func CmdGoNextMethod() string { return In(i18n.Locale()).CmdGoNextMethod() }
+
+// CmdGoNextMethod says "Next Method"
+// in the language of msgs.
+func (msgs Messages) CmdGoNextMethod() string {
+	return Catalog.Format(msgs.locale, "cmdGoNextMethod", nil)
+}
+
+// CmdGoPrevMethod says "Previous Method"
+// in the language the app shows.
+func CmdGoPrevMethod() string { return In(i18n.Locale()).CmdGoPrevMethod() }
+
+// CmdGoPrevMethod says "Previous Method"
+// in the language of msgs.
+func (msgs Messages) CmdGoPrevMethod() string {
+	return Catalog.Format(msgs.locale, "cmdGoPrevMethod", nil)
+}
+
+// CmdGoNextProblem says "Next Problem"
+// in the language the app shows.
+func CmdGoNextProblem() string { return In(i18n.Locale()).CmdGoNextProblem() }
+
+// CmdGoNextProblem says "Next Problem"
+// in the language of msgs.
+func (msgs Messages) CmdGoNextProblem() string {
+	return Catalog.Format(msgs.locale, "cmdGoNextProblem", nil)
+}
+
+// CmdGoPrevProblem says "Previous Problem"
+// in the language the app shows.
+func CmdGoPrevProblem() string { return In(i18n.Locale()).CmdGoPrevProblem() }
+
+// CmdGoPrevProblem says "Previous Problem"
+// in the language of msgs.
+func (msgs Messages) CmdGoPrevProblem() string {
+	return Catalog.Format(msgs.locale, "cmdGoPrevProblem", nil)
+}
+
+// InspectorReading says "Reading…"
+// in the language the app shows.
+func InspectorReading() string { return In(i18n.Locale()).InspectorReading() }
+
+// InspectorReading says "Reading…"
+// in the language of msgs.
+func (msgs Messages) InspectorReading() string {
+	return Catalog.Format(msgs.locale, "inspectorReading", nil)
+}
+
+// InspectorMixedEndings says "Mixed"
+// in the language the app shows.
+func InspectorMixedEndings() string { return In(i18n.Locale()).InspectorMixedEndings() }
+
+// InspectorMixedEndings says "Mixed"
+// in the language of msgs.
+func (msgs Messages) InspectorMixedEndings() string {
+	return Catalog.Format(msgs.locale, "inspectorMixedEndings", nil)
+}
+
+// InspectorPlainText says "Plain Text"
+// in the language the app shows.
+func InspectorPlainText() string { return In(i18n.Locale()).InspectorPlainText() }
+
+// InspectorPlainText says "Plain Text"
+// in the language of msgs.
+func (msgs Messages) InspectorPlainText() string {
+	return Catalog.Format(msgs.locale, "inspectorPlainText", nil)
+}
+
+// CmdGitBlameCommit says "Show Commit for Current Line"
+// in the language the app shows.
+func CmdGitBlameCommit() string { return In(i18n.Locale()).CmdGitBlameCommit() }
+
+// CmdGitBlameCommit says "Show Commit for Current Line"
+// in the language of msgs.
+func (msgs Messages) CmdGitBlameCommit() string {
+	return Catalog.Format(msgs.locale, "cmdGitBlameCommit", nil)
+}
+
+// CmdGitCopyBlameHash says "Copy Commit Hash for Current Line"
+// in the language the app shows.
+func CmdGitCopyBlameHash() string { return In(i18n.Locale()).CmdGitCopyBlameHash() }
+
+// CmdGitCopyBlameHash says "Copy Commit Hash for Current Line"
+// in the language of msgs.
+func (msgs Messages) CmdGitCopyBlameHash() string {
+	return Catalog.Format(msgs.locale, "cmdGitCopyBlameHash", nil)
+}
+
+// GitBlameUncommitted says "The current line has no commit."
+// in the language the app shows.
+func GitBlameUncommitted() string { return In(i18n.Locale()).GitBlameUncommitted() }
+
+// GitBlameUncommitted says "The current line has no commit."
+// in the language of msgs.
+func (msgs Messages) GitBlameUncommitted() string {
+	return Catalog.Format(msgs.locale, "gitBlameUncommitted", nil)
+}
+
+// MenuGoToTab says "Go to Tab"
+// in the language the app shows.
+func MenuGoToTab() string { return In(i18n.Locale()).MenuGoToTab() }
+
+// MenuGoToTab says "Go to Tab"
+// in the language of msgs.
+func (msgs Messages) MenuGoToTab() string {
+	return Catalog.Format(msgs.locale, "menuGoToTab", nil)
+}
+
+// MenuPaneLayout says "Pane Layout"
+// in the language the app shows.
+func MenuPaneLayout() string { return In(i18n.Locale()).MenuPaneLayout() }
+
+// MenuPaneLayout says "Pane Layout"
+// in the language of msgs.
+func (msgs Messages) MenuPaneLayout() string {
+	return Catalog.Format(msgs.locale, "menuPaneLayout", nil)
+}
+
+// CmdViewFocusLeft says "Focus Pane Left"
+// in the language the app shows.
+func CmdViewFocusLeft() string { return In(i18n.Locale()).CmdViewFocusLeft() }
+
+// CmdViewFocusLeft says "Focus Pane Left"
+// in the language of msgs.
+func (msgs Messages) CmdViewFocusLeft() string {
+	return Catalog.Format(msgs.locale, "cmdViewFocusLeft", nil)
+}
+
+// CmdViewFocusRight says "Focus Pane Right"
+// in the language the app shows.
+func CmdViewFocusRight() string { return In(i18n.Locale()).CmdViewFocusRight() }
+
+// CmdViewFocusRight says "Focus Pane Right"
+// in the language of msgs.
+func (msgs Messages) CmdViewFocusRight() string {
+	return Catalog.Format(msgs.locale, "cmdViewFocusRight", nil)
+}
+
+// CmdViewFocusUp says "Focus Pane Above"
+// in the language the app shows.
+func CmdViewFocusUp() string { return In(i18n.Locale()).CmdViewFocusUp() }
+
+// CmdViewFocusUp says "Focus Pane Above"
+// in the language of msgs.
+func (msgs Messages) CmdViewFocusUp() string {
+	return Catalog.Format(msgs.locale, "cmdViewFocusUp", nil)
+}
+
+// CmdViewFocusDown says "Focus Pane Below"
+// in the language the app shows.
+func CmdViewFocusDown() string { return In(i18n.Locale()).CmdViewFocusDown() }
+
+// CmdViewFocusDown says "Focus Pane Below"
+// in the language of msgs.
+func (msgs Messages) CmdViewFocusDown() string {
+	return Catalog.Format(msgs.locale, "cmdViewFocusDown", nil)
+}
+
+// CmdViewMoveTabSplitRight says "Move Tab to Split Right"
+// in the language the app shows.
+func CmdViewMoveTabSplitRight() string { return In(i18n.Locale()).CmdViewMoveTabSplitRight() }
+
+// CmdViewMoveTabSplitRight says "Move Tab to Split Right"
+// in the language of msgs.
+func (msgs Messages) CmdViewMoveTabSplitRight() string {
+	return Catalog.Format(msgs.locale, "cmdViewMoveTabSplitRight", nil)
+}
+
+// CmdViewMoveTabSplitDown says "Move Tab to Split Down"
+// in the language the app shows.
+func CmdViewMoveTabSplitDown() string { return In(i18n.Locale()).CmdViewMoveTabSplitDown() }
+
+// CmdViewMoveTabSplitDown says "Move Tab to Split Down"
+// in the language of msgs.
+func (msgs Messages) CmdViewMoveTabSplitDown() string {
+	return Catalog.Format(msgs.locale, "cmdViewMoveTabSplitDown", nil)
+}
+
+// CmdViewMoveTabNextPane says "Move Tab to Next Pane"
+// in the language the app shows.
+func CmdViewMoveTabNextPane() string { return In(i18n.Locale()).CmdViewMoveTabNextPane() }
+
+// CmdViewMoveTabNextPane says "Move Tab to Next Pane"
+// in the language of msgs.
+func (msgs Messages) CmdViewMoveTabNextPane() string {
+	return Catalog.Format(msgs.locale, "cmdViewMoveTabNextPane", nil)
+}
+
+// CmdViewSwapPanes says "Swap Panes"
+// in the language the app shows.
+func CmdViewSwapPanes() string { return In(i18n.Locale()).CmdViewSwapPanes() }
+
+// CmdViewSwapPanes says "Swap Panes"
+// in the language of msgs.
+func (msgs Messages) CmdViewSwapPanes() string {
+	return Catalog.Format(msgs.locale, "cmdViewSwapPanes", nil)
+}
+
+// CmdViewRotatePanes says "Rotate Splits"
+// in the language the app shows.
+func CmdViewRotatePanes() string { return In(i18n.Locale()).CmdViewRotatePanes() }
+
+// CmdViewRotatePanes says "Rotate Splits"
+// in the language of msgs.
+func (msgs Messages) CmdViewRotatePanes() string {
+	return Catalog.Format(msgs.locale, "cmdViewRotatePanes", nil)
+}
+
+// CmdViewEqualizePanes says "Equalize Splits"
+// in the language the app shows.
+func CmdViewEqualizePanes() string { return In(i18n.Locale()).CmdViewEqualizePanes() }
+
+// CmdViewEqualizePanes says "Equalize Splits"
+// in the language of msgs.
+func (msgs Messages) CmdViewEqualizePanes() string {
+	return Catalog.Format(msgs.locale, "cmdViewEqualizePanes", nil)
+}
+
+// CmdViewClosePane says "Close Pane"
+// in the language the app shows.
+func CmdViewClosePane() string { return In(i18n.Locale()).CmdViewClosePane() }
+
+// CmdViewClosePane says "Close Pane"
+// in the language of msgs.
+func (msgs Messages) CmdViewClosePane() string {
+	return Catalog.Format(msgs.locale, "cmdViewClosePane", nil)
+}
+
+// CmdGoMRUNext says "Next Recently Used Tab"
+// in the language the app shows.
+func CmdGoMRUNext() string { return In(i18n.Locale()).CmdGoMRUNext() }
+
+// CmdGoMRUNext says "Next Recently Used Tab"
+// in the language of msgs.
+func (msgs Messages) CmdGoMRUNext() string {
+	return Catalog.Format(msgs.locale, "cmdGoMRUNext", nil)
+}
+
+// CmdGoMRUPrevious says "Previous Recently Used Tab"
+// in the language the app shows.
+func CmdGoMRUPrevious() string { return In(i18n.Locale()).CmdGoMRUPrevious() }
+
+// CmdGoMRUPrevious says "Previous Recently Used Tab"
+// in the language of msgs.
+func (msgs Messages) CmdGoMRUPrevious() string {
+	return Catalog.Format(msgs.locale, "cmdGoMRUPrevious", nil)
+}
+
+// CmdGoTabNumber says "Go to Tab {number}"
+// in the language the app shows.
+func CmdGoTabNumber(number string) string { return In(i18n.Locale()).CmdGoTabNumber(number) }
+
+// CmdGoTabNumber says "Go to Tab {number}"
+// in the language of msgs.
+func (msgs Messages) CmdGoTabNumber(number string) string {
+	return Catalog.Format(msgs.locale, "cmdGoTabNumber", map[string]any{"number": number})
+}
+
+// RecentTabs says "Recent Tabs"
+// in the language the app shows.
+func RecentTabs() string { return In(i18n.Locale()).RecentTabs() }
+
+// RecentTabs says "Recent Tabs"
+// in the language of msgs.
+func (msgs Messages) RecentTabs() string {
+	return Catalog.Format(msgs.locale, "recentTabs", nil)
+}
+
+// TabCloseRight says "Close Tabs to the Right"
+// in the language the app shows.
+func TabCloseRight() string { return In(i18n.Locale()).TabCloseRight() }
+
+// TabCloseRight says "Close Tabs to the Right"
+// in the language of msgs.
+func (msgs Messages) TabCloseRight() string {
+	return Catalog.Format(msgs.locale, "tabCloseRight", nil)
+}
+
+// TabCloseSaved says "Close Saved Tabs"
+// in the language the app shows.
+func TabCloseSaved() string { return In(i18n.Locale()).TabCloseSaved() }
+
+// TabCloseSaved says "Close Saved Tabs"
+// in the language of msgs.
+func (msgs Messages) TabCloseSaved() string {
+	return Catalog.Format(msgs.locale, "tabCloseSaved", nil)
+}
+
+// CmdSelBlockComment says "Toggle Block Comment"
+// in the language the app shows.
+func CmdSelBlockComment() string { return In(i18n.Locale()).CmdSelBlockComment() }
+
+// CmdSelBlockComment says "Toggle Block Comment"
+// in the language of msgs.
+func (msgs Messages) CmdSelBlockComment() string {
+	return Catalog.Format(msgs.locale, "cmdSelBlockComment", nil)
+}
+
+// CmdSelUniqueLines says "Remove Duplicate Lines"
+// in the language the app shows.
+func CmdSelUniqueLines() string { return In(i18n.Locale()).CmdSelUniqueLines() }
+
+// CmdSelUniqueLines says "Remove Duplicate Lines"
+// in the language of msgs.
+func (msgs Messages) CmdSelUniqueLines() string {
+	return Catalog.Format(msgs.locale, "cmdSelUniqueLines", nil)
+}
+
+// CmdSelUppercase says "Transform to Uppercase"
+// in the language the app shows.
+func CmdSelUppercase() string { return In(i18n.Locale()).CmdSelUppercase() }
+
+// CmdSelUppercase says "Transform to Uppercase"
+// in the language of msgs.
+func (msgs Messages) CmdSelUppercase() string {
+	return Catalog.Format(msgs.locale, "cmdSelUppercase", nil)
+}
+
+// CmdSelLowercase says "Transform to Lowercase"
+// in the language the app shows.
+func CmdSelLowercase() string { return In(i18n.Locale()).CmdSelLowercase() }
+
+// CmdSelLowercase says "Transform to Lowercase"
+// in the language of msgs.
+func (msgs Messages) CmdSelLowercase() string {
+	return Catalog.Format(msgs.locale, "cmdSelLowercase", nil)
+}
+
+// CmdSelTitleCase says "Transform to Title Case"
+// in the language the app shows.
+func CmdSelTitleCase() string { return In(i18n.Locale()).CmdSelTitleCase() }
+
+// CmdSelTitleCase says "Transform to Title Case"
+// in the language of msgs.
+func (msgs Messages) CmdSelTitleCase() string {
+	return Catalog.Format(msgs.locale, "cmdSelTitleCase", nil)
+}
+
+// CmdSelExpand says "Expand Selection"
+// in the language the app shows.
+func CmdSelExpand() string { return In(i18n.Locale()).CmdSelExpand() }
+
+// CmdSelExpand says "Expand Selection"
+// in the language of msgs.
+func (msgs Messages) CmdSelExpand() string {
+	return Catalog.Format(msgs.locale, "cmdSelExpand", nil)
+}
+
+// CmdSelShrink says "Shrink Selection"
+// in the language the app shows.
+func CmdSelShrink() string { return In(i18n.Locale()).CmdSelShrink() }
+
+// CmdSelShrink says "Shrink Selection"
+// in the language of msgs.
+func (msgs Messages) CmdSelShrink() string {
+	return Catalog.Format(msgs.locale, "cmdSelShrink", nil)
+}
+
+// CmdEditFoldLevel says "Fold by Level…"
+// in the language the app shows.
+func CmdEditFoldLevel() string { return In(i18n.Locale()).CmdEditFoldLevel() }
+
+// CmdEditFoldLevel says "Fold by Level…"
+// in the language of msgs.
+func (msgs Messages) CmdEditFoldLevel() string {
+	return Catalog.Format(msgs.locale, "cmdEditFoldLevel", nil)
+}
+
+// FoldLevelHint says "Level (1 or higher)"
+// in the language the app shows.
+func FoldLevelHint() string { return In(i18n.Locale()).FoldLevelHint() }
+
+// FoldLevelHint says "Level (1 or higher)"
+// in the language of msgs.
+func (msgs Messages) FoldLevelHint() string {
+	return Catalog.Format(msgs.locale, "foldLevelHint", nil)
+}
+
+// FoldLevelInvalid says "Enter a positive whole number."
+// in the language the app shows.
+func FoldLevelInvalid() string { return In(i18n.Locale()).FoldLevelInvalid() }
+
+// FoldLevelInvalid says "Enter a positive whole number."
+// in the language of msgs.
+func (msgs Messages) FoldLevelInvalid() string {
+	return Catalog.Format(msgs.locale, "foldLevelInvalid", nil)
+}
+
+// CmdViewRevealExplorer says "Reveal Active File in Explorer"
+// in the language the app shows.
+func CmdViewRevealExplorer() string { return In(i18n.Locale()).CmdViewRevealExplorer() }
+
+// CmdViewRevealExplorer says "Reveal Active File in Explorer"
+// in the language of msgs.
+func (msgs Messages) CmdViewRevealExplorer() string {
+	return Catalog.Format(msgs.locale, "cmdViewRevealExplorer", nil)
+}
+
+// CmdViewCollapseExplorer says "Collapse All Folders"
+// in the language the app shows.
+func CmdViewCollapseExplorer() string { return In(i18n.Locale()).CmdViewCollapseExplorer() }
+
+// CmdViewCollapseExplorer says "Collapse All Folders"
+// in the language of msgs.
+func (msgs Messages) CmdViewCollapseExplorer() string {
+	return Catalog.Format(msgs.locale, "cmdViewCollapseExplorer", nil)
+}
+
+// CmdViewPanel says "Toggle Panel"
+// in the language the app shows.
+func CmdViewPanel() string { return In(i18n.Locale()).CmdViewPanel() }
+
+// CmdViewPanel says "Toggle Panel"
+// in the language of msgs.
+func (msgs Messages) CmdViewPanel() string {
+	return Catalog.Format(msgs.locale, "cmdViewPanel", nil)
+}
+
+// CmdViewInspector says "Toggle Inspector"
+// in the language the app shows.
+func CmdViewInspector() string { return In(i18n.Locale()).CmdViewInspector() }
+
+// CmdViewInspector says "Toggle Inspector"
+// in the language of msgs.
+func (msgs Messages) CmdViewInspector() string {
+	return Catalog.Format(msgs.locale, "cmdViewInspector", nil)
+}
+
+// CmdViewAppearanceToggle says "Toggle Light and Dark Appearance"
+// in the language the app shows.
+func CmdViewAppearanceToggle() string { return In(i18n.Locale()).CmdViewAppearanceToggle() }
+
+// CmdViewAppearanceToggle says "Toggle Light and Dark Appearance"
+// in the language of msgs.
+func (msgs Messages) CmdViewAppearanceToggle() string {
+	return Catalog.Format(msgs.locale, "cmdViewAppearanceToggle", nil)
+}
+
+// CmdFileSwitchProject says "Switch Recent Project…"
+// in the language the app shows.
+func CmdFileSwitchProject() string { return In(i18n.Locale()).CmdFileSwitchProject() }
+
+// CmdFileSwitchProject says "Switch Recent Project…"
+// in the language of msgs.
+func (msgs Messages) CmdFileSwitchProject() string {
+	return Catalog.Format(msgs.locale, "cmdFileSwitchProject", nil)
+}
+
+// ExplorerDuplicate says "Duplicate"
+// in the language the app shows.
+func ExplorerDuplicate() string { return In(i18n.Locale()).ExplorerDuplicate() }
+
+// ExplorerDuplicate says "Duplicate"
+// in the language of msgs.
+func (msgs Messages) ExplorerDuplicate() string {
+	return Catalog.Format(msgs.locale, "explorerDuplicate", nil)
+}
+
+// Inspector says "Inspector"
+// in the language the app shows.
+func Inspector() string { return In(i18n.Locale()).Inspector() }
+
+// Inspector says "Inspector"
+// in the language of msgs.
+func (msgs Messages) Inspector() string {
+	return Catalog.Format(msgs.locale, "inspector", nil)
+}
+
+// InspectorOutline says "Outline"
+// in the language the app shows.
+func InspectorOutline() string { return In(i18n.Locale()).InspectorOutline() }
+
+// InspectorOutline says "Outline"
+// in the language of msgs.
+func (msgs Messages) InspectorOutline() string {
+	return Catalog.Format(msgs.locale, "inspectorOutline", nil)
+}
+
+// InspectorFileInfo says "File Info"
+// in the language the app shows.
+func InspectorFileInfo() string { return In(i18n.Locale()).InspectorFileInfo() }
+
+// InspectorFileInfo says "File Info"
+// in the language of msgs.
+func (msgs Messages) InspectorFileInfo() string {
+	return Catalog.Format(msgs.locale, "inspectorFileInfo", nil)
+}
+
+// InspectorQuickHelp says "Quick Help"
+// in the language the app shows.
+func InspectorQuickHelp() string { return In(i18n.Locale()).InspectorQuickHelp() }
+
+// InspectorQuickHelp says "Quick Help"
+// in the language of msgs.
+func (msgs Messages) InspectorQuickHelp() string {
+	return Catalog.Format(msgs.locale, "inspectorQuickHelp", nil)
+}
+
+// InspectorFilter says "Filter Outline"
+// in the language the app shows.
+func InspectorFilter() string { return In(i18n.Locale()).InspectorFilter() }
+
+// InspectorFilter says "Filter Outline"
+// in the language of msgs.
+func (msgs Messages) InspectorFilter() string {
+	return Catalog.Format(msgs.locale, "inspectorFilter", nil)
+}
+
+// InspectorNoSymbols says "No symbols in this file."
+// in the language the app shows.
+func InspectorNoSymbols() string { return In(i18n.Locale()).InspectorNoSymbols() }
+
+// InspectorNoSymbols says "No symbols in this file."
+// in the language of msgs.
+func (msgs Messages) InspectorNoSymbols() string {
+	return Catalog.Format(msgs.locale, "inspectorNoSymbols", nil)
+}
+
+// InspectorNoMatches says "No matching symbols."
+// in the language the app shows.
+func InspectorNoMatches() string { return In(i18n.Locale()).InspectorNoMatches() }
+
+// InspectorNoMatches says "No matching symbols."
+// in the language of msgs.
+func (msgs Messages) InspectorNoMatches() string {
+	return Catalog.Format(msgs.locale, "inspectorNoMatches", nil)
+}
+
+// InspectorNoFile says "No file is open."
+// in the language the app shows.
+func InspectorNoFile() string { return In(i18n.Locale()).InspectorNoFile() }
+
+// InspectorNoFile says "No file is open."
+// in the language of msgs.
+func (msgs Messages) InspectorNoFile() string {
+	return Catalog.Format(msgs.locale, "inspectorNoFile", nil)
+}
+
+// InspectorPath says "Path"
+// in the language the app shows.
+func InspectorPath() string { return In(i18n.Locale()).InspectorPath() }
+
+// InspectorPath says "Path"
+// in the language of msgs.
+func (msgs Messages) InspectorPath() string {
+	return Catalog.Format(msgs.locale, "inspectorPath", nil)
+}
+
+// InspectorSize says "Size on Disk"
+// in the language the app shows.
+func InspectorSize() string { return In(i18n.Locale()).InspectorSize() }
+
+// InspectorSize says "Size on Disk"
+// in the language of msgs.
+func (msgs Messages) InspectorSize() string {
+	return Catalog.Format(msgs.locale, "inspectorSize", nil)
+}
+
+// InspectorEncoding says "Encoding"
+// in the language the app shows.
+func InspectorEncoding() string { return In(i18n.Locale()).InspectorEncoding() }
+
+// InspectorEncoding says "Encoding"
+// in the language of msgs.
+func (msgs Messages) InspectorEncoding() string {
+	return Catalog.Format(msgs.locale, "inspectorEncoding", nil)
+}
+
+// InspectorLineEnding says "Line Endings"
+// in the language the app shows.
+func InspectorLineEnding() string { return In(i18n.Locale()).InspectorLineEnding() }
+
+// InspectorLineEnding says "Line Endings"
+// in the language of msgs.
+func (msgs Messages) InspectorLineEnding() string {
+	return Catalog.Format(msgs.locale, "inspectorLineEnding", nil)
+}
+
+// InspectorLanguage says "Language"
+// in the language the app shows.
+func InspectorLanguage() string { return In(i18n.Locale()).InspectorLanguage() }
+
+// InspectorLanguage says "Language"
+// in the language of msgs.
+func (msgs Messages) InspectorLanguage() string {
+	return Catalog.Format(msgs.locale, "inspectorLanguage", nil)
+}
+
+// InspectorMode says "Buffer Mode"
+// in the language the app shows.
+func InspectorMode() string { return In(i18n.Locale()).InspectorMode() }
+
+// InspectorMode says "Buffer Mode"
+// in the language of msgs.
+func (msgs Messages) InspectorMode() string {
+	return Catalog.Format(msgs.locale, "inspectorMode", nil)
+}
+
+// InspectorFull says "Full Buffer"
+// in the language the app shows.
+func InspectorFull() string { return In(i18n.Locale()).InspectorFull() }
+
+// InspectorFull says "Full Buffer"
+// in the language of msgs.
+func (msgs Messages) InspectorFull() string {
+	return Catalog.Format(msgs.locale, "inspectorFull", nil)
+}
+
+// InspectorPaged says "Paged"
+// in the language the app shows.
+func InspectorPaged() string { return In(i18n.Locale()).InspectorPaged() }
+
+// InspectorPaged says "Paged"
+// in the language of msgs.
+func (msgs Messages) InspectorPaged() string {
+	return Catalog.Format(msgs.locale, "inspectorPaged", nil)
+}
+
+// InspectorLines says "Lines"
+// in the language the app shows.
+func InspectorLines() string { return In(i18n.Locale()).InspectorLines() }
+
+// InspectorLines says "Lines"
+// in the language of msgs.
+func (msgs Messages) InspectorLines() string {
+	return Catalog.Format(msgs.locale, "inspectorLines", nil)
+}
+
+// InspectorWords says "Words"
+// in the language the app shows.
+func InspectorWords() string { return In(i18n.Locale()).InspectorWords() }
+
+// InspectorWords says "Words"
+// in the language of msgs.
+func (msgs Messages) InspectorWords() string {
+	return Catalog.Format(msgs.locale, "inspectorWords", nil)
+}
+
+// InspectorBytes says "Bytes"
+// in the language the app shows.
+func InspectorBytes() string { return In(i18n.Locale()).InspectorBytes() }
+
+// InspectorBytes says "Bytes"
+// in the language of msgs.
+func (msgs Messages) InspectorBytes() string {
+	return Catalog.Format(msgs.locale, "inspectorBytes", nil)
+}
+
+// InspectorUnbound says "Unassigned"
+// in the language the app shows.
+func InspectorUnbound() string { return In(i18n.Locale()).InspectorUnbound() }
+
+// InspectorUnbound says "Unassigned"
+// in the language of msgs.
+func (msgs Messages) InspectorUnbound() string {
+	return Catalog.Format(msgs.locale, "inspectorUnbound", nil)
+}
+
 // AgentContextAdd says "Add to Agent"
 // in the language the app shows.
 func AgentContextAdd() string { return In(i18n.Locale()).AgentContextAdd() }

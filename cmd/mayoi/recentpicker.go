@@ -65,7 +65,7 @@ func (a *app) recentDirs() []string {
 }
 
 func (a *app) closeRecentPicker() {
-	a.recents.open = false
+	a.recents = recentPicker{}
 	if a.focus != paneTerminal {
 		a.focusColumn()
 	}
@@ -120,7 +120,7 @@ func (a *app) recentPickerView(c *ui.Context) {
 					in := a.textKeys(ui.TextInputBase(c.Key("recent-input"), &r.query)).Grow(1).FontSize(14).AutoFocus().
 						Placeholder(locales.RecentPlaceholder()).Label(locales.RecentLabel())
 					if in.Shortcut(0, ui.KeyDown) {
-						r.sel, r.moved = min(r.sel+1, len(r.results)-1), true
+						r.sel, r.moved = min(r.sel+1, max(0, len(r.results)-1)), true
 					}
 					if in.Shortcut(0, ui.KeyUp) {
 						r.sel, r.moved = max(r.sel-1, 0), true

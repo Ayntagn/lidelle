@@ -556,6 +556,7 @@ type Column struct {
 	Active int     `json:"active"`
 	Weight float32 `json:"weight"`
 	Locked bool    `json:"locked,omitempty"`
+	Empty  bool    `json:"empty,omitempty"`
 }
 
 // Pane is a place of the editor area's layout: a column, by its place in

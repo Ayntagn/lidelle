@@ -35,7 +35,7 @@ type imageIO struct {
 	always, maxPixels, yes, orientation, transform uintptr
 }
 
-type imageRect struct{ x, y, width, height float64 }
+type imageRect struct{ _, _, width, height float64 }
 
 var loadImageIO = sync.OnceValues(func() (imageIO, error) {
 	open := func(name string) (uintptr, error) {

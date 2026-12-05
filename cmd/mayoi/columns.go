@@ -27,6 +27,7 @@ type column struct {
 	// the weights of the others.
 	weight float32
 	locked bool // automatic file opens avoid it; it stays when empty
+	empty  bool // explicitly created empty pane, kept in the session
 	// revealed is the tab the strip last scrolled into view.
 	revealed int
 	// tabScroll is where the strip's tabs scroll, so that a wheel scrolls
@@ -78,6 +79,7 @@ type colTab struct {
 	// control: the next one chosen replaces it, until it is edited or
 	// kept.
 	transient bool
+	recent    uint64 // last focus, for switching between open tabs
 	// pinned keeps the tab among the first of its column, which Close
 	// Others and Close All leave open.
 	pinned bool
@@ -599,6 +601,7 @@ func (a *app) activate(col *column, i int, focus bool) {
 		old.releaseMedia()
 	}
 	col.active = i
+	col.empty = false
 	if at := slices.Index(a.cols, col); at >= 0 {
 		a.col = at
 	}
@@ -610,6 +613,7 @@ func (a *app) activate(col *column, i int, focus bool) {
 		a.addRecent(t.path())
 	}
 	if focus {
+		a.usedTab(t)
 		a.focusTab(t)
 	}
 	a.find.stale = true
@@ -670,6 +674,7 @@ func (a *app) focusTab(t *colTab) {
 // would take it back from there.
 func (a *app) keyboardTo(col *column) {
 	shown := col.tab()
+	a.usedTab(shown)
 	for _, doc := range a.docs {
 		if !doc.unread() {
 			continue
@@ -706,12 +711,8 @@ func (a *app) focusColumn() {
 // of the column split stay as they are.
 func (a *app) newEmptyColumn(down bool) {
 	nc := a.splitTile(a.column().node, true, down)
-	a.col = slices.Index(a.cols, nc)
-	a.fileCol = nc
-	a.find.stale = true
-	nc.holds = holdAsked
-	a.focusColumn()
-	a.rememberTabs()
+	nc.empty = true
+	a.focusPane(nc)
 }
 
 func (a *app) cycleTab(step int) {
@@ -725,10 +726,7 @@ func (a *app) cycleTab(step int) {
 // focusColumnBy gives the keyboard to the column step columns after the
 // one that has it, round the ends.
 func (a *app) focusColumnBy(step int) {
-	a.col = (a.col + step + len(a.cols)) % len(a.cols)
-	a.find.stale = true
-	a.focusColumn()
-	a.rememberTabs()
+	a.focusPane(a.cols[(a.col+step+len(a.cols))%len(a.cols)])
 }
 
 // closeTab closes a tab, asking first to save the changes of a document
@@ -843,14 +841,32 @@ func (a *app) closeAll(then, cancelled func()) { a.closeTabs(a.editorTabs(), the
 // closeOthers closes the tabs of a column other than keep, but pinned
 // ones and those whose changes would be lost.
 func (a *app) closeOthers(col *column, keep *colTab) {
-	for _, t := range slices.Clone(col.tabs) {
-		if t != keep && !t.pinned && (t.ed == nil || !t.ed.dirty() || len(t.ed.views) > 1 || a.autoSaves(t.ed.document)) {
-			a.closeTab(t, nil, nil)
-		}
-	}
-	if col, i := a.locate(keep); col != nil {
+	tabs := slices.DeleteFunc(slices.Clone(col.tabs), func(t *colTab) bool {
+		return t == keep || t.pinned || t.ed != nil && t.ed.dirty() && len(t.ed.views) == 1 && !a.autoSaves(t.ed.document)
+	})
+	a.closeTabs(tabs, func() { a.focusKeptTab(keep) }, nil)
+}
+
+func (a *app) focusKeptTab(t *colTab) {
+	if col, i := a.locate(t); col != nil {
 		a.activate(col, i, true)
 	}
+}
+
+func (a *app) closeTabsToRight(keep *colTab) {
+	if col, i := a.locate(keep); col != nil {
+		tabs := slices.DeleteFunc(slices.Clone(col.tabs[i+1:]), func(t *colTab) bool { return t.pinned })
+		a.closeTabs(tabs, func() { a.focusKeptTab(keep) }, nil)
+	}
+}
+
+func savedTab(t *colTab) bool {
+	return !t.pinned && t.path() != "" && (t.view != nil || t.ed != nil && !t.ed.unread() && !t.ed.dirty())
+}
+
+func (a *app) closeSavedTabs(col *column) {
+	tabs := slices.DeleteFunc(slices.Clone(col.tabs), func(t *colTab) bool { return !savedTab(t) })
+	a.closeTabs(tabs, nil, nil)
 }
 
 // dropTab takes a tab out of its column, and the column with its last
@@ -1167,6 +1183,10 @@ func (a *app) sideColumn(col *column) *column {
 // shows it there. A column that shows the tab's file already keeps
 // its own tab of it, and the one moved goes.
 func (a *app) moveTab(t *colTab, to *column, at int) {
+	a.placeTab(t, to, at, false)
+}
+
+func (a *app) placeTab(t *colTab, to *column, at int, keepEmpty bool) {
 	from, i := a.locate(t)
 	if from == nil || slices.Index(a.cols, to) < 0 {
 		return
@@ -1213,7 +1233,11 @@ func (a *app) moveTab(t *colTab, to *column, at int) {
 			t.ed.caretSeen = false // its text area is a new one there
 		}
 		if len(from.tabs) == 0 {
-			a.removeColumn(from)
+			if keepEmpty {
+				from.empty = true
+			} else {
+				a.removeColumn(from)
+			}
 		}
 	}
 	a.activate(to, at, true)
@@ -1250,7 +1274,7 @@ func (a *app) keptRepoRoot(root string) string {
 func (a *app) rememberTabs() {
 	cols := make([]settings.Column, 0, len(a.cols))
 	for _, col := range a.cols {
-		cs := settings.Column{Tabs: []settings.Tab{}, Active: -1, Weight: col.weight, Locked: col.locked}
+		cs := settings.Column{Tabs: []settings.Tab{}, Active: -1, Weight: col.weight, Locked: col.locked, Empty: col.empty}
 		for i, t := range col.tabs {
 			var ts settings.Tab
 			switch {
@@ -1489,7 +1513,7 @@ func (a *app) restoreTabs() {
 		} else {
 			before = before[:len(before)-1]
 		}
-		col.locked = cs.Locked
+		col.locked, col.empty = cs.Locked, cs.Empty
 		if cs.Weight > 0 {
 			col.weight = cs.Weight
 		}
@@ -1590,7 +1614,7 @@ func (a *app) restoreTabs() {
 	// Missing files may leave an ordinary column empty, but a locked
 	// column and its last file workspace must survive restoration.
 	for _, col := range slices.Clone(a.cols) {
-		if len(col.tabs) == 0 {
+		if len(col.tabs) == 0 && !col.empty {
 			a.removeColumn(col)
 		}
 	}
@@ -1606,6 +1630,10 @@ func (a *app) restoreTabs() {
 	if focused >= 0 && focused < len(restored) {
 		if at := slices.Index(a.cols, restored[focused]); at >= 0 {
 			a.col = at
+			if col := a.cols[at]; col.empty {
+				col.holds = holdAsked
+				a.focusColumn()
+			}
 		}
 	}
 	a.fileColumn()

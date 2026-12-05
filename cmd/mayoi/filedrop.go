@@ -45,8 +45,8 @@ func (a *app) dropFile(f *fileDrag, col *column, at int) {
 
 // dropFileBeside opens a file dragged from the sidebar in a column of its
 // own beside col.
-func (a *app) dropFileBeside(f *fileDrag, col *column, after bool) {
-	a.dropFilesBeside(f.paths(), col, after)
+func (a *app) dropFileBeside(f *fileDrag, col *column, after, down bool) {
+	a.dropFilesBeside(f.paths(), col, after, down)
 	a.showDropped(f)
 }
 
@@ -150,16 +150,16 @@ func (a *app) dropFiles(paths []string, col *column, at int) {
 
 // dropFilesBeside opens the files dropped on a side of a column in a
 // column of their own there.
-func (a *app) dropFilesBeside(paths []string, col *column, after bool) {
+func (a *app) dropFilesBeside(paths []string, col *column, after, down bool) {
 	if slices.Index(a.cols, col) < 0 {
 		return
 	}
 	if _, files := splitPaths(paths); len(files) > 0 {
-		nc := a.splitColumn(col, after)
+		nc := a.splitTile(col.node, after, down)
 		a.dropFiles(paths, nc, 0)
 		if len(nc.tabs) == 0 {
 			// None of them opened.
-			a.removeColumn(nc)
+			a.unsplit(col, nc)
 		}
 		return
 	}

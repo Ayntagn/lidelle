@@ -222,10 +222,13 @@ func (a *app) view(c *ui.Context) {
 				main.Grow(1)
 				// Inset from the window's edges where it meets them.
 				left := a.rail == nil && side != "left" && (w.SidebarClosed || s.SidebarRight)
-				right := side != "right" && (w.SidebarClosed || !s.SidebarRight)
+				right := a.inspector == nil && side != "right" && (w.SidebarClosed || !s.SidebarRight)
 				a.asCard(main, left, right)
 			}
 			main.Children(func() { a.main(c) })
+			if inspector := a.inspector; inspector != nil {
+				a.inspectorView(c, inspector)
+			}
 			if s.SidebarRight {
 				sidebar()
 			}
@@ -243,6 +246,7 @@ func (a *app) view(c *ui.Context) {
 	a.worktreePickerView(c)
 	a.repositoryPickerView(c)
 	a.recentPickerView(c)
+	a.tabSwitcherView(c)
 	a.pluginPickerView(c)
 	a.hoverView(c)
 	a.themePickerView(c)
@@ -627,10 +631,10 @@ func (a *app) columns(c *ui.Context) {
 func (a *app) tileView(c *ui.Context, g *tile, key *ui.Context) {
 	p := a.pal
 	bounds := g.view.Bounds(c)
-	size, least := bounds.W, float32(minColumnW)
+	size := bounds.W
 	box := ui.Row(key)
 	if g.down {
-		size, least = bounds.H, minColumnH
+		size = bounds.H
 		box = ui.Column(key)
 	}
 	box.Grow(1).MinHeight(0).MinWidth(0)
@@ -680,16 +684,12 @@ func (a *app) tileView(c *ui.Context, g *tile, key *ui.Context) {
 				if g.down {
 					at = edgeTop
 				}
-				a.splitter(c, at, func(d float32) {
-					least := least / size * total
-					by := d / size * total
-					if lo, hi := least-prev.share(), k.share()-least; lo <= hi {
-						by = clamp(by, lo, hi)
-						prev.setShare(prev.share() + by)
-						k.setShare(k.share() - by)
-						a.rememberTabs()
-					}
+				seam := a.splitter(c, at, func(d float32) {
+					a.resizePanes(prev, k, size, total, d, false)
 				})
+				if seam.DoubleClicked() {
+					a.post(func() { a.resizePanes(prev, k, size, total, 0, true) })
+				}
 			})
 		}
 	})
@@ -952,18 +952,17 @@ func (a *app) dropInColumn(it dragItem, col *column, at int) {
 	}
 }
 
-// dropBeside puts what was dragged in a column of its own, before a
-// column or after it.
-func (a *app) dropBeside(it dragItem, col *column, after bool) {
+// dropBeside puts what was dragged in a pane of its own along an edge.
+func (a *app) dropBeside(it dragItem, col *column, after, down bool) {
 	if slices.Index(a.cols, col) < 0 {
 		return
 	}
 	if from := a.carrier(it); from != nil {
-		nc := a.splitColumn(col, after)
+		nc := a.splitTile(col.node, after, down)
 		a.takeTab(from, it.tab, nc, 0, a.copyDrop)
 		if len(nc.tabs) == 0 {
 			// It could not be opened.
-			a.removeColumn(nc)
+			a.unsplit(col, nc)
 		}
 		return
 	}
@@ -971,17 +970,17 @@ func (a *app) dropBeside(it dragItem, col *column, after bool) {
 		return
 	}
 	if it.file != nil {
-		a.dropFileBeside(it.file, col, after)
+		a.dropFileBeside(it.file, col, after, down)
 		return
 	}
 	if it.link != nil {
-		a.dropLinksBeside(it.link, col, after)
+		a.dropLinksBeside(it.link, col, after, down)
 		return
 	}
 	if from, _ := a.locate(it.tab); from == col && len(col.tabs) == 1 {
 		return // it is the column
 	}
-	a.dropInColumn(it, a.splitColumn(col, after), 0)
+	a.dropInColumn(it, a.splitTile(col.node, after, down), 0)
 }
 
 // takeFiles makes a column's body take files dragged from another app,
@@ -1004,16 +1003,20 @@ func (a *app) dropZones(c *ui.Context, col *column, over bool) {
 	if !a.dragging && a.carried == nil && !files {
 		return
 	}
-	w := col.body.Bounds(c).W
-	side := min(w/4, 140)
-	zone := func(key string, left, width, markLeft, markW float32, drop func(it dragItem), dropFiles func([]string)) {
-		z := ui.Box(c.Key(key)).Absolute().Top(0).Bottom(0).Left(left).Width(width)
+	bounds := col.body.Bounds(c)
+	w, h := bounds.W, bounds.H
+	if w <= 0 || h <= 0 {
+		return
+	}
+	side, end := min(w/4, 140), min(h/4, 80)
+	zone := func(key string, hit, mark ui.Rect, drop func(it dragItem), dropFiles func([]string)) {
+		z := ui.Box(c.Key(key)).Absolute().Top(hit.Y).Left(hit.X).Size(hit.W, hit.H)
 		_, ok := a.dragOver(z)
 		if files && z.FileDragOver() {
 			ok, over = true, true
 		}
 		if ok {
-			ui.Box(c.Key(key+"-mark")).Absolute().Top(0).Bottom(0).Left(markLeft).Width(markW).PassThrough().
+			ui.Box(c.Key(key+"-mark")).Absolute().Top(mark.Y).Left(mark.X).Size(mark.W, mark.H).PassThrough().
 				Background(a.pal.accent.Alpha(0.14)).Border(1, a.pal.accentDim)
 		}
 		if it, ok := ui.Drop[dragItem](z); ok {
@@ -1027,9 +1030,16 @@ func (a *app) dropZones(c *ui.Context, col *column, over bool) {
 			a.post(func() { dropFiles(paths) })
 		}
 	}
-	zone("drop-before", 0, side, 0, w/2, func(it dragItem) { a.dropBeside(it, col, false) },
-		func(paths []string) { a.dropFilesBeside(paths, col, false) })
-	zone("drop-in", side, w-2*side, 0, w, func(it dragItem) {
+	edge := func(key string, hit, mark ui.Rect, after, down bool) {
+		zone(key, hit, mark, func(it dragItem) { a.dropBeside(it, col, after, down) },
+			func(paths []string) { a.dropFilesBeside(paths, col, after, down) })
+	}
+	middle := w - 2*side
+	edge("drop-before", ui.Rect{W: side, H: h}, ui.Rect{W: w / 2, H: h}, false, false)
+	edge("drop-above", ui.Rect{X: side, W: middle, H: end}, ui.Rect{W: w, H: h / 2}, false, true)
+	edge("drop-below", ui.Rect{X: side, Y: h - end, W: middle, H: end}, ui.Rect{Y: h / 2, W: w, H: h / 2}, true, true)
+	edge("drop-after", ui.Rect{X: w - side, W: side, H: h}, ui.Rect{X: w / 2, W: w / 2, H: h}, true, false)
+	zone("drop-in", ui.Rect{X: side, Y: end, W: middle, H: h - 2*end}, ui.Rect{W: w, H: h}, func(it dragItem) {
 		if it.file != nil {
 			// As files from another app: after the tab shown.
 			a.dropFileOnColumn(it.file, col)
@@ -1043,8 +1053,6 @@ func (a *app) dropZones(c *ui.Context, col *column, over bool) {
 		a.dropInColumn(it, col, len(col.tabs))
 	},
 		func(paths []string) { a.dropOnColumn(paths, col) })
-	zone("drop-after", w-side, side, w/2, w/2, func(it dragItem) { a.dropBeside(it, col, true) },
-		func(paths []string) { a.dropFilesBeside(paths, col, true) })
 	if col.filesOver != over {
 		col.filesOver = over
 		if !over {
@@ -2034,6 +2042,11 @@ func (a *app) togglePanel() {
 		a.focusTerminal()
 		return
 	}
+	a.togglePanelVisibility()
+}
+
+func (a *app) togglePanelVisibility() {
+	w := a.window
 	w.PanelOpen = !w.PanelOpen
 	if w.PanelOpen {
 		if a.panelTerm == nil {

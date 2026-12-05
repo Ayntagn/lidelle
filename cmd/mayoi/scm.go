@@ -592,6 +592,10 @@ func (a *gitContext) scmList(c *ui.Context) {
 			}
 			return a.scmInput(ev, rows)
 		})
+		if a.app.focusSCM {
+			a.app.focusSCM = false
+			out.Focus()
+		}
 		if s.section == scmChanges {
 			out.Fill()
 		}
@@ -2436,6 +2440,11 @@ func (a *app) showExplorer() {
 func (a *app) showSourceControl() {
 	a.window.SidebarClosed, a.window.SidebarView = false, "git"
 	a.settings.Changed()
+}
+
+func (a *app) focusSourceControl() {
+	a.showSourceControl()
+	a.focusSCM = true
 }
 
 // activePaths returns the file of the tab shown, to stage or unstage.

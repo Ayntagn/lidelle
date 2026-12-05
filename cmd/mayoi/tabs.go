@@ -53,7 +53,10 @@ func (a *app) tabStrip(c *ui.Context, col *column) {
 		}
 	}
 	ui.Row(c).Height(tabStripH).Background(p.strip).AlignItems(ui.Center).
-		ContextMenu(func(m *ui.Menu) { a.columnLockMenu(m, col) }).Children(func() {
+		ContextMenu(func(m *ui.Menu) {
+			a.columnLockMenu(m, col)
+			a.paneMenu(m, col, col.tab())
+		}).Children(func() {
 		// The strip's edge along the bottom, which the tab shown breaks to
 		// join the text below it.
 		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(p.border)
@@ -210,13 +213,12 @@ func (a *app) tabStrip(c *ui.Context, col *column) {
 				}
 			}
 			a.zoomPaneButton(c, col)
-			if (col.locked || len(col.tabs) > 0) && a.iconButton(c, iconColumns, a.withKey(locales.CmdViewSplitRight(), "view.splitRight"), false).Clicked() {
-				a.post(func() {
-					if at := slices.Index(a.cols, col); at >= 0 {
-						a.col = at
-						a.splitRight()
-					}
-				})
+			if col.locked || len(col.tabs) > 0 {
+				button := a.iconButton(c, iconColumns, a.withKey(locales.CmdViewSplitRight(), "view.splitRight"), false)
+				button.ContextMenu(func(m *ui.Menu) { a.paneMenu(m, col, col.tab()) })
+				if button.Clicked() {
+					a.runInPane(col, col.tab(), a.splitRight)
+				}
 			}
 		})
 	})
@@ -291,19 +293,19 @@ func (a *app) tabWheel(col *column, ev ui.InputEvent) bool {
 // tabMenu is the menu of a tab.
 func (a *app) tabMenu(m *ui.Menu, col *column, t *colTab, closing **colTab) {
 	// show makes the tab the one commands are for.
-	show := func(fn func()) {
-		a.post(func() {
-			if col, i := a.locate(t); col != nil {
-				a.activate(col, i, true)
-				fn()
-			}
-		})
-	}
+	show := func(fn func()) { a.runInPane(col, t, fn) }
 	if m.Item(locales.TabClose()).Chosen() {
 		*closing = t
 	}
 	if m.Item(locales.TabCloseOthers()).Disabled(len(col.tabs) < 2).Chosen() {
 		a.post(func() { a.closeOthers(col, t) })
+	}
+	_, i := a.locate(t)
+	if m.Item(locales.TabCloseRight()).Disabled(i < 0 || i+1 >= len(col.tabs)).Chosen() {
+		a.post(func() { a.closeTabsToRight(t) })
+	}
+	if m.Item(locales.TabCloseSaved()).Disabled(!slices.ContainsFunc(col.tabs, savedTab)).Chosen() {
+		a.post(func() { a.closeSavedTabs(col) })
 	}
 	if m.Item(locales.TabCloseAll()).Chosen() {
 		// Pinned tabs stay.
@@ -331,6 +333,7 @@ func (a *app) tabMenu(m *ui.Menu, col *column, t *colTab, closing **colTab) {
 	if m.Item(locales.CmdViewSplitDown()).Chosen() {
 		show(a.splitDown)
 	}
+	a.paneLayoutMenu(m, col, t)
 	at := slices.Index(a.cols, col)
 	alone := len(col.tabs) < 2
 	if m.Item(locales.MoveToNextColumn()).Disabled(alone && at == len(a.cols)-1).Chosen() {
@@ -374,8 +377,8 @@ func (a *app) tabMenu(m *ui.Menu, col *column, t *colTab, closing **colTab) {
 	} else if t.ed != nil && path != "" && a.repositoryForPath(path).git.repo != nil && m.Item(locales.CmdGitOpenChanges()).Chosen() {
 		show(a.openChanges)
 	}
-	if m.Item(locales.ScmRevealInExplorer()).Disabled(path == "" || a.root == "").Chosen() {
-		a.post(func() { a.showExplorer(); a.revealInTree(path) })
+	if m.Item(locales.ScmRevealInExplorer()).Disabled(!a.canRevealExplorerPath(path)).Chosen() {
+		a.post(func() { a.revealExplorerPath(path) })
 	}
 	if m.Item(revealLabel()).Disabled(path == "" || remote.Is(path)).Chosen() {
 		a.host.reveal(path)
@@ -398,6 +401,69 @@ func (a *app) tabMenu(m *ui.Menu, col *column, t *colTab, closing **colTab) {
 			a.post(func() { a.fileOnRemote(path, t.ed, true) })
 		}
 	}
+}
+
+func (a *app) runInPane(col *column, t *colTab, run func()) {
+	a.post(func() {
+		if t != nil {
+			col, i := a.locate(t)
+			if col == nil {
+				return
+			}
+			a.activate(col, i, true)
+		} else if slices.Contains(a.cols, col) {
+			a.focusPane(col)
+		} else {
+			return
+		}
+		run()
+	})
+}
+
+func (a *app) paneMenu(m *ui.Menu, col *column, t *colTab) {
+	for _, split := range []struct {
+		label string
+		down  bool
+	}{
+		{locales.CmdViewSplitRight(), false}, {locales.CmdViewSplitDown(), true},
+	} {
+		if m.Item(split.label).Chosen() {
+			a.runInPane(col, t, func() {
+				if t == nil {
+					a.newEmptyColumn(split.down)
+				} else {
+					a.split(split.down)
+				}
+			})
+		}
+	}
+	a.paneLayoutMenu(m, col, t)
+}
+
+func (a *app) paneLayoutMenu(m *ui.Menu, col *column, t *colTab) {
+	m.Submenu(locales.MenuPaneLayout(), func(sub *ui.Menu) {
+		command := func(label string, enabled bool, run func()) {
+			if sub.Item(label).Disabled(!enabled).Chosen() {
+				a.runInPane(col, t, run)
+			}
+		}
+		several := len(a.cols) > 1
+		command(locales.CmdViewFocusLeft(), several, func() { a.focusPaneToward(false, false) })
+		command(locales.CmdViewFocusRight(), several, func() { a.focusPaneToward(false, true) })
+		command(locales.CmdViewFocusUp(), several, func() { a.focusPaneToward(true, false) })
+		command(locales.CmdViewFocusDown(), several, func() { a.focusPaneToward(true, true) })
+		command(locales.CmdViewNextColumn(), several, func() { a.focusColumnBy(1) })
+		command(locales.CmdViewPrevColumn(), several, func() { a.focusColumnBy(-1) })
+		sub.Separator()
+		command(locales.CmdViewMoveTabSplitRight(), t != nil, func() { a.moveTabToSplit(false) })
+		command(locales.CmdViewMoveTabSplitDown(), t != nil, func() { a.moveTabToSplit(true) })
+		command(locales.CmdViewMoveTabNextPane(), several && t != nil, a.moveTabToNextPane)
+		sub.Separator()
+		command(locales.CmdViewSwapPanes(), several, a.swapPanes)
+		command(locales.CmdViewRotatePanes(), several, a.rotatePanes)
+		command(locales.CmdViewEqualizePanes(), several, a.equalizePanes)
+		command(locales.CmdViewClosePane(), several || t != nil, a.closePane)
+	})
 }
 
 func (a *app) columnLockMenu(m *ui.Menu, col *column) {

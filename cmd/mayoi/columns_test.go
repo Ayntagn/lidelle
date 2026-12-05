@@ -771,7 +771,7 @@ func TestDropsFromAnotherWindowStayThere(t *testing.T) {
 			t.Errorf("%+v is taken as this window's", it)
 		}
 		b.dropInColumn(it, col, 0)
-		b.dropBeside(it, col, true)
+		b.dropBeside(it, col, true, false)
 	}
 	dst.settle()
 	if len(b.cols) != 1 || len(col.tabs) != 1 || col.tab().name() != "README.md" || len(b.terms) != 0 {

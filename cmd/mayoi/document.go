@@ -149,8 +149,9 @@ type editor struct {
 	bufferDiff bool // synthetic compare editors do not keep a closed source alive
 	// cmds are edits asked for by keys and menus, which the next frame
 	// makes, once the editor has its selection.
-	cmds []func(d *editor)
-	deco decorations
+	cmds      []func(d *editor)
+	structure *structureSelection
+	deco      decorations
 	// closers are the offsets of the closing brackets and quotes the
 	// editor put after the caret, which typing them steps over.
 	closers []int

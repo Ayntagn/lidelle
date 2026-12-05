@@ -103,6 +103,7 @@ func Serve(in io.Reader, out io.Writer) {
 			caps := map[string]any{
 				"hoverProvider": true, "definitionProvider": true, "completionProvider": map[string]any{"triggerCharacters": []string{"."}},
 				"documentFormattingProvider": true, "textDocumentSync": 1,
+				"documentSymbolProvider": true, "workspaceSymbolProvider": true,
 				"typeDefinitionProvider": map[string]any{}, "implementationProvider": true, "referencesProvider": true,
 				"executeCommandProvider": map[string]any{"commands": []string{"fake.sourceDefinition"}},
 			}
@@ -207,6 +208,23 @@ func Serve(in io.Reader, out io.Writer) {
 			}
 		case "test/noReply":
 			// A response timeout must not disconnect an otherwise healthy client.
+		case "textDocument/documentSymbol":
+			var p struct{ TextDocument struct{ URI string } }
+			json.Unmarshal(m.Params, &p)
+			reply(fakeDeclarations(texts[p.TextDocument.URI]))
+		case "workspace/symbol":
+			var p struct{ Query string }
+			json.Unmarshal(m.Params, &p)
+			var matches []map[string]any
+			for uri, source := range texts {
+				for _, sym := range fakeDeclarations(source) {
+					if strings.Contains(sym["name"].(string), p.Query) {
+						sym["location"] = map[string]any{"uri": uri, "range": sym["selectionRange"]}
+						matches = append(matches, sym)
+					}
+				}
+			}
+			reply(matches)
 		case "textDocument/definition":
 			defs, name := definitions(texts, m.Params)
 			if defs == nil {
@@ -265,6 +283,19 @@ func Serve(in io.Reader, out io.Writer) {
 			}
 		}
 	}
+}
+
+func fakeDeclarations(source string) []map[string]any {
+	var out []map[string]any
+	for i, line := range strings.Split(source, "\n") {
+		if name, ok := strings.CutPrefix(line, "declare "); ok && name != "" {
+			out = append(out, map[string]any{"name": name, "kind": 12, "selectionRange": map[string]any{
+				"start": map[string]int{"line": i, "character": len("declare ")},
+				"end":   map[string]int{"line": i, "character": len(line)},
+			}})
+		}
+	}
+	return out
 }
 
 // definitions are where the word at a place follows "def" on a line of

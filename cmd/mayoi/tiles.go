@@ -256,6 +256,7 @@ func (a *app) keptPanes() *settings.Pane {
 func (a *app) restorePanes(before, restored []*column, saved *settings.Pane) {
 	a.layout = a.rowOf(before)
 	used := make([]bool, len(restored))
+	weights := make([]float32, len(restored))
 	var build func(ps settings.Pane, parent *tile) *tile
 	build = func(ps settings.Pane, parent *tile) *tile {
 		if len(ps.Kids) == 0 {
@@ -263,6 +264,7 @@ func (a *app) restorePanes(before, restored []*column, saved *settings.Pane) {
 				return nil
 			}
 			used[ps.Column] = true
+			weights[ps.Column] = ps.Weight
 			n := a.newTile(restored[ps.Column])
 			n.parent = parent
 			return n
@@ -290,6 +292,12 @@ func (a *app) restorePanes(before, restored []*column, saved *settings.Pane) {
 	}
 	if tree == nil {
 		tree = a.rowOf(restored)
+	} else {
+		for i, w := range weights {
+			if w > 0 {
+				restored[i].weight = w
+			}
+		}
 	}
 	if tree.down {
 		// The root is a row.

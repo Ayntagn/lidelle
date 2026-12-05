@@ -165,6 +165,19 @@ func (a *app) keyBound(mods ui.Modifiers, key ui.Key) bool {
 	return a.keys.Binds(keymap.Stroke{Mods: mods, Key: key})
 }
 
+func (a *app) viewKeyEnabled(id string, mods ui.Modifiers, key ui.Key) bool {
+	if a.keys == nil {
+		return true
+	}
+	stroke := keymap.Stroke{Mods: mods, Key: key}
+	for _, binding := range a.keys.Bindings {
+		if !binding.Removal() && len(binding.Keys) > 0 && binding.Keys[0] == stroke {
+			return false
+		}
+	}
+	return !a.keys.Removes(commandNames(id)...)
+}
+
 // whenContext tells which names of the conditions of the file hold where.
 func (a *app) whenContext(where keyPlace) func(string) bool {
 	return func(name string) bool {

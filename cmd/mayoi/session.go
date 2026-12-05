@@ -55,6 +55,7 @@ func (a *app) openSession(dir string) {
 	// The panel and its terminals are the window's still, and the
 	// folder's layout its own.
 	a.window.Columns, a.window.Column, a.window.FileColumn, a.window.Expanded = ses.Columns, ses.Column, ses.FileColumn, ses.Expanded
+	a.window.Panes = ses.Panes
 	a.window.Review = ses.Review
 	if ses.SidebarWidth != 0 {
 		// How wide the sidebar is and whether it is closed are every
@@ -78,6 +79,12 @@ func (a *app) switchTo(dir string) {
 	ses, root := a.session(), a.root
 	a.closeAll(func() {
 		a.stash(ses)
+		for _, col := range slices.Clone(a.cols) {
+			if len(col.tabs) == 0 && !col.locked {
+				col.empty = false
+				a.removeColumn(col)
+			}
+		}
 		// The comments are the folder's: kept with its session.
 		a.restoreReview(nil)
 		a.openSession(dir)

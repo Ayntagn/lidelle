@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -313,14 +314,19 @@ type app struct {
 	// fileCol caches the last unlocked column used for files. Removal clears
 	// it; column and activate refresh it. Use fileColumn to resolve a live,
 	// unlocked target before opening files, including during restoration.
-	fileCol        *column
-	nextID         int
-	pluginWindowID uint64
-	nextPluginCall uint64
-	pluginCalls    map[uint64]func()
-	nextTab        int
-	nextCol        int
-	untitled       int
+	fileCol               *column
+	nextID                int
+	pluginWindowID        uint64
+	nextPluginCall        uint64
+	pluginCalls           map[uint64]func()
+	nextTab               int
+	tabSerial             uint64
+	tabSwitch             *tabSwitcher
+	inspector             *inspector
+	focusSCM              bool
+	workspaceSymbolCancel context.CancelFunc
+	nextCol               int
+	untitled              int
 	// closed are the tabs closed, the last last, which ⇧⌘T opens again.
 	closed []closedTab
 	// shownDoc is the document the column with the keyboard showed last
@@ -620,6 +626,8 @@ func (a *app) openFolder(dir string) {
 	}
 	if a.root != dir {
 		a.closed = nil
+		a.tabSwitch = nil
+		a.cancelWorkspaceSymbols()
 	}
 	a.root = dir
 	a.attachRemote(dir)

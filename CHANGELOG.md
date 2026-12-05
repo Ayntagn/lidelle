@@ -12,21 +12,33 @@ needs a `## <version>` section here, or its build fails.
 - Case-insensitive literal search is faster in large logs on ARM64.
 - Large local files build their line index faster.
 - The welcome window opens with a smaller memory footprint.
+- Arrange editor panes in rows and stacks, drag tabs to any edge, and restore the layout when switching projects.
+- Focus panes with directional shortcuts, swap or rotate them, and double-click a divider to even out its two sides.
+- Use **Inspector** for a searchable outline, file and buffer details, and a shortcut reference.
+- Cycle through recently used tabs with Control-Tab and use **Switch Recent Project** to find a folder by name.
+- Close saved tabs or tabs to the right, duplicate files in Explorer, and reveal the active file from the toolbar.
+- Toggle block comments, expand a syntax selection, remove duplicate lines, change case, or fold by nesting level.
+- Use the editor menu to open the commit that last changed the current line or copy its hash.
+- Jump between methods and diagnostics in the current file from the **Go** menu.
+- Search for declarations across the project with **Search Workspace Symbols**.
 - Undo and redo task edits directly in Markdown Reading view while keeping the preview open.
 - The macOS title bar aligns its window controls within 38 pt.
-- Appearance shows Mayoi Dark, Mayoi Light and the three Lidelle themes first, with Sidebar Vibrancy below the gallery.
+- Appearance puts Mayoi Dark, Mayoi Light and the three Lidelle themes first.
+- Appearance places Sidebar Vibrancy directly below the theme gallery.
 
 - Open PDFs in a native viewer and CSV or TSV files as sortable tables.
 - SVG previews check for external content and unsupported features.
-- The read-only Hex Viewer opens for binary files and can also show any local file with **Open as Hex**.
+- Binary files open in a read-only Hex Viewer.
+- Use **Open as Hex** to inspect the disk bytes of any local file.
 - Filter the Explorer and clear the filter to return to the previous selection, folders and scroll position.
 - Use **Zoom Pane** to fill the editor area with one pane while keeping the split layout.
-- Appearance offers Ayu Light, Arcaea (Tairitsu) and GX Charcoal, with Sidebar Vibrancy off by default.
-- Large local UTF-8 files open in an editable viewport with undo shared across splits, streaming search and atomic saves.
-- Use **Load Full Buffer** to enable whole-document tools in large files.
+- Appearance includes the **Ayu Light**, **Arcaea (Tairitsu)** and **GX Charcoal** themes.
+- Sidebar Vibrancy is off by default.
+- Large local UTF-8 files open in an editable viewport with shared undo across splits, streaming search, and atomic saves.
+- Use **Load Full Buffer** for whole-document tools.
 - Go and JSON provide offline diagnostics and save formatting.
-- Go symbols provide breadcrumbs and folding when no language server supplies them.
-- The caret stays visible while the editor is idle.
+- Go symbols power breadcrumbs and folding when no language server supplies them.
+- The caret stays visible when the editor is idle.
 - Closed tabs release document and preview memory, and unused language servers shut down after a minute.
 - Reopening a closed terminal (⇧⌘T) starts a new shell in the folder it was last in, keeping the name you gave it.
 - On Windows, opening the SSH host picker no longer flashes terminal windows.
