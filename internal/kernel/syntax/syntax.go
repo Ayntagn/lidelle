@@ -9,9 +9,9 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"mayoi/internal/kernel/markdown"
-	"mayoi/internal/kernel/syntax/model"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/markdown"
+	"lidelle/internal/kernel/syntax/model"
+	"lidelle/internal/kernel/text"
 )
 
 type TokenKind string

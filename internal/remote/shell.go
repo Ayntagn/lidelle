@@ -13,7 +13,7 @@ import (
 // enough, and the bytes may contain NUL.
 const frameShell = `
 exec 7<&0 8>&1
-d=$(mktemp -d "${TMPDIR:-/tmp}/mayoi-frame.XXXXXX") || exit 1
+d=$(mktemp -d "${TMPDIR:-/tmp}/lidelle-frame.XXXXXX") || exit 1
 trap 'rm -rf "$d"' EXIT
 mkfifo "$d/in" "$d/out" "$d/err" || exit 1
 emit() {

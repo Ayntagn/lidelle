@@ -1,6 +1,6 @@
 # Plugins: design
 
-Status: built, all five phases, in one change. This is the design of Mayoi's plugin system: what plugins can do, how
+Status: built, all five phases, in one change. This is the design of Lidelle's plugin system: what plugins can do, how
 they run, the API they see, and the order it was planned in. The author's guide is [PLUGINS.md](PLUGINS.md), and
 [ARCHITECTURE.md](ARCHITECTURE.md#plugins) tours the code. Where the build differs from the plan below, this list says
 how:
@@ -17,25 +17,25 @@ how:
 - **Terminal links** match the links the terminal finds itself, URLs and paths, not any text.
 - **Shortcuts plugins could not take** are offered on the Plugins page of the settings window, not the shortcuts
   editor.
-- **`mayoi plugin dev`** links the folder and reloads on save; the log is in **Plugins → Show Plugin Log**, not
+- **`lidelle plugin dev`** links the folder and reloads on save; the log is in **Plugins → Show Plugin Log**, not
   followed in the shell.
-- **`mayoi --disable-plugins`** is an option of the command, which a running Mayoi takes, rather than a flag the app
+- **`lidelle --disable-plugins`** is an option of the command, which a running Lidelle takes, rather than a flag the app
   starts with (macOS's `open` passes none).
-- **`mayoi.d.ts`** is written by hand, beside the prelude, not generated with `tsgen`.
+- **`lidelle.d.ts`** is written by hand, beside the prelude, not generated with `tsgen`.
 - **Bundled plugins** are Word Count and TODOs, and start off: their `plugin.json` says `"enabled": false`, which the
   settings' `enabled` overrides. Mermaid and math stayed in Go but run on moejs now, so goja is gone;
-  Mayoi's themes stayed in Go, and plugin themes join them.
-- **The index** is read from `mayoi-editor/plugins`, whose `index.json` lists no plugins yet: the Plugins page and
-  `mayoi plugin search` say so until it does.
+  Lidelle's themes stayed in Go, and plugin themes join them.
+- **The index** is read from `LIDELLE_PLUGIN_INDEX_URL` when configured. The Plugins page and
+  `lidelle plugin search` use it for discovery.
 
 ## Goals
 
 - **A platform, not a macro system.** Plugins add commands, react to the editor, check and format code, draw UI,
-  contribute themes and languages, and later bring language servers. Mayoi's own features move onto the same API as
+  contribute themes and languages, and later bring language servers. Lidelle's own features move onto the same API as
   bundled plugins, which is how we know the API is enough.
 - **Stay small and fast.** No Node, no Electron, no webview unless a plugin asks for one. A plugin costs nothing until
   something it declared happens, and a slow or broken plugin never stalls a frame.
-- **Native by default.** Plugins describe UI and Mayoi draws it with MyGo widgets in the current theme. A webview is an
+- **Native by default.** Plugins describe UI and Lidelle draws it with MyGo widgets in the current theme. A webview is an
   escape hatch, not the norm.
 - **Works on SSH folders unchanged.** Plugins run on this machine and reach files and programs through `internal/vfs`,
   so a plugin written for local folders works on a remote one with nothing installed on the host.
@@ -50,7 +50,7 @@ how:
   [new-api, sayrud and komari](#prior-art) also document. Budgets exist to keep the editor responsive, not to contain
   hostile code.
 - Plugins on the SSH host. Everything runs locally.
-- Per-project plugins in `.mayoi/plugins`. Cloning a repository should never run its code. This can come later with a
+- Per-project plugins in `.lidelle/plugins`. Cloning a repository should never run its code. This can come later with a
   trust prompt.
 
 ## Decisions
@@ -59,12 +59,12 @@ how:
 | -------------------- | --------------------------------------------------------------------------------------------- |
 | Runtime              | [moejs](https://github.com/MoeForge/moejs) v0.1.0, pure Go, with its `eventloop` and `webapi` |
 | Trust                | Trusted like settings: no permission prompts                                                  |
-| Install              | A folder in `~/.mayoi/plugins`, plus `mayoi plugin install <git-url>`                         |
+| Install              | A folder in `~/.lidelle/plugins`, plus `lidelle plugin install <git-url>`                         |
 | UI                   | Declarative native views, plus an opt-in webview panel                                        |
 | Built-in features    | Move gradually onto the API as bundled plugins                                                |
 | Language features    | Diagnostics and formatters first, an LSP client later                                         |
 
-Why moejs over goja, which Mayoi used for Mermaid and MathJax before: it starts a runtime in about 1.4 µs and calls
+Why moejs over goja, which Lidelle used for Mermaid and MathJax before: it starts a runtime in about 1.4 µs and calls
 in about half Sobek's time, supports modern ES and strips TypeScript, gives a runtime no host capability until the
 host adds it, and has a memory limit a script cannot catch. The risks are that it reached v0.1.0 on 2026-11-09 and
 has one maintainer, so we pin the version, keep every moejs call inside `internal/plugin`, and run a smoke test of the
@@ -76,7 +76,7 @@ bundled plugins on each upgrade. Mermaid and MathJax moved to moejs too, and goj
 flowchart LR
   subgraph Main["Main thread (MyGo frame loop)"]
     App["app / desktop"]
-    Cmds["commandsIn: menus, palette,<br/>keymap, mayoi run"]
+    Cmds["commandsIn: menus, palette,<br/>keymap, lidelle run"]
     Views["plugin views, status items,<br/>diagnostics, previews"]
   end
   subgraph Host["internal/plugin"]
@@ -113,7 +113,7 @@ gets the answer through `a.post` on a later frame, as background Git and search 
 ### Activation
 
 The manifest says when a plugin starts: `onCommand:<id>`, `onLanguage:<lang>`, `onView:<id>`,
-`workspaceContains:<glob>`, `onPreview:<glob>`, or `onStartup`. Until then Mayoi knows the plugin only from its
+`workspaceContains:<glob>`, `onPreview:<glob>`, or `onStartup`. Until then Lidelle knows the plugin only from its
 manifest: its commands are in the palette and its keybindings work, and the first run starts it. Startup stays as fast
 with fifty plugins as with none.
 
@@ -134,14 +134,14 @@ Interrupts come from a watchdog goroutine through `Loop.Interrupt`. A host funct
 call to the main thread) takes the call's context and returns when it ends, because an interrupt does not reach Go
 code that is blocked. Each plugin's CPU time, memory and activation time are kept for **Show Running Plugins**.
 
-`mayoi --disable-plugins` starts Mayoi with no plugins but the bundled ones, to get out of a bad plugin.
+`lidelle --disable-plugins` starts Lidelle with no plugins but the bundled ones, to get out of a bad plugin.
 
 ## A plugin
 
 A folder with a manifest and an entry module:
 
 ```
-~/.mayoi/plugins/
+~/.lidelle/plugins/
   word-count/
     plugin.json
     main.ts
@@ -156,7 +156,7 @@ A folder with a manifest and an entry module:
   "displayName": "Word Count",
   "version": "0.1.0",
   "description": "Words and reading time in the status bar",
-  "mayoi": ">=0.20.0",                   // versions of Mayoi it works with
+  "lidelle": ">=0.20.0",                   // versions of Lidelle it works with
   "main": "main.ts",                     // .ts, .js or .mjs
   "activation": ["onLanguage:markdown"],
   "contributes": {
@@ -177,8 +177,8 @@ A folder with a manifest and an entry module:
 
 - Ids start with the plugin's name. Built-in prefixes (`file`, `edit`, `sel`, `go`, `view`, `git`, `review`,
   `remote`, `account`, `editor`, `image`, `mermaid`) are reserved.
-- Titles take a locale suffix, so a plugin can follow **View → Language** as Mayoi does.
-- Keybindings: a plugin may bind only keys that are free. A key Mayoi binds by default, or the user binds in
+- Titles take a locale suffix, so a plugin can follow **View → Language** as Lidelle does.
+- Keybindings: a plugin may bind only keys that are free. A key Lidelle binds by default, or the user binds in
   `keybindings.json`, stays theirs, so installing a plugin never changes what ⌘P does. A binding that would take
   one is skipped, logged, and shown in the shortcuts editor with **Use Plugin's Shortcut**, which writes it to
   `keybindings.json`. Between two plugins, the one installed first keeps the key, and the other is shown the same
@@ -187,7 +187,7 @@ A folder with a manifest and an entry module:
 ### `main.ts`
 
 ```ts
-import { commands, editor, events, settings, statusItem, window } from "mayoi";
+import { commands, editor, events, settings, statusItem, window } from "lidelle";
 
 const status = statusItem("word-count.status");
 
@@ -209,22 +209,22 @@ commands.register("word-count.show", async () => {
 ```
 
 A **user script** is a single `.ts` file in `scripts/` with no manifest. Each `export function` becomes a command,
-`script.<file>.<function>`, in the palette, the keymap and `mayoi run`. It is the place for personal macros.
+`script.<file>.<function>`, in the palette, the keymap and `lidelle run`. It is the place for personal macros.
 
-## The `mayoi` module
+## The `lidelle` module
 
 Every call that touches the editor is async: it goes to the main thread and back. Types are generated from Go
-(MyGo's `tsgen`) into `mayoi.d.ts`, which `mayoi plugin new` writes into the folder and `@mayoi/types` publishes.
+(MyGo's `tsgen`) into `lidelle.d.ts`, which `lidelle plugin new` writes into the folder and `@lidelle/types` publishes.
 
 | Namespace     | What it holds                                                                                          | Phase |
 | ------------- | ------------------------------------------------------------------------------------------------------ | ----- |
-| `commands`    | `register`, `run` (any command, Mayoi's too, with its `mayoi run` argument), `list`                     | 0     |
+| `commands`    | `register`, `run` (any command, Lidelle's too, with its `lidelle run` argument), `list`                     | 0     |
 | `editor`      | the active editor and the visible ones; `selections`, `setSelections`, `edit(version, edits)`, `reveal` | 0     |
 | `document`    | `text`, `lineAt`, `path`, `language`, `version`, `isDirty`, `save`                                      | 0     |
 | `workspace`   | `root`, `isRemote`, `open(path, {line})`, `findFiles(glob)`, `readFile`, `writeFile`, `stat`, all via vfs | 0   |
 | `window`      | `notify`, `fail`, `pick(items)` (quick open's box), `prompt` (the prompt box), `progress`              | 0     |
-| `settings`    | the plugin's settings, read and watched; `get` of Mayoi's own                                           | 0     |
-| `storage`     | a JSON store per plugin, global and per folder, in `~/.mayoi/storage`                                   | 0     |
+| `settings`    | the plugin's settings, read and watched; `get` of Lidelle's own                                           | 0     |
+| `storage`     | a JSON store per plugin, global and per folder, in `~/.lidelle/storage`                                   | 0     |
 | `log`         | to the plugin's log                                                                                     | 0     |
 | `events`      | `editor.open`, `editor.change`, `editor.focus`, `editor.willSave` (may return edits), `editor.didSave`, `workspace.changed`, `git.changed`, `theme.changed` | 1 |
 | `process`     | `run(cmd, args, {cwd, input})` on the folder's machine, through `vfs.Command`                           | 1     |
@@ -237,15 +237,15 @@ Every call that touches the editor is async: it goes to the main thread and back
 | `ai`          | `complete(prompt)` through Mon's gateway when signed in                                                 | 4     |
 
 There is no `node:` module and no `require`. Imports are relative paths inside the plugin's folder. An npm
-dependency is bundled into the folder (see `mayoi plugin pack`). `eval` and `Function` are off.
+dependency is bundled into the folder (see `lidelle plugin pack`). `eval` and `Function` are off.
 
 ## Contribution points
 
-What a plugin declares, Mayoi shows without running it:
+What a plugin declares, Lidelle shows without running it:
 
 | Point           | Where it lands                                                                                    | Phase |
 | --------------- | ------------------------------------------------------------------------------------------------- | ----- |
-| `commands`      | `commandsIn`: menus, palette (grouped under the plugin's name), keymap, shortcuts editor, `mayoi run` | 0 |
+| `commands`      | `commandsIn`: menus, palette (grouped under the plugin's name), keymap, shortcuts editor, `lidelle run` | 0 |
 | `keybindings`   | the keymap, below the user's own                                                                   | 0     |
 | `menus`         | a **Plugins** menu, and the context menus of the editor, the Explorer, tabs and source control     | 0     |
 | `settings`      | `plugins.<name>` in `settings.json`, and a section of the settings window with search             | 1     |
@@ -259,13 +259,13 @@ What a plugin declares, Mayoi shows without running it:
 | `languages`     | file associations, comment tokens, brackets, indentation, the Chroma lexer                         | 3     |
 | `snippets`      | VS Code's snippet format, per language                                                              | 3     |
 | `languageServers` | the LSP client: a command to start and the languages it serves                                  | 5     |
-| `agents`        | `internal/agents`' table of agents, beside those Mayoi knows: the **Sessions** view and terminal tabs | 6 |
+| `agents`        | `internal/agents`' table of agents, beside those Lidelle knows: the **Sessions** view and terminal tabs | 6 |
 
 ## UI
 
 ### Declarative views
 
-A plugin returns a tree of nodes, and Mayoi draws it each frame with MyGo widgets, in the palette of the window's
+A plugin returns a tree of nodes, and Lidelle draws it each frame with MyGo widgets, in the palette of the window's
 theme. The tree is JSON-shaped:
 
 ```ts
@@ -283,20 +283,20 @@ views.render("todo.list", {
 ```
 
 Nodes: `stack`, `row`, `text`, `markdown`, `code`, `svg`, `image`, `list`, `tree` (children asked for as a node opens),
-`input`, `select`, `checkbox`, `button`, `progress`, `divider`, `empty`. Icons are Mayoi's own set. A handler is
+`input`, `select`, `checkbox`, `button`, `progress`, `divider`, `empty`. Icons are Lidelle's own set. A handler is
 kept as an id in the plugin's runtime and the click is sent back as a message. `render` replaces the tree; nodes are
 matched by `key`, so text fields keep their caret and lists their scroll.
 
-Because Mayoi draws it, a view follows every theme, the zoom and the language, works with the keyboard, and costs no
-process. The Markdown renderer and SVG viewer already in Mayoi draw `markdown` and `svg` nodes, and quick open's box
+Because Lidelle draws it, a view follows every theme, the zoom and the language, works with the keyboard, and costs no
+process. The Markdown renderer and SVG viewer already in Lidelle draw `markdown` and `svg` nodes, and quick open's box
 is `window.pick`.
 
 ### Previews
 
-A preview contribution names a glob and an output, `svg`, `markdown` or `view`. On each edit, after a pause, Mayoi
+A preview contribution names a glob and an output, `svg`, `markdown` or `view`. On each edit, after a pause, Lidelle
 calls the plugin's render function with the text and shows the result beside the source, keeping the last result that
 rendered, as the SVG preview does (`viewer.go`). PlantUML, D2, Graphviz, CSV tables and chart DSLs fit here, and so do
-Mayoi's own Mermaid and math previews in phase 3.
+Lidelle's own Mermaid and math previews in phase 3.
 
 ### Webview panels
 
@@ -308,7 +308,7 @@ shows a notice instead.
 
 ## Language features
 
-Mayoi has no diagnostics, completion or hover today.
+Lidelle has no diagnostics, completion or hover today.
 
 - **Phase 1, diagnostics:** `languages.setDiagnostics(path, items)` with a range, severity, message and source. The
   editor underlines them as part of its decorations (`decorations.go`), the gutter marks the line, the scrollbar shows
@@ -331,52 +331,49 @@ Calls on a remote folder take a round trip, which is why every API is async.
 
 | Folder                              | What                                                         |
 | ----------------------------------- | ------------------------------------------------------------ |
-| `~/.mayoi/plugins/<name>/`          | installed plugins, one folder each                           |
-| `~/.mayoi/plugins/plugins.json`     | written by Mayoi: each plugin's source URL, ref and commit   |
-| `~/.mayoi/scripts/`                 | user scripts                                                  |
-| `~/.mayoi/storage/<name>/`          | what `storage` keeps                                          |
+| `~/.lidelle/plugins/<name>/`          | installed plugins, one folder each                           |
+| `~/.lidelle/plugins/plugins.json`     | written by Lidelle: each plugin's source URL, ref and commit   |
+| `~/.lidelle/scripts/`                 | user scripts                                                  |
+| `~/.lidelle/storage/<name>/`          | what `storage` keeps                                          |
 | bundled, in the app                 | plugins embedded with `go:embed`                              |
 
-Plugins live in `~/.mayoi` on every system (`%USERPROFILE%\.mayoi` on Windows), not in the data folder that
+Plugins live in `~/.lidelle` on every system (`%USERPROFILE%\.lidelle` on Windows), not in the data folder that
 `docs/SETTINGS.md` describes: it is a short, fixed path that people, agents and dotfile repositories find without
 knowing the system's conventions. Settings and state stay in the data folder. Two details:
 
-- With `MAYOI_DATA_DIR` set, plugins, scripts and storage are read from that folder instead, so a trial setup and
-  the tests never touch `~/.mayoi`.
-- Opening the home folder itself reads `~/.mayoi/settings.json` as that folder's settings, as with any folder.
+- With `LIDELLE_DATA_DIR` set, plugins, scripts and storage are read from that folder instead, so a trial setup and
+  the tests never touch `~/.lidelle`.
+- Opening the home folder itself reads `~/.lidelle/settings.json` as that folder's settings, as with any folder.
   The plugin folders beside it don't affect that.
 
 The plugins folder is watched: a plugin added, changed or removed is loaded again, the way `settings.json` is
 applied.
 
-### The `mayoi plugin` command
+### The `lidelle plugin` command
 
 ```
-mayoi plugin new <name>            scaffold a plugin with plugin.json, main.ts and mayoi.d.ts
-mayoi plugin dev <folder>          link a folder into plugins/, reload it on each save, follow its log
-mayoi plugin install <git-url>[@ref]    or a name from the index (phase 4)
-mayoi plugin update [<name>]
-mayoi plugin remove <name>
-mayoi plugin list                  name, version, source, enabled, and the last error
-mayoi plugin pack <folder>         bundle npm imports into the folder (phase 4)
+lidelle plugin new <name>            scaffold a plugin with plugin.json, main.ts and lidelle.d.ts
+lidelle plugin dev <folder>          link a folder into plugins/, reload it on each save, follow its log
+lidelle plugin install <git-url>[@ref]    or a name from the index (phase 4)
+lidelle plugin update [<name>]
+lidelle plugin remove <name>
+lidelle plugin list                  name, version, source, enabled, and the last error
+lidelle plugin pack <folder>         bundle npm imports into the folder (phase 4)
 ```
 
-These work on the folder, not through the running app, so they work with Mayoi closed; a running Mayoi sees the
+These work on the folder, not through the running app, so they work with Lidelle closed; a running Lidelle sees the
 folder change. `install` clones with the system's `git` into a temporary folder, checks the manifest, then moves it
 into place.
 
 ### Later: an index and a Plugins page (phase 4)
 
-- The [`mayoi-editor`](https://github.com/mayoi-editor) organisation on GitHub, where Mayoi itself will move too,
-  holds the index repository, `mayoi-editor/plugins`, with an `index.json` of name, description, repository and
-  tags, added to by pull request, and the plugins the Mayoi project maintains itself, as `plugin-<name>`:
-  `mayoi-editor/plugin-prettier`, `mayoi-editor/plugin-eslint`. `mayoi plugin install prettier` resolves a bare
-  name through the index.
+- A configured plugin index lists the name, description, Git repository and tags for each plugin.
+  `lidelle plugin install <name>` resolves a bare name through the index.
 - A **Plugins** page in the settings window: search the index, install, update, disable, remove, and see each
   plugin's commands, settings and last error.
-- `plugins.json` goes into settings sync. On another machine, Mayoi installs the plugins it brings at the same
+- `plugins.json` goes into settings sync. On another machine, Lidelle installs the plugins it brings at the same
   commits, in the background, and says so in a notification; removing or disabling one syncs the same way.
-- Updates are checked when Mayoi checks its own.
+- Updates are checked when Lidelle checks its own.
 
 ## Settings
 
@@ -391,16 +388,16 @@ into place.
 ```
 
 `plugins` is one key in `Prefs`, a map of each plugin's settings as JSON, checked against the schema its manifest
-declares. A folder's `.mayoi/settings.json` may set a plugin's settings but not enable one.
+declares. A folder's `.lidelle/settings.json` may set a plugin's settings but not enable one.
 
 ## Agents
 
-- An agent already drives Mayoi with `mayoi run`, and plugin commands are commands, so a plugin is a tool an agent can
+- An agent already drives Lidelle with `lidelle run`, and plugin commands are commands, so a plugin is a tool an agent can
   call, with an argument.
 - With no build step and hot reload, an agent can write a plugin into `plugins/` and see it work at once.
-  `mayoi plugin new` writes an `AGENTS.md` beside `mayoi.d.ts` that tells an agent how plugins work.
+  `lidelle plugin new` writes an `AGENTS.md` beside `lidelle.d.ts` that tells an agent how plugins work.
 - `ai.complete` lets a plugin use Mon's gateway when the user is signed in, as AI commit messages do.
-- A plugin adds a coding agent to the **Sessions** view with `contributes.agents`. The agents Mayoi knows and those of
+- A plugin adds a coding agent to the **Sessions** view with `contributes.agents`. The agents Lidelle knows and those of
   plugins are rows of one table in `internal/agents` (id, names, icon, tint, resume, and how to list): a reader of
   files, a declared glob with JSON field paths, or a `List` function, which for a plugin is a request to its
   `agents.register` function. The scanner runs a `List` on a goroutine of its own, waits `ListWait` (1.5 s) and gives
@@ -408,7 +405,7 @@ declares. A folder's `.mayoi/settings.json` may set a plugin's settings but not 
 
 ## Bundled plugins
 
-Mayoi's own features move onto the API, embedded in the app. Each is a test of the API:
+Lidelle's own features move onto the API, embedded in the app. Each is a test of the API:
 
 | Feature                     | Needs                                    | Phase |
 | --------------------------- | ---------------------------------------- | ----- |
@@ -432,14 +429,14 @@ New:
 | `internal/plugin/registry.go` | finding plugins, contributions, activation events, enabling and disabling             |
 | `internal/plugin/actor.go`    | the goroutine, mailbox, watchdog and budgets of one plugin                           |
 | `internal/plugin/runtime.go`  | the only file that imports moejs: compile, importer, options, event loop, errors      |
-| `internal/plugin/api.go`      | the `mayoi` module, calling a `Host` interface that the app implements                |
+| `internal/plugin/api.go`      | the `lidelle` module, calling a `Host` interface that the app implements                |
 | `internal/plugin/install.go`  | install, update, remove, `plugins.json`                                               |
-| `internal/plugin/types/`      | `mayoi.d.ts`, generated, and `go generate` for it                                     |
-| `cmd/mayoi/plugins.go`        | the `Host`: commands, editors, documents, notifications, through `a.post`            |
-| `cmd/mayoi/pluginview.go`     | drawing declarative views                                                             |
-| `cmd/mayoi/pluginweb.go`      | webview panels                                                                         |
-| `cmd/mayoi/problems.go`       | diagnostics in the editor and the Problems view                                       |
-| `cmd/mayoi/pluginlog.go`      | the Plugin Log tab and Show Running Plugins                                           |
+| `internal/plugin/types/`      | `lidelle.d.ts`, generated, and `go generate` for it                                     |
+| `cmd/lidelle/plugins.go`        | the `Host`: commands, editors, documents, notifications, through `a.post`            |
+| `cmd/lidelle/pluginview.go`     | drawing declarative views                                                             |
+| `cmd/lidelle/pluginweb.go`      | webview panels                                                                         |
+| `cmd/lidelle/problems.go`       | diagnostics in the editor and the Problems view                                       |
+| `cmd/lidelle/pluginlog.go`      | the Plugin Log tab and Show Running Plugins                                           |
 | `plugins/`                    | bundled plugins, embedded                                                              |
 | `docs/PLUGINS.md`             | the author's guide                                                                    |
 
@@ -448,15 +445,15 @@ Changed:
 | Path                                 | Change                                                                       |
 | ------------------------------------ | ---------------------------------------------------------------------------- |
 | `go.mod`                             | moejs v0.1.0                                                                  |
-| `cmd/mayoi/commands.go`              | plugin commands in `commandsIn`; Reload Plugins, Open Plugins Folder, Show Running Plugins, Run Selection as Script |
-| `cmd/mayoi/commandpalette.go`        | `commandGroup` for plugin and script ids                                     |
-| `cmd/mayoi/keymap.go`                | plugin keybindings between the defaults and the user's                       |
-| `cmd/mayoi/platform.go`              | the Plugins menu and context-menu items                                      |
-| `cmd/mayoi/app.go`                   | `saveDoc` waits for `willSave`; open and change events                       |
-| `cmd/mayoi/view.go`, `sidebar.go`    | plugin status items and sidebar slots                                        |
-| `cmd/mayoi/decorations.go`           | diagnostic underlines                                                         |
-| `cmd/mayoi/main.go`                  | start the registry; `--disable-plugins`                                      |
-| `cmd/mayoi/prefswindow.go`           | plugin settings sections; the Plugins page in phase 4                       |
+| `cmd/lidelle/commands.go`              | plugin commands in `commandsIn`; Reload Plugins, Open Plugins Folder, Show Running Plugins, Run Selection as Script |
+| `cmd/lidelle/commandpalette.go`        | `commandGroup` for plugin and script ids                                     |
+| `cmd/lidelle/keymap.go`                | plugin keybindings between the defaults and the user's                       |
+| `cmd/lidelle/platform.go`              | the Plugins menu and context-menu items                                      |
+| `cmd/lidelle/app.go`                   | `saveDoc` waits for `willSave`; open and change events                       |
+| `cmd/lidelle/view.go`, `sidebar.go`    | plugin status items and sidebar slots                                        |
+| `cmd/lidelle/decorations.go`           | diagnostic underlines                                                         |
+| `cmd/lidelle/main.go`                  | start the registry; `--disable-plugins`                                      |
+| `cmd/lidelle/prefswindow.go`           | plugin settings sections; the Plugins page in phase 4                       |
 | `internal/cli/request.go`            | the `plugin` subcommand                                                      |
 | `internal/settings`                  | `Plugins`, `FormatOnSave` in `Prefs`; schema of plugin settings             |
 | `internal/cloudsync`                 | `plugins.json` (phase 4)                                                     |
@@ -469,10 +466,10 @@ Each phase ships on its own and is useful on its own.
 
 **Phase 0, foundation.** `internal/plugin` with actors, activation, budgets and TypeScript; commands, keybindings and
 menus; `editor`, `document`, `workspace`, `window`, `settings`, `storage`, `log`; user scripts; Reload Plugins, the
-Plugin Log, Show Running Plugins, `--disable-plugins`; `mayoi plugin new/dev/install/update/remove/list`;
-`mayoi.d.ts`; `docs/PLUGINS.md`.
+Plugin Log, Show Running Plugins, `--disable-plugins`; `lidelle plugin new/dev/install/update/remove/list`;
+`lidelle.d.ts`; `docs/PLUGINS.md`.
 Done when: a TypeScript plugin installed from Git adds a command that edits the selection as one undo step, runs from
-the palette, a keybinding and `mayoi run`, works on an SSH folder, reloads on save under `mayoi plugin dev`, and a
+the palette, a keybinding and `lidelle run`, works on an SSH folder, reloads on save under `lidelle plugin dev`, and a
 `while (true) {}` in it is interrupted without a dropped frame.
 
 **Phase 1, editor platform.** Events, `process`, `fetch`, diagnostics and the Problems view, formatters and format on
@@ -490,7 +487,7 @@ Done when: every built-in theme and the Mermaid preview look and behave as in th
 plugins.
 
 **Phase 4, ecosystem.** The index repository, the Plugins page, plugins in settings sync, update checks,
-`mayoi plugin pack`, `ai`.
+`lidelle plugin pack`, `ai`.
 
 **Phase 5, language servers.** The LSP client and `languageServers`.
 
@@ -498,8 +495,8 @@ plugins.
 
 - **moejs is young.** Pinned, wrapped in one file, smoke-tested on upgrade. If it stalls, the wrapper is where goja or
   a fork would go in.
-- **The API is a promise.** Once plugins exist, changing the `mayoi` module breaks them. Phase 0 marks the API
-  unstable in the docs, and the `mayoi` field of the manifest lets Mayoi refuse a plugin it would break.
+- **The API is a promise.** Once plugins exist, changing the `lidelle` module breaks them. Phase 0 marks the API
+  unstable in the docs, and the `lidelle` field of the manifest lets Lidelle refuse a plugin it would break.
 - **Blocking host calls.** An interrupt does not stop Go code that waits, so every host function takes the call's
   context. A test checks each one.
 - **Frames.** Plugin views are drawn each frame from the last tree a plugin sent, never by calling the plugin during a

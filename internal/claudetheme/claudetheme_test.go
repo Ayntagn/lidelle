@@ -13,7 +13,7 @@ import (
 func newStore(t *testing.T) Store {
 	t.Helper()
 	dir := t.TempDir()
-	return Store{ConfigDir: filepath.Join(dir, "claude"), StatePath: filepath.Join(dir, "mayoi", "claude-theme.json")}
+	return Store{ConfigDir: filepath.Join(dir, "claude"), StatePath: filepath.Join(dir, "lidelle", "claude-theme.json")}
 }
 
 func write(t *testing.T, path, data string) {
@@ -42,13 +42,13 @@ func exists(path string) bool {
 
 func theme(accent string) func(string) Theme {
 	return func(string) Theme {
-		return Theme{Name: "Mayoi", Base: "dark", Overrides: map[string]string{"claude": accent}}
+		return Theme{Name: "Lidelle", Base: "dark", Overrides: map[string]string{"claude": accent}}
 	}
 }
 
 // Turning the sync on writes the theme and chooses it, keeping the other
 // settings as they were; an update rewrites the theme; turning it off
-// chooses the theme before it again and removes Mayoi's file.
+// chooses the theme before it again and removes Lidelle's file.
 func TestApplyUpdateRestore(t *testing.T) {
 	s := newStore(t)
 	orig := "{\n  \"model\": \"opus\",\n  \"theme\": \"dark-daltonized\",\n  \"env\": {\"A\": \"1\"}\n}\n"
@@ -58,7 +58,7 @@ func TestApplyUpdateRestore(t *testing.T) {
 	if err != nil || r.Previous != "dark-daltonized" || gotPrev != "dark-daltonized" || r.Lost {
 		t.Fatalf("apply %+v %v, build saw %q", r, err, gotPrev)
 	}
-	want := "{\n  \"model\": \"opus\",\n  \"theme\": \"custom:mayoi\",\n  \"env\": {\"A\": \"1\"}\n}\n"
+	want := "{\n  \"model\": \"opus\",\n  \"theme\": \"custom:lidelle\",\n  \"env\": {\"A\": \"1\"}\n}\n"
 	if got := read(t, s.settingsPath()); got != want {
 		t.Errorf("settings %q", got)
 	}
@@ -81,7 +81,7 @@ func TestApplyUpdateRestore(t *testing.T) {
 		t.Errorf("restored %q", got)
 	}
 	if exists(s.themePath()) || exists(s.StatePath) {
-		t.Error("Mayoi's theme or state stayed")
+		t.Error("Lidelle's theme or state stayed")
 	}
 	// Once more, which does nothing.
 	if err := s.Restore(); err != nil {
@@ -96,7 +96,7 @@ func TestNoPreviousTheme(t *testing.T) {
 	if _, err := s.Apply(theme("#ff0000")); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, s.settingsPath()); !strings.Contains(got, `"theme": "custom:mayoi"`) {
+	if got := read(t, s.settingsPath()); !strings.Contains(got, `"theme": "custom:lidelle"`) {
 		t.Errorf("settings %q", got)
 	}
 	if err := s.Restore(); err != nil {
@@ -111,7 +111,7 @@ func TestNoPreviousTheme(t *testing.T) {
 	if _, err := s.Apply(theme("#ff0000")); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, s.settingsPath()); got != `{"model": "opus", "theme": "custom:mayoi"}` {
+	if got := read(t, s.settingsPath()); got != `{"model": "opus", "theme": "custom:lidelle"}` {
 		t.Errorf("settings %q", got)
 	}
 	if err := s.Restore(); err != nil {
@@ -122,7 +122,7 @@ func TestNoPreviousTheme(t *testing.T) {
 	}
 }
 
-// A theme chosen in Claude Code after Mayoi's stops the sync, and turning
+// A theme chosen in Claude Code after Lidelle's stops the sync, and turning
 // the sync off leaves it.
 func TestManualChoiceWins(t *testing.T) {
 	s := newStore(t)
@@ -136,7 +136,7 @@ func TestManualChoiceWins(t *testing.T) {
 		t.Fatalf("apply %+v %v", r, err)
 	}
 	if strings.Contains(read(t, s.themePath()), "#00ff00") || read(t, s.settingsPath()) != `{"theme": "dark-ansi"}` {
-		t.Error("Mayoi wrote after a manual choice")
+		t.Error("Lidelle wrote after a manual choice")
 	}
 	if r, _ := s.Apply(theme("#00ff00")); !r.Lost {
 		t.Error("the sync came back by itself")
@@ -148,7 +148,7 @@ func TestManualChoiceWins(t *testing.T) {
 		t.Error("turning off undid the manual choice")
 	}
 	if exists(s.themePath()) {
-		t.Error("Mayoi's unused theme stayed")
+		t.Error("Lidelle's unused theme stayed")
 	}
 	// Turning it on again takes over, and remembers the manual choice.
 	if r, err := s.Apply(theme("#0000ff")); err != nil || r.Lost || r.Previous != "dark-ansi" {
@@ -156,9 +156,9 @@ func TestManualChoiceWins(t *testing.T) {
 	}
 }
 
-// A theme file of Mayoi's name that Mayoi did not write, and a
+// A theme file of Lidelle's name that Lidelle did not write, and a
 // settings.json that is not JSON, stay as they are.
-func TestLeavesWhatIsNotMayois(t *testing.T) {
+func TestLeavesWhatIsNotLidelles(t *testing.T) {
 	s := newStore(t)
 	write(t, s.themePath(), `{"name": "Mine", "base": "light", "overrides": {}}`)
 	_, err := s.Apply(theme("#ff0000"))
@@ -167,7 +167,7 @@ func TestLeavesWhatIsNotMayois(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	if exists(s.settingsPath()) || exists(s.StatePath) || !strings.Contains(read(t, s.themePath()), "Mine") {
-		t.Error("Mayoi wrote over a theme of the person's")
+		t.Error("Lidelle wrote over a theme of the person's")
 	}
 
 	s = newStore(t)
@@ -176,7 +176,7 @@ func TestLeavesWhatIsNotMayois(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	if read(t, s.settingsPath()) != `{"theme": "dark",` || exists(s.themePath()) {
-		t.Error("Mayoi wrote over a malformed settings.json")
+		t.Error("Lidelle wrote over a malformed settings.json")
 	}
 	write(t, s.settingsPath(), `[]`)
 	if _, err := s.Apply(theme("#ff0000")); !errors.Is(err, ErrMalformed) {
@@ -242,7 +242,7 @@ func TestRapidToggles(t *testing.T) {
 	}
 }
 
-// A new config folder takes Mayoi's theme from the old one first.
+// A new config folder takes Lidelle's theme from the old one first.
 func TestMovesFolder(t *testing.T) {
 	s := newStore(t)
 	write(t, s.settingsPath(), `{"theme": "light"}`)
@@ -254,7 +254,7 @@ func TestMovesFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if read(t, s.settingsPath()) != `{"theme": "light"}` || exists(s.themePath()) || !exists(other.themePath()) {
-		t.Error("the old folder kept Mayoi's theme")
+		t.Error("the old folder kept Lidelle's theme")
 	}
 }
 

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode"
 
-	"mayoi/internal/kernel/syntax/model"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/syntax/model"
+	"lidelle/internal/kernel/text"
 )
 
 const MaxSVGBytes = 4 << 20

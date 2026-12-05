@@ -2,14 +2,14 @@ package cli
 
 import "testing"
 
-// TestContextMenus checks the keys and commands of the "Open with Mayoi"
+// TestContextMenus checks the keys and commands of the "Open with Lidelle"
 // item, which must match those the installer writes.
 func TestContextMenus(t *testing.T) {
-	exe := `C:\Users\Jane\AppData\Local\Programs\Mayoi\Mayoi.exe`
+	exe := `C:\Users\Jane\AppData\Local\Programs\Lidelle\Lidelle.exe`
 	want := map[string]string{
-		`Software\Classes\*\shell\dev.mayoi.editor`:                    `"` + exe + `" "%1"`,
-		`Software\Classes\Directory\shell\dev.mayoi.editor`:            `"` + exe + `" "%1"`,
-		`Software\Classes\Directory\Background\shell\dev.mayoi.editor`: `"` + exe + `" "%V"`,
+		`Software\Classes\*\shell\com.lidelle.go`:                    `"` + exe + `" "%1"`,
+		`Software\Classes\Directory\shell\com.lidelle.go`:            `"` + exe + `" "%1"`,
+		`Software\Classes\Directory\Background\shell\com.lidelle.go`: `"` + exe + `" "%V"`,
 	}
 	if len(contextMenus) != len(want) {
 		t.Fatalf("%d menus, want %d", len(contextMenus), len(want))

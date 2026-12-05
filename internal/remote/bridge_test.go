@@ -116,7 +116,7 @@ func TestBridgeStaysWhileHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd.Stdout = io.Discard
-	cmd.Env = append(os.Environ(), "MAYOI_CLI=1")
+	cmd.Env = append(os.Environ(), "LIDELLE_CLI=1")
 	done := watchCmd(t, cmd)
 	select {
 	case err := <-done:

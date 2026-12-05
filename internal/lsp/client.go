@@ -261,7 +261,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 			},
 			"workspace": workspaceCaps,
 		},
-		"clientInfo": map[string]any{"name": "Mayoi"},
+		"clientInfo": map[string]any{"name": "Lidelle"},
 	}
 	res, err := c.Call(ctx, "initialize", params)
 	if err != nil {
@@ -610,7 +610,7 @@ func (c *Client) notified(method string, params json.RawMessage) {
 	}
 }
 
-// LanguageID is the protocol's identifier of a language Mayoi names, as
+// LanguageID is the protocol's identifier of a language Lidelle names, as
 // the highlighter does, for the document at uri: "c++" is "cpp", and JSX
 // and TSX are their own, which servers parse by it.
 func LanguageID(language, uri string) string {

@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"mayoi/internal/remote"
+	"lidelle/internal/remote"
 )
 
-// Request is what the mayoi command asks the running app.
+// Request is what the lidelle command asks the running app.
 type Request struct {
 	// Cwd is the directory the command ran in, which picks the project
 	// it acts on.
@@ -39,10 +39,10 @@ type Request struct {
 	Run []Command `json:"run,omitempty"`
 	// List asks for the commands.
 	List bool `json:"list,omitempty"`
-	// Settings is what `mayoi settings` asks of the preferences, which
+	// Settings is what `lidelle settings` asks of the preferences, which
 	// the command does itself rather than the app.
 	Settings *Settings `json:"settings,omitempty"`
-	// DisablePlugins turns off the plugins but those Mayoi comes with,
+	// DisablePlugins turns off the plugins but those Lidelle comes with,
 	// until the app starts again.
 	DisablePlugins bool `json:"disablePlugins,omitempty"`
 }
@@ -62,11 +62,11 @@ type Command struct {
 	Arg string `json:"arg,omitempty"`
 }
 
-// Settings is what `mayoi settings` does with the preferences: list
+// Settings is what `lidelle settings` does with the preferences: list
 // them, read some, or change some.
 //
-// The mayoi command changes the settings' files itself, so that it works
-// while the app is not running, and a Mayoi running reads them again as
+// The lidelle command changes the settings' files itself, so that it works
+// while the app is not running, and a Lidelle running reads them again as
 // it does the file a person saves.
 type Settings struct {
 	// Verb is what it does with the preferences: "" or "list" lists them
@@ -80,7 +80,7 @@ type Settings struct {
 	// Changes are what it changes, in order.
 	Changes []Change `json:"changes,omitempty"`
 	// Folder acts on the preferences of the folder the command ran in,
-	// in its .mayoi/settings.json, rather than on the person's.
+	// in its .lidelle/settings.json, rather than on the person's.
 	Folder bool `json:"folder,omitempty"`
 }
 
@@ -130,13 +130,13 @@ var (
 	ErrVersion = errors.New("version")
 )
 
-// Usage is what mayoi --help prints.
-const Usage = `Usage: mayoi [options] [folder or file]...
-       mayoi settings [list | get <key>... | set <key>=<value>... | unset <key>...]
-       mayoi run <command>[=<argument>]...
-       mayoi commands
+// Usage is what lidelle --help prints.
+const Usage = `Usage: lidelle [options] [folder or file]...
+       lidelle settings [list | get <key>... | set <key>=<value>... | unset <key>...]
+       lidelle run <command>[=<argument>]...
+       lidelle commands
 
-Opens folders and files in Mayoi, starting it if it isn't running.
+Opens folders and files in Lidelle, starting it if it isn't running.
 
 Options:
   -g, --goto <file:line[:column]>  Open a file at a line and column
@@ -148,7 +148,7 @@ Options:
   -f, --folder                     Act on the current folder's own settings
       --remote <host:/path>        Open a folder on an SSH host
       --window <folder>            Act on the window that has the folder open
-      --disable-plugins            Turn off the plugins until Mayoi starts again
+      --disable-plugins            Turn off the plugins until Lidelle starts again
   -h, --help                       Print this help
   -v, --version                    Print the version
 
@@ -158,7 +158,7 @@ Commands:
                     value of a first launch again. A value is JSON when it is,
                     as 16, true or ["a"], else text, as claude. With
                     --folder, the preferences of the current folder, in its
-                    .mayoi/settings.json, of those a folder chooses.
+                    .lidelle/settings.json, of those a folder chooses.
                     set key+=item adds an item to a list and key-=item takes
                     one away, rather than the list whole, and a look of a
                     project on the rail is told a field at a time, as
@@ -169,27 +169,27 @@ Commands:
                     file.openFolder=<folder> or go.line=<line[:column]>.
   commands          List the commands, their names, shortcuts and arguments
   plugin <command>  Install, update, remove, write and pack plugins: see
-                    mayoi plugin --help
+                    lidelle plugin --help
 
 Examples:
-  mayoi .
-  mayoi -g main.go:42:7
-  mayoi -d old.txt new.txt
-  git config difftool.mayoi.cmd 'mayoi -w -d "$LOCAL" "$REMOTE"'
-  git config mergetool.mayoi.cmd 'mayoi -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED"'
-  git config core.editor "mayoi -w"
-  mayoi run view.terminal git.pull
-  mayoi run view.theme.claude
-  mayoi settings
-  mayoi settings get theme
-  mayoi settings set fontSize=16 vim=true
-  mayoi settings --folder set autoSave=false
-  mayoi settings unset theme
-  mayoi settings set 'aiSecretFiles+=*.pem'
-  mayoi settings set projectTabStyle.'~/src/mayoi'.label=MG
+  lidelle .
+  lidelle -g main.go:42:7
+  lidelle -d old.txt new.txt
+  git config difftool.lidelle.cmd 'lidelle -w -d "$LOCAL" "$REMOTE"'
+  git config mergetool.lidelle.cmd 'lidelle -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED"'
+  git config core.editor "lidelle -w"
+  lidelle run view.terminal git.pull
+  lidelle run view.theme.claude
+  lidelle settings
+  lidelle settings get theme
+  lidelle settings set fontSize=16 vim=true
+  lidelle settings --folder set autoSave=false
+  lidelle settings unset theme
+  lidelle settings set 'aiSecretFiles+=*.pem'
+  lidelle settings set projectTabStyle.'~/src/lidelle'.label=MG
 `
 
-// Parse reads the mayoi command's arguments, run in cwd.
+// Parse reads the lidelle command's arguments, run in cwd.
 func Parse(args []string, cwd string) (Request, error) {
 	r := Request{Cwd: cwd}
 	abs := func(p string) string {
@@ -293,7 +293,7 @@ func Parse(args []string, cwd string) (Request, error) {
 			}
 		case "-f", "--folder":
 			if r.Settings == nil {
-				return r, fmt.Errorf("%s takes the settings: mayoi settings --folder set <key>=<value>", name)
+				return r, fmt.Errorf("%s takes the settings: lidelle settings --folder set <key>=<value>", name)
 			}
 			r.Settings.Folder = true
 		case "--disable-plugins":
@@ -307,7 +307,7 @@ func Parse(args []string, cwd string) (Request, error) {
 	}
 	switch {
 	case sub == "run" && len(r.Run) == 0:
-		return r, errors.New("run needs a command: mayoi commands lists them")
+		return r, errors.New("run needs a command: lidelle commands lists them")
 	case sub == "settings":
 		if r.Paths != nil || r.Diff != nil || r.Merge != nil || r.Remote != "" || r.NewWindow || r.Wait || r.Window != "" || r.DisablePlugins {
 			return r, errors.New("settings takes only its preferences, and --folder")
@@ -328,23 +328,23 @@ func Parse(args []string, cwd string) (Request, error) {
 	return r, nil
 }
 
-// word takes a word of a mayoi settings: what it does with the
+// word takes a word of a lidelle settings: what it does with the
 // preferences, or else a key to read, or a key and the value to give it.
 func (s *Settings) word(arg string) error {
 	if s.Verb == "" {
 		if len(s.Changes) > 0 {
-			return errors.New("a preference needs set or unset before it, as mayoi settings set fontSize=16")
+			return errors.New("a preference needs set or unset before it, as lidelle settings set fontSize=16")
 		}
 		switch arg {
 		case "list", "get", "set", "unset":
 			s.Verb = arg
 			return nil
 		}
-		return fmt.Errorf("no settings command %q: mayoi settings lists, gets, sets or unsets them", arg)
+		return fmt.Errorf("no settings command %q: lidelle settings lists, gets, sets or unsets them", arg)
 	}
 	switch s.Verb {
 	case "list":
-		return fmt.Errorf("list takes no %q: mayoi settings get <key> reads one", arg)
+		return fmt.Errorf("list takes no %q: lidelle settings get <key> reads one", arg)
 	case "get":
 		s.Keys = append(s.Keys, arg)
 		return nil
@@ -381,23 +381,23 @@ func (s *Settings) item(op, key, item string) error {
 	return nil
 }
 
-// check reports what a mayoi settings lacks to do what it asks.
+// check reports what a lidelle settings lacks to do what it asks.
 func (s *Settings) check() error {
 	switch s.Verb {
 	case "get":
 		if len(s.Changes) > 0 {
-			return errors.New("get only reads preferences: mayoi settings set changes them")
+			return errors.New("get only reads preferences: lidelle settings set changes them")
 		}
 		if len(s.Keys) == 0 {
-			return errors.New("get needs a preference: mayoi settings lists them")
+			return errors.New("get needs a preference: lidelle settings lists them")
 		}
 	case "list":
 		if len(s.Changes) > 0 {
-			return errors.New("list only reads preferences: mayoi settings set changes them")
+			return errors.New("list only reads preferences: lidelle settings set changes them")
 		}
 	case "set", "unset":
 		if len(s.Changes) == 0 {
-			return fmt.Errorf("%s needs a preference: mayoi settings lists them", s.Verb)
+			return fmt.Errorf("%s needs a preference: lidelle settings lists them", s.Verb)
 		}
 	}
 	return nil
@@ -434,7 +434,7 @@ func folderKey(key string, abs func(string) string) string {
 	return strings.Join(segs, ".")
 }
 
-// prefValue is the value of a preference as mayoi settings set gives it:
+// prefValue is the value of a preference as lidelle settings set gives it:
 // the JSON where it is JSON, as 16, true or ["a"], else the text as it
 // is, which is a text of the settings.
 func prefValue(s string) json.RawMessage {

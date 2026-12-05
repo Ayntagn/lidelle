@@ -122,7 +122,7 @@ The system webview requests byte ranges from a loopback listener scoped to the f
 `;
 
 test('#330 is asked for the four sections it lacks, and its summary says so', () => {
-  const url = 'https://github.com/sorrycc/Mayoi/blob/main/.github/pull_request_template.md';
+  const url = 'https://github.com/example/editor/blob/main/.github/pull_request_template.md';
   assert.equal(summary(check(pr330), url), `### PR description: 4 template sections to fill in
 
 This check reads only the pull request description. Edit the description and it runs again; no new push is needed.

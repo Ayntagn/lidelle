@@ -15,10 +15,10 @@ import (
 )
 
 // bridgeArg starts the internal process that carries one command's
-// standard streams. It is not a mayoi command: main recognizes it before
+// standard streams. It is not a lidelle command: main recognizes it before
 // the command client and the single-instance lock, and this process does
-// not set MAYOI_CLI or open a window.
-const bridgeArg = "--mayoi-bridge"
+// not set LIDELLE_CLI or open a window.
+const bridgeArg = "--lidelle-bridge"
 
 // HandleBridge runs that process when args ask for it, and does not
 // return: the process exits with the remote command's status. Any other
@@ -346,14 +346,14 @@ func (c *Conn) bridgeCommand(stdin io.Reader, script string, args ...string) (*e
 // this same binary, in tests, block in init instead of bridging.
 func bridgeEnv() []string {
 	skip := map[string]bool{
-		"MAYOI_FAKE_LSP":           true,
-		"MAYOI_FAKE_WSL":           true,
-		"MAYOI_FAKE_WSL_LOG":       true,
-		"MAYOI_FAKE_WSL_NAMES":     true,
-		"MAYOI_FAKE_WSL_STOP":      true,
-		"MAYOI_TEST_RESOLVER":      true,
-		"MAYOI_TEST_RESOLVER_MODE": true,
-		"MAYOI_TEST_WORKER":        true,
+		"LIDELLE_FAKE_LSP":           true,
+		"LIDELLE_FAKE_WSL":           true,
+		"LIDELLE_FAKE_WSL_LOG":       true,
+		"LIDELLE_FAKE_WSL_NAMES":     true,
+		"LIDELLE_FAKE_WSL_STOP":      true,
+		"LIDELLE_TEST_RESOLVER":      true,
+		"LIDELLE_TEST_RESOLVER_MODE": true,
+		"LIDELLE_TEST_WORKER":        true,
 	}
 	env := os.Environ()
 	out := make([]string, 0, len(env))

@@ -2,22 +2,33 @@
 # Sets a new version in mygo.json, commits it as v<version> with a tag of the
 # same name, and pushes main and the tag, which makes the
 # Release workflow build and publish it.
-# Usage: scripts/bump.sh <version | patch | minor | major>
+# Usage: scripts/bump.sh <version | patch | minor | major> <owner/repo>
 #
 # The "## Unreleased" section of CHANGELOG.md becomes "## <version>" in the
 # same commit, unless a "## <version>" section is there already: the update
 # window shows it, it is the notes of the GitHub release, and the release
 # fails without it. Pre-release versions such as 1.2.0-beta.1 are refused,
-# as Mayoi has no beta channel yet.
+# as Lidelle has no beta channel yet.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-if [ $# -ne 1 ]; then
+if [ $# -ne 2 ]; then
     sed -n '2,11s/^# \{0,1\}//p' "$0" >&2
     exit 1
 fi
 
 cd "$ROOT"
+REPO="$2"
+if [[ ! "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "Expected the Lidelle GitHub repository in owner/repo form." >&2
+    exit 1
+fi
+for URL in "$(git remote get-url origin)" "$(git remote get-url --push origin)"; do
+    case "${URL%.git}" in
+        "https://github.com/$REPO" | "git@github.com:$REPO" | "ssh://git@github.com/$REPO") ;;
+        *) echo "Set origin's fetch and push URLs to $REPO before making a release." >&2; exit 1 ;;
+    esac
+done
 CURRENT="$(/usr/bin/python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
 # Prints the new version, or fails when the argument isn't a version or
 # keyword or doesn't come after the current version.
@@ -64,7 +75,7 @@ if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null || [ -n "$REMOTE_T
     echo "Tag $TAG exists already." >&2
     exit 1
 fi
-if gh release view "$TAG" >/dev/null 2>&1; then
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     echo "Release $TAG exists already." >&2
     exit 1
 fi
@@ -125,4 +136,4 @@ scripts/release-notes.sh "$VERSION"
 echo
 
 git push --quiet --atomic origin main "$TAG"
-echo "==> pushed $TAG. The Release workflow: https://github.com/sorrycc/Mayoi/actions/workflows/release.yml"
+echo "==> pushed $TAG. Release workflow at https://github.com/$REPO/actions/workflows/release.yml"

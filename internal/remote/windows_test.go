@@ -191,8 +191,8 @@ func TestFakeWindowsHost(t *testing.T) {
 
 	// A program runs in the folder, with its arguments as they are and
 	// the environment given, its input and output as they are.
-	cmd, err := c.Exec(dir, []string{"MAYOI_X=it's"}, []string{"HOME"}, strings.NewReader("in\x00put"), "sh",
-		"-c", `printf '%s|%s|%s|' "$1" "$MAYOI_X" "${HOME-unset}"; pwd; cat; exit 4`, "sh", `a "b" \c`)
+	cmd, err := c.Exec(dir, []string{"LIDELLE_X=it's"}, []string{"HOME"}, strings.NewReader("in\x00put"), "sh",
+		"-c", `printf '%s|%s|%s|' "$1" "$LIDELLE_X" "${HOME-unset}"; pwd; cat; exit 4`, "sh", `a "b" \c`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestFakeWindowsHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := find.Output(); err != nil || strings.TrimSpace(string(b)) != "mayoi:found" {
+	if b, err := find.Output(); err != nil || strings.TrimSpace(string(b)) != "lidelle:found" {
 		t.Fatalf("FindProgram = %q, %v", b, err)
 	}
 }

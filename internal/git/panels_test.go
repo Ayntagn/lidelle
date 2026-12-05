@@ -294,15 +294,15 @@ func TestPanelPullBranchWithConcurrentFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MAYOI_TEST_REAL_GIT", realGit)
+	t.Setenv("LIDELLE_TEST_REAL_GIT", realGit)
 	bin := t.TempDir()
 	// Run another fetch after the remote fetch succeeds, before PullBranch can read its result.
 	script := `#!/bin/sh
-"$MAYOI_TEST_REAL_GIT" "$@" || exit $?
+"$LIDELLE_TEST_REAL_GIT" "$@" || exit $?
 if [ "$1" = fetch ]; then
     for arg do
         if [ "$arg" = source ]; then
-            exec "$MAYOI_TEST_REAL_GIT" fetch source refs/heads/other
+            exec "$LIDELLE_TEST_REAL_GIT" fetch source refs/heads/other
         fi
     done
 fi
@@ -321,7 +321,7 @@ fi
 	if got, err := r.panelCommit("FETCH_HEAD"); err != nil || got != other {
 		t.Fatalf("concurrent fetch result: %q, %v, want %s", got, err, other)
 	}
-	refs, err := r.run(nil, "for-each-ref", "refs/mayoi/pull-branch")
+	refs, err := r.run(nil, "for-each-ref", "refs/lidelle/pull-branch")
 	if err != nil || len(refs) != 0 {
 		t.Fatalf("temporary refs after pull: %q, %v", refs, err)
 	}

@@ -49,7 +49,7 @@ type Field struct {
 	Options []string
 	// Min, Max and Step bound a KindNumber.
 	Min, Max, Step float64
-	// Folder lets a folder's own .mayoi/settings.json choose the
+	// Folder lets a folder's own .lidelle/settings.json choose the
 	// preference for the windows of the folder.
 	Folder bool
 	// Memory is what the windows remember, as which of Source Control's

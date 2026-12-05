@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/text"
 )
 
 type byteChange struct {

@@ -1,28 +1,28 @@
 # Plugins
 
 Plugins add commands, react to the editor, check and format code, draw views and previews, and bring themes, languages,
-snippets and language servers. They are folders of JavaScript or TypeScript that Mayoi runs in its own engine,
+snippets and language servers. They are folders of JavaScript or TypeScript that Lidelle runs in its own engine,
 [moejs](https://github.com/MoeForge/moejs): no Node, no build step, and no webview unless a plugin asks for one.
 
-The API is new and may still change before 1.0. A plugin says which versions of Mayoi it works with in `mayoi`.
+A plugin says which versions of Lidelle it works with in `lidelle`.
 
 ## Using plugins
 
 ### Installing
 
 ```sh
-mayoi plugin install me/word-stats                         # owner/repo of GitHub
-mayoi plugin install https://git.example.com/me/tool.git@v1.2.0
-mayoi plugin install word-stats                            # a name of the index
-mayoi plugin list
-mayoi plugin update                                        # all, or name...
-mayoi plugin remove word-stats
+lidelle plugin install me/word-stats                         # owner/repo of GitHub
+lidelle plugin install https://git.example.com/me/tool.git@v1.2.0
+lidelle plugin install word-stats                            # a name of the index
+lidelle plugin list
+lidelle plugin update                                        # all, or name...
+lidelle plugin remove word-stats
 ```
 
-Or choose **Plugins → Manage Plugins…**, or the **Plugins** page of the settings window: install from a Git URL or
-the index, update, remove, turn each plugin on and off, and change its settings.
+Or choose **Plugins → Manage Plugins…**, or the **Plugins** page of the settings window. Install from a Git URL,
+or from the plugin index when `LIDELLE_PLUGIN_INDEX_URL` is set.
 
-The `mayoi plugin` command works on the plugins folder, so it works with Mayoi closed; a Mayoi that runs loads what
+The `lidelle plugin` command works on the plugins folder, so it works with Lidelle closed; a Lidelle that runs loads what
 changed at once.
 
 Plugins are trusted as settings are: installing one means trusting its code, which runs with your rights. Install
@@ -32,14 +32,14 @@ plugins you know.
 
 | Folder                              | What                                                        |
 | ----------------------------------- | ----------------------------------------------------------- |
-| `~/.mayoi/plugins/<name>/`          | Installed plugins, a folder each                            |
-| `~/.mayoi/plugins/plugins.json`     | Where each plugin installed from Git came from, and its commit |
-| `~/.mayoi/scripts/`                 | User scripts                                                |
-| `~/.mayoi/storage/<name>/`          | What plugins store                                          |
+| `~/.lidelle/plugins/<name>/`          | Installed plugins, a folder each                            |
+| `~/.lidelle/plugins/plugins.json`     | Where each plugin installed from Git came from, and its commit |
+| `~/.lidelle/scripts/`                 | User scripts                                                |
+| `~/.lidelle/storage/<name>/`          | What plugins store                                          |
 
-On Windows, `~` is `%USERPROFILE%`. With `MAYOI_DATA_DIR` set, these folders are in that folder instead.
+On Windows, `~` is `%USERPROFILE%`. With `LIDELLE_DATA_DIR` set, these folders are in that folder instead.
 
-Mayoi comes with plugins of its own: **Word Count** (the words and reading time of a Markdown or text file, in the
+Lidelle comes with plugins of its own: **Word Count** (the words and reading time of a Markdown or text file, in the
 status bar), **TODOs** (the folder's TODO, FIXME and HACK comments, in the sidebar), and the language servers of
 **Go** (`gopls`), **TypeScript** (`typescript-language-server`, for JavaScript too), **Python** (`basedpyright`),
 **Rust** (`rust-analyzer`) and **C/C++** (`clangd`). They start off; turn them on on the **Plugins** page of the
@@ -49,19 +49,19 @@ setting names its program, by name or path, when it is not on the path.
 
 TypeScript's server needs a TypeScript 5 or 6 in the folder's `node_modules`, or its `tsserverPath` setting naming a
 `tsserver.js`. TypeScript 7 has no `tsserver.js` but a server of its own: set `path` to `tsc` or `tsrs`, which then run with
-`--lsp --stdio` while `args` is left as it is. Mayoi says which applies when the server finds no TypeScript.
+`--lsp --stdio` while `args` is left as it is. Lidelle says which applies when the server finds no TypeScript.
 Python's server is basedpyright. Set `path` to `ty` to run `ty server` while `args` is left as it is.
 
-A plugin you install under the name of one Mayoi comes with takes its place; removing it brings Mayoi's back.
-`mayoi --disable-plugins` runs Mayoi's own.
+A plugin you install under the name of one Lidelle comes with takes its place; removing it brings Lidelle's back.
+`lidelle --disable-plugins` runs Lidelle's own.
 
 ### Settings sync
 
-Signed in, the plugins installed from Git follow you to your other machines: Mayoi installs them there at the same
+Signed in, the plugins installed from Git follow you to your other machines: Lidelle installs them there at the same
 commits, and a plugin removed on one machine is removed on the others. A plugin copied in by hand, or linked with
-`mayoi plugin dev`, stays on its machine.
+`lidelle plugin dev`, stays on its machine.
 
-A plugin runs as you do, so whoever can write your synced settings could run code on each of your machines. Mayoi asks
+A plugin runs as you do, so whoever can write your synced settings could run code on each of your machines. Lidelle asks
 before it installs a plugin that sync brings, listing each name and URL. **Cancel** leaves it uninstalled on that
 machine and is not asked again until the plugin changes; an update from the URL a plugin came from installs without
 asking. Sync installs only from `https://`, `ssh://` and `git@` URLs. To keep plugins off sync altogether, add
@@ -78,7 +78,7 @@ asking. Sync installs only from `https://`, `ssh://` and `git@` URLs. To keep pl
   show its log.
 - A command's JavaScript that runs for 10 seconds without a break is stopped, and so is a plugin that keeps more than
   256 MiB. A plugin that stops 3 times in a row is off until **Plugins → Reload Plugins**.
-- `mayoi --disable-plugins` starts Mayoi with only the plugins it comes with.
+- `lidelle --disable-plugins` starts Lidelle with only the plugins it comes with.
 
 ### Settings of plugins
 
@@ -98,12 +98,12 @@ See [SETTINGS.md](SETTINGS.md#plugins).
 ## Writing a plugin
 
 ```sh
-mayoi plugin new word-stats   # writes ./word-stats
+lidelle plugin new word-stats   # writes ./word-stats
 cd word-stats
-mayoi plugin dev              # loads it, and again on each save
+lidelle plugin dev              # loads it, and again on each save
 ```
 
-`mayoi plugin new` writes `plugin.json`, `main.ts`, `mayoi.d.ts` (the types of the API, for your editor) and an
+`lidelle plugin new` writes `plugin.json`, `main.ts`, `lidelle.d.ts` (the types of the API, for your editor) and an
 `AGENTS.md` that tells a coding agent how plugins work: with no build step and a reload on each save, an agent can
 write a plugin and see it work at once.
 
@@ -113,7 +113,7 @@ write a plugin and see it work at once.
 word-stats/
   plugin.json
   main.ts
-  mayoi.d.ts
+  lidelle.d.ts
 ```
 
 ### plugin.json
@@ -125,7 +125,7 @@ word-stats/
   "version": "0.1.0",
   "description": "Words of the selection",
   "author": "Ann",                   // optional, shown on the Plugins page
-  "mayoi": ">=0.19.0",               // the versions of Mayoi it works with
+  "lidelle": ">=0.19.0",               // the versions of Lidelle it works with
   "main": "main.ts",                 // .ts, .js or .mjs
   "activation": ["onCommand:word-stats.count"],
   "enabled": true,                   // optional: false starts it off, until its settings turn it on
@@ -139,7 +139,7 @@ word-stats/
 ```
 
 Every id starts with the plugin's name and a dot. A title takes other languages as `title:<tag>`, for
-**View → Language**. Mayoi's own prefixes, as `file`, `edit`, `view` and `git`, are reserved.
+**View → Language**. Lidelle's own prefixes, as `file`, `edit`, `view` and `git`, are reserved.
 
 #### Activation
 
@@ -152,7 +152,7 @@ A plugin starts when something it names happens, and costs nothing before:
 | `workspaceContains:<glob>`  | The folder has a file the glob matches, as `go.mod`     |
 | `onView:<id>`               | One of its views shows                                  |
 | `onPreview:<id>`            | One of its previews shows                               |
-| `onStartup`                 | Mayoi starts                                            |
+| `onStartup`                 | Lidelle starts                                            |
 | `*`                         | Anything above                                          |
 
 Languages are the highlighter's names in lower case: `go`, `typescript`, `markdown`, `python`, `plaintext`, and the
@@ -162,7 +162,7 @@ languages plugins declare.
 
 | Key               | What it adds                                                                                   |
 | ----------------- | ---------------------------------------------------------------------------------------------- |
-| `commands`        | Commands in the command palette, the shortcuts editor and `mayoi run`. `arg` names what `mayoi run id=arg` gives. |
+| `commands`        | Commands in the command palette, the shortcuts editor and `lidelle run`. `arg` names what `lidelle run id=arg` gives. |
 | `keybindings`     | Shortcuts in keybindings.json's format. A plugin only gets keys that are free; see below.      |
 | `menus`           | `plugins` (the Plugins menu), `editor/context`, `explorer/context` and `tab/context`, whose commands get the path |
 | `settings`        | Settings under `plugins.<name>` in settings.json, edited on the Plugins page: `type` is `boolean`, `number`, `string` or `array` (of strings, typed as words apart), with `enum` for a choice |
@@ -171,7 +171,7 @@ languages plugins declare.
 | `previews`        | Previews beside the source of the files a `pattern` matches, `output` `svg`, `markdown` or `view` |
 | `formatters`      | Formatters of `languages`, for **Format Document** and `formatOnSave`                          |
 | `webviews`        | Panels of HTML from the plugin's folder, in the sidebar                                        |
-| `themes`          | Themes, in Mayoi's format or VS Code's                                                         |
+| `themes`          | Themes, in Lidelle's format or VS Code's                                                         |
 | `iconThemes`      | File icon themes, in VS Code's format                                                          |
 | `languages`       | File `extensions` and `filenames`, the Chroma `lexer` that highlights them, and `lineComment`  |
 | `snippets`        | Snippets in VS Code's format, for a `language` or `*`                                          |
@@ -181,15 +181,15 @@ languages plugins declare.
 
 #### Keyboard shortcuts
 
-A plugin's shortcut takes a key only while no command of Mayoi's has it by default and keybindings.json does not bind
+A plugin's shortcut takes a key only while no command of Lidelle's has it by default and keybindings.json does not bind
 it, so installing a plugin never changes what a key you know does. A shortcut that is taken shows on the Plugins page
 of the settings window, where **Use Plugin's Shortcut** writes it to keybindings.json. keybindings.json can bind any
-plugin command to any key, as a Mayoi command.
+plugin command to any key, as a Lidelle command.
 
 ### main.ts
 
 ```ts
-import { commands, editor, settings, window } from "mayoi";
+import { commands, editor, settings, window } from "lidelle";
 
 commands.register("word-stats.count", async () => {
   const ed = await editor.active();
@@ -205,31 +205,31 @@ A plugin may also export `activate()`, which runs as it starts, after its top le
 
 What a plugin's code has:
 
-- The `mayoi` module, below. Its types are in `mayoi.d.ts`.
+- The `lidelle` module, below. Its types are in `lidelle.d.ts`.
 - `console`, whose lines go to the plugin's log.
 - `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`, the Streams, `AbortController`, `setTimeout`,
   `setInterval` and `queueMicrotask`.
 - Imports of its own files by relative path, with or without their extension.
 
 What it does not have: `require`, `node:` modules, npm packages at run time, `eval` and `new Function`. To use a
-package, `npm install` it in the plugin's folder and run `mayoi plugin pack`, which copies the files of the ES module
+package, `npm install` it in the plugin's folder and run `lidelle plugin pack`, which copies the files of the ES module
 build it imports into `vendor/` and points the imports at them. A package that is only CommonJS cannot run.
 
 A file larger than 1 MiB is not loaded.
 
-### The mayoi module
+### The lidelle module
 
 Positions are a `line` and a `character` in UTF-16 code units, both from 0, as JavaScript strings and LSP count them.
 Every call that reaches the editor returns a promise.
 
 | Namespace                | Calls                                                                                     |
 | ------------------------ | ----------------------------------------------------------------------------------------- |
-| `commands`               | `register(id, fn, {title})`, `run(id, arg)` (Mayoi's commands too), `list()`              |
+| `commands`               | `register(id, fn, {title})`, `run(id, arg)` (Lidelle's commands too), `list()`              |
 | `editor`                 | `active()`, `visible()`; an editor's `document`, `selections`, `edit(edits, {version})`, `insert(text)`, `setSelections`, `reveal(line)` |
 | a document               | `path`, `name`, `language`, `version`, `isDirty`, `lineCount`, `text(range?)`, `lineAt(line)`, `save()` |
 | `workspace`              | `root()`, `isRemote()`, `open(path, {line})`, `readFile`, `writeFile`, `stat`, `findFiles(glob)`, `documents()` |
 | `window`                 | `notify(message, {action})`, `fail`, `pick(items)`, `prompt({title, value})`, `progress(title, fn)`, `openText(text)` |
-| `settings`               | `get(key)` of the plugin's settings, `all()`, `mayoi(key)` of Mayoi's own, `onChange(fn)` |
+| `settings`               | `get(key)` of the plugin's settings, `all()`, `lidelle(key)` of Lidelle's own, `onChange(fn)` |
 | `storage`                | `get(key)`, `set(key, value)` and `keys()`, global or with `{folder: true}` of the folder |
 | `events`                 | `on(name, fn)`; see below                                                                 |
 | `process`                | `run(command, args, {cwd, input, timeout})`, on the folder's machine                      |
@@ -297,10 +297,10 @@ commands.register("example.inspect", async (arg, context) => {
 The context includes `source`, `windowId` and, when known, `document`, `version` and `position`.
 Sources are `command`, `editor/context`, `tab/context`, `explorer/context`, `api` and `cli`.
 A tab action gets the tab right-clicked, which need not be the active tab. Existing string arguments,
-including paths from context menus and values from `mayoi run`, remain the first argument.
+including paths from context menus and values from `lidelle run`, remain the first argument.
 
 A `terminalLinks` command also gets `cwd`: the folder of the clicked terminal's shell, or the folder
-it started in when the shell reports none, as Mayoi uses to open a printed path. The match stays the
+it started in when the shell reports none, as Lidelle uses to open a printed path. The match stays the
 first argument, so a relative path resolves against `cwd`:
 
 ```ts
@@ -312,7 +312,7 @@ commands.register("example.openReport", async (match, context) => {
 });
 ```
 
-In a terminal of an SSH host or WSL folder, `cwd` is Mayoi's path there, `/ssh:host/path` or
+In a terminal of an SSH host or WSL folder, `cwd` is Lidelle's path there, `/ssh:host/path` or
 `/wsl:distro/path`, never a path of this machine.
 
 ### Files and programs on SSH hosts
@@ -324,7 +324,7 @@ the plugin. Each call takes a round trip there.
 ### Diagnostics
 
 ```ts
-import { events, languages, process } from "mayoi";
+import { events, languages, process } from "lidelle";
 
 events.on("editor.didSave", async (e) => {
   if (e.language !== "go") return;
@@ -361,7 +361,7 @@ first, for up to 1.5 seconds; past that, the file saves as it is. Auto save does
 
 ### Views
 
-A view is a tree of nodes that Mayoi draws in its theme, the zoom and the language, with no webview:
+A view is a tree of nodes that Lidelle draws in its theme, the zoom and the language, with no webview:
 
 ```ts
 views.onShow("todo.list", () =>
@@ -380,7 +380,7 @@ Nodes: `stack` and `row` with `children`, `text`, `markdown`, `code`, `svg`, `li
 `open` at first), `input` (`onChange`, `onSubmit`), `select`, `checkbox`, `button`, `progress` (a `value` from 0 to 1,
 or a spinner without one), `divider` and `empty` (its `text` under an `icon`). A function in the tree, as `onClick`, is
 called back in the plugin.
-Icons are Mayoi's: `check`, `x`, `plus`, `file`, `folder`, `search`, `star`, `info`, `warning`, `error`, `trash`,
+Icons are Lidelle's: `check`, `x`, `plus`, `file`, `folder`, `search`, `star`, `info`, `warning`, `error`, `trash`,
 `refresh`, `settings`, `terminal`, `branch`, `commit`, `tag`, `clock`, `lightbulb`, `sparkles`, `comment`, `copy`,
 `external`, `pencil`, `list`, `function`, `hash`, `lock`, `server`, `cloud`, `send`, `keyboard`, `box`, `braces`,
 `download` and `image`.
@@ -415,7 +415,7 @@ panel.onMessage((m) => log.info("from the page", m));
 panel.post({ points: [1, 2, 3] });
 ```
 
-The page has `mayoi.post(message)` and `mayoi.onMessage(fn)`. On Linux, webviews need WebKitGTK.
+The page has `lidelle.post(message)` and `lidelle.onMessage(fn)`. On Linux, webviews need WebKitGTK.
 
 ### Themes
 
@@ -423,7 +423,7 @@ The page has `mayoi.post(message)` and `mayoi.onMessage(fn)`. On Linux, webviews
 "themes": [{ "id": "night.dark", "label": "Night", "path": "night.json" }]
 ```
 
-A theme file is Mayoi's format, the colors of one of Mayoi's palettes changed:
+A theme file is Lidelle's format, the colors of one of Lidelle's palettes changed:
 
 ```json
 {
@@ -434,14 +434,14 @@ A theme file is Mayoi's format, the colors of one of Mayoi's palettes changed:
 }
 ```
 
-or a VS Code color theme as it is, whose `colors` and `tokenColors` Mayoi maps to its own. `base` is `dark`, `light`
+or a VS Code color theme as it is, whose `colors` and `tokenColors` Lidelle maps to its own. `base` is `dark`, `light`
 or a theme's id, as `claude`. The theme shows in **View → Theme → Color Theme…**, the settings window, and the command
 palette.
 
 A theme is always dark when its entry has `"dark": true` or its file says so (`"dark": true`, a VS Code `"type"` other
 than `light` or `hcLight`, or `"base": "dark"`); then **Appearance** is greyed out. A file that says neither follows the appearance.
 
-To ship one theme with a light and a dark palette, as Mayoi's own themes are, give its entry `darkPath` too:
+To ship one theme with a light and a dark palette, as Lidelle's own themes are, give its entry `darkPath` too:
 
 ```jsonc
 "themes": [{ "id": "solarized.theme", "label": "Solarized", "path": "light.json", "darkPath": "dark.json" }]
@@ -451,7 +451,7 @@ To ship one theme with a light and a dark palette, as Mayoi's own themes are, gi
 between them while the theme stays chosen; the editor and the terminals change with the system's appearance. Which
 file is read decides darkness, whatever the file's `dark`, `type` or `base` says; a `base` that is a theme's id takes
 that theme's palette of the same appearance. Such an entry can't also have `"dark": true`. When one of the files is
-missing or does not parse, that appearance falls back to Mayoi's own palette. Both paths are inside the plugin's
+missing or does not parse, that appearance falls back to Lidelle's own palette. Both paths are inside the plugin's
 folder.
 
 ### File icon themes
@@ -461,14 +461,14 @@ folder.
 ```
 
 The file is a file icon theme of VS Code as it is, so the file and the icons of a VS Code icon theme, in a plugin's
-folder with this entry, work in Mayoi: `iconDefinitions`, each an SVG file by its `iconPath` from the file's folder;
+folder with this entry, work in Lidelle: `iconDefinitions`, each an SVG file by its `iconPath` from the file's folder;
 `file`, `folder` and `folderExpanded`, the icons of the rest; `fileNames`, `fileExtensions`, `languageIds`,
 `folderNames` and `folderNamesExpanded`; and `light`, which changes any of them in light windows.
 
 A file takes the icon of its name, then of its extensions, `spec.ts` before `ts` for `a.spec.ts`, then of its language,
 by VS Code's ids of languages. A name may have the end of its path, as `docs/readme.md`, and names are matched in any
 case. An open folder the theme has no open icon of keeps its closed one. Icons that are a font's glyphs or PNGs, and
-`rootFolderNames` and `highContrast`, are left out: such files and folders take Mayoi's icons, as do those whose SVG
+`rootFolderNames` and `highContrast`, are left out: such files and folders take Lidelle's icons, as do those whose SVG
 does not parse, which the plugin's log tells.
 
 **View → Theme → File Icon Theme**, the settings window and the command palette choose the theme, which `iconTheme`
@@ -489,7 +489,7 @@ A language may instead provide `lexerFile`, a Chroma XML grammar inside the plug
 {"id":"example","extensions":[".example"],"lexerFile":"syntax/example.xml"}
 ```
 
-Mayoi compiles and caches the grammar when loading the plugin. XML and regex errors appear
+Lidelle compiles and caches the grammar when loading the plugin. XML and regex errors appear
 on the Plugins page and keep that plugin from loading. Grammar changes use the normal plugin
 reload mechanism; open source and output tabs update their highlighting. Disabling the plugin
 removes its grammar from those tabs. The XML's `using` emitters can reuse built-in lexers,
@@ -519,8 +519,8 @@ of VS Code's snippet syntax.
 "languageServers": [{ "id": "gopls.server", "languages": ["go"], "command": "gopls" }]
 ```
 
-A plugin of a few lines brings a language: Mayoi starts the server as a document of its languages opens, on the
-folder's machine, so it runs on the SSH host of a remote folder. Mayoi shows the server's diagnostics, and asks it for
+A plugin of a few lines brings a language: Lidelle starts the server as a document of its languages opens, on the
+folder's machine, so it runs on the SSH host of a remote folder. Lidelle shows the server's diagnostics, and asks it for
 **Go → Go to Definition** (F12, or ⌘-click a name, Ctrl-click on Windows and Linux), **Go → Show Hover**,
 **Selection → Complete Word** (⌃Space in the editor), and **Format Document** when no plugin formats the language.
 A definition in several places offers them in a list. **Go → Back** (⌃-, Alt+← on Windows and Linux) and
@@ -528,8 +528,8 @@ A definition in several places offers them in a list. **Go → Back** (⌃-, Alt
 
 A server that stops, or cannot start, is started again a few times as documents of its languages open. One that cannot
 start says why (its program is not installed, it quit, or it did not answer) and offers **Restart**. On an SSH host, a
-server that ends with status 127 is looked for there, in the folder and with the server's environment, before Mayoi
-says it is not installed: a program that is there quit by itself, and when the host cannot tell within 10 seconds, Mayoi
+server that ends with status 127 is looked for there, in the folder and with the server's environment, before Lidelle
+says it is not installed: a program that is there quit by itself, and when the host cannot tell within 10 seconds, Lidelle
 says it could not check. How to install the program is said only when it is missing and the server's `install`, or the
 index, names that command. **Plugins → Show
 Language Servers** lists the servers of the folder, how each is and where it runs, and restarts the one chosen, after
@@ -553,10 +553,10 @@ is set. `install` is the command that installs the program, said when it is miss
 Servers are told a document's language by the protocol's name: `cpp` for C++, `javascriptreact` and
 `typescriptreact` for `.jsx` and `.tsx` files.
 
-Mayoi also asks for type definitions, implementations, and references when the server declares support for them.
-Set `sourceDefinitionCommand` to offer **Go → Go to Source Definition**. Mayoi sends the advertised command through
+Lidelle also asks for type definitions, implementations, and references when the server declares support for them.
+Set `sourceDefinitionCommand` to offer **Go → Go to Source Definition**. Lidelle sends the advertised command through
 `workspace/executeCommand` with arguments `[documentUri, position]` and expects an LSP location list or null.
-Mayoi applies path mappings to that command's URI and locations.
+Lidelle applies path mappings to that command's URI and locations.
 
 For servers that need setup, use `resolve` instead of `command`:
 
@@ -577,7 +577,7 @@ Keep resolution fast and offline; dependency installation belongs in a separate
 setup command. Resolution and initialization share a 30-second deadline.
 
 For a plugin that ships its own runtime, `localResolve` takes a `command` and a
-`script` relative to the plugin directory. In a local workspace, Mayoi passes
+`script` relative to the plugin directory. In a local workspace, Lidelle passes
 the absolute script path as the first argument, runs it in the workspace, and
 uses the same resolver input and output. SSH and other remote workspaces use
 the contribution's ordinary `command` or `resolve`.
@@ -598,7 +598,7 @@ The resolver must print one JSON object and exit successfully:
 }
 ```
 
-Mayoi starts the returned command directly. `env` overrides inherited variables;
+Lidelle starts the returned command directly. `env` overrides inherited variables;
 `unsetEnv` removes them on the workspace host. `configuration` answers
 `workspace/configuration` requests by dotted section. `workspaceFolders` is used
 for initialization and folder requests; the first folder supplies `rootUri`.
@@ -614,7 +614,7 @@ aliases for definitions and diagnostics. Standard declarations remain valid.
 `sourceDefinition` selects a document-position request for **Go to Source
 Definition** when the server sets the named `experimental` capability to
 `true`. The request and its location results use the same URI mappings as
-standard navigation. Otherwise Mayoi uses the declared
+standard navigation. Otherwise Lidelle uses the declared
 `sourceDefinitionCommand` when that command is available.
 
 ### Coding agents
@@ -644,7 +644,7 @@ seconds since 1970, or ISO 8601 text. A file is read again only once it changes.
 An agent without `sessions` lists them with a function, which starts the plugin as the view reads:
 
 ```ts
-import { agents, workspace } from "mayoi";
+import { agents, workspace } from "lidelle";
 
 agents.register("pi.agent", async () => {
   const index = JSON.parse(await workspace.readFile("/Users/me/.pi/index.json"));
@@ -652,16 +652,16 @@ agents.register("pi.agent", async () => {
 });
 ```
 
-Mayoi calls it off its main thread each time it reads the sessions, every few seconds while the view shows, and waits
+Lidelle calls it off its main thread each time it reads the sessions, every few seconds while the view shows, and waits
 1.5 seconds for it: what comes later shows a moment after, and a function that runs 10 seconds is given up. One that
 fails keeps the sessions it gave last, and its error goes to the plugin's log, once until it changes. A plugin turned
 off takes its agents and their sessions with it.
 
 ### User scripts
 
-A `.ts` or `.js` file in `~/.mayoi/scripts` is a plugin without a manifest: each function it exports is a command,
-`script.<file>.<function>`, titled from its name, in the command palette, the shortcuts editor and `mayoi run`. A
-function gets what `mayoi run script.text.upperCase=hello` gives, or nothing from the palette.
+A `.ts` or `.js` file in `~/.lidelle/scripts` is a plugin without a manifest: each function it exports is a command,
+`script.<file>.<function>`, titled from its name, in the command palette, the shortcuts editor and `lidelle run`. A
+function gets what `lidelle run script.text.upperCase=hello` gives, or nothing from the palette.
 **Plugins → Open Scripts Folder** makes the folder with an example.
 
 **Plugins → Run Selection as Script** runs the selection, or the whole file, once, as a plugin of its own: its
@@ -669,21 +669,21 @@ function gets what `mayoi run script.text.upperCase=hello` gives, or nothing fro
 
 ## Sharing a plugin
 
-Push the folder to a Git repository: `mayoi plugin install owner/repo` installs it. To list it in the index, add it to
-`index.json` of [mayoi-editor/plugins](https://github.com/mayoi-editor/plugins) by pull request:
+Push the folder to a Git repository. `lidelle plugin install owner/repo` installs it. A plugin index configured with
+`LIDELLE_PLUGIN_INDEX_URL` lists entries with the following fields.
 
 ```json
 { "name": "word-stats", "description": "Words of the selection", "author": "Ann", "repository": "https://github.com/me/word-stats", "tags": ["text"] }
 ```
 
 A plugin that brings a language server also lists its `languages`, the program to `detect` and the command that
-installs it. As a file of one of those languages opens with no server, Mayoi looks for the program on the folder's
+installs it. As a file of one of those languages opens with no server, Lidelle looks for the program on the folder's
 machine: found, it offers to install the plugin, once; not found, it says how to install the program, once, and looks
 again as a file of the language opens a minute or more later. A plugin that could not install can be tried again from
 the failure, and its server starts for the files open once it is installed.
 
 ```json
-{ "name": "gopls", "displayName": "Go", "description": "Go with gopls", "repository": "https://github.com/me/mayoi-gopls",
+{ "name": "gopls", "displayName": "Go", "description": "Go with gopls", "repository": "https://github.com/me/lidelle-gopls",
   "languages": ["go"], "detect": "gopls", "install": "go install golang.org/x/tools/gopls@latest" }
 ```
 

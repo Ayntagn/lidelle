@@ -1,0 +1,29 @@
+cask "lidelle" do
+  arch arm: "arm64", intel: "amd64"
+
+  version "@VERSION@"
+  sha256 arm:   "@ARM_SHA256@",
+         intel: "@INTEL_SHA256@"
+
+  github = "https://github.com/@REPOSITORY@"
+  url "#{github}/releases/download/v#{version}/lidelle-#{version}-#{arch}.dmg"
+  name "Lidelle"
+  desc "Small, fast code editor"
+  homepage github
+
+  depends_on macos: :ventura
+
+  app "Lidelle.app"
+  command_wrapper "lidelle", content: <<~SH
+    #!/bin/sh
+    # Managed by Homebrew; use brew uninstall --cask lidelle to remove it.
+    app=#{(appdir/"Lidelle.app").to_s.shellescape}
+    exe="$app/Contents/MacOS/Lidelle"
+    if [ ! -x "$exe" ] ||
+       [ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != "com.lidelle.go" ]; then
+      echo "lidelle: Lidelle.app is not found" >&2
+      exit 1
+    fi
+    LIDELLE_CLI=1 exec "$exe" "$@"
+  SH
+end

@@ -3,7 +3,7 @@ package text_test
 import (
 	"testing"
 
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/text"
 )
 
 func TestLineEndingsRoundTrip(t *testing.T) {

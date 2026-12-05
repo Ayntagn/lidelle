@@ -2,9 +2,10 @@
   "name": "Lidelle",
   "identifier": "com.lidelle.go",
   "version": "1.0.0",
-  "main": "./cmd/mayoi",
+  "main": "./cmd/lidelle",
+  "icon": "resources/icon.png",
   "resources": ["LICENSE", "THIRD_PARTY_LICENSES.md"],
-  "urlSchemes": ["mayoi"],
+  "urlSchemes": ["lidelle"],
   "fileAssociations": [
     { "name": "Plain Text", "ext": ["txt", "text", "log"], "mimeType": "text/plain" },
     { "name": "Markdown Document", "ext": ["md", "markdown"], "mimeType": "text/markdown" },
@@ -163,7 +164,7 @@
     "contextMenu": "Open with Lidelle"
   },
   "linux": {
-    "command": "mayoi",
+    "command": "lidelle",
     "comment": "A small, fast code editor",
     "categories": [
       "Development",

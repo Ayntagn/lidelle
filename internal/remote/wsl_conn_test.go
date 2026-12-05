@@ -97,15 +97,15 @@ func useFakeWSL(t *testing.T, names string) (logDir, stop string) {
 	}
 	copyFile(t, src, filepath.Join(dir, bin))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("MAYOI_FAKE_WSL", "1")
-	t.Setenv("MAYOI_FAKE_WSL_NAMES", names)
+	t.Setenv("LIDELLE_FAKE_WSL", "1")
+	t.Setenv("LIDELLE_FAKE_WSL_NAMES", names)
 	logDir = filepath.Join(dir, "log")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MAYOI_FAKE_WSL_LOG", logDir)
+	t.Setenv("LIDELLE_FAKE_WSL_LOG", logDir)
 	stop = filepath.Join(dir, "stop")
-	t.Setenv("MAYOI_FAKE_WSL_STOP", stop)
+	t.Setenv("LIDELLE_FAKE_WSL_STOP", stop)
 	return logDir, stop
 }
 

@@ -36,7 +36,7 @@ function fail(why) {
     gsub(/\*\*[^*]*\*\*/, "", s)
     if (s ~ /[[:lower:][:digit:])]\. +[[:upper:]]/) fail("two sentences: one bullet says one thing")
     if (s ~ /→/) fail("a menu path out of bold: write it as **Menu → Item**")
-    if ($0 ~ /\.go([^a-z]|$)|cmd\/mayoi|internal\/|Test[A-Z][A-Za-z]+/) fail("names the source or a test: say what the user sees")
+    if ($0 ~ /\.go([^a-z]|$)|cmd\/lidelle|internal\/|Test[A-Z][A-Za-z]+/) fail("names the source or a test: say what the user sees")
 }
 END { exit bad }
 ' "$file"

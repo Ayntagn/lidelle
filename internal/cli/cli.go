@@ -1,4 +1,4 @@
-// Package cli is the mayoi shell command, which opens folders and files
+// Package cli is the lidelle shell command, which opens folders and files
 // in the app and runs its commands: it installs and uninstalls the
 // command, reads its arguments, and carries them to the running app over
 // a socket.
@@ -18,27 +18,27 @@ import (
 )
 
 // bundleID is the app's identifier, as mygo.json gives it.
-const bundleID = "dev.mayoi.editor"
+const bundleID = "com.lidelle.go"
 
-// scriptMark is text in the mayoi command, by which uninstalling knows it.
-const scriptMark = "Installed by Mayoi: File > Install 'mayoi' Command."
+// scriptMark is text in the lidelle command, by which uninstalling knows it.
+const scriptMark = "Installed by Lidelle: File > Install 'lidelle' Command."
 
-// script is the mayoi command. It runs the app's own executable, which,
-// told so by MAYOI_CLI, asks the running app over its socket, or starts
+// script is the lidelle command. It runs the app's own executable, which,
+// told so by LIDELLE_CLI, asks the running app over its socket, or starts
 // it. On macOS, app is its .app, else the system finds it by identifier,
-// so it keeps working when the app moves; on Windows, app is Mayoi.exe.
+// so it keeps working when the app moves; on Windows, app is Lidelle.exe.
 func script(app string) string {
 	if runtime.GOOS == "windows" {
 		// A percent is doubled in a batch file, and delayed expansion would
 		// consume exclamation marks in the executable's path.
 		app = strings.ReplaceAll(app, "%", "%%")
 		return strings.ReplaceAll(`@echo off
-REM mayoi [options] [folder or file]... opens them in Mayoi: mayoi --help says more.
+REM lidelle [options] [folder or file]... opens them in Lidelle: lidelle --help says more.
 REM `+scriptMark+`
 setlocal DisableDelayedExpansion
-set "MAYOI_CLI=1"
+set "LIDELLE_CLI=1"
 if not exist "`+app+`" (
-	echo mayoi: Mayoi.exe is not found. Run File ^> Install 'mayoi' Command again. 1>&2
+	echo lidelle: Lidelle.exe is not found. Run File ^> Install 'lidelle' Command again. 1>&2
 	exit /b 1
 )
 "`+app+`" %*
@@ -46,17 +46,21 @@ exit /b %ERRORLEVEL%
 `, "\n", "\r\n")
 	}
 	return `#!/bin/sh
-# mayoi [options] [folder or file]... opens them in Mayoi: mayoi --help says more.
+# lidelle [options] [folder or file]... opens them in Lidelle: lidelle --help says more.
 # ` + scriptMark + `
 app=` + shellQuote(app) + `
-if [ ! -x "$app/Contents/MacOS/Mayoi" ]; then
+is_lidelle() {
+	[ -n "$1" ] && [ -x "$1/Contents/MacOS/Lidelle" ] &&
+		[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null)" = "` + bundleID + `" ]
+}
+if ! is_lidelle "$app"; then
 	app=$(mdfind "kMDItemCFBundleIdentifier == '` + bundleID + `'" 2>/dev/null | head -n 1)
 fi
-if [ ! -x "$app/Contents/MacOS/Mayoi" ]; then
-	echo "mayoi: Mayoi.app is not found" >&2
+if ! is_lidelle "$app"; then
+	echo "lidelle: Lidelle.app is not found" >&2
 	exit 1
 fi
-MAYOI_CLI=1 exec "$app/Contents/MacOS/Mayoi" "$@"
+LIDELLE_CLI=1 exec "$app/Contents/MacOS/Lidelle" "$@"
 `
 }
 
@@ -64,21 +68,21 @@ MAYOI_CLI=1 exec "$app/Contents/MacOS/Mayoi" "$@"
 // shell script elsewhere.
 func commandPath(dir string) string {
 	if runtime.GOOS == "windows" {
-		return filepath.Join(dir, "mayoi.cmd")
+		return filepath.Join(dir, "lidelle.cmd")
 	}
-	return filepath.Join(dir, "mayoi")
+	return filepath.Join(dir, "lidelle")
 }
 
-// installDir is Mayoi's own Windows command folder, not another tool's.
+// installDir is Lidelle's own Windows command folder, not another tool's.
 func installDir(home string) string {
 	if local := os.Getenv("LOCALAPPDATA"); local != "" {
-		return filepath.Join(local, "Mayoi", "bin")
+		return filepath.Join(local, "Lidelle", "bin")
 	}
-	return filepath.Join(home, "AppData", "Local", "Mayoi", "bin")
+	return filepath.Join(home, "AppData", "Local", "Lidelle", "bin")
 }
 
 // Dirs are installation folders the command interpreter searches. Windows
-// uses Mayoi's own folder, which AddToUserPath puts on the user's PATH;
+// uses Lidelle's own folder, which AddToUserPath puts on the user's PATH;
 // elsewhere the known user folders come first, then the system-wide one.
 func Dirs(home string, path []string) []string {
 	if runtime.GOOS == "windows" {
@@ -120,13 +124,13 @@ func InstalledDirs(home string, path []string) []string {
 // ErrCanceled is the user declining to give the password.
 var ErrCanceled = errors.New("canceled")
 
-// Install writes the mayoi command of the app at app into the first
+// Install writes the lidelle command of the app at app into the first
 // of dirs that takes it, and returns where it went. Only /usr/local/bin
 // may request administrator privileges, after every destination was tried.
 func Install(dirs []string, app string) (string, error) {
 	guidance := "add ~/.local/bin to your shell's PATH and try again"
 	if runtime.GOOS == "windows" {
-		guidance = `check that %LOCALAPPDATA%\Mayoi\bin is writable and try again`
+		guidance = `check that %LOCALAPPDATA%\Lidelle\bin is writable and try again`
 	}
 	var candidates, installed []string
 	// Check every candidate before writing, so another program's command
@@ -176,13 +180,13 @@ func Install(dirs []string, app string) (string, error) {
 	// the traditional system-wide destination when it is on PATH.
 	if admin {
 		if err = writeAsAdmin("/usr/local/bin", app); err == nil {
-			return "/usr/local/bin/mayoi", nil
+			return "/usr/local/bin/lidelle", nil
 		}
 		if errors.Is(err, ErrCanceled) {
 			return "", err
 		}
 	}
-	return "", fmt.Errorf("could not install mayoi; %s: %w", guidance, err)
+	return "", fmt.Errorf("could not install lidelle; %s: %w", guidance, err)
 }
 
 func write(dir, app string) error {
@@ -198,7 +202,7 @@ func write(dir, app string) error {
 }
 
 func writeAsAdmin(dir, app string) error {
-	f, err := os.CreateTemp("", "mayoi-*")
+	f, err := os.CreateTemp("", "lidelle-*")
 	if err != nil {
 		return err
 	}
@@ -216,7 +220,7 @@ func writeAsAdmin(dir, app string) error {
 }
 
 // Refresh writes the command of the app at app over the copies of
-// Mayoi's in dirs that an older Mayoi wrote, where no password is needed.
+// Lidelle's in dirs that an older Lidelle wrote, where no password is needed.
 func Refresh(dirs []string, app string) {
 	for _, dir := range dirs {
 		p := commandPath(dir)
@@ -228,7 +232,7 @@ func Refresh(dirs []string, app string) {
 	}
 }
 
-// Uninstall removes the mayoi command from dirs, where it is Mayoi's,
+// Uninstall removes the lidelle command from dirs, where it is Lidelle's,
 // and returns where it was.
 func Uninstall(dirs []string) ([]string, error) {
 	var removed []string
@@ -286,7 +290,7 @@ func LoginPath() []string {
 // ssh need and an app opened from the Finder or the Dock does not inherit:
 // the agent's socket, without which a key with a passphrase cannot sign,
 // and the proxies that a push over HTTPS goes through, and the config
-// folder of Claude Code, whose sessions and theme Mayoi reads and writes.
+// folder of Claude Code, whose sessions and theme Lidelle reads and writes.
 // PATH is carried apart, since the app's own folders must follow it.
 var shellEnvKeys = []string{
 	"SSH_AUTH_SOCK", "SSH_AGENT_PID",
@@ -318,7 +322,7 @@ func loginShell() ([]string, map[string]string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	const mark = "MAYOI_PATH="
+	const mark = "LIDELLE_PATH="
 	out, _ := exec.CommandContext(ctx, sh, "-ilc", `printf '`+mark+`'; /usr/bin/printenv PATH; printf '\n'; /usr/bin/env`).Output()
 	var all []string
 	env := map[string]string{}

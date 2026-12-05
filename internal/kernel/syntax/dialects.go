@@ -3,7 +3,7 @@ package syntax
 import (
 	"strings"
 
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/text"
 )
 
 type delimiter struct {

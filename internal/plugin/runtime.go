@@ -32,8 +32,8 @@ var (
 	shimModule    *moejs.Module
 )
 
-// mayoiShim is the module "mayoi", the prelude's object by its names.
-const mayoiShim = `const m = globalThis.__mayoi;
+// lidelleShim is the module "lidelle", the prelude's object by its names.
+const lidelleShim = `const m = globalThis.__lidelle;
 export const version = m.version, platform = m.platform, log = m.log, commands = m.commands,
   editor = m.editor, workspace = m.workspace, window = m.window, settings = m.settings,
   storage = m.storage, events = m.events, process = m.process, languages = m.languages,
@@ -44,9 +44,9 @@ export default m;
 
 func compilePrelude() error {
 	preludeOnce.Do(func() {
-		preludeScript, preludeErr = moejs.CompileScript("mayoi:prelude", preludeSource)
+		preludeScript, preludeErr = moejs.CompileScript("lidelle:prelude", preludeSource)
 		if preludeErr == nil {
-			shimModule, preludeErr = moejs.Compile("mayoi", mayoiShim)
+			shimModule, preludeErr = moejs.Compile("lidelle", lidelleShim)
 		}
 	})
 	return preludeErr
@@ -121,17 +121,17 @@ func (l *loader) compile(name string) (*moejs.Module, error) {
 	return m, nil
 }
 
-// resolve finds the module a specifier names: "mayoi", or a relative path
+// resolve finds the module a specifier names: "lidelle", or a relative path
 // inside the plugin's folder, with or without its extension.
 func (l *loader) resolve(ref moejs.Referrer, spec string) (*moejs.Module, error) {
-	if spec == "mayoi" {
+	if spec == "lidelle" {
 		return shimModule, nil
 	}
 	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
-		return nil, fmt.Errorf("cannot import %q: plugins import \"mayoi\" and their own files; bundle packages with mayoi plugin pack", spec)
+		return nil, fmt.Errorf("cannot import %q: plugins import \"lidelle\" and their own files; bundle packages with lidelle plugin pack", spec)
 	}
 	from := "."
-	if ref != nil && ref.Name() != "mayoi" {
+	if ref != nil && ref.Name() != "lidelle" {
 		from = path.Dir(ref.Name())
 	}
 	target := path.Join(from, spec)
@@ -192,7 +192,7 @@ func start(p *Plugin, generation uint64, host Host, httpClient *http.Client) (*i
 	if err != nil {
 		return nil, err
 	}
-	if err := in.rt.SetGlobal("__mayoiHost", in.natives(host)); err != nil {
+	if err := in.rt.SetGlobal("__lidelleHost", in.natives(host)); err != nil {
 		return nil, err
 	}
 	if _, err := in.rt.RunScript(preludeScript); err != nil {
@@ -215,7 +215,7 @@ func start(p *Plugin, generation uint64, host Host, httpClient *http.Client) (*i
 					exports[name] = v
 				}
 			}
-			if err := rt.SetGlobal("__mayoiExports", exports); err != nil {
+			if err := rt.SetGlobal("__lidelleExports", exports); err != nil {
 				ready <- err
 				in.release(nil)
 				return nil
@@ -380,7 +380,7 @@ func (in *instance) request(ctx context.Context, kind string, payload any) (json
 	}
 }
 
-// natives are the functions of __mayoiHost.
+// natives are the functions of __lidelleHost.
 func (in *instance) natives(host Host) map[string]any {
 	str := func(v moejs.Value) string {
 		out, err := in.rt.ToGo(v)

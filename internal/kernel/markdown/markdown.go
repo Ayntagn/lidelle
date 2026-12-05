@@ -10,8 +10,8 @@ import (
 
 	"github.com/egoist/mygo/ui/markdown/parser"
 
-	"mayoi/internal/kernel/syntax/model"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/syntax/model"
+	"lidelle/internal/kernel/text"
 )
 
 type BlockKind string

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"mayoi/internal/remote"
-	"mayoi/internal/vfs"
+	"lidelle/internal/remote"
+	"lidelle/internal/vfs"
 )
 
 // PR is the pull request of the branch checked out, as the GitHub CLI has

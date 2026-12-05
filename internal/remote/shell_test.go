@@ -81,10 +81,10 @@ func startFrameShell(t *testing.T) *exec.Cmd {
 	if p, err := exec.LookPath("sh"); err == nil {
 		return exec.Command(p, "-c", frameShell)
 	}
-	if os.Getenv("MAYOI_SHELL_TEST") == "" || runtime.GOOS != "windows" {
+	if os.Getenv("LIDELLE_SHELL_TEST") == "" || runtime.GOOS != "windows" {
 		t.Skip("sh is not on PATH")
 	}
-	f, err := os.CreateTemp("", "mayoi-frame-*.sh")
+	f, err := os.CreateTemp("", "lidelle-frame-*.sh")
 	if err != nil {
 		t.Fatal(err)
 	}

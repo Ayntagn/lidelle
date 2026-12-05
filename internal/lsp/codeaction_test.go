@@ -14,7 +14,7 @@ import (
 func actionClient(t *testing.T, mode string) *Client {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "MAYOI_FAKE_LSP=1")
+	cmd.Env = append(os.Environ(), "LIDELLE_FAKE_LSP=1")
 	options, _ := json.Marshal(map[string]any{"sourceActions": true, "actionMode": mode})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

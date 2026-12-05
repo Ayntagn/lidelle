@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"mayoi/internal/kernel/syntax"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/syntax"
+	"lidelle/internal/kernel/text"
 )
 
 func analyze(t *testing.T, language text.LanguageID, source string) syntax.Analysis {

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"mayoi/internal/platform/macos"
+	"lidelle/internal/platform/macos"
 )
 
 const sample = "testdata/lidelle-sample.pdf"

@@ -1,17 +1,17 @@
 # Third-party licenses
 
-- Mayoi is the editor base. The original MIT notice is also in LICENSE. [Mayoi LICENSE](https://github.com/sorrycc/Mayoi/blob/d26ac2abfa6a01ea40d2dd012fa47d388d3a41cd/LICENSE)
+- The editor is based on code by chencheng. [Original MIT notice](LICENSE)
 - MyGo provides the native UI and build tools. This build pins the sorrycc fork at `d676998a08e6`. [MyGo LICENSE](https://github.com/sorrycc/mygo/blob/d676998a08e6/LICENSE)
 - Mojian inspired the Zoom Pane interaction. [Mojian LICENSE](https://github.com/ox0pine/mojian/blob/538bce0edf80ddc756aaad5c64d81deb15874b0b/LICENSE)
-- Mayoi's interface uses Lucide icons, including icons derived from Feather. [Lucide LICENSE](https://github.com/lucide-icons/lucide/blob/main/LICENSE) · [Feather LICENSE](https://github.com/feathericons/feather/blob/master/LICENSE)
+- Lidelle's interface uses Lucide icons, including icons derived from Feather. [Lucide LICENSE](https://github.com/lucide-icons/lucide/blob/main/LICENSE) · [Feather LICENSE](https://github.com/feathericons/feather/blob/master/LICENSE)
 
 ## MIT License
 
-Copyright (c) 2026 chencheng <sorrycc@gmail.com> (Mayoi)  
-Copyright (c) 2026 MyGo contributors (MyGo)  
-Copyright (c) 2026 ox0pine (Mojian)  
-Copyright (c) 2013-present Cole Bemis (Feather icons in Lucide)  
-Copyright (c) 2013-2023 Cole Bemis (Feather)
+- Copyright (c) 2026 chencheng <sorrycc@gmail.com>
+- Copyright (c) 2026 MyGo contributors (MyGo)
+- Copyright (c) 2026 ox0pine (Mojian)
+- Copyright (c) 2013-present Cole Bemis (Feather icons in Lucide)
+- Copyright (c) 2013-2023 Cole Bemis (Feather)
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy

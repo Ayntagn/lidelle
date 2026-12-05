@@ -30,7 +30,7 @@ type Idle struct {
 
 func NewIdle() *Idle {
 	var collect func()
-	if os.Getenv("MAYOI_IDLE_RECLAIM") != "0" {
+	if os.Getenv("LIDELLE_IDLE_RECLAIM") != "0" {
 		// FreeOSMemory forces a GC and then scavenges unused pages.
 		collect = debug.FreeOSMemory
 	}

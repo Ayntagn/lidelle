@@ -1,12 +1,12 @@
-// Package claudetheme has Claude Code use a theme Mayoi makes: it writes
-// the theme to themes/mayoi.json in a config folder of Claude Code and
+// Package claudetheme has Claude Code use a theme Lidelle makes: it writes
+// the theme to themes/lidelle.json in a config folder of Claude Code and
 // chooses it in that folder's settings.json, and takes that back.
 //
-// What it did is kept in a state file of Mayoi's own, written before
+// What it did is kept in a state file of Lidelle's own, written before
 // Claude Code's files, so that a change cut short, by a crash or a quit,
 // is finished or taken back the next time. It takes back only what is
 // still its own: a theme chosen since in Claude Code, with /theme, stays,
-// and so does a theme file Mayoi did not write.
+// and so does a theme file Lidelle did not write.
 package claudetheme
 
 import (
@@ -22,10 +22,10 @@ import (
 	"strings"
 )
 
-// Slug is the name of Mayoi's theme among Claude Code's, and Selection
+// Slug is the name of Lidelle's theme among Claude Code's, and Selection
 // how settings.json chooses it.
 const (
-	Slug      = "mayoi"
+	Slug      = "lidelle"
 	Selection = "custom:" + Slug
 )
 
@@ -37,51 +37,51 @@ type Theme struct {
 	Overrides map[string]string `json:"overrides"`
 }
 
-// Store is a config folder of Claude Code, and the file where Mayoi keeps
+// Store is a config folder of Claude Code, and the file where Lidelle keeps
 // what it changed there.
 type Store struct {
 	ConfigDir string
 	StatePath string
 }
 
-// state is what Mayoi changed in a config folder of Claude Code.
+// state is what Lidelle changed in a config folder of Claude Code.
 type state struct {
 	ConfigDir string `json:"configDir"`
-	// Had is whether settings.json chose a theme before Mayoi's, and
+	// Had is whether settings.json chose a theme before Lidelle's, and
 	// Previous that theme.
 	Had      bool            `json:"had,omitempty"`
 	Previous json.RawMessage `json:"previous,omitempty"`
-	// Selected is whether Mayoi chose its theme in settings.json.
+	// Selected is whether Lidelle chose its theme in settings.json.
 	Selected bool `json:"selected,omitempty"`
-	// Hash is the SHA-256 of the theme file Mayoi wrote last, and Next of
+	// Hash is the SHA-256 of the theme file Lidelle wrote last, and Next of
 	// the one it is writing, until it has.
 	Hash string `json:"hash,omitempty"`
 	Next string `json:"next,omitempty"`
-	// Lost is whether a theme was chosen in Claude Code since, which Mayoi
+	// Lost is whether a theme was chosen in Claude Code since, which Lidelle
 	// leaves as it is.
 	Lost bool `json:"lost,omitempty"`
 }
 
 // Result is what Apply found.
 type Result struct {
-	// Previous is the theme settings.json chose before Mayoi's, "" for
+	// Previous is the theme settings.json chose before Lidelle's, "" for
 	// none, which turning the sync off chooses again.
 	Previous string
 	// Lost is whether another theme was chosen in Claude Code since, which
-	// Mayoi left as it is.
+	// Lidelle left as it is.
 	Lost bool
 }
 
-// ErrMalformed is a settings.json that is not a JSON object, which Mayoi
+// ErrMalformed is a settings.json that is not a JSON object, which Lidelle
 // leaves as it is.
 var ErrMalformed = errors.New("not a JSON object")
 
-// TakenError is a theme file of Mayoi's name that Mayoi did not write.
+// TakenError is a theme file of Lidelle's name that Lidelle did not write.
 type TakenError struct{ Path string }
 
-func (e *TakenError) Error() string { return e.Path + " is not Mayoi's" }
+func (e *TakenError) Error() string { return e.Path + " is not Lidelle's" }
 
-// MalformedError is a settings.json Mayoi cannot read.
+// MalformedError is a settings.json Lidelle cannot read.
 type MalformedError struct{ Path string }
 
 func (e *MalformedError) Error() string { return e.Path + ": " + ErrMalformed.Error() }
@@ -92,14 +92,14 @@ func (s Store) settingsPath() string { return filepath.Join(s.ConfigDir, "settin
 func (s Store) themePath() string    { return filepath.Join(s.ConfigDir, "themes", Slug+".json") }
 
 // Apply writes the theme build makes and chooses it, unless another
-// theme was chosen in Claude Code since Mayoi chose its own. build is
-// given the theme chosen before Mayoi's, "" for none.
+// theme was chosen in Claude Code since Lidelle chose its own. build is
+// given the theme chosen before Lidelle's, "" for none.
 func (s Store) Apply(build func(previous string) Theme) (Result, error) {
 	st, err := s.load()
 	if err != nil {
 		return Result{}, err
 	}
-	// Mayoi chose its theme in another folder, as CLAUDE_CONFIG_DIR
+	// Lidelle chose its theme in another folder, as CLAUDE_CONFIG_DIR
 	// changed: that one is taken back first.
 	if st != nil && filepath.Clean(st.ConfigDir) != filepath.Clean(s.ConfigDir) {
 		if err := (Store{ConfigDir: st.ConfigDir, StatePath: s.StatePath}).Restore(); err != nil {
@@ -128,7 +128,7 @@ func (s Store) Apply(build func(previous string) Theme) (Result, error) {
 	fresh := st == nil
 	if fresh {
 		st = &state{ConfigDir: s.ConfigDir}
-		// A theme of Mayoi's chosen before, of which Mayoi kept nothing,
+		// A theme of Lidelle's chosen before, of which Lidelle kept nothing,
 		// is none to go back to.
 		if has && !ours {
 			st.Had, st.Previous = true, cur
@@ -179,9 +179,9 @@ func (s Store) Apply(build func(previous string) Theme) (Result, error) {
 	return Result{Previous: themeName(st.Previous)}, nil
 }
 
-// Restore chooses again the theme settings.json chose before Mayoi's, if
-// Mayoi's is still chosen, and removes Mayoi's theme file if it is still
-// as Mayoi wrote it. It does nothing when Mayoi changed nothing.
+// Restore chooses again the theme settings.json chose before Lidelle's, if
+// Lidelle's is still chosen, and removes Lidelle's theme file if it is still
+// as Lidelle wrote it. It does nothing when Lidelle changed nothing.
 func (s Store) Restore() error {
 	st, err := s.load()
 	if err != nil || st == nil {
@@ -287,7 +287,7 @@ func writeAtomic(path string, data []byte) error {
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".mayoi-*")
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".lidelle-*")
 	if err != nil {
 		return err
 	}

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/text"
 )
 
 func analyzeJSON(ctx context.Context, s text.Snapshot, a *Analysis) {

@@ -74,7 +74,7 @@ func (r *Repo) PullBranch(name string) (err error) {
 	}
 	// A concurrent fetch can overwrite FETCH_HEAD or the tracking ref.
 	// Keep this operation's result in its own ref until the branch is updated.
-	incomingRef := "refs/mayoi/pull-branch/" + rand.Text()
+	incomingRef := "refs/lidelle/pull-branch/" + rand.Text()
 	defer func() {
 		if _, cleanupErr := r.run(nil, "update-ref", "--no-deref", "-d", incomingRef); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove temporary pull ref: %w", cleanupErr))

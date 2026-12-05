@@ -18,7 +18,7 @@ import (
 // this machine.
 func connectFake(t *testing.T) *Conn {
 	t.Helper()
-	host := os.Getenv("MAYOI_SSH_TEST_HOST")
+	host := os.Getenv("LIDELLE_SSH_TEST_HOST")
 	if host == "" {
 		needsShell(t)
 		host = "fake.invalid"
@@ -85,7 +85,7 @@ func TestTransfer(t *testing.T) {
 	if l, _ := os.Readlink(host + "/dir/link"); l != "sub/deep.txt" {
 		t.Errorf("link = %q", l)
 	}
-	if left, _ := filepath.Glob(host + "/.mayoi-paste.*"); len(left) > 0 {
+	if left, _ := filepath.Glob(host + "/.lidelle-paste.*"); len(left) > 0 {
 		t.Errorf("left %q", left)
 	}
 
@@ -237,7 +237,7 @@ func TestForward(t *testing.T) {
 		}
 		return
 	}
-	host := os.Getenv("MAYOI_SSH_TEST_HOST")
+	host := os.Getenv("LIDELLE_SSH_TEST_HOST")
 	if host == "" {
 		needsShell(t)
 		host = "fake-forward.invalid"

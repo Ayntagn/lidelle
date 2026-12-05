@@ -3,23 +3,23 @@
 ## Development
 
 ```sh
-scripts/dev.sh                                              # run Mayoi Dev with live reload, with its own settings
-scripts/test.sh                                             # the tests, cmd/mayoi's over every core, as CI runs them
+scripts/dev.sh                                              # run Lidelle Dev with live reload, with its own settings
+scripts/test.sh                                             # the tests, cmd/lidelle's over every core, as CI runs them
 scripts/test.sh -full                                       # and the tests that start a shell
-RUN=TestMerge scripts/test.sh                               # only cmd/mayoi's tests whose names match
+RUN=TestMerge scripts/test.sh                               # only cmd/lidelle's tests whose names match
 sh scripts/lint.sh                                          # gofmt, go vet, staticcheck, CHANGELOG.md, source tests
 sh scripts/lint.sh --install-hook                           # run it on each commit and push, and check messages
 go test ./...                                               # headless UI tests, one after another
 go test -short ./...                                        # skip the tests that start a shell
-go test -short -run XXX -bench Frame ./cmd/mayoi            # benchmark an editor frame
+go test -short -run XXX -bench Frame ./cmd/lidelle            # benchmark an editor frame
 scripts/screenshots/shoot.sh                                # redraw the README screenshots
-go run ./tools/icongen                                      # redraw resources/icon.png
+go run ./tools/icongen                                      # regenerate icons from resources/icon.png
 ```
 
 `scripts/screenshots/shoot.sh` takes every feature, in dark and light, into `build/screenshots/raw`, frames them on
 gradients in `build/screenshots/framed`, and puts the README's, 1600 pixels wide, in `docs/screenshots`. It needs
 macOS, Python with Pillow and `pngquant`. To take one feature's shots, run
-`FSHOTS=<dir> go test -run TestFeatColumns ./cmd/mayoi`.
+`FSHOTS=<dir> go test -run TestFeatColumns ./cmd/lidelle`.
 
 ## Pull requests
 
@@ -34,19 +34,22 @@ Drafts are not checked until they are ready for review. To run its tests:
 Write the release notes under `## Unreleased` in `CHANGELOG.md`, as [AGENTS.md](AGENTS.md) describes, and commit them, then:
 
 ```sh
-scripts/bump.sh patch    # or minor, major, or a version such as 0.2.0
+scripts/bump.sh patch owner/repository    # or minor, major, or a version such as 1.2.0
 ```
 
-It sets the version in `mygo.json`, renames `## Unreleased` to `## <version>` in `CHANGELOG.md`, commits and tags `v<version>`, and after asking pushes `main` and the tag. The
-[Release workflow](.github/workflows/release.yml) then builds macOS (arm64 and Intel, signed and notarized), Windows and
-Linux, uploads them with their signed updates, and publishes the release. Installed apps check for it every hour and
-show it in the status bar, or from **Mayoi → Check for Updates…**; the update window shows the changelog section.
+Set `origin` to the Lidelle repository that will publish the release. The script sets the version in `mygo.json`,
+renames `## Unreleased` to `## <version>` in `CHANGELOG.md`, commits and tags `v<version>`, and pushes `main` and
+the tag. The [Release workflow](.github/workflows/release.yml) builds macOS (arm64 and Intel, signed and notarized),
+Windows and Linux, uploads the artifacts, and publishes the release.
+
+With an `updates` configuration for the Lidelle release feed in `mygo.json`, the workflow also uploads signed update
+artifacts. Apps built with that feed check it every hour and show new versions in the status bar or update menu.
 
 The workflow needs these repository secrets:
 
 | Secret | What |
 |---|---|
-| `MYGO_UPDATER_PRIVATE_KEY` | `mygo-update.key` from `go tool mygo keygen`, whose public key is in `mygo.json` |
+| `MYGO_UPDATER_PRIVATE_KEY` | The key from `go tool mygo keygen`, required for a configured update feed |
 | `MACOS_CERTIFICATE` | the Developer ID Application certificate and its key, as a base64 `.p12` |
 | `MACOS_CERTIFICATE_PASSWORD` | the password of the `.p12` |
 | `APPLE_ID`, `APPLE_TEAM_ID` | the Apple ID of the developer account, and its team ID |
@@ -54,11 +57,9 @@ The workflow needs these repository secrets:
 
 Local builds stay signed ad hoc; only the workflow signs with the Developer ID. Windows builds are not signed.
 
-The repository also serves as the Homebrew tap. After publishing a release, the workflow downloads both signed
-disk images, updates `Casks/mayoi.rb` with their version and SHA-256 checksums, and commits it to `main`.
-The repository must allow GitHub Actions to push to `main`. To retry an update locally, run
-`sh scripts/update-homebrew.sh <version>` and commit the changed cask.
+After publishing, the workflow downloads both signed disk images and writes `Casks/lidelle.rb` with their version,
+SHA-256 checksums and release repository. The first release uses `Casks/lidelle.rb.in` as its template. The
+repository must allow GitHub Actions to commit the cask to `main`. To retry an update locally, run
+`sh scripts/update-homebrew.sh <version> <owner/repo>` and commit the cask.
 
 Pull `main` after a release before running `scripts/bump.sh` again; the workflow commits the updated cask.
-Using the source repository as the tap avoids a second repository and publishing credential, but tapping
-clones the source tree and its history, and `brew update` fetches later source commits too.

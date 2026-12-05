@@ -1,45 +1,45 @@
 # Settings
 
-Mayoi's preferences and keyboard shortcuts are two JSON files. You can change them in the
-[settings window](#the-settings-window), or edit the files with Mayoi or any other editor. Either way, the change
+Lidelle's preferences and keyboard shortcuts are two JSON files. You can change them in the
+[settings window](#the-settings-window), or edit the files with Lidelle or any other editor. Either way, the change
 applies in every window right away. You don't need to restart.
 
 ## Where the files are
 
-All of Mayoi's files are in one data folder:
+All of Lidelle's files are in one data folder:
 
 | System  | Folder                                                       |
 | ------- | ------------------------------------------------------------ |
-| macOS   | `~/Library/Application Support/Mayoi`                        |
-| Linux   | `$XDG_CONFIG_HOME/Mayoi`, or `~/.config/Mayoi` if it's unset |
-| Windows | `%AppData%\Mayoi`                                            |
+| macOS   | `~/Library/Application Support/Lidelle`                        |
+| Linux   | `$XDG_CONFIG_HOME/Lidelle`, or `~/.config/Lidelle` if it's unset |
+| Windows | `%AppData%\Lidelle`                                            |
 
 | File                | Who writes it | What it holds                                                                     |
 | ------------------- | ------------- | --------------------------------------------------------------------------------- |
-| `settings.json`     | you and Mayoi | [Preferences](#settingsjson): fonts, theme, auto save, vim and more               |
-| `keybindings.json`  | you and Mayoi | [Keyboard shortcuts](#keybindingsjson), in VS Code's format                       |
-| `state.json`        | Mayoi         | Windows, tabs, recent folders and layout                                          |
-| `window-state.json` | Mayoi         | Each window's position and size                                                   |
-| `updater.json`      | Mayoi         | Update choices: automatic downloads, a skipped version, the last check            |
-| `sync.json`         | Mayoi         | [Settings sync](#settings-sync): the account, and the settings as last synced     |
-| `crash.log`         | Mayoi         | Mayoi's version and system, then what ended it if it crashed, with every stack    |
-| `crashes/`          | Mayoi         | The last 10 crash logs, by time; `.sent` or `.unsent` once asked about            |
-| `usage.json`        | Mayoi         | [`usageStats`](#the-rest): the day and version of the last count sent             |
+| `settings.json`     | you and Lidelle | [Preferences](#settingsjson): fonts, theme, auto save, vim and more               |
+| `keybindings.json`  | you and Lidelle | [Keyboard shortcuts](#keybindingsjson), in VS Code's format                       |
+| `state.json`        | Lidelle         | Windows, tabs, recent folders and layout                                          |
+| `window-state.json` | Lidelle         | Each window's position and size                                                   |
+| `updater.json`      | Lidelle         | Update choices: automatic downloads, a skipped version, the last check            |
+| `sync.json`         | Lidelle         | [Settings sync](#settings-sync): the account, and the settings as last synced     |
+| `crash.log`         | Lidelle         | Lidelle's version and system, then what ended it if it crashed, with every stack    |
+| `crashes/`          | Lidelle         | The last 10 crash logs, by time; `.sent` or `.unsent` once asked about            |
+| `usage.json`        | Lidelle         | [`usageStats`](#the-rest): the day and version of the last count sent             |
 
-Plugins, user scripts and what plugins store are in `~/.mayoi` instead: see [PLUGINS.md](PLUGINS.md#where-they-are).
+Plugins, user scripts and what plugins store are in `~/.lidelle` instead: see [PLUGINS.md](PLUGINS.md#where-they-are).
 
-To keep the files somewhere else, start Mayoi with `MAYOI_DATA_DIR` set to a folder. Mayoi then reads and writes all
+To keep the files somewhere else, start Lidelle with `LIDELLE_DATA_DIR` set to a folder. Lidelle then reads and writes all
 of these files there instead, which is a way to try a setup without touching your own. Create the folder first, and
-quit Mayoi before, since a Mayoi already running takes over a second one. On macOS:
+quit Lidelle before, since a Lidelle already running takes over a second one. On macOS:
 
 ```sh
-mkdir -p ~/mayoi-test
-MAYOI_DATA_DIR=~/mayoi-test /Applications/Mayoi.app/Contents/MacOS/Mayoi
+mkdir -p ~/lidelle-test
+LIDELLE_DATA_DIR=~/lidelle-test ./build/darwin-arm64/Lidelle.app/Contents/MacOS/Lidelle
 ```
 
 ## The settings window
 
-**Mayoi → Settings…** (⌘,), or **File → Settings…** on Windows and Linux, opens the settings window. It lists every
+**Lidelle → Settings…** (⌘,), or **File → Settings…** on Windows and Linux, opens the settings window. It lists every
 preference by category, with what it does and its key in `settings.json`:
 
 - **Search** at the top finds preferences in every category, by name, description or key.
@@ -69,10 +69,10 @@ takes its default.
 | `terminalFontFamily`    | `""`          | Font names, separated by commas                             |                                                |
 | `terminalFontSize`      | `0`           | 0, or 9 to 28                                               |                                                |
 | `terminalCopyOnSelect`  | `true`        | `true`, `false`                                             |                                                |
-| `theme`                 | `""`          | `""` (Mayoi), `"matrix"`, `"claude"`, `"qoder"`, `"grokbot"`, `"cursor"`, `"purplegold"`, `"pumpkin"`, `"witchsbrew"`, `"bloodmoon"`, `"gtavi"`, `"ayu-light"`, `"arcaea-tairitsu"`, `"gx-charcoal"` | **View → Theme**, **Color Theme…** |
+| `theme`                 | `""`          | `""` (Lidelle), `"matrix"`, `"claude"`, `"qoder"`, `"grokbot"`, `"cursor"`, `"purplegold"`, `"pumpkin"`, `"witchsbrew"`, `"bloodmoon"`, `"gtavi"`, `"ayu-light"`, `"arcaea-tairitsu"`, `"gx-charcoal"` | **View → Theme**, **Color Theme…** |
 | `appearance`            | `""`          | `""` (follow the system), `"light"`, `"dark"`               | **View → Theme**                               |
-| `appIcon`               | `""`          | `""` (Mayoi's own), `"amber"`                               | **Settings → Appearance → App Icon**           |
-| `iconTheme`             | `""`          | `""` (Mayoi's icons), or the id of a plugin's file icon theme | **View → Theme → File Icon Theme**           |
+| `appIcon`               | `""`          | `""` (Lidelle's own), `"amber"`                               | **Settings → Appearance → App Icon**           |
+| `iconTheme`             | `""`          | `""` (Lidelle's icons), or the id of a plugin's file icon theme | **View → Theme → File Icon Theme**           |
 | `iconThemeAssociations` | none          | Icons of the file icon theme for files and folders          | Only this file                                 |
 | `sidebarRight`          | `false`       | `true`, `false`                                             | **View → Sidebar on Right**                    |
 | `sidebarVibrancy`       | `false`       | `true`, `false`                                             | **Settings → Appearance → Sidebar Vibrancy**  |
@@ -80,7 +80,7 @@ takes its default.
 | `terminalLocation`      | `"editor"`    | `"editor"`, `""` (the panel)                                | **View → New Terminals in Editor Area**        |
 | `terminalShell`         | `""`          | `""` (your usual shell), a path to a program, or a name on `PATH` |                                          |
 | `terminalShellArgs`     | none          | A list of arguments for `terminalShell`                     |                                                |
-| `terminalBackend`       | `""`          | `""` (Mayoi), `"hc"` (herdr-core)                           |                                                |
+| `terminalBackend`       | `""`          | `""` (Lidelle), `"hc"` (herdr-core)                           |                                                |
 | `terminalBackendHcPath` | `""`          | A path to `hc`, a folder that has it, or a name on `PATH`   |                                                |
 | `terminalBackendHcEnv`  | none          | A list of `KEY=value` environment variables for `hc`        |                                                |
 | `terminalBackendHcShowInHerdr` | `true` | `true`, `false`                                      |                                                |
@@ -122,9 +122,9 @@ takes its default.
 | `syncIgnored`           | none          | Keys, `"settings.json"`, `"keybindings.json"`               | The [settings sync](#settings-sync) panel      |
 | `aiModel`               | `""`          | `""` (`deepseek-flash`), or a model of the AI gateway       | Only this file                                 |
 | `aiSecretFiles`         | none          | Patterns of files AI commit messages send by name only      | Only this file                                 |
-| `crashReports`          | `""`          | `""` (ask), `"always"`, `"never"`                           | **Don't ask again** when Mayoi asks           |
+| `crashReports`          | `""`          | `""` (ask), `"always"`, `"never"`                           | **Don't ask again** when Lidelle asks           |
 | `usageStats`            | `true`        | `true`, `false`                                             | Only this file                                 |
-| `confirmBeforeQuit`     | `true`        | `true`, `false`                                             | **Don't ask again** when Mayoi asks to quit   |
+| `confirmBeforeQuit`     | `true`        | `true`, `false`                                             | **Don't ask again** when Lidelle asks to quit   |
 | `plugins`               | none          | Each plugin's own settings, and `"enabled": false` to turn it off | The **Plugins** page of the settings window |
 | `formatOnSave`          | none          | `true` for each language to format as it saves, or `"*"` for all | Only this file                          |
 | `organizeImportsOnSave` | none          | `true` for each language to organize imports through LSP on manual saves, or `"*"` for all | Only this file              |
@@ -134,8 +134,8 @@ takes its default.
 
 ### Language
 
-- **`locale`** is the language Mayoi shows: English, Simplified Chinese (`"zh-Hans"`) or Japanese (`"ja"`). Left
-  empty, Mayoi shows the first of these that the system's preferred languages list, and English otherwise. Another tag
+- **`locale`** is the language Lidelle shows: English, Simplified Chinese (`"zh-Hans"`) or Japanese (`"ja"`). Left
+  empty, Lidelle shows the first of these that the system's preferred languages list, and English otherwise. Another tag
   of the same language works too, as `"zh"` or `"ja-JP"`. The menus, the command palette and every window change at
   once. The command palette also finds commands by their English names. In Japanese, the parts that MyGo draws itself,
   as the editor's own menu and the native dialogs' buttons, stay in English.
@@ -177,20 +177,22 @@ differ in width lines them up only roughly.
 
 ### The rest
 
-- **`theme`** is Mayoi's own theme, The Matrix, Claude, Qoder, Grok Bot, Cursor, Purple Gold, a Halloween theme:
+- **`theme`** is Lidelle Dark or Lidelle Light when using the default palette, or The Matrix, Claude, Qoder, Grok Bot,
+  Cursor, Purple Gold, a Halloween theme:
   `"pumpkin"` for Jack-o'-Lantern, `"witchsbrew"` for Witch's Brew and `"bloodmoon"` for Blood Moon, or `"gtavi"` for
   GTA VI. The classic themes use `"ayu-light"` for Ayu Light, `"arcaea-tairitsu"` for Arcaea (Tairitsu), and `"gx-charcoal"`
   for GX Charcoal. Ayu Light always uses a light appearance. The Matrix, Purple Gold, the Halloween themes, GTA VI,
   Arcaea (Tairitsu) and GX Charcoal always use a dark appearance.
 - **`sidebarVibrancy`** shows the native sidebar material on macOS when Reduce Transparency is off.
-- **`appIcon`** is the icon Mayoi shows while it runs: `""` for its own or `"amber"` for Amber. It changes at once.
-  On macOS it shows in the Dock and the app switcher. The Finder, Launchpad and a Dock icon of Mayoi while it is closed
-  keep Mayoi's own, and Mayoi's own shows for a moment as it starts. On Windows and Linux it shows on Mayoi's windows
+- **`appIcon`** controls the icon Lidelle shows while it runs. The default and Amber setting both use the multicolor
+  Lidelle artwork.
+  On macOS it shows in the Dock and the app switcher. The Finder, Launchpad and a Dock icon of Lidelle while it is closed
+  keep Lidelle's own, and Lidelle's own shows for a moment as it starts. On Windows and Linux it shows on Lidelle's windows
   and their taskbar buttons, where the desktop takes them from the window: Wayland desktops show the launcher's icon.
-  An icon Mayoi doesn't know shows as its own.
+  An icon Lidelle doesn't know shows as its own.
 - **`iconTheme`** gives files and folders the icons of a file icon theme a plugin brings, by its id, as
   `"material-icon-theme.default"`, in the Explorer, tabs, Quick Open, breadcrumbs, Search and Source Control. The icons
-  keep their own colors in every theme. `""`, or the id of a theme whose plugin is off, is Mayoi's own icons. See
+  keep their own colors in every theme. `""`, or the id of a theme whose plugin is off, is Lidelle's own icons. See
   [PLUGINS.md](PLUGINS.md#file-icon-themes).
 - **`iconThemeAssociations`** gives files and folders other icons of the icon theme, by the ids of its icons, as
   `material-icon-theme.files.associations` and `folders.associations` do in VS Code. A key of `files` is a file's name,
@@ -216,11 +218,11 @@ differ in width lines them up only roughly.
   and the Explorer's **Open in Terminal**. Toggle Terminal (⌃`), the title bar's terminal button and the panel's **+**
   still open the panel.
 - **`terminalShell`** is the program a new local terminal runs, as **Shell** in **Settings → Terminal**: a path to
-  it, which may have spaces, or a name found on `PATH`. Empty runs the shell Mayoi picks: `$SHELL` as a login shell,
+  it, which may have spaces, or a name found on `PATH`. Empty runs the shell Lidelle picks: `$SHELL` as a login shell,
   and on Windows `pwsh.exe`, then `powershell.exe`, then the command prompt. It applies to terminals opened after
   the change, in the panel or a tab of the editor area, without a restart; those already running keep their program.
   Terminals of a remote folder run their host's shell, and with `terminalBackend` `"hc"` herdr-core starts its own,
-  so neither uses it. A program that can't start shows why, as a path that isn't there. Mayoi doesn't install the
+  so neither uses it. A program that can't start shows why, as a path that isn't there. Lidelle doesn't install the
   program: it runs the one you have. Elsewhere than Windows, add `-l` to `terminalShellArgs` for a login shell.
 - **`terminalShellArgs`** are the arguments `terminalShell` gets, as **Shell Arguments**, one per entry. Each one
   reaches the program as it is written, never split, quoted or expanded by a shell, so `"a b"` is one argument. The
@@ -246,39 +248,39 @@ differ in width lines them up only roughly.
 
   or **Shell** `C:\Program Files\Git\bin\bash.exe` and **Shell Arguments** `--login` and `-i`. Use the path Git
   for Windows has on your machine.
-- **`terminalBackend`** is what runs a terminal's shell: `""` Mayoi, or `"hc"` a terminal of
-  [herdr-core](https://herdr.dev/core/), which `hc attach` shows. Its shell keeps running as the window closes or Mayoi
+- **`terminalBackend`** is what runs a terminal's shell: `""` Lidelle, or `"hc"` a terminal of
+  [herdr-core](https://herdr.dev/core/), which `hc attach` shows. Its shell keeps running as the window closes or Lidelle
   quits, where `hc ls` and the Herdr app see it, and the next start attaches to it again, in its tab or the panel,
   with its scrollback. Closing the terminal ends it. In a remote folder the shell runs on the host, one of hc's
   machines (`hc machine ls`): the first terminal of a host hc doesn't know asks to add it, which may copy `hc` there,
-  and until then, or if you decline, terminals of the host use ssh until Mayoi quits. Mayoi takes `Ctrl+\`, hc's detach key,
-  and sends it to the shell. Mayoi finds `hc` at `terminalBackendHcPath` when it is set, then on the path or in
-  `~/.local/bin`; without it, terminals run in Mayoi, and the first one asks once whether to install it.
+  and until then, or if you decline, terminals of the host use ssh until Lidelle quits. Lidelle takes `Ctrl+\`, hc's detach key,
+  and sends it to the shell. Lidelle finds `hc` at `terminalBackendHcPath` when it is set, then on the path or in
+  `~/.local/bin`; without it, terminals run in Lidelle, and the first one asks once whether to install it.
   **View → Install hc…** installs it there with herdr's installer, on macOS and Linux, and new terminals use it without
   a restart.
-- **`terminalBackendHcPath`** is the `hc` Mayoi runs when `terminalBackend` is `"hc"`: a path to the program, or a
+- **`terminalBackendHcPath`** is the `hc` Lidelle runs when `terminalBackend` is `"hc"`: a path to the program, or a
   folder that has it, which may start with `~`; a bare name, as `"herdr-core"`, is found on the path, and any other
-  relative path is the working folder of Mayoi, so give an absolute path. Mayoi looks there first, and quietly falls
+  relative path is the working folder of Lidelle, so give an absolute path. Lidelle looks there first, and quietly falls
   back to the path and `~/.local/bin` when it isn't there, so a path that is wrong still runs another `hc` if there is
-  one. With it set, Mayoi doesn't offer to install hc. It has no effect with another backend.
-- **`terminalBackendHcEnv`** is the environment of the `hc` commands Mayoi starts when `terminalBackend` is `"hc"`: a
+  one. With it set, Lidelle doesn't offer to install hc. It has no effect with another backend.
+- **`terminalBackendHcEnv`** is the environment of the `hc` commands Lidelle starts when `terminalBackend` is `"hc"`: a
   list of `KEY=value` strings, as `["HC_NO_UPDATE=1"]`. Strings without `=` or with a NUL are ignored. It reaches the
-  commands Mayoi starts, not a terminal already attached; a server hc already has running keeps the environment it
+  commands Lidelle starts, not a terminal already attached; a server hc already has running keeps the environment it
   started with.
-- **`terminalBackendHcShowInHerdr`** shows Mayoi's terminals in the Herdr app when `terminalBackend` is `"hc"`, in a
-  space for each folder, a tab for each terminal. Terminals already running there show up as Mayoi attaches them again.
+- **`terminalBackendHcShowInHerdr`** shows Lidelle's terminals in the Herdr app when `terminalBackend` is `"hc"`, in a
+  space for each folder, a tab for each terminal. Terminals already running there show up as Lidelle attaches them again.
   Turned off, new terminals stay out of Herdr, and those already there stay until closed. Closing one in either app
   ends its shell, which closes it in the other. Terminals of a remote folder stay out of Herdr.
-- **`terminalClaudeTheme`** has Claude Code on this machine use Mayoi's theme. Mayoi writes `themes/mayoi.json` in
+- **`terminalClaudeTheme`** has Claude Code on this machine use Lidelle's theme. Lidelle writes `themes/lidelle.json` in
   the config folder `CLAUDE_CONFIG_DIR` names, as your shell sets it, or `~/.claude`, and sets `"theme":
-  "custom:mayoi"` in its `settings.json`, keeping every other setting. That changes Claude Code started anywhere with
-  that folder, not only in Mayoi's terminals; a terminal that sets another `CLAUDE_CONFIG_DIR`, the folders of
-  `agentSessionsClaudeDirs` and remote folders are left alone. The theme has the colors of Mayoi's terminal in the
-  theme and appearance shown, a plugin's theme too, and Mayoi writes it again as they change, or as the system turns
-  light or dark. When the theme it replaces is a colorblind-friendly one, Mayoi's keeps its colors for diffs,
+  "custom:lidelle"` in its `settings.json`, keeping every other setting. That changes Claude Code started anywhere with
+  that folder, not only in Lidelle's terminals; a terminal that sets another `CLAUDE_CONFIG_DIR`, the folders of
+  `agentSessionsClaudeDirs` and remote folders are left alone. The theme has the colors of Lidelle's terminal in the
+  theme and appearance shown, a plugin's theme too, and Lidelle writes it again as they change, or as the system turns
+  light or dark. When the theme it replaces is a colorblind-friendly one, Lidelle's keeps its colors for diffs,
   success, errors and warnings. Turned off, Claude Code gets back the theme it had, or none. A theme chosen with
-  `/theme` in Claude Code after that wins: Mayoi stops writing, and the setting's row says so until it is turned off
-  and on. Mayoi leaves a `themes/mayoi.json` it didn't write and a `settings.json` that isn't valid JSON as they are,
+  `/theme` in Claude Code after that wins: Lidelle stops writing, and the setting's row says so until it is turned off
+  and on. Lidelle leaves a `themes/lidelle.json` it didn't write and a `settings.json` that isn't valid JSON as they are,
   and says so. It needs Claude Code 2.1.119 or later on the path. Claude Code sessions already running may keep their
   colors until they start again. It stays on each machine.
 - **`agentSessionsClaudeDirs`** lists more Claude Code config folders whose sessions the **Sessions** view shows, as
@@ -361,25 +363,24 @@ differ in width lines them up only roughly.
   branch is of the same repository. The branch of the work tree stays.
 - **`aiModel`** is the model of Mon's AI gateway that writes commit messages, `deepseek-flash` when empty. The models
   your account can use are listed at `https://mon.sorrycc.dev/api/v1/ai/v1/models`.
-- **`crashReports`** is what Mayoi does at launch with the crash logs of the last runs: `""` asks whether to send them
+- **`crashReports`** is what Lidelle does at launch with the crash logs of the last runs: `""` asks whether to send them
   to Mon, `"always"` sends them and `"never"` doesn't. A report is anonymous, never sent with your account's token,
   and has your home folder taken out, but not other paths, such as `/Volumes/...` or `/opt/...`. **Show Report** in
   the question opens the logs as they would be sent. Only releases send reports, and builds started with
-  `MAYOI_MON_URL`. Enter answers **Don't Send**.
-- **`usageStats`** sends an anonymous count of Mayoi's use to Umami at `umami.sorrycc.dev`: an `active` event once a
-  day while Mayoi is open, and an `update` event on the first launch of a new version. Each holds only Mayoi's
-  version (and the one before, for `update`), the system and its architecture, and the language of the menus; never a
-  path, a file, a name or your account. Turn it off to send nothing. `DO_NOT_TRACK=1` in Mayoi's environment turns
-  it off too. Only releases send, and builds started with `MAYOI_UMAMI_URL`. See [PRIVACY.md](PRIVACY.md).
-- **`confirmBeforeQuit`** asks before `Cmd+Q` and **Mayoi → Quit Mayoi** quit, on macOS. Quitting from the Dock, to
+  `LIDELLE_MON_URL`. Enter answers **Don't Send**.
+- **`usageStats`** enables anonymous counts when `LIDELLE_UMAMI_URL` and `LIDELLE_UMAMI_WEBSITE_ID` configure a
+  collector. Counts include an `active` event for each day Lidelle is open and an `update` event on the first launch
+  of a new version. They carry the version, operating system and architecture, and menu language.
+  `DO_NOT_TRACK=1` turns them off. See [PRIVACY.md](PRIVACY.md).
+- **`confirmBeforeQuit`** asks before `Cmd+Q` and **Lidelle → Quit Lidelle** quit, on macOS. Quitting from the Dock, to
   update, to log out or shut down, and closing the last window never ask. **Don't ask again** turns it off once you
   choose **Quit**; **Settings → General → Confirm Before Quit** turns it back on.
 - **`aiSecretFiles`** adds patterns of files whose lines **Write Commit Message with AI** never sends, after
-  Mayoi's own list of `.env` files, keys and credentials. A name matches in any folder, a path such as
+  Lidelle's own list of `.env` files, keys and credentials. A name matches in any folder, a path such as
   `config/prod.yml` matches the end of a file's path, and `/config/prod.yml` its start. `**` is any run of folders,
   and `deploy/` is everything in a `deploy` folder. `!` first sends files a pattern before it left out, as in
   `"!.env.local"`. Whatever the patterns say, keys and tokens in any file's lines are left out, line by line. A
-  folder's `.mayoi/settings.json` can't set it.
+  folder's `.lidelle/settings.json` can't set it.
 
 ### Plugins
 
@@ -452,9 +453,9 @@ details in the settings window show the id of every server.
 - A server reads `initializationOptions` once, as it starts. Saving a change restarts the servers whose options
   changed, in every folder, and no other. A server starts with its plugin's own again once you take yours away.
 - Options apply to folders on SSH hosts too, as they are sent with the server's start. A folder's
-  `.mayoi/settings.json` can't set them, as they can name programs a server runs.
+  `.lidelle/settings.json` can't set them, as they can name programs a server runs.
 - Some servers, as basedpyright, read their settings from `workspace/configuration` rather than
-  `initializationOptions`; Mayoi doesn't set those yet. Which program a server runs is its plugin's `path` setting.
+  `initializationOptions`; Lidelle doesn't set those yet. Which program a server runs is its plugin's `path` setting.
 
 ### Example
 
@@ -473,30 +474,30 @@ details in the settings window show the id of every server.
 ### Good to know
 
 - **It's plain JSON.** Comments and trailing commas don't parse, though `keybindings.json` allows comments.
-- **Mayoi rewrites the file** in its own formatting soon after it starts, when you open it with ⌘, and when you
+- **Lidelle rewrites the file** in its own formatting soon after it starts, when you open it with ⌘, and when you
   change a preference from a menu, a button or zoom. It writes every key, defaults included, and drops any key it
   doesn't know.
-- **Mayoi ignores a file that doesn't parse,** and says nothing. The preferences stay as they were until you fix it
+- **Lidelle ignores a file that doesn't parse,** and says nothing. The preferences stay as they were until you fix it
   and save again.
-- **Mayoi quietly corrects values out of range.** A `fontSize` of 40 becomes 28, and an empty `fontFamily` becomes
+- **Lidelle quietly corrects values out of range.** A `fontSize` of 40 becomes 28, and an empty `fontFamily` becomes
   `"monospace"`.
-- **Older files still work.** Themes used to be appearances, so Mayoi reads `"appearance": "matrix"` or `"claude"`
+- **Older files still work.** Themes used to be appearances, so Lidelle reads `"appearance": "matrix"` or `"claude"`
   as that `theme`.
 
 ### From the command line
 
-The `mayoi` command reads and changes the preferences itself, while Mayoi runs or not, as the [`mayoi`
-command](FEATURES.md#the-mayoi-command) of the app does:
+The `lidelle` command reads and changes the preferences itself, while Lidelle runs or not, as the [`lidelle`
+command](FEATURES.md#the-lidelle-command) of the app does:
 
 ```sh
-mayoi settings                         # every preference, its key and its value
-mayoi settings get theme fontSize      # a value a line
-mayoi settings set theme=claude fontSize=16
-mayoi settings unset theme             # its value of a first launch again
-mayoi settings set fontFeatures+=ss01  # one item more of a list
-mayoi settings set 'aiSecretFiles-=*.pem'
-mayoi settings set projectTabStyle.'<folder>'.label=MG
-mayoi settings --folder set vim=true   # the current folder's own file
+lidelle settings                         # every preference, its key and its value
+lidelle settings get theme fontSize      # a value a line
+lidelle settings set theme=claude fontSize=16
+lidelle settings unset theme             # its value of a first launch again
+lidelle settings set fontFeatures+=ss01  # one item more of a list
+lidelle settings set 'aiSecretFiles-=*.pem'
+lidelle settings set projectTabStyle.'<folder>'.label=MG
+lidelle settings --folder set vim=true   # the current folder's own file
 ```
 
 - **A value is JSON when it is JSON,** so `16`, `true` and `["calt=0"]` give a number, a switch and a list, and any
@@ -510,19 +511,19 @@ mayoi settings --folder set vim=true   # the current folder's own file
   `projectTabStyle.~/src/my.app.label`, and one told from the current folder or from `~` is the folder whole. An icon is no field here: it names a
   picture the app copied into its own folder, which the rail's menu chooses, so a look the command changes keeps the
   icon it has.
-- **A value Mayoi has none of changes nothing,** and says what the preference takes instead: an unknown key, a value
+- **A value Lidelle has none of changes nothing,** and says what the preference takes instead: an unknown key, a value
   of the wrong type, a number out of its range or a choice that isn't one of its options exits with status 1.
 - **Only the preference you change is written,** the others stay as the file has them, a key a line in the order of
   their names, and the folder is made when the file is new.
-- **A Mayoi running reads the file again** and applies the change at once, as it does one you save in an editor, so
+- **A Lidelle running reads the file again** and applies the change at once, as it does one you save in an editor, so
   the window and every other window change with it.
-- **`--folder` (`-f`) acts on the current folder's own `.mayoi/settings.json`,** of the preferences a folder can
-  choose, which `mayoi settings --folder` lists, and `get` prints `null` of one it doesn't choose. In a subfolder of a
-  project it acts on the nearest `.mayoi/settings.json` up from it, the one the project reads.
+- **`--folder` (`-f`) acts on the current folder's own `.lidelle/settings.json`,** of the preferences a folder can
+  choose, which `lidelle settings --folder` lists, and `get` prints `null` of one it doesn't choose. In a subfolder of a
+  project it acts on the nearest `.lidelle/settings.json` up from it, the one the project reads.
 
 ### Folder settings
 
-A folder can choose some preferences for itself in `.mayoi/settings.json`, which overrides yours in that folder's
+A folder can choose some preferences for itself in `.lidelle/settings.json`, which overrides yours in that folder's
 window. **File → Open Folder Settings (JSON)** opens the file, and creates it if there is none. In the settings
 window, choose the folder in the menu at the top right: it lists only the preferences a folder can set, and the arrow
 beside one returns it to your setting.
@@ -538,32 +539,32 @@ A folder can set these: `autoSave`, `wordWrap`, `columnGuides`, `trimTrailingWhi
 }
 ```
 
-- **Mayoi ignores the folder's other keys** and leaves them in the file as they are.
+- **Lidelle ignores the folder's other keys** and leaves them in the file as they are.
 - **A change to one of these preferences goes to the folder's file** while the folder sets it. For example, with
   `vim` in the file, **View → Vim Mode** changes the folder's `vim`, not yours.
 - **Saving the file applies it** to the folder's window at once, as does a checkout that changes it.
 - **Remote folders have no settings of their own.** Folder settings don't sync, since they're part of the folder,
   which you can commit along with it.
 
-## Files Mayoi keeps itself
+## Files Lidelle keeps itself
 
-`state.json`, `window-state.json` and `updater.json` are Mayoi's memory, not settings. Mayoi writes them as it runs,
-so it overwrites any change you make to one while it's open. To start fresh, quit Mayoi and delete the file.
+`state.json`, `window-state.json` and `updater.json` are Lidelle's memory, not settings. Lidelle writes them as it runs,
+so it overwrites any change you make to one while it's open. To start fresh, quit Lidelle and delete the file.
 
 - **`state.json`** holds the open windows with their folders, columns and tabs, each tab with its caret, selection,
   scroll position and own word wrap. It also holds the folders open in the Explorer, the recent folders and the sessions
-  Mayoi restores when one opens again, and each window's layout: its sidebar's view, whether it is open and its width,
+  Lidelle restores when one opens again, and each window's layout: its sidebar's view, whether it is open and its width,
   and its panel's height and, at a side, its width. Deleting it forgets all of that.
 - **`window-state.json`** holds each window's position and size.
 - **`updater.json`** holds your choices in the update window. See [Updates](FEATURES.md#updates).
 
-Versions before 0.5.1 kept the windows and layout in `settings.json`. Mayoi moves them to `state.json` the first time
+Versions before 0.5.1 kept the windows and layout in `settings.json`. Lidelle moves them to `state.json` the first time
 it starts.
 
 ## Settings sync
 
-**Mayoi → Sign In…** (**Help → Sign In…** on Windows and Linux, or **Account: Sign In…** in the command palette) signs in to your account at [mon.sorrycc.dev](https://mon.sorrycc.dev).
-Mayoi shows a code and opens it in the browser: sign in there with GitHub or Google, check that the page shows the same
+**Lidelle → Sign In…** (**Help → Sign In…** on Windows and Linux, or **Account: Sign In…** in the command palette) signs in to your account at [mon.sorrycc.dev](https://mon.sorrycc.dev).
+Lidelle shows a code and opens it in the browser: sign in there with GitHub or Google, check that the page shows the same
 code and approve it. The dialog counts down until the code expires.
 
 What syncs:
@@ -615,12 +616,12 @@ its own.
 ### When it syncs
 
 A change saves to the account about two seconds after you make it, whether from a menu or by saving the file. A change
-made just before you quit saves as Mayoi quits, waiting three seconds at most. Mayoi fetches the account's changes as it
-starts, as it comes to the front, and with **Sync Settings Now**. Without a connection, nothing is lost: Mayoi tries
+made just before you quit saves as Lidelle quits, waiting three seconds at most. Lidelle fetches the account's changes as it
+starts, as it comes to the front, and with **Sync Settings Now**. Without a connection, nothing is lost: Lidelle tries
 again after 10 seconds, then waits longer each time, up to five minutes, and the next sync merges what changed.
 
-The first time a machine signs in, a machine with Mayoi's default settings takes the account's, and an account with
-none takes the machine's. When both have settings of their own, Mayoi asks once which to keep.
+The first time a machine signs in, a machine with Lidelle's default settings takes the account's, and an account with
+none takes the machine's. When both have settings of their own, Lidelle asks once which to keep.
 
 **Sign Out of Settings Sync…** asks first, then stops syncing and signs the machine out. The settings stay as they are
 on the machine and in the account. Each machine signed in shows on your account page at mon.sorrycc.dev, where you can
@@ -635,24 +636,24 @@ the Keychain would ask again after every rebuild.
 
 **File → Open Keyboard Shortcuts (JSON)** opens `keybindings.json`, beside `settings.json`, in VS Code's format,
 comments and all, so a VS Code or Cursor file can be pasted in. Saving it applies it in every window at once. A file that does not
-parse is left alone until it does, and a key or a condition Mayoi can't read is named in a toast.
+parse is left alone until it does, and a key or a condition Lidelle can't read is named in a toast.
 
 - **`key`** is a key, as `"cmd+1"`, or a chord, as `"ctrl+. g c"`. Its modifiers are `cmd`, `ctrl`, `alt` and `shift`.
   While a chord is waiting for its next key, the status bar shows its keys. A key it has no binding of does nothing and
   ends it, and Escape ends it too.
-- **`command`** is a command of Mayoi's, by its id as `view.sidebar`, or VS Code's name for it, as
+- **`command`** is a command of Lidelle's, by its id as `view.sidebar`, or VS Code's name for it, as
   `workbench.action.toggleSidebarVisibility`. A command named with a `-` first takes the key away from that command.
   `runCommands` runs its `commands` in order, each once the edits and the Git commands of the one before are done, and
   stops at an error. `vscode.open` opens the file of its `args`: an absolute path, one from `~`, or one in the folder.
   `type` types the `text` of its `args` in the editor or the terminal, and `workbench.action.terminal.sendSequence`
-  sends it to the terminal. A command that `mayoi run` gives an argument after `=` takes it as its `args`, as
+  sends it to the terminal. A command that `lidelle run` gives an argument after `=` takes it as its `args`, as
   `{ "key": "ctrl+. g n", "command": "file.openFolder", "args": "~/Projects/notes" }`. Pressing the key of a command
-  Mayoi doesn't have says so.
+  Lidelle doesn't have says so.
 - **`when`** is when it applies: `editorTextFocus`, `editorFocus`, `inputFocus`, `textInputFocus`,
   `filesExplorerFocus`, `terminalFocus`, `terminalHasBeenCreated`, `terminalIsOpen`, `sideBarVisible`,
   `editorHasSelection`, `editorHasMultipleSelections`, `isMac`, `isLinux` and `isWindows`, with `!`, `&&`, `||` and parentheses. Other names don't hold.
 
-The keys of the file take the place of Mayoi's own: the menus drop a key the file binds, ⌘1 to ⌘9 and ⌃R let the file
+The keys of the file take the place of Lidelle's own: the menus drop a key the file binds, ⌘1 to ⌘9 and ⌃R let the file
 have theirs, and the command palette shows the file's keys. The shortcuts apply in the editor, the terminal, the
 Explorer, diffs, pictures, and the text fields of find, search, quick open and the commit message.
 
@@ -668,17 +669,17 @@ Explorer, diffs, pictures, and the text fields of find, search, quick open and t
 ### Changing shortcuts
 
 **File → Keyboard Shortcuts…** opens the settings window at its list of commands. Each command shows its keys and
-where they come from: **Default** for Mayoi's own, **User** for `keybindings.json`'s, and **Removed** when the file
+where they come from: **Default** for Lidelle's own, **User** for `keybindings.json`'s, and **Removed** when the file
 takes them away. **+1 more** means the file has further keys for the command, with a `when` or `args`.
 
 - **Search** finds commands by name, id or keys. The keyboard button next to it finds them by keys you press.
 - **Click a command**, or its pencil, and press its new keys: two for a chord. Enter saves, Escape cancels and
   Backspace starts over. If other commands have those keys, the dialog says which.
-- **The minus** removes the command's keys, and **the arrow** gives it back Mayoi's own.
+- **The minus** removes the command's keys, and **the arrow** gives it back Lidelle's own.
 
-Mayoi writes each change to `keybindings.json` and applies it at once. It changes only the command's entries without
+Lidelle writes each change to `keybindings.json` and applies it at once. It changes only the command's entries without
 a `when` or `args`, and keeps the file's comments and order. New keys go at the end, with an entry that takes away
-Mayoi's own, as VS Code writes them:
+Lidelle's own, as VS Code writes them:
 
 ```json
 { "key": "cmd+s", "command": "-file.save" },

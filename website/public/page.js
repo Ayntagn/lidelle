@@ -1,9 +1,6 @@
-// Mayoi landing — theme toggle, install tabs, copy buttons.
+// Lidelle landing — theme toggle, install tabs, copy buttons.
 (() => {
   const root = document.documentElement;
-
-  // Counts an event in Umami, when its script loaded and the visitor allows it.
-  const track = (name, data) => { try { window.umami?.track(name, data); } catch (e) {} };
 
   // Theme toggle: flips between light and dark, remembered per browser.
   const toggle = document.querySelector('[data-theme-toggle]');
@@ -14,7 +11,7 @@
   label();
   toggle.addEventListener('click', () => {
     root.dataset.theme = isDark() ? 'light' : 'dark';
-    try { localStorage.setItem('mayoi-theme', root.dataset.theme); } catch (e) {}
+    try { localStorage.setItem('lidelle-theme', root.dataset.theme); } catch (e) {}
     label();
   });
 
@@ -30,10 +27,7 @@
     if (focus) tab.focus();
   };
   for (const tab of tabs) {
-    tab.addEventListener('click', () => {
-      select(tab);
-      track('install-tab', { platform: tab.id.slice(4) });
-    });
+    tab.addEventListener('click', () => select(tab));
     tab.addEventListener('keydown', (e) => {
       const i = tabs.indexOf(tab);
       const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
@@ -47,7 +41,7 @@
   if (/Windows/.test(ua)) select(document.getElementById('tab-win'));
   else if (/Linux/.test(ua) && !/Android/.test(ua)) select(document.getElementById('tab-linux'));
 
-  // Theme preview: the chips and Dark/Light recolor the mock window with Mayoi's own palettes.
+  // Theme preview: the chips and Dark/Light recolor the mock window with Lidelle's own palettes.
   const mock = document.querySelector('[data-mock]');
   const caption = document.querySelector('[data-mock-caption]');
   const chips = [...document.querySelectorAll('.chip')];
@@ -61,7 +55,7 @@
     const id = theme.dataset.themeId;
     mock.dataset.pal = both ? `${id}-${mode}` : id;
     const name = theme.textContent.trim();
-    mock.setAttribute('aria-label', `Mayoi's editor in the ${name} theme, ${mode}, showing theme.go, the Explorer and a terminal`);
+    mock.setAttribute('aria-label', `Lidelle's editor in the ${name} theme, ${mode}, showing theme.go, the Explorer and a terminal`);
     caption.textContent = both ? `${name} · ${mode}` : `${name} · always dark`;
     for (const c of chips) c.setAttribute('aria-pressed', c === theme);
     for (const s of segs) {
@@ -78,7 +72,6 @@
     btn.addEventListener('click', async () => {
       const text = btn.parentElement.querySelector('code').textContent;
       try { await navigator.clipboard.writeText(text); } catch (e) { return; }
-      track('copy-install', { platform: btn.closest('[role="tabpanel"]').id.slice(6) });
       btn.textContent = 'Copied';
       btn.dataset.done = '';
       setTimeout(() => { btn.textContent = 'Copy'; delete btn.dataset.done; }, 1600);

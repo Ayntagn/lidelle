@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"mayoi/internal/lsp/lsptest"
+	"lidelle/internal/lsp/lsptest"
 )
 
 // TestMain runs the test binary as a fake language server when asked.
 func TestMain(m *testing.M) {
-	if os.Getenv("MAYOI_FAKE_LSP") == "1" {
+	if os.Getenv("LIDELLE_FAKE_LSP") == "1" {
 		lsptest.Serve(os.Stdin, os.Stdout)
 		return
 	}
@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 
 func TestClient(t *testing.T) {
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "MAYOI_FAKE_LSP=1")
+	cmd.Env = append(os.Environ(), "LIDELLE_FAKE_LSP=1")
 	diags := make(chan []Diagnostic, 4)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -83,7 +83,7 @@ func TestCompletionResponses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0])
-			cmd.Env = append(os.Environ(), "MAYOI_FAKE_LSP=1")
+			cmd.Env = append(os.Environ(), "LIDELLE_FAKE_LSP=1")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			client, err := Start(ctx, Options{Cmd: cmd, RootURI: URI(t.TempDir()), InitOptions: json.RawMessage(`{"completion":` + tc.response + `}`)})
@@ -129,7 +129,7 @@ func TestHoverMarkup(t *testing.T) {
 	}
 }
 
-// TestLanguageID: Mayoi's names of languages go to servers as the
+// TestLanguageID: Lidelle's names of languages go to servers as the
 // protocol's identifiers, JSX and TSX by the file.
 func TestLanguageID(t *testing.T) {
 	for _, c := range []struct{ language, uri, want string }{
@@ -152,7 +152,7 @@ func TestLanguageID(t *testing.T) {
 func TestStartRefused(t *testing.T) {
 	for range 20 {
 		cmd := exec.Command(os.Args[0])
-		cmd.Env = append(os.Environ(), "MAYOI_FAKE_LSP=1")
+		cmd.Env = append(os.Environ(), "LIDELLE_FAKE_LSP=1")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_, err := Start(ctx, Options{Cmd: cmd, RootURI: URI(t.TempDir()),
 			InitOptions: json.RawMessage(`{"failInitialize": "Could not find a valid TypeScript installation"}`)})
@@ -166,7 +166,7 @@ func TestStartRefused(t *testing.T) {
 
 func TestDocumentSyncSkipsUnchangedText(t *testing.T) {
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "MAYOI_FAKE_LSP=1")
+	cmd.Env = append(os.Environ(), "LIDELLE_FAKE_LSP=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := Start(ctx, Options{Cmd: cmd, RootURI: URI(t.TempDir())})

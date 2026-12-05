@@ -1,4 +1,4 @@
-module mayoi
+module lidelle
 
 go 1.27.3
 

@@ -23,8 +23,8 @@ func TestWSLList(t *testing.T) {
 	dst := filepath.Join(dir, bin)
 	copyFile(t, src, dst)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("MAYOI_FAKE_WSL", "1")
-	t.Setenv("MAYOI_FAKE_WSL_NAMES", "Ubuntu\r\nDebian\r\nMy Distro\r\n")
+	t.Setenv("LIDELLE_FAKE_WSL", "1")
+	t.Setenv("LIDELLE_FAKE_WSL_NAMES", "Ubuntu\r\nDebian\r\nMy Distro\r\n")
 
 	found, err := exec.LookPath("wsl")
 	if err != nil || !strings.EqualFold(found, dst) {

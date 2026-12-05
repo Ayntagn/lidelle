@@ -1,4 +1,4 @@
-// Package plugin runs Mayoi's plugins: folders with a plugin.json and an
+// Package plugin runs Lidelle's plugins: folders with a plugin.json and an
 // entry module of JavaScript or TypeScript, each in a moejs runtime of its
 // own, on a goroutine of its own. The app sees them through a Registry,
 // and they see the app through the Host it implements.
@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"mayoi/internal/keymap"
+	"lidelle/internal/keymap"
 )
 
 // ManifestFile is the name of a plugin's manifest in its folder.
@@ -28,8 +28,8 @@ type Manifest struct {
 	Description string `json:"description,omitempty"`
 	// Author is who wrote the plugin, as the Plugins page shows it.
 	Author string `json:"author,omitempty"`
-	// Mayoi is the versions of Mayoi the plugin works with, as ">=0.20.0".
-	Mayoi string `json:"mayoi,omitempty"`
+	// Lidelle is the versions of Lidelle the plugin works with, as ">=0.20.0".
+	Lidelle string `json:"lidelle,omitempty"`
 	// Main is the entry module, relative to the folder: .ts, .js or .mjs.
 	Main string `json:"main,omitempty"`
 	// Activation are the events that start the plugin: onCommand:<id>,
@@ -42,7 +42,7 @@ type Manifest struct {
 	Contributes Contributes `json:"contributes"`
 }
 
-// Contributes are what a plugin adds to Mayoi, known without running it.
+// Contributes are what a plugin adds to Lidelle, known without running it.
 type Contributes struct {
 	Commands        []CommandContrib          `json:"commands,omitempty"`
 	Keybindings     []KeyContrib              `json:"keybindings,omitempty"`
@@ -68,7 +68,7 @@ type CommandContrib struct {
 	ID     string            `json:"id"`
 	Title  string            `json:"title"`
 	Titles map[string]string `json:"-"`
-	// Arg names what the command takes from `mayoi run id=arg`, as
+	// Arg names what the command takes from `lidelle run id=arg`, as
 	// "<text>"; "" takes none.
 	Arg string `json:"arg,omitempty"`
 }
@@ -182,7 +182,7 @@ type IconThemeContrib struct {
 	Path  string `json:"path"`
 }
 
-// LanguageContrib tells Mayoi of a language: its files, how its comments
+// LanguageContrib tells Lidelle of a language: its files, how its comments
 // start, and which built-in Chroma lexer or local XML grammar highlights it.
 type LanguageContrib struct {
 	ID         string   `json:"id"`
@@ -235,7 +235,7 @@ type ServerContrib struct {
 	// stdin and returning command, args and LSP options as JSON on stdout.
 	Resolve *ServerResolver `json:"resolve,omitempty"`
 	// Install is the shell command that installs the server's program,
-	// which Mayoi says when the program is not found.
+	// which Lidelle says when the program is not found.
 	Install string `json:"install,omitempty"`
 	// ProgramArgs are the arguments of a program by its name, as "tsc"
 	// serves with ["--lsp", "--stdio"], in place of Args when the command
@@ -267,7 +267,7 @@ type AgentContrib struct {
 	// the id by default.
 	App string `json:"app,omitempty"`
 	// Icon is the shapes of an SVG of a 24 by 24 view, drawn in strokes, a
-	// whole SVG, or the name of one of Mayoi's icons.
+	// whole SVG, or the name of one of Lidelle's icons.
 	Icon string `json:"icon,omitempty"`
 	// Tint is the color of its icon: one hex color, or one for a dark
 	// window and one for a light one.
@@ -311,11 +311,11 @@ var hexRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// Reserved are the prefixes of Mayoi's own command ids, which no plugin
+// Reserved are the prefixes of Lidelle's own command ids, which no plugin
 // may take as its name.
 var Reserved = []string{
 	"file", "edit", "sel", "go", "view", "git", "review", "remote", "account",
-	"editor", "image", "mermaid", "plugins", "script", "mayoi",
+	"editor", "image", "mermaid", "plugins", "script", "lidelle",
 }
 
 // ValidName reports whether name may name a plugin.
@@ -359,8 +359,8 @@ func (m *Manifest) check() error {
 	if m.Main != "" && (filepath.IsAbs(m.Main) || strings.HasPrefix(filepath.Clean(m.Main), "..")) {
 		return fmt.Errorf("main %q must be a path inside the plugin's folder", m.Main)
 	}
-	if m.Mayoi != "" && !versionRangeOK(m.Mayoi) {
-		return fmt.Errorf("mayoi %q is not a version range such as \">=0.20.0\"", m.Mayoi)
+	if m.Lidelle != "" && !versionRangeOK(m.Lidelle) {
+		return fmt.Errorf("lidelle %q is not a version range such as \">=0.20.0\"", m.Lidelle)
 	}
 	own := func(kind, id string) error {
 		if !strings.HasPrefix(id, m.Name+".") || len(id) == len(m.Name)+1 {
@@ -489,7 +489,7 @@ func (m *Manifest) check() error {
 	}
 	for key := range c.Settings {
 		if key == "enabled" {
-			return errors.New(`setting "enabled" is Mayoi's own`)
+			return errors.New(`setting "enabled" is Lidelle's own`)
 		}
 	}
 	return nil

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the checks of CI's Lint job (gofmt, staticcheck, CHANGELOG.md's
 # Unreleased section and the Homebrew update test), go vet and the tests
-# that read cmd/mayoi's source and catalogs, which CI runs with the others,
+# that read cmd/lidelle's source and catalogs, which CI runs with the others,
 # and stops at the first that fails.
 # Usage: sh scripts/lint.sh [--install-hook]
 #   --install-hook   install scripts/hooks, which run this before each commit
@@ -58,6 +58,6 @@ fi
 check 'go vet' go vet ./...
 check staticcheck go tool staticcheck ./...
 check CHANGELOG.md sh scripts/changelog-lint.sh
-check 'the tests that read the source' go test -run '^(TestMotionUsesTokens|TestCopyRules)$' ./cmd/mayoi
+check 'the tests that read the source' go test -run '^(TestMotionUsesTokens|TestCopyRules)$' ./cmd/lidelle
 check 'the Homebrew update test' sh scripts/test-homebrew.sh
 echo "lint ok"

@@ -65,7 +65,7 @@ func TestInstallUpdateRemove(t *testing.T) {
 	}
 }
 
-// An update while Mayoi watches the plugin keeps its folder, which
+// An update while Lidelle watches the plugin keeps its folder, which
 // Windows will not move while a handle is open below it.
 func TestUpdateKeepsFolderWhileWatched(t *testing.T) {
 	r, _, dirs := newRegistry(t)
@@ -231,9 +231,7 @@ func TestInstallRefusesOptions(t *testing.T) {
 func TestFetchIndexNotFound(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	old := IndexURL
-	IndexURL = srv.URL
-	defer func() { IndexURL = old }()
+	t.Setenv("LIDELLE_PLUGIN_INDEX_URL", srv.URL)
 	entries, err := FetchIndex(context.Background(), nil)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("FetchIndex = %v, %v; want no entries and no error", entries, err)
@@ -241,11 +239,7 @@ func TestFetchIndexNotFound(t *testing.T) {
 }
 
 func TestCLISearchEmptyIndex(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
-	old := IndexURL
-	IndexURL = srv.URL
-	defer func() { IndexURL = old }()
+	t.Setenv("LIDELLE_PLUGIN_INDEX_URL", "")
 	_, _, dirs := newRegistry(t)
 	var out, errb strings.Builder
 	if code := RunCLI([]string{"search"}, dirs, &out, &errb); code != 0 {

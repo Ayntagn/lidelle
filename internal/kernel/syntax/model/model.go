@@ -1,7 +1,7 @@
 // Package model contains the syntax data shared by independent kernel parsers.
 package model
 
-import "mayoi/internal/kernel/text"
+import "lidelle/internal/kernel/text"
 
 type SymbolKind string
 

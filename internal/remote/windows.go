@@ -193,7 +193,7 @@ try{W ('F'+$r+$Z+$i.Length+$Z);CopyN $f $MO $i.Length $true}finally{$f.Close()}}
 // files after them, as the script of Look does.
 const psLook = `$n=[int]$A[0]
 for($j=1;$j -le $n;$j++){Ls $A[$j]}
-W ([string][char]1+'mayoi-stat'+[char]1+$NL)
+W ([string][char]1+'lidelle-stat'+[char]1+$NL)
 for(;$j -lt $A.Count;$j++){W (St $A[$j])}
 `
 
@@ -211,9 +211,9 @@ foreach($i in @(Get-ChildItem -LiteralPath $r -Recurse -Directory -Force -ErrorA
 // folder $A[0], a new one of the temporary ones when it is "", and moves
 // each of $A[1..] into it under a free name, printing where it went.
 const psUpload = `$d=$A[0]
-if($d -eq ''){$d=P ([IO.Path]::Combine([IO.Path]::GetTempPath(),'mayoi-paste.'+[Guid]::NewGuid().ToString('N').Substring(0,8)));$null=[IO.Directory]::CreateDirectory((N $d))}
+if($d -eq ''){$d=P ([IO.Path]::Combine([IO.Path]::GetTempPath(),'lidelle-paste.'+[Guid]::NewGuid().ToString('N').Substring(0,8)));$null=[IO.Directory]::CreateDirectory((N $d))}
 $nd=N $d
-$s=[IO.Path]::Combine($nd,'.mayoi-paste.'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+$s=[IO.Path]::Combine($nd,'.lidelle-paste.'+[Guid]::NewGuid().ToString('N').Substring(0,8))
 $null=[IO.Directory]::CreateDirectory($s)
 try{
 while($true){$c=$MI.ReadByte();if($c -lt 0){break};$r=RL;if($r -eq $null){Fail 'the files did not arrive whole'}
@@ -267,14 +267,14 @@ $si.UseShellExecute=$false;$si.WorkingDirectory=$p
 $pr=[Diagnostics.Process]::Start($si);$pr.WaitForExit();exit $pr.ExitCode
 `
 
-// psFindProgram prints mayoi:found when the program $A[1] runs in the
-// folder $A[0], with the variables of psExec, and mayoi:missing if not.
+// psFindProgram prints lidelle:found when the program $A[1] runs in the
+// folder $A[0], with the variables of psExec, and lidelle:missing if not.
 const psFindProgram = `$u=[int]$A[2];$j=3
 for(;$j -lt 3+$u;$j++){[Environment]::SetEnvironmentVariable($A[$j],[NullString]::Value)}
 for(;$j -lt $A.Count;$j++){$kv=$A[$j];$x=$kv.IndexOf('=');[Environment]::SetEnvironmentVariable($kv.Substring(0,$x),$kv.Substring($x+1))}
 $exe=$A[1]
 if($exe.Contains('/') -or $exe.Contains([string][char]92)){$ok=[IO.File]::Exists((N $exe))}else{$ok=$null -ne (Get-Command $exe -CommandType Application -ErrorAction SilentlyContinue)}
-if($ok){W ('mayoi:found'+$NL)}else{W ('mayoi:missing'+$NL)}
+if($ok){W ('lidelle:found'+$NL)}else{W ('lidelle:missing'+$NL)}
 `
 
 // psWalk prints the files under the folder $A[0], relative to it with

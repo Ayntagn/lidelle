@@ -18,7 +18,7 @@ func TestMain(m *testing.M) {
 		HandleBridge(os.Args)
 		os.Exit(1)
 	}
-	switch os.Getenv("MAYOI_FAKE_REMOTE") {
+	switch os.Getenv("LIDELLE_FAKE_REMOTE") {
 	case "ssh", "wsl":
 		err := serveFrames(stdio{}, fakeRun)
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
@@ -151,7 +151,7 @@ func TestFakeWSLRoundTrip(t *testing.T) { testFake(t, "wsl") }
 func testFake(t *testing.T, kind string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), "MAYOI_FAKE_REMOTE="+kind)
+	cmd.Env = append(os.Environ(), "LIDELLE_FAKE_REMOTE="+kind)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,6 @@
 # Architecture
 
-Mayoi is a single Go package (`main`) with its internal packages, drawn by [MyGo](https://github.com/egoist/mygo).
+Lidelle is a single Go package (`main`) with its internal packages, drawn by [MyGo](https://github.com/egoist/mygo).
 Chroma highlights code on a background goroutine, libghostty-vt runs the terminal, and fsnotify keeps the file tree and
 the quick-open index current. Undo history, editing commands and decorations belong to the app rather than the text
 area, so every column showing a file shares its text and history. This page walks through the source by area.
@@ -8,14 +8,14 @@ area, so every column showing a file shares its text and history. This page walk
 ## Windows and commands
 
 **`main.go`, `ipc.go`, `internal/cli`.** These manage the windows. Folders and files reach the app in three ways. The
-`mayoi` command is the app's own executable, which on macOS the installed script runs with `MAYOI_CLI` set, and which
+`lidelle` command is the app's own executable, which on macOS the installed script runs with `LIDELLE_CLI` set, and which
 on Linux is the command itself: it reads its options (`cli.Parse`), and sends them as JSON over a Unix socket in the
 data folder, which the running app listens on, to `serve` on the main thread. The reply is what to print, or what went
 wrong, and with `--wait` it comes once the files are closed. With no app running, the command starts it, and sends what
 it asked once the app answers; folders and files alone go to the app as it starts, as the Finder's do. The Finder hands
-the app folders and files to open, and a second Mayoi started with paths passes them on and exits. Each folder goes to
+the app folders and files to open, and a second Lidelle started with paths passes them on and exits. Each folder goes to
 the window that already has it, or to a new one. A file goes to the window whose folder contains it, and a command to
-the project whose folder contains the directory it ran in. `mayoi settings` is the command's own work instead: it
+the project whose folder contains the directory it ran in. `lidelle settings` is the command's own work instead: it
 reads and writes the preferences' file, or a folder's own, and a running app reads it again as it does one a person
 saves, so that it works while the app isn't running.
 
@@ -38,7 +38,7 @@ watches the folder too, and when the file changes into something it did not writ
 layout stay as the app has them. Each frame, a window checks the code's font and the terminals' against the settings and
 measures them anew when they differ.
 
-**`locales`.** What Mayoi says is in catalogs of ICU messages, `en.json`, `zh-Hans.json` and `ja.json`, from which
+**`locales`.** What Lidelle says is in catalogs of ICU messages, `en.json`, `zh-Hans.json` and `ja.json`, from which
 `mygo generate` writes `catalog_gen.go`, a typed function per message, in the language the app shows. The views say
 their words each frame, so they follow a change of language as they draw. What is made once, the menus and the command
 palette's titles, is made again when `App.OnLocaleChanged` tells of it. The `locale` setting, which **View → Language**
@@ -49,7 +49,7 @@ matches their English titles too. The text sent to agents and Git's own messages
 settings are. Every place that takes keys itself, the editor, the terminal (`OnKey`), the Explorer, diffs, pictures and
 text fields, asks the keymap first with `takeKeys`, as the key comes, so that a chord's next key never types. Where the
 keyboard is in none of them, the window registers the keys of the file as its shortcuts. A binding's command runs with
-the next frame, by Mayoi's id or VS Code's name, and `runCommands` steps through its commands one frame at a time, until
+the next frame, by Lidelle's id or VS Code's name, and `runCommands` steps through its commands one frame at a time, until
 the edits and Git commands before each are done.
 
 **`view.go`.** This is the layout. The sidebar, the columns and the panel keep stable keys as panes come and go, so
@@ -293,31 +293,31 @@ match, then reads those and matches them here, as it does local files, so that b
 
 ## Plugins
 
-**`internal/plugin`.** A plugin is a folder with a `plugin.json` and an entry module, in `~/.mayoi/plugins`, in the
-app as a bundled one (`plugins/`, embedded), or a user script of `~/.mayoi/scripts`. The `Registry` reads their
+**`internal/plugin`.** A plugin is a folder with a `plugin.json` and an entry module, in `~/.lidelle/plugins`, in the
+app as a bundled one (`plugins/`, embedded), or a user script of `~/.lidelle/scripts`. The `Registry` reads their
 manifests, which say what each adds without running it, and starts a plugin only as something it names happens: a
 command of its, a document of a language, a view. Each running plugin has a [moejs](https://github.com/MoeForge/moejs)
 runtime and an event loop of its own, on a goroutine of its own (`runtime.go`, the only file of the package that
-imports moejs). `prelude.js` builds the `mayoi` module over a few host functions, and the app calls the plugin through
+imports moejs). `prelude.js` builds the `lidelle` module over a few host functions, and the app calls the plugin through
 a dispatch function the prelude binds, with JSON both ways. A watchdog stops JavaScript that runs 10 s without a break,
 moejs's limit stops a plugin that keeps 256 MiB, and a plugin that stops three times in a row stays off until reloaded.
-Imports are its own files and "mayoi"; `eval` is off. The folders are watched, and a plugin whose files changed starts
+Imports are its own files and "lidelle"; `eval` is off. The folders are watched, and a plugin whose files changed starts
 anew as it is next needed. `install.go` clones, updates and removes plugins with `git` and keeps where each came from in
 `plugins.json`; `sync.go` agrees that file with settings sync three ways, against the last it agreed on; `pack.go`
-copies the npm packages a plugin imports into `vendor/`; `cli.go` is `mayoi plugin`.
+copies the npm packages a plugin imports into `vendor/`; `cli.go` is `lidelle plugin`.
 
 **`plugins.go`, `pluginapi.go`.** The app's side is a `pluginHost`, which the registry calls as its `Host`. A call of a
 plugin runs on a goroutine and reaches the window in front on the main thread through `a.post`, so a plugin never
 holds up a frame, and the main thread never waits for a plugin. A document's text is read as a snapshot, and an edit
 names the version it was worked out from: one of a document changed since is refused. Plugin commands join
-`commandsIn`, so the menus, the palette, the keymap and `mayoi run` have them; a plugin's shortcut takes a key only
-where Mayoi's commands and keybindings.json leave it free. `pluginevents.go` compares the documents with the last frame
+`commandsIn`, so the menus, the palette, the keymap and `lidelle run` have them; a plugin's shortcut takes a key only
+where Lidelle's commands and keybindings.json leave it free. `pluginevents.go` compares the documents with the last frame
 to tell plugins of what opened, changed, saved and closed, and to start those whose activation names it.
 
 **`pluginui.go`, `pluginviews.go`, `plugintheme.go`, `pluginsnippets.go`.** What plugins show: status items,
 diagnostics as underlines (`editor.go`) and in Show Problems, formatters (`saveDoc` waits for one, 1.5 s at most),
 views as trees of nodes drawn with MyGo's widgets in the sidebar, previews in the viewer's place, webviews through
-`ui.WebView` with a bridge of messages, themes as palettes over Mayoi's (or VS Code themes mapped to them), languages
+`ui.WebView` with a bridge of messages, themes as palettes over Lidelle's (or VS Code themes mapped to them), languages
 through `highlight.LexerName`, and snippets. `prefsplugins.go` is the Plugins page of the settings window.
 
 **`internal/lsp`, `lsp.go`.** A language server a plugin declares starts for a folder as a document of its languages
@@ -327,7 +327,7 @@ hovers, definitions, completions and formatting.
 
 ## Theme
 
-**`theme.go`.** The palettes for the window, the code and the terminal: Mayoi's own light and
+**`theme.go`.** The palettes for the window, the code and the terminal: Lidelle's own light and
 dark, and the other themes that the `theme` setting names: The Matrix, Purple Gold and the Halloween themes, which make the native window dark whatever the
 `appearance` setting is, and Claude, Qoder, Grok Bot and Cursor, which have a light and a dark palette and are as the appearance is. A palette with a `card` radius, Qoder's, has `workbench.go` lay the editors and the bottom panel out as a card in a grained shell of chrome, with no lines between the shell's parts and splitters lit around the pointer. `rain.go` paints The Matrix's digital rain behind the welcome page,
 worked out from the time alone, a step every 70 ms. `mascot.go` places a theme's character on the welcome page and in
@@ -347,4 +347,4 @@ These figures come from the tests, run on an M-series Mac:
 
 `TestBudgets` in `budget_test.go` holds the cost of a frame to a budget, a few times these figures to allow for
 a slower machine: idle, scrolling and typing, typing with find open, quick open, the palette, the Sessions view of
-2,000 sessions scrolled, hovered and filtered, and a terminal printing as fast as it can. CI runs it on macOS for every pull request (`MAYOI_BUDGETS=1`).
+2,000 sessions scrolled, hovered and filtered, and a terminal printing as fast as it can. CI runs it on macOS for every pull request (`LIDELLE_BUDGETS=1`).

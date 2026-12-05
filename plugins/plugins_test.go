@@ -4,7 +4,7 @@ import (
 	"io/fs"
 	"testing"
 
-	"mayoi/internal/plugin"
+	"lidelle/internal/plugin"
 )
 
 // TestBundled: each bundled plugin reads, and those that bring a language

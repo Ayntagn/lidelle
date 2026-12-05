@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"mayoi/internal/vfs"
+	"lidelle/internal/vfs"
 )
 
-// RecordsFile is the file in the plugins folder where Mayoi notes where
+// RecordsFile is the file in the plugins folder where Lidelle notes where
 // each plugin it installed came from.
 const RecordsFile = "plugins.json"
 
@@ -53,9 +53,6 @@ func WriteRecords(dir string, recs Records) error {
 	return os.WriteFile(filepath.Join(dir, RecordsFile), append(data, '\n'), 0o644)
 }
 
-// IndexURL is the index of plugins, from the mayoi-editor organisation.
-var IndexURL = "https://raw.githubusercontent.com/mayoi-editor/plugins/main/index.json"
-
 // IndexEntry is a plugin the index lists.
 type IndexEntry struct {
 	Name        string   `json:"name"`
@@ -65,7 +62,7 @@ type IndexEntry struct {
 	Repository  string   `json:"repository"`
 	Tags        []string `json:"tags,omitempty"`
 	// Languages are the languages of the language server the plugin
-	// brings, which Mayoi offers it for as a file of one opens; Detect is
+	// brings, which Lidelle offers it for as a file of one opens; Detect is
 	// the program of the server, looked for on the folder's machine, and
 	// Install the command that installs it there.
 	Languages []string `json:"languages,omitempty"`
@@ -73,12 +70,16 @@ type IndexEntry struct {
 	Install   string   `json:"install,omitempty"`
 }
 
-// FetchIndex reads the index of plugins.
+// FetchIndex reads the configured plugin index.
 func FetchIndex(ctx context.Context, client *http.Client) ([]IndexEntry, error) {
+	indexURL := os.Getenv("LIDELLE_PLUGIN_INDEX_URL")
+	if indexURL == "" {
+		return nil, nil
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", IndexURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", indexURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +113,7 @@ func FetchIndex(ctx context.Context, client *http.Client) ([]IndexEntry, error) 
 	return entries, nil
 }
 
-// SplitSpec reads what mayoi plugin install takes: a Git URL, owner/repo
+// SplitSpec reads what lidelle plugin install takes: a Git URL, owner/repo
 // of GitHub, or a name of the index, each with @ref after it or not.
 func SplitSpec(spec string) (url, ref string, byName bool) {
 	if i := strings.LastIndex(spec, "@"); i > 0 && i > strings.LastIndexAny(spec, "/:") {
@@ -188,12 +189,12 @@ func Install(ctx context.Context, dir, url, ref string) (*Manifest, error) {
 	}
 	m, err := ReadManifest(tmp)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not a Mayoi plugin: %v", url, err)
+		return nil, fmt.Errorf("%s is not a Lidelle plugin: %v", url, err)
 	}
 	commit, _ := git(ctx, tmp, "rev-parse", "HEAD")
 	dest := filepath.Join(dir, m.Name)
 	if fi, err := os.Lstat(dest); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%s is linked for development by mayoi plugin dev: mayoi plugin remove %s first", m.Name, m.Name)
+		return nil, fmt.Errorf("%s is linked for development by lidelle plugin dev: lidelle plugin remove %s first", m.Name, m.Name)
 	}
 	// A clone already there takes the new commit in place: Windows will
 	// not move a folder that the running app watches.
@@ -286,7 +287,7 @@ func Remove(dir, name string) error {
 }
 
 // Link links a folder in development into the plugins folder, so that
-// Mayoi loads it from where it is, and again on each change.
+// Lidelle loads it from where it is, and again on each change.
 func Link(dir, folder string) (*Manifest, error) {
 	abs, err := filepath.Abs(folder)
 	if err != nil {
@@ -302,7 +303,7 @@ func Link(dir, folder string) (*Manifest, error) {
 	dest := filepath.Join(dir, m.Name)
 	if fi, err := os.Lstat(dest); err == nil {
 		if fi.Mode()&os.ModeSymlink == 0 {
-			return nil, fmt.Errorf("%s is installed: mayoi plugin remove %s first", m.Name, m.Name)
+			return nil, fmt.Errorf("%s is installed: lidelle plugin remove %s first", m.Name, m.Name)
 		}
 		os.Remove(dest)
 	}
@@ -352,7 +353,7 @@ func SyncInstall(ctx context.Context, dir string, want Records) (installed, remo
 }
 
 // Scaffold writes a new plugin into dir: its manifest, an entry module
-// with a command, the types of the mayoi module, and notes for agents.
+// with a command, the types of the lidelle module, and notes for agents.
 func Scaffold(dir, name string) error {
 	if err := ValidName(name); err != nil {
 		return err
@@ -382,18 +383,18 @@ func Scaffold(dir, name string) error {
   }
 }
 `, name, title, author, name, name),
-		"main.ts": fmt.Sprintf(`import { commands, editor, window } from "mayoi";
+		"main.ts": fmt.Sprintf(`import { commands, editor, window } from "lidelle";
 
 commands.register("%s.hello", async () => {
   const ed = await editor.active();
-  const name = ed?.document.name ?? "Mayoi";
+  const name = ed?.document.name ?? "Lidelle";
   await window.notify(`+"`Hello from %s, in ${name}`"+`);
 });
 `, name, title),
-		"mayoi.d.ts": TypesSource,
+		"lidelle.d.ts": TypesSource,
 		"tsconfig.json": `{
   "compilerOptions": { "target": "es2022", "module": "es2022", "strict": true, "noEmit": true },
-  "include": ["*.ts", "mayoi.d.ts"]
+  "include": ["*.ts", "lidelle.d.ts"]
 }
 `,
 		"AGENTS.md":  AgentsSource,

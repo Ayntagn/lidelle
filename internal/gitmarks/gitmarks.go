@@ -13,9 +13,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"mayoi/internal/bg"
-	"mayoi/internal/linediff"
-	"mayoi/internal/vfs"
+	"lidelle/internal/bg"
+	"lidelle/internal/linediff"
+	"lidelle/internal/vfs"
 )
 
 // Marks are the lines of a document changed since Git's last commit. The

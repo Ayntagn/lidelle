@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"unicode/utf8"
 
-	"mayoi/internal/fileio"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/fileio"
+	"lidelle/internal/kernel/text"
 )
 
 const Threshold = 512 << 10

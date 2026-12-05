@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- The editor has the Lidelle name, a new multicolor icon, and the `lidelle` shell command.
 - macOS returns large-file indexing buffers as soon as the index is ready.
 - Large plain-text files use less memory while you type.
 - Scrolling large files repeats less line measurement and highlighting work.
@@ -23,7 +24,7 @@ needs a `## <version>` section here, or its build fails.
 - Search for declarations across the project with **Search Workspace Symbols**.
 - Undo and redo task edits directly in Markdown Reading view while keeping the preview open.
 - The macOS title bar aligns its window controls within 38 pt.
-- Appearance puts Mayoi Dark, Mayoi Light and the three Lidelle themes first.
+- Appearance puts Lidelle Dark, Lidelle Light and the three Lidelle themes first.
 - Appearance places Sidebar Vibrancy directly below the theme gallery.
 
 - Open PDFs in a native viewer and CSV or TSV files as sortable tables.
@@ -89,8 +90,8 @@ needs a `## <version>` section here, or its build fails.
 - Changed images show side by side, or swiped or onion-skinned from the toolbar's **Images** menu.
 - **Apply → Resolve Simple Conflicts** in a merge merges conflicts whose sides change different words.
 - The merge's **Compare Contents** compares Base, Ours, Theirs and the Result with each other.
-- `mayoi -m local remote base result` merges files, so Mayoi can be `git mergetool`.
-- `mayoi -w -d` waits for the diff to close, so Mayoi can be `git difftool`.
+- `lidelle -m local remote base result` merges files, so Lidelle can be `git mergetool`.
+- `lidelle -w -d` waits for the diff to close, so Lidelle can be `git difftool`.
 - New untitled documents become unmodified when emptied, so closing them no longer asks to save.
 - Pasting JSON, XML, HTML, a shell script or Go into an empty plain-text document sets its language.
 - A block of math whose line is just `=` or `-` renders again, as a matrix product's does.
@@ -108,7 +109,7 @@ needs a `## <version>` section here, or its build fails.
 ## 0.23.7
 
 - Plugins can bring file icon themes in VS Code's format, such as Material Icon Theme.
-- **View → Theme → File Icon Theme** gives files and folders a plugin's icons, or Mayoi's own.
+- **View → Theme → File Icon Theme** gives files and folders a plugin's icons, or Lidelle's own.
 - File icon themes show in the Explorer, tabs, Quick Open, breadcrumbs, Search and Source Control.
 - `iconThemeAssociations` gives files and folders other icons of the file icon theme, by name or extension.
 - Turning a plugin on or off in `settings.json` now updates its file icon and terminal themes at once.
@@ -132,7 +133,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.23.6
 
-- Choose Mayoi's icon in **Settings → Appearance → App Icon**: its own, or the new Amber.
+- Choose Lidelle's icon in **Settings → Appearance → App Icon**: its own, or the new Amber.
 - The icon chosen shows at once and on each launch: in the Dock on macOS, on windows and the taskbar elsewhere.
 - Hover over underlined code to read and copy diagnostics alongside symbol documentation.
 - Fix typing or pasting into the previous file after switching files in an editable diff.
@@ -163,7 +164,7 @@ needs a `## <version>` section here, or its build fails.
 - Such a host is no longer retried forever; **Reconnect** tries it again.
 - A plugin theme can ship light and dark palettes under one entry with `darkPath`, following **Appearance**.
 - Set `columnGuides` to show vertical guides at chosen columns in the editor.
-- In a folder's settings, **Edit in settings.json** opens that folder's `.mayoi/settings.json`, not yours.
+- In a folder's settings, **Edit in settings.json** opens that folder's `.lidelle/settings.json`, not yours.
 
 ## 0.23.5
 
@@ -181,7 +182,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.23.4
 
-- **Settings → Terminal → Match Claude Code to Mayoi Theme** gives Claude Code on this Mac Mayoi's colors.
+- **Settings → Terminal → Match Claude Code to Lidelle Theme** gives Claude Code on this Mac Lidelle's colors.
 - Turning it off gives Claude Code back its earlier theme; a theme you pick with `/theme` takes over.
 - Symbolic links to files and folders show a link mark after their name in the explorer.
 - Changed files that are symbolic links show the same mark in the **Source Control** changes list.
@@ -190,7 +191,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.23.3
 
-- Opening a folder with `mayoi <folder>` brings its project window to the front.
+- Opening a folder with `lidelle <folder>` brings its project window to the front.
 - Clicking a file's “Could not read” page or **Try Again** now makes that tab the active one.
 - In Live Preview, `Up` from a heading now moves to the line above instead of staying on the heading.
 - **Sessions** no longer lists Pi subagent sessions such as `general-purpose#3c8c2fa2`; Pi forks still show.
@@ -241,18 +242,18 @@ needs a `## <version>` section here, or its build fails.
 - On macOS, **Add Next Occurrence** moves to `Ctrl+Cmd+G`; `Cmd+\` still splits right.
 - Vim's `:split` now splits down, and `:vsplit` splits right.
 
-- On Linux, opening or saving a file no longer crashes Mayoi when the system's MIME data can't be found.
-- On macOS, VoiceOver no longer crashes Mayoi when a notice it reads has text that isn't valid UTF-8.
+- On Linux, opening or saving a file no longer crashes Lidelle when the system's MIME data can't be found.
+- On macOS, VoiceOver no longer crashes Lidelle when a notice it reads has text that isn't valid UTF-8.
 - On Windows, plugin update checks and installs no longer flash a console window.
 - Opening a file to the side from Quick Open with `Cmd+Return` uses an existing column instead of adding one.
 - **Layout → One File at a Time** no longer applies to a commit's changes, which list every file.
-- `Cmd+Q` and **Mayoi → Quit Mayoi** ask before quitting, with **Don't ask again** to skip it.
+- `Cmd+Q` and **Lidelle → Quit Lidelle** ask before quitting, with **Don't ask again** to skip it.
 - **Settings → General → Confirm Before Quit** turns the quit question back on.
 - `Shift`-click in the Explorer selects a range of files and folders, and `Cmd`-click (`Ctrl`) adds or removes one.
 - `Cmd+C` and **Copy** in the Explorer copy every selected file; **Copy Path** copies their paths, one per line.
 - **Rename…** and **Move to Trash** stay off while several Explorer rows are selected.
 - Headings in the breadcrumbs and their outline show plain text, so `[label](url)` reads as its label.
-- Updating a plugin installed from Git no longer fails on Windows with Access is denied while Mayoi is open.
+- Updating a plugin installed from Git no longer fails on Windows with Access is denied while Lidelle is open.
 - Quick Open no longer crashes when opened after **File → Close Folder**.
 
 ## 0.23.1
@@ -298,17 +299,17 @@ needs a `## <version>` section here, or its build fails.
 - The TypeScript server says when a folder has no TypeScript, and how to add it or point to one.
 - With TypeScript 7, set the TypeScript plugin's `path` to `tsc` to use its own server.
 - The TypeScript plugin's `tsserverPath` setting names a `tsserver.js` when the folder has none.
-- Mayoi no longer crashes when a language server exits without an error as it starts; it says so.
-- Mayoi comes with language servers for Go, TypeScript, Python, Rust and C/C++, off until you turn them on.
+- Lidelle no longer crashes when a language server exits without an error as it starts; it says so.
+- Lidelle comes with language servers for Go, TypeScript, Python, Rust and C/C++, off until you turn them on.
 - Opening a file whose built-in server is off offers **Turn On** when its program is installed.
-- If a built-in server's program is missing, Mayoi says how to install it.
+- If a built-in server's program is missing, Lidelle says how to install it.
 - Each built-in server has a `path` setting on the **Plugins** page for a program that isn't on your PATH.
 - A plugin you install under the name of a built-in one now takes its place.
 - C++, JSX and TSX files now reach language servers as `cpp`, `javascriptreact` and `typescriptreact`.
 - Files dropped from the Finder on a project's square switch to that project and open there as tabs.
 - Files dropped on the empty part of the project rail open in the project shown.
 - Pictures dropped from the Finder on a square open as files; use **Choose Icon…** to set an icon.
-- Splitting a Live Preview note with tables, diagrams or formulas into two columns no longer crashes Mayoi.
+- Splitting a Live Preview note with tables, diagrams or formulas into two columns no longer crashes Lidelle.
 - Fold blocks of code: click the chevron beside a line number, shown as the pointer comes over the gutter.
 - JSON objects and arrays fold, as do Go, JavaScript and TypeScript blocks, Python by indent and Markdown sections.
 - A folded line ends in `⋯`; click it, or its chevron, to show the lines again.
@@ -331,17 +332,17 @@ needs a `## <version>` section here, or its build fails.
 - Show Hover and Complete Word say when the language server isn't running instead of finding nothing.
 - Go to Definition uses the text as you just typed it, and stays put if you moved on before it answered.
 - Opening a file whose language has no server offers its plugin, once, when the server is installed.
-- When that server isn't installed, Mayoi says once how to install it.
-- Once you install a server Mayoi said was missing, opening a file of its language offers its plugin.
+- When that server isn't installed, Lidelle says once how to install it.
+- Once you install a server Lidelle said was missing, opening a file of its language offers its plugin.
 - A plugin that fails to install from that offer says why and offers **Try Again**.
 - The installed plugin's server starts at once for the files already open.
 - **Plugins → Show Language Servers** lists this folder's servers, whether each runs, and where.
-- Choose a server there to restart it, even after Mayoi stopped retrying it on its own.
+- Choose a server there to restart it, even after Lidelle stopped retrying it on its own.
 - A server that can't start says why: its program isn't installed, it quit, or it didn't answer.
 - On an SSH host, a server ending with status 127 is only called not installed once the host confirms it.
 - A server that fails to start or stops offers **Restart**; files already open reconnect to it.
-- Terminals no longer crash Mayoi on macOS while many files are open.
-- Selecting text in a file with invalid UTF-8 past its first 8 KB no longer crashes Mayoi.
+- Terminals no longer crash Lidelle on macOS while many files are open.
+- Selecting text in a file with invalid UTF-8 past its first 8 KB no longer crashes Lidelle.
 - **Settings → Terminal → Shell** picks the program new terminals run, as PowerShell 7 Preview or Git Bash.
 - **Shell Arguments** passes each argument to that program exactly as written, never through a shell.
 - A click past bold text or hidden Markdown marks puts the caret where you click, without selecting text.
@@ -415,7 +416,7 @@ needs a `## <version>` section here, or its build fails.
 - With one file at a time, clicking a file in Source Control or a commit's files shows that file.
 - With one file at a time, the next change or next file goes on to the next file, as `diffCrossFiles` says.
 - With one file at a time, the diff's tab is named after the file it shows.
-- Mayoi asks before installing plugins that settings sync brings from another machine.
+- Lidelle asks before installing plugins that settings sync brings from another machine.
 - Settings sync installs plugins only from `https://`, `ssh://` or `git@` URLs.
 - Hovering an inline blame cut off at the edge of the editor shows all of it in a tip.
 - **View → Toggle Preview** and the other preview commands show an unsaved new file as Markdown.
@@ -424,11 +425,11 @@ needs a `## <version>` section here, or its build fails.
 ## 0.22.2
 
 - Scrolling over a Mermaid diagram in Live Preview scrolls the text, and clicking it edits its source.
-- Windows Security is less likely to flag the Mayoi installer as a virus.
-- The Windows installer shows Mayoi's name, version and publisher in its file properties.
+- Windows Security is less likely to flag the Lidelle installer as a virus.
+- The Windows installer shows Lidelle's name, version and publisher in its file properties.
 - List numbers and bullets in issue and pull request comments line up with the first line of their item.
 - On macOS 14, the terminal now opens and shows its prompt instead of closing at once.
-- Opened from the Finder or the Dock, Mayoi pushes over SSH with your shell's ssh agent.
+- Opened from the Finder or the Dock, Lidelle pushes over SSH with your shell's ssh agent.
 - Git operations go through the proxy your shell sets in `HTTPS_PROXY`, `ALL_PROXY` and the like.
 - Git hooks find `node` and `pnpm` even when iTerm2's shell integration is installed.
 - A session open in a terminal shows a chip saying where: **In tab**, or the other window's project.
@@ -444,16 +445,16 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.22.1
 
-- Mayoi no longer stops responding about 20 seconds after it opens or after the Mac wakes from sleep.
+- Lidelle no longer stops responding about 20 seconds after it opens or after the Mac wakes from sleep.
 
 ## 0.22.0
 
 - The Matrix and Claude themes use the same interface font as the other themes, not the code's font.
 - **View → Theme** adds GTA VI: the game's HUD in graphite, white and mission gold, always dark.
 - In GTA VI, wanted stars light up in the status bar as uncommitted files pile up, and flash while Git works.
-- On Windows, right-click a file, a folder or a folder's background in Explorer and choose **Open with Mayoi**.
-- The Windows installer adds **Open with Mayoi**; on Windows 11 it is under **Show more options**.
-- **File → Add 'Open with Mayoi' to Explorer** and **Remove…** add or remove it without reinstalling.
+- On Windows, right-click a file, a folder or a folder's background in Explorer and choose **Open with Lidelle**.
+- The Windows installer adds **Open with Lidelle**; on Windows 11 it is under **Show more options**.
+- **File → Add 'Open with Lidelle' to Explorer** and **Remove…** add or remove it without reinstalling.
 - Files in GBK, Big5, Shift JIS or UTF-16, such as CSVs from Excel, open as text instead of as binary.
 - Such files save back in the encoding they were read in, and the status bar shows it, as `GB18030`.
 - Drag to select and copy the text of an issue or pull request's description and comments.
@@ -461,8 +462,8 @@ needs a `## <version>` section here, or its build fails.
 - `⌘C` and **Copy Links** in the GitHub view copy the links of every selected issue and pull request.
 - Drag issues and pull requests from the GitHub view into a terminal to type their links.
 - Drop issues and pull requests from the GitHub view on an editor to open them in tabs.
-- `mayoi plugin search` says so when the index of plugins lists none yet, instead of printing nothing.
-- The help of `mayoi plugin` no longer shows an install example for a plugin that does not exist.
+- `lidelle plugin search` says so when the index of plugins lists none yet, instead of printing nothing.
+- The help of `lidelle plugin` no longer shows an install example for a plugin that does not exist.
 
 - Closing a terminal while its agent is working or waiting for you now asks first, as `⌘W` does for changes.
 - The buttons on the selected row of the CI checks and stash lists respond to clicks again.
@@ -528,7 +529,7 @@ needs a `## <version>` section here, or its build fails.
 - The Re-review, Approved and Draft chips in GitHub view rows stay whole in a narrow sidebar.
 - Buttons on the GitHub view's cards press in when clicked, like the rest of the sidebar's buttons.
 - GitHub view section headers now use the same type size as the day headers in Sessions.
-- Mayoi sends an anonymous count once a day and on each update, with only its version and system.
+- Lidelle sends an anonymous count once a day and on each update, with only its version and system.
 - Turn the count off with `usageStats` in **Settings → General**, or by setting `DO_NOT_TRACK=1`.
 
 ## 0.21.2
@@ -542,7 +543,7 @@ needs a `## <version>` section here, or its build fails.
 - Clicking a commit's CI icon, or **Show Checks…** in its menu, lists its checks with logs and re-run.
 - A commit's tab shows how many of its checks passed, failed or are running.
 - The status bar shows HEAD's CI checks when the branch has no pull request.
-- When CI on HEAD finishes, Mayoi tells you, with a system notification if it is in the background.
+- When CI on HEAD finishes, Lidelle tells you, with a system notification if it is in the background.
 - Windows directory junctions show as folders in the file tree, and copy with what they hold.
 - Commits made with an AI agent, like Claude, show the agent's mark on the author's avatar in the history.
 - `⌘C` in the sessions list copies the chosen sessions' transcript files, like dragging them.
@@ -592,7 +593,7 @@ needs a `## <version>` section here, or its build fails.
 - `⌥⌘1` to `⌥⌘6` toggle a Markdown heading of that level on macOS.
 - **Selection ▸ Join Lines** joins the selected lines, or the caret's line with the next, into one.
 - **Sessions** shows what Qoder and Codex sessions do, as it does for Claude Code sessions.
-- **Sessions** shows what sessions running in Mayoi's own terminals do, without `terminalBackend` set to `"hc"`.
+- **Sessions** shows what sessions running in Lidelle's own terminals do, without `terminalBackend` set to `"hc"`.
 - New Live Preview edits Markdown as it reads: headings, emphasis, links and code styled, their marks hidden.
 - In Live Preview, the marks of what the caret touches show, faint, fading in as the caret reaches their line.
 - Live Preview draws bullets, task boxes, quotes, alerts, pictures and math in place, as the Reading view does.
@@ -642,17 +643,17 @@ needs a `## <version>` section here, or its build fails.
 - A tab dragged onto another project's square stays under the pointer as that project shows, to drop in a column.
 - **View → Attach to Terminal in herdr-core…** shows one of its terminals in a terminal here, attached.
 - Closing such a terminal, or `Ctrl+\`, detaches it, and the shell in herdr-core runs on.
-- `mayoi run view.attachHC=<address>` shows a terminal of herdr-core by its address, for plugins too.
-- On macOS, VoiceOver no longer crashes Mayoi on text that starts with a byte order mark.
-- Clicking a Git diff's toolbar buttons while its changes refresh no longer crashes Mayoi.
-- On a Mac with Apple silicon, the Intel build of Mayoi updates to the Apple silicon build.
+- `lidelle run view.attachHC=<address>` shows a terminal of herdr-core by its address, for plugins too.
+- On macOS, VoiceOver no longer crashes Lidelle on text that starts with a byte order mark.
+- Clicking a Git diff's toolbar buttons while its changes refresh no longer crashes Lidelle.
+- On a Mac with Apple silicon, the Intel build of Lidelle updates to the Apple silicon build.
 - The Intel build on Apple silicon says at launch that it runs slower and can crash, with a **Download** button.
 
 - Right-click a session in **Sessions** to copy its transcript file, open it in the editor, or reveal it.
 - Drag a session from **Sessions** to the editor to open its transcript, or to a terminal to type its path.
 - A resumed session's tab keeps the session's title in a shell other than your default one.
 - On Linux and Windows, `Page Up` in the **Sessions** list goes back up to the first session.
-- Opening a file in Mayoi while it is still starting no longer crashes; the file opens once it's ready.
+- Opening a file in Lidelle while it is still starting no longer crashes; the file opens once it's ready.
 - On Linux, letters no longer crowd together or leave gaps in fonts with kerning, such as Microsoft YaHei UI.
 - **Settings → Editor → Tab Size** sets how many columns a tab takes, 4 by default.
 - Tabs now take the same width on every system, where Linux showed them 8 columns wide.
@@ -677,12 +678,12 @@ needs a `## <version>` section here, or its build fails.
 - A session that drops out of **Sessions** fades out faster, and one that comes back mid-fade picks up where it was.
 - Clicking a repository's name or row background in source control expands or collapses its changes.
 - **Settings > Shortcuts** lists **Report a Problem** under Help instead of Account.
-- A `mayoi://file` link opens its file at the line and column it names.
-- On Linux, Mayoi is offered for text, Markdown, JSON and other text files, and `xdg-mime default` takes it.
-- On Linux, opening a file in Mayoi from the file manager opens that file.
-- On Windows, **Open with** lists Mayoi for text, Markdown, JSON and other text files.
-- LocatorJS's **Custom link** reaches Mayoi with `mayoi://file/${projectPath}${filePath}:${line}:${column}`.
-- A `mayoi://` link to a missing file says Mayoi could not open it, in the window in front.
+- A `lidelle://file` link opens its file at the line and column it names.
+- On Linux, Lidelle is offered for text, Markdown, JSON and other text files, and `xdg-mime default` takes it.
+- On Linux, opening a file in Lidelle from the file manager opens that file.
+- On Windows, **Open with** lists Lidelle for text, Markdown, JSON and other text files.
+- LocatorJS's **Custom link** reaches Lidelle with `lidelle://file/${projectPath}${filePath}:${line}:${column}`.
+- A `lidelle://` link to a missing file says Lidelle could not open it, in the window in front.
 - Math with `\tag{…}` now renders in the Markdown preview, its label beside the equation.
 - After a full-screen program is killed, scrolling or typing in the terminal no longer prints escape codes.
 - The sidebar's new **Sessions** view lists Claude Code, Qoder, Codex and Grok sessions, the latest first.
@@ -713,14 +714,14 @@ needs a `## <version>` section here, or its build fails.
 
 - Language server plugins can run a `resolve` command that sets the server's arguments, environment and settings.
 - Language server plugins can map paths so definitions and diagnostics keep the workspace's symlinked paths.
-- Mayoi no longer waits on a language server that has already stopped.
+- Lidelle no longer waits on a language server that has already stopped.
 - The command palette, Quick Open and pickers show at once when a key opens them, and fade in on a click.
 - Animations share a few lengths, so what moves alike now moves alike.
 - Choosing a tab no longer makes its title bolder and shifts the tabs after it.
 - The caret's line and column in the status bar, and find's match count, no longer jiggle as digits change.
 - Remote SSH and Mermaid commands show their menu in the command palette instead of a bare `:`.
 - A terminal whose shell exits as it starts stays open with what it printed, and offers **Report…**.
-- **Help → Report a Problem…** opens a new GitHub issue with Mayoi's version and your system filled in.
+- **Help → Report a Problem…** opens a new GitHub issue with Lidelle's version and your system filled in.
 - Inline blame, commit tips and settings sync show a date for anything older than a week.
 - The merge view's count of resolved files reads "1 of 1 file resolved" in English.
 - Inline blame now shows with **View → Word Wrap** on, after the caret line's last row.
@@ -733,8 +734,8 @@ needs a `## <version>` section here, or its build fails.
 - `Enter` and `Shift+Enter` in a diff's Find go to each match, unfolding a collapsed file to show it.
 - **Git → Collapse All Files in Diff** and **Expand All Files in Diff** fold the current diff's files.
 - On macOS, `Option+Cmd+[` collapses all diff files and `Option+Cmd+]` expands them.
-- `mayoi settings` reads and changes preferences, with Mayoi running or not.
-- `mayoi settings --folder` in a project's subfolder changes the project's `.mayoi/settings.json`.
+- `lidelle settings` reads and changes preferences, with Lidelle running or not.
+- `lidelle settings --folder` in a project's subfolder changes the project's `.lidelle/settings.json`.
 - Choosing **Overwrite** for a remote file that changed on its host no longer asks again while an autosave runs.
 - After a remote connection is lost, the banner shows its first try to reconnect as attempt 1.
 - A question that comes up in the background now waits instead of replacing the dialog you're answering.
@@ -758,13 +759,13 @@ needs a `## <version>` section here, or its build fails.
 ## 0.19.2
 
 - With `terminalBackend` `"hc"`, terminals show up in the Herdr app, in a space for each folder.
-- Terminals already running in herdr-core show up in Herdr too once Mayoi attaches them again.
+- Terminals already running in herdr-core show up in Herdr too once Lidelle attaches them again.
 - Set `terminalBackendHcShowInHerdr` to `false` to keep new terminals out of the Herdr app.
 - Overwriting an SSH file that changed on its host no longer swaps the editor back to the host's old text.
 
 ## 0.19.1
 
-- **Word Count** and **TODOs** come with Mayoi but start off; turn them on in **Settings → Plugins**.
+- **Word Count** and **TODOs** come with Lidelle but start off; turn them on in **Settings → Plugins**.
 - A plugin's `plugin.json` can say `"enabled": false` to start off until you turn it on.
 
 ## 0.19.0
@@ -791,20 +792,20 @@ needs a `## <version>` section here, or its build fails.
 - A plugin's details show its recent log lines and its settings, with **Open Full Log** for the whole log.
 - Plugin errors now show on the Plugins page as soon as they happen.
 - The disabled **Install** button on the Plugins page now looks clearly disabled in dark themes.
-- `mayoi plugin new` fills in `author` from your Git user name.
+- `lidelle plugin new` fills in `author` from your Git user name.
 - **Find in Files** (`Shift+Cmd+F`) selects the previous query, so typing or pasting replaces it.
 - Drag a file's tab onto a project in the rail to move it there; hold `Option` to copy it instead.
 - Rest a dragged tab on a project in the rail to switch to it, then drop the tab where you want it.
 - Unsaved changes come along when a tab moves to another project.
 - Right-click a tab and choose **Move to Project** to send it to another project.
-- New plugins: folders of JavaScript or TypeScript in `~/.mayoi/plugins`, which Mayoi runs with no Node or build step.
+- New plugins: folders of JavaScript or TypeScript in `~/.lidelle/plugins`, which Lidelle runs with no Node or build step.
 - Plugins add commands, shortcuts, menu items, status bar items, sidebar views, previews, themes, languages and snippets.
-- `mayoi plugin install <git-url>` installs a plugin, and `list`, `update` and `remove` manage them.
-- `mayoi plugin new <name>` writes a new plugin, and `mayoi plugin dev` reloads it each time you save.
-- `mayoi plugin pack` copies the npm packages a plugin imports into it.
+- `lidelle plugin install <git-url>` installs a plugin, and `list`, `update` and `remove` manage them.
+- `lidelle plugin new <name>` writes a new plugin, and `lidelle plugin dev` reloads it each time you save.
+- `lidelle plugin pack` copies the npm packages a plugin imports into it.
 - The **Plugins** menu, and the **Plugins** page of the settings window, install, update, remove and configure plugins.
 - **Plugins → Show Plugin Log** and **Show Running Plugins** show what plugins logged and how much they use.
-- A plugin that loops or keeps too much memory is stopped, and `mayoi --disable-plugins` turns plugins off.
+- A plugin that loops or keeps too much memory is stopped, and `lidelle --disable-plugins` turns plugins off.
 - The **Plugins** settings page shows each plugin's version, author, source, and a colored dot for its state.
 - The **Plugins** page asks before it removes a plugin, and shows install and update errors on the plugin's row.
 - While the plugin index loads, the **Plugins** page shows placeholder rows, and **Try Again** if it fails.
@@ -816,7 +817,7 @@ needs a `## <version>` section here, or its build fails.
 - Plugins can bring language servers, for **Go to Definition** (F12), **Show Hover** and **Complete Word** (⌃Space).
 - Plugins can add themes, including VS Code color themes as they are.
 - **Selection → Insert Snippet…** inserts snippets that plugins bring, in VS Code's format.
-- Each function a `.ts` file in `~/.mayoi/scripts` exports is a command; **Run Selection as Script** runs code once.
+- Each function a `.ts` file in `~/.lidelle/scripts` exports is a command; **Run Selection as Script** runs code once.
 - Signed in, the plugins you installed from Git follow you to your other machines.
 - New **Word Count** plugin shows the words of a Markdown file and its reading time in the status bar.
 - New **TODOs** plugin lists the folder's TODO, FIXME and HACK comments in the sidebar.
@@ -834,7 +835,7 @@ needs a `## <version>` section here, or its build fails.
 
 - Opening a folder you switched away from no longer shows the terminals another window kept from it.
 - On Windows, lines starting with tabs, like Go code, keep their indent, at four columns a tab.
-- On macOS, Mayoi appears in Finder's **Open With** menu for text, Markdown and source code files.
+- On macOS, Lidelle appears in Finder's **Open With** menu for text, Markdown and source code files.
 - AI commit messages leave out the lines of more secret files, like `.envrc`, `*.tfvars` and `~/.aws` files.
 - A changed `.env` or key file that is already committed no longer has its lines sent to the AI either.
 - Keys, tokens and passwords in any changed line are swapped for `[left out]` before the diff goes to the AI.
@@ -845,7 +846,7 @@ needs a `## <version>` section here, or its build fails.
 - AI commit messages no longer send the contents of new secret files like `.env` or keys, only their names.
 - With the `"hc"` backend, `terminalBackendHcPath` finds hc before `PATH` and `~/.local/bin`.
 - With the `"hc"` backend, `terminalBackendHcEnv` passes `KEY=value` variables to hc's commands.
-- With `terminalBackendHcPath` set, Mayoi no longer offers to install hc.
+- With `terminalBackendHcPath` set, Lidelle no longer offers to install hc.
 - `terminalBackendHcPath` and `terminalBackendHcEnv` stay on each machine and never upload with settings sync.
 - Rename a terminal from its tab's right-click menu or **View: Rename Terminal…** in the command palette.
 - A renamed terminal keeps its name when programs set a title; rename it to nothing to show theirs again.
@@ -853,7 +854,7 @@ needs a `## <version>` section here, or its build fails.
 - On Windows, files indented with tabs, like Go code, show their indentation again.
 - Find's match count changes instantly instead of rolling, in the editor, preview and terminal.
 - The Git commit list and project rail use less CPU redrawing author and project initials.
-- Windows can install `mayoi.cmd` from **File → Install 'mayoi' Command**, including user PATH setup.
+- Windows can install `lidelle.cmd` from **File → Install 'lidelle' Command**, including user PATH setup.
 - The host box of **Connect to Host…** has an **SSH Config** button that opens `~/.ssh/config` in a tab.
 - **File → Remote SSH → Open SSH Config** and the command palette open it too, creating it when missing.
 - Typing in Markdown with blank lines between paragraphs takes less CPU to keep the colors up to date.
@@ -942,11 +943,11 @@ needs a `## <version>` section here, or its build fails.
 - Leave the comment empty and choose **Add to Agent** to collect the code alone.
 - Code collected across files goes to the last terminal together with **Send N Items**.
 - The **…** button above the editor lists collected items to go to, edit or remove; they survive restarts.
-- **Mayoi → Settings…** (⌘,) opens a settings window with every preference by category, and a search.
+- **Lidelle → Settings…** (⌘,) opens a settings window with every preference by category, and a search.
 - Changes in the settings window apply to every window at once, and each one resets with one click.
 - **File → Keyboard Shortcuts…** lists every command's keys; double-click one and press its new keys to change them.
 - The shortcuts editor warns when other commands use the keys, and keeps the comments of `keybindings.json`.
-- A folder can set preferences such as `vim` or `autoSave` for itself in `.mayoi/settings.json`.
+- A folder can set preferences such as `vim` or `autoSave` for itself in `.lidelle/settings.json`.
 - Pick a folder at the top of the settings window to change its own settings rather than yours.
 - `settings.json` and `keybindings.json` still open as files from **File → Open Settings (JSON)** and the like.
 - **View → Theme** adds three Halloween themes, always dark: Jack-o'-Lantern, Witch's Brew and Blood Moon.
@@ -994,21 +995,21 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.15.0
 
-- The Homebrew install steps add `brew trust sorrycc/mayoi`, which recent Homebrew needs to load the cask.
-- Set `terminalBackend` to `"hc"` to run terminals in herdr-core, where shells outlive Mayoi's windows.
+- The Homebrew install steps show how to trust the tap, which recent Homebrew needs to load the cask.
+- Set `terminalBackend` to `"hc"` to run terminals in herdr-core, where shells outlive Lidelle's windows.
 - Closing a terminal ends its shell in herdr-core, and `Ctrl+\` goes to the shell rather than detaching.
-- Terminals in herdr-core attach again when Mayoi starts, with their scrollback, in their tabs and the panel.
+- Terminals in herdr-core attach again when Lidelle starts, with their scrollback, in their tabs and the panel.
 - In a remote folder, terminals in herdr-core run on the host as one of hc's machines.
-- Mayoi asks once before adding a host to hc, and its terminals use ssh until then.
+- Lidelle asks once before adding a host to hc, and its terminals use ssh until then.
 - **View → Install hc…** installs or updates `hc` in `~/.local/bin` with herdr's installer, on macOS and Linux.
 - With `terminalBackend` `"hc"` and no `hc` installed, the first new terminal offers to install it.
-- Mayoi finds `hc` in `~/.local/bin` even when your shell's PATH lacks it, so it works right after installing.
+- Lidelle finds `hc` in `~/.local/bin` even when your shell's PATH lacks it, so it works right after installing.
 - New terminals in herdr-core open at once and say they are starting, rather than freezing the window.
 - A dot on a terminal's tab and panel chip shows that its shell runs in herdr-core; hover it for its address.
 - The dot pulses, and a pill over the terminal says what it waits for, while it starts or its machine is away.
 - The dot is cut out of the terminal icon by a thin ring, and its color fades as the terminal's state changes.
 - A failed add to hc says why, suggesting a login only when hc asks for a password.
-- When hc can't run on a host, Mayoi suggests installing it there and asks again on the next terminal.
+- When hc can't run on a host, Lidelle suggests installing it there and asks again on the next terminal.
 - Once a terminal reaches herdr-core, its dot flashes and the pill shows a check and **Running in herdr-core**.
 - A terminal fades while it waits for its machine, and comes back to full brightness once reattached.
 - Hover a terminal's dot while it starts or waits to see what it waits for.
@@ -1018,18 +1019,18 @@ needs a `## <version>` section here, or its build fails.
 - A waiting terminal's dot and spinner settle after a few seconds, so a long wait doesn't keep redrawing.
 - The status bar shows a spinner while hc installs or a host is added to hc.
 - A terminal stays faded while its shell starts in herdr-core, and brightens once it attaches.
-- Mayoi starts faster with terminals of other machines to attach, and waits for a machine that is away.
+- Lidelle starts faster with terminals of other machines to attach, and waits for a machine that is away.
 - What you type in a terminal while it starts in herdr-core reaches the shell once it attaches.
 - **Copy hc Address** in a terminal's menu copies its address in herdr-core, for `hc attach` elsewhere.
-- The panel's terminals in herdr-core attach again when Mayoi starts, rather than starting new shells.
+- The panel's terminals in herdr-core attach again when Lidelle starts, rather than starting new shells.
 
 ## 0.14.3
 
 - Mermaid diagrams in a Markdown preview open over the window from their hover button or a double-click.
 - An opened diagram zooms with its `−`/`+` buttons or `Cmd`-scroll, and drags to move; `Esc` closes it.
 - Bold and italic in a Markdown preview render when CJK punctuation sits next to Latin text.
-- Mayoi no longer crashes drawing a terminal after running for hours.
-- Crash reports include what Mayoi printed before it crashed, so aborts from macOS can be tracked down.
+- Lidelle no longer crashes drawing a terminal after running for hours.
+- Crash reports include what Lidelle printed before it crashed, so aborts from macOS can be tracked down.
 
 ## 0.14.2
 
@@ -1118,11 +1119,11 @@ needs a `## <version>` section here, or its build fails.
 - MDX previews omit top-level `import`/`export` blocks, preserving code examples and paragraph text.
 - Files dragged from **Explorer**, **Source Control** or **Search**, and folders from **Explorer**, drop into other apps.
 - A remote file or folder dragged to another app arrives as its `host:/path` text.
-- **File > Install 'mayoi' Command** uses a folder on your shell's `PATH`, or says how to add one.
-- Uninstalling removes `mayoi` from every folder it was installed in.
-- Install and upgrade on macOS with Homebrew using the `sorrycc/mayoi` tap.
-- Homebrew installs the `mayoi` shell command and removes it when uninstalling the app.
-- The Homebrew `mayoi` command reports when Mayoi.app cannot be found.
+- **File > Install 'lidelle' Command** uses a folder on your shell's `PATH`, or says how to add one.
+- Uninstalling removes `lidelle` from every folder it was installed in.
+- Install and upgrade on macOS with Homebrew using the project's tap.
+- Homebrew installs the `lidelle` shell command and removes it when uninstalling the app.
+- The Homebrew `lidelle` command reports when Lidelle.app cannot be found.
 
 ## 0.12.3
 
@@ -1145,11 +1146,11 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.12.1
 
-- A file with a line too long to show, such as a minified `.map`, no longer opens and freezes Mayoi.
-- Such a file left open is not reopened at launch, so Mayoi starts again.
+- A file with a line too long to show, such as a minified `.map`, no longer opens and freezes Lidelle.
+- Such a file left open is not reopened at launch, so Lidelle starts again.
 - The Markdown preview draws LaTeX math between `$` and `$` as formulas within the text.
 - Math between `$$` and `$$`, or in a `math` code block, shows as a centered formula of its own.
-- A formula Mayoi cannot draw shows its source in red, and a block of math also says why.
+- A formula Lidelle cannot draw shows its source in red, and a block of math also says why.
 - `previewMath` set to `false` shows math as its source.
 - The Markdown preview links bare URLs right after punctuation such as `：`, as GitHub does.
 
@@ -1162,13 +1163,13 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.11.12
 
-- `mayoi run <id>[=<arg>]` runs any command of the window, and `mayoi commands` lists them.
-- `mayoi -g file:line` opens a file at a line, `-d` compares two files, and `-n` opens a new window.
-- `mayoi --remote host:/path` opens a folder on an SSH host.
-- `mayoi -w` waits for its files to close, so it works as `git config core.editor "mayoi -w"`.
-- `mayoi` says what went wrong and exits non-zero when it fails.
-- Mayoi updates a `mayoi` command installed by an older version as it starts.
-- Opened from the Finder or Dock, Mayoi uses your shell's `PATH`, so git hooks find `pnpm` and `node`.
+- `lidelle run <id>[=<arg>]` runs any command of the window, and `lidelle commands` lists them.
+- `lidelle -g file:line` opens a file at a line, `-d` compares two files, and `-n` opens a new window.
+- `lidelle --remote host:/path` opens a folder on an SSH host.
+- `lidelle -w` waits for its files to close, so it works as `git config core.editor "lidelle -w"`.
+- `lidelle` says what went wrong and exits non-zero when it fails.
+- Lidelle updates a `lidelle` command installed by an older version as it starts.
+- Opened from the Finder or Dock, Lidelle uses your shell's `PATH`, so git hooks find `pnpm` and `node`.
 - Fix a crash on **Go → Go to Symbol…** (⇧⌘O) in a file with a line that starts with `func() {`.
 
 ## 0.11.11
@@ -1210,7 +1211,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.11.6
 
-- After a crash, Mayoi offers to send an anonymous crash report.
+- After a crash, Lidelle offers to send an anonymous crash report.
 - Terminal tabs stay clickable when the tab strip overflows.
 - The merge view's bars move actions into a **⋯** menu as the window narrows.
 - The status bar's branch opens the same branch picker as Source Control.
@@ -1250,8 +1251,8 @@ needs a `## <version>` section here, or its build fails.
 
 ## 0.11.4
 
-- Mayoi checks for updates hourly and shows them in the status bar instead of opening a window.
-- Mayoi signs in to Mon as the Mac's name and no longer piles up sign-ins.
+- Lidelle checks for updates hourly and shows them in the status bar instead of opening a window.
+- Lidelle signs in to Mon as the Mac's name and no longer piles up sign-ins.
 
 ## 0.11.3
 
@@ -1343,7 +1344,7 @@ needs a `## <version>` section here, or its build fails.
 - Typing in long files re-highlights less.
 - Source Control lists each submodule's changes.
 - The ✨ button writes commit messages with AI when signed in to Mon.
-- **Sign In to Sync Settings…** is now **Mayoi → Sign In…**.
+- **Sign In to Sync Settings…** is now **Lidelle → Sign In…**.
 
 ## 0.10.0
 
@@ -1352,7 +1353,7 @@ needs a `## <version>` section here, or its build fails.
 - `syncIgnored` keeps chosen settings on one machine.
 - Settings sync retries on its own and explains errors.
 - Conflicting `keybindings.json` changes open side by side to merge.
-- Mayoi speaks Simplified Chinese and Japanese (#33).
+- Lidelle speaks Simplified Chinese and Japanese (#33).
 - Commit comparisons open in a diff tab instead of a patch.
 - Right-click the terminal panel's header to move, maximize or hide it.
 - Source Control's **Remotes** shows where each remote points.
@@ -1365,7 +1366,7 @@ needs a `## <version>` section here, or its build fails.
 - Linux: tabs indent to tab stops.
 - Linux: submenus of the menu bar open correctly.
 - Windows and Linux: shortcuts show as key caps.
-- Linux: `install.sh` and the Debian package add the `mayoi` command.
+- Linux: `install.sh` and the Debian package add the `lidelle` command.
 - Opening a branch from another worktree works with Git before 2.36.
 - Canceling a remote paste leaves nothing behind.
 - Fix Git work from a previous folder landing in the new one's Source Control.
@@ -1391,7 +1392,7 @@ needs a `## <version>` section here, or its build fails.
 - MyGo 0.5.5: system double-click speed, and image paste in terminal programs.
 - A commit's menu saves, copies, compares and opens it on GitHub, GitLab or Bitbucket.
 - **File → New Window** (⇧⌘N) opens an empty window.
-- macOS: drop files on the Dock icon, and use Mayoi from **Open With** (#28).
+- macOS: drop files on the Dock icon, and use Lidelle from **Open With** (#28).
 - Middle-click closes a tab.
 - Fix a crash when files leave a scrolled diff.
 - **Project Tabs** shows the rail with a single project too.
@@ -1517,7 +1518,7 @@ needs a `## <version>` section here, or its build fails.
 ## 0.3.1
 
 - MyGo 0.4.1: fix select lists jumping and input method highlighting.
-- Release files are named `Mayoi.<version>.<arch>.dmg` and `Mayoi.Setup.<version>.<arch>.exe`.
+- Release files are named `Lidelle.<version>.<arch>.dmg` and `Lidelle.Setup.<version>.<arch>.exe`.
 
 ## 0.3.0
 
@@ -1559,4 +1560,4 @@ needs a `## <version>` section here, or its build fails.
 ## 0.1.0
 
 - The first release: tabs, columns, file tree, quick open, find, Git marks, terminal and auto save.
-- Mayoi updates itself from GitHub Releases.
+- Lidelle updates itself from GitHub Releases.

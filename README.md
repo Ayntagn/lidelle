@@ -1,15 +1,13 @@
 <p align="center">
-  <img src="resources/icon.png" width="128" height="128" alt="Mayoi icon">
+  <img src="resources/icon.png" width="128" height="128" alt="Lidelle icon">
 </p>
 
-<h1 align="center">Mayoi</h1>
+<h1 align="center">Lidelle</h1>
 
-<p align="center">迷い — a small, fast code editor written in Go. It draws a native UI on the GPU with
-<a href="https://github.com/egoist/mygo">MyGo</a>, with no webview and no Electron, and the packaged app is about 18 MB.</p>
+<p align="center">A small, fast code editor written in Go. It draws a native UI on the GPU with
+<a href="https://github.com/egoist/mygo">MyGo</a>, with no webview and no Electron.</p>
 
-<p align="center"><a href="https://usemayoi.com">usemayoi.com</a></p>
-
-https://github.com/user-attachments/assets/673e7907-2b2c-4ed6-9093-1ba9633cd61c
+![Lidelle with two editor panes and a terminal](docs/screenshots/hero.png)
 
 ## Features
 
@@ -17,7 +15,8 @@ https://github.com/user-attachments/assets/673e7907-2b2c-4ed6-9093-1ba9633cd61c
 - **Smart editing:** auto-indent, auto-closing brackets and quotes, line commands, and per-tab undo
 - **Vim mode:** normal, insert and visual modes, with motions, operators, text objects, counts and `.`, registers,
   macros, marks, search, and `:` commands as `:s`, `:g` and `:normal`
-- **Columns:** split the editor side by side or stacked, and drag tabs between columns
+- **Panes:** nest horizontal and vertical splits, drag tabs to any edge, and switch between recently used tabs
+- **Inspector:** filter the document outline, view file and buffer details, and see the shortcuts in effect
 - **Explorer:** a live file tree that follows the disk and dims Git-ignored files
 - **Quick open:** fuzzy file search, go to line (`:42`), go to symbol (`@`) and a command palette (`>`, ⇧⌘P)
 - **Find and replace:** case, whole-word and regex matching, searched in the background in large files
@@ -36,21 +35,22 @@ https://github.com/user-attachments/assets/673e7907-2b2c-4ed6-9093-1ba9633cd61c
 - **Previews:** a live preview of Markdown, SVG and Mermaid beside the source (⇧⌘V), with the Markdown's Mermaid
   blocks drawn as diagrams and its LaTeX math as formulas
 - **Windows:** a window per folder or every folder in one window as project tabs, a welcome page with the recent
-  folders and hosts, Open Recent (⌃R), and a `mayoi` shell command that opens files at a line, compares them, waits
+  folders and hosts, Switch Recent Project (⌃⌘P), and a `lidelle` shell command that opens files at a line, compares them, waits
   for them to close and runs any command
-- **Themes:** light and dark, The Matrix with digital rain and the White Rabbit, Purple Gold, the Halloween themes
+- **Themes:** Lidelle Dark, Lidelle Light, Ayu Light, Arcaea (Tairitsu), GX Charcoal, The Matrix with digital rain and the
+  White Rabbit, Purple Gold, the Halloween themes
   Jack-o'-Lantern, Witch's Brew and Blood Moon, GTA VI with wanted stars, and Claude, Qoder, Grok Bot and Cursor, each in light and dark
 - **Auto save,** and every window reopened as you left it, with its columns, tabs and carets
 - **Settings:** a settings window with search and a keyboard shortcuts editor, over JSON files applied as you save
   them, with the code's and the terminal's fonts, weight, ligatures and line height, keyboard shortcuts in VS Code's
-  format, and a folder's own settings in `.mayoi/settings.json` (see [docs/SETTINGS.md](docs/SETTINGS.md))
+  format, and a folder's own settings in `.lidelle/settings.json` (see [docs/SETTINGS.md](docs/SETTINGS.md))
 - **AI commit messages:** signed in, write the commit message from the changes with Mon's AI gateway
 - **Settings sync:** sign in with GitHub or Google, and your settings and keyboard shortcuts follow you between machines
-- **Plugins:** JavaScript or TypeScript with no build step, run in Mayoi's own engine: commands, views, previews,
+- **Plugins:** JavaScript or TypeScript with no build step, run in Lidelle's own engine: commands, views, previews,
   formatters, diagnostics, themes, snippets and language servers, on SSH folders too (see [docs/PLUGINS.md](docs/PLUGINS.md))
 
 See [docs/FEATURES.md](docs/FEATURES.md) for the details, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a tour of the
-source and how fast it runs, and [CONTRIBUTING.md](CONTRIBUTING.md) to build, test and release Mayoi.
+source and how fast it runs, and [CONTRIBUTING.md](CONTRIBUTING.md) to build, test and release Lidelle.
 
 ## Tour
 
@@ -93,56 +93,19 @@ source and how fast it runs, and [CONTRIBUTING.md](CONTRIBUTING.md) to build, te
   </tr>
 </table>
 
-## Installation
+## Build from source
 
-### macOS
-
-Requires macOS 13 or later. Install with [Homebrew](https://brew.sh) on Apple Silicon or Intel:
+Requires Go 1.27.3 or later. From the repository, run:
 
 ```sh
-brew tap --custom-remote sorrycc/mayoi https://github.com/sorrycc/Mayoi.git
-brew trust sorrycc/mayoi
-brew install --cask mayoi
+go run ./cmd/lidelle ~/some/project
+CGO_ENABLED=0 go tool mygo build
 ```
 
-Recent Homebrew refuses to load casks from a tap you haven't trusted, which `brew trust` allows once. On an older
-Homebrew without that command, skip that line.
-
-Or download the DMG for your Mac from [Releases](https://github.com/sorrycc/Mayoi/releases/latest) and drag
-**Mayoi** to Applications. Both methods install the signed, notarized app.
-
-Open **Mayoi** from Applications, or run `mayoi .` or `mayoi <file>` in a shell.
-Homebrew installs and removes the shell command with the app. For a DMG installation, choose
-**File → Install 'mayoi' Command** in the app instead.
-
-If you already installed the command through Mayoi, choose **File → Uninstall 'mayoi' Command** before
-installing with Homebrew, so only one `mayoi` command is on your `PATH`.
-
-Mayoi checks for updates automatically. To upgrade with Homebrew, run `brew update && brew upgrade --cask mayoi`;
-if it refuses to load the cask from an untrusted tap, run `brew trust sorrycc/mayoi` first.
-
-### Linux
-
-Requires GTK 3, such as on Ubuntu 22.04 or later:
-
-```sh
-curl -fsSL https://github.com/sorrycc/Mayoi/releases/latest/download/install.sh | sh
-```
-
-The installer adds Mayoi to `~/.local`, with the `mayoi` command and an entry in the applications menu.
-
-### Windows
-
-Download the installer for your architecture from [Releases](https://github.com/sorrycc/Mayoi/releases/latest).
-
-### Build from source
-
-Requires Go 1.27 or later; Linux also needs GTK 3. From the repository:
-
-```sh
-go run ./cmd/mayoi ~/some/project    # open a folder or a file
-go tool mygo build                   # build build/darwin-arm64/Mayoi.app and a .dmg
-```
+- **macOS** requires macOS 13 or later. Open `build/darwin-arm64/Lidelle.app` on Apple Silicon or
+  `build/darwin-amd64/Lidelle.app` on Intel. **File → Install 'lidelle' Command** adds the shell command.
+- **Linux** requires GTK 3. The build produces a Debian package and archive under `build/linux-<arch>/`.
+- **Windows** produces an executable and, with NSIS available, an installer under `build/windows-<arch>/`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and testing.
 
@@ -156,10 +119,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development and testing.
 | ⌘F / ⌥⌘F / ⌘G | Find / replace / next match |
 | ⇧⌘F / ⇧⌘H | Find in files / replace in files |
 | ⌘S / ⇧⌘S / ⌥⌘S | Save / save as / save all |
-| ⌘O / ⌥⌘O / ⌃R | Open folder / open folder in a new window / open recent |
-| ⌘N / ⌘W / ⌘1…9 / ⌃Tab | New file / close tab / go to tab / next tab |
+| ⌘O / ⌥⌘O / ⌃⌘P | Open folder / open folder in a new window / switch recent project |
+| ⌘N / ⌘W / ⌘1…9 / ⌃Tab | New file / close tab / go to tab / cycle recently used tabs |
 | ⇧⌘] / ⇧⌘[ / ⌃⌘1…9 | Next / previous / go to project, with project tabs |
-| ⌘\\ / ⌥⌘→ / ⌥⌘← | Split right / next column / previous column |
+| ⌘\\ / ⌥⌘\\ / ⌥⌘→ / ⌥⌘← | Split right / split down / next pane / previous pane |
+| ⌥⌘I / ⌘J | Toggle Inspector / toggle panel |
 | ⌘B / ⌃\` / ⌃⇧\` | Toggle sidebar / toggle terminal panel / new terminal |
 | ⌘Z / ⇧⌘Z | Undo / redo |
 | Tab / ⇧Tab, ⌘] / ⌘[ | Indent / outdent |
@@ -173,8 +137,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development and testing.
 
 ## Privacy
 
-Mayoi sends an anonymous count once a day and on each update, with only its version and system. Set `usageStats` to
-`false` to turn it off. Crash reports are sent only when you say so. See [docs/PRIVACY.md](docs/PRIVACY.md).
+Usage reporting requires a configured Umami collector and can be turned off with `usageStats`. Manual problem
+reports go to your clipboard. See [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## License
 

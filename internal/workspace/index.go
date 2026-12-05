@@ -11,8 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"mayoi/internal/remote"
-	"mayoi/internal/vfs"
+	"lidelle/internal/remote"
+	"lidelle/internal/vfs"
 )
 
 // MaxIndexed is the most files the index holds.

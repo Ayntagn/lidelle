@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"mayoi/internal/remote"
-	"mayoi/internal/vfs"
+	"lidelle/internal/remote"
+	"lidelle/internal/vfs"
 )
 
 func mkfiles(t *testing.T, root string, files ...string) {
@@ -115,10 +115,10 @@ func TestTookNoticesALinkReplacingAFile(t *testing.T) {
 
 func TestIndexSkipsAndFuzzyRanks(t *testing.T) {
 	root := t.TempDir()
-	mkfiles(t, root, "src/main.go", "src/domain/manifest.json", "node_modules/m/index.js", "docs/README.md", "cmd/mayoi/main_test.go")
+	mkfiles(t, root, "src/main.go", "src/domain/manifest.json", "node_modules/m/index.js", "docs/README.md", "cmd/lidelle/main_test.go")
 	files := Index(root)
 	slices.Sort(files)
-	if want := []string{"cmd/mayoi/main_test.go", "docs/README.md", "src/domain/manifest.json", "src/main.go"}; !slices.Equal(files, want) {
+	if want := []string{"cmd/lidelle/main_test.go", "docs/README.md", "src/domain/manifest.json", "src/main.go"}; !slices.Equal(files, want) {
 		t.Fatalf("index %v", files)
 	}
 	got := Fuzzy(files, "main", 10)

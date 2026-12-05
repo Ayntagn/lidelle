@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"mayoi/internal/kernel/markdown"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/markdown"
+	"lidelle/internal/kernel/text"
 )
 
 func TestGFMProjection(t *testing.T) {

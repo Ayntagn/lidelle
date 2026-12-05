@@ -21,7 +21,7 @@ var (
 	ErrTooLarge = errors.New("file exceeds the read limit")
 )
 
-const TempPrefix = ".mayoi-write-"
+const TempPrefix = ".lidelle-write-"
 
 const ioBlockSize = 128 << 10
 

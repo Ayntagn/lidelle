@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"mayoi/internal/kernel/syntax/model"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/syntax/model"
+	"lidelle/internal/kernel/text"
 )
 
 type indentation struct{ line, width int }

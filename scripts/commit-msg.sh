@@ -32,7 +32,7 @@ n="$(printf '%s' "$subject" | wc -m | tr -d ' ')"
 [ "$n" -le 72 ] || fail "the subject is $n characters, more than 72; put the detail in the body"
 case "$subject" in
 *.) fail "the subject ends with a period" ;;
-[a-z]*) fail "the subject starts in lowercase: write it as a command, as \"Add mayoi run\"" ;;
+[a-z]*) fail "the subject starts in lowercase: write it as a command, as \"Add lidelle run\"" ;;
 esac
 # The first word in the past tense or the third person, as "Added" or
 # "Fixes", where the subject says what the commit does: "Add", "Fix".

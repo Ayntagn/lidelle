@@ -82,7 +82,7 @@ var vue = sync.OnceValue(func() chroma.Lexer {
 	return chroma.Coalesce(chroma.MustNewXMLLexer(vueXML, "vue.xml"))
 })
 
-// LexerOverride supplies a plugin lexer, or nil for Mayoi's own choice.
+// LexerOverride supplies a plugin lexer, or nil for Lidelle's own choice.
 var LexerOverride func(path string) chroma.Lexer
 
 // plainLexer keeps the built-in plain-text language metadata for consumers
@@ -99,7 +99,7 @@ func Lexer(path string) chroma.Lexer {
 	name := filepath.Base(path)
 	// Names Chroma gets wrong, or does not know: go.mod is not AMPL, .sql
 	// is any SQL, not MySQL's, .vue needs the fixed lexer above, and
-	// Markdown the one with Mayoi's inline marks.
+	// Markdown the one with Lidelle's inline marks.
 	switch strings.ToLower(name) {
 	case "go.mod", "go.work", "go.sum":
 		return nil
@@ -768,7 +768,7 @@ func alike(x, y []Line) bool {
 	return slices.EqualFunc(x, y, func(a, b Line) bool { return slices.Equal(a.Tokens, b.Tokens) })
 }
 
-// ID returns the id of a lexer's language as Mayoi names languages to
+// ID returns the id of a lexer's language as Lidelle names languages to
 // plugins and language servers: its name in lower case without spaces,
 // "plaintext" for nil.
 func ID(l chroma.Lexer) string {
@@ -776,7 +776,7 @@ func ID(l chroma.Lexer) string {
 }
 
 // ByName returns the lexer of a language by its name, alias or ID, nil
-// for plain text or one it does not know. Markdown and Vue get Mayoi's
+// for plain text or one it does not know. Markdown and Vue get Lidelle's
 // own, as Lexer gives their files.
 func ByName(name string) chroma.Lexer {
 	switch strings.ToLower(name) {

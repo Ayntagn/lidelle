@@ -1554,14 +1554,14 @@ func (msgs Messages) ThemeAboutMatrix() string {
 	return Catalog.Format(msgs.locale, "themeAboutMatrix", nil)
 }
 
-// ThemeAboutMayoi says "Mayoi's own, in violet"
+// ThemeAboutLidelle says "Lidelle's own, in violet"
 // in the language the app shows.
-func ThemeAboutMayoi() string { return In(i18n.Locale()).ThemeAboutMayoi() }
+func ThemeAboutLidelle() string { return In(i18n.Locale()).ThemeAboutLidelle() }
 
-// ThemeAboutMayoi says "Mayoi's own, in violet"
+// ThemeAboutLidelle says "Lidelle's own, in violet"
 // in the language of msgs.
-func (msgs Messages) ThemeAboutMayoi() string {
-	return Catalog.Format(msgs.locale, "themeAboutMayoi", nil)
+func (msgs Messages) ThemeAboutLidelle() string {
+	return Catalog.Format(msgs.locale, "themeAboutLidelle", nil)
 }
 
 // ThemeAboutPurpleGold says "Tyrian purple and gold leaf, with Corona"
@@ -2586,71 +2586,71 @@ func (msgs Messages) ChordWaiting(keys string) string {
 	return Catalog.Format(msgs.locale, "chordWaiting", map[string]any{"keys": keys})
 }
 
-// CliInstallFailed says "The 'mayoi' command could not be installed."
+// CliInstallFailed says "The 'lidelle' command could not be installed."
 // in the language the app shows.
 func CliInstallFailed() string { return In(i18n.Locale()).CliInstallFailed() }
 
-// CliInstallFailed says "The 'mayoi' command could not be installed."
+// CliInstallFailed says "The 'lidelle' command could not be installed."
 // in the language of msgs.
 func (msgs Messages) CliInstallFailed() string {
 	return Catalog.Format(msgs.locale, "cliInstallFailed", nil)
 }
 
-// CliInstalled says "The 'mayoi' command is installed in {dir}."
+// CliInstalled says "The 'lidelle' command is installed in {dir}."
 // in the language the app shows.
 func CliInstalled(dir string) string { return In(i18n.Locale()).CliInstalled(dir) }
 
-// CliInstalled says "The 'mayoi' command is installed in {dir}."
+// CliInstalled says "The 'lidelle' command is installed in {dir}."
 // in the language of msgs.
 func (msgs Messages) CliInstalled(dir string) string {
 	return Catalog.Format(msgs.locale, "cliInstalled", map[string]any{"dir": dir})
 }
 
-// CliInstalledDetail says "In a terminal, mayoi . opens the folder you are in, and mayoi <file> a file."
+// CliInstalledDetail says "In a terminal, lidelle . opens the folder you are in, and lidelle <file> a file."
 // in the language the app shows.
 func CliInstalledDetail() string { return In(i18n.Locale()).CliInstalledDetail() }
 
-// CliInstalledDetail says "In a terminal, mayoi . opens the folder you are in, and mayoi <file> a file."
+// CliInstalledDetail says "In a terminal, lidelle . opens the folder you are in, and lidelle <file> a file."
 // in the language of msgs.
 func (msgs Messages) CliInstalledDetail() string {
 	return Catalog.Format(msgs.locale, "cliInstalledDetail", nil)
 }
 
-// CliInstalledDetailWindows says "In a new terminal, mayoi . opens the folder you are in, and mayoi <file> a file."
+// CliInstalledDetailWindows says "In a new terminal, lidelle . opens the folder you are in, and lidelle <file> a file."
 // in the language the app shows.
 func CliInstalledDetailWindows() string { return In(i18n.Locale()).CliInstalledDetailWindows() }
 
-// CliInstalledDetailWindows says "In a new terminal, mayoi . opens the folder you are in, and mayoi <file> a file."
+// CliInstalledDetailWindows says "In a new terminal, lidelle . opens the folder you are in, and lidelle <file> a file."
 // in the language of msgs.
 func (msgs Messages) CliInstalledDetailWindows() string {
 	return Catalog.Format(msgs.locale, "cliInstalledDetailWindows", nil)
 }
 
-// CliNotInstalled says "The 'mayoi' command is not installed."
+// CliNotInstalled says "The 'lidelle' command is not installed."
 // in the language the app shows.
 func CliNotInstalled() string { return In(i18n.Locale()).CliNotInstalled() }
 
-// CliNotInstalled says "The 'mayoi' command is not installed."
+// CliNotInstalled says "The 'lidelle' command is not installed."
 // in the language of msgs.
 func (msgs Messages) CliNotInstalled() string {
 	return Catalog.Format(msgs.locale, "cliNotInstalled", nil)
 }
 
-// CliUninstallFailed says "The 'mayoi' command could not be uninstalled."
+// CliUninstallFailed says "The 'lidelle' command could not be uninstalled."
 // in the language the app shows.
 func CliUninstallFailed() string { return In(i18n.Locale()).CliUninstallFailed() }
 
-// CliUninstallFailed says "The 'mayoi' command could not be uninstalled."
+// CliUninstallFailed says "The 'lidelle' command could not be uninstalled."
 // in the language of msgs.
 func (msgs Messages) CliUninstallFailed() string {
 	return Catalog.Format(msgs.locale, "cliUninstallFailed", nil)
 }
 
-// CliUninstalled says "The 'mayoi' command is uninstalled."
+// CliUninstalled says "The 'lidelle' command is uninstalled."
 // in the language the app shows.
 func CliUninstalled() string { return In(i18n.Locale()).CliUninstalled() }
 
-// CliUninstalled says "The 'mayoi' command is uninstalled."
+// CliUninstalled says "The 'lidelle' command is uninstalled."
 // in the language of msgs.
 func (msgs Messages) CliUninstalled() string {
 	return Catalog.Format(msgs.locale, "cliUninstalled", nil)
@@ -2958,11 +2958,11 @@ func (msgs Messages) CmdFileCopyRelativePath() string {
 	return Catalog.Format(msgs.locale, "cmdFileCopyRelativePath", nil)
 }
 
-// CmdFileInstallCLI says "Install 'mayoi' Command"
+// CmdFileInstallCLI says "Install 'lidelle' Command"
 // in the language the app shows.
 func CmdFileInstallCLI() string { return In(i18n.Locale()).CmdFileInstallCLI() }
 
-// CmdFileInstallCLI says "Install 'mayoi' Command"
+// CmdFileInstallCLI says "Install 'lidelle' Command"
 // in the language of msgs.
 func (msgs Messages) CmdFileInstallCLI() string {
 	return Catalog.Format(msgs.locale, "cmdFileInstallCLI", nil)
@@ -3098,21 +3098,21 @@ func (msgs Messages) CmdFileSettings() string {
 	return Catalog.Format(msgs.locale, "cmdFileSettings", nil)
 }
 
-// CmdFileQuit says "Quit Mayoi"
+// CmdFileQuit says "Quit Lidelle"
 // in the language the app shows.
 func CmdFileQuit() string { return In(i18n.Locale()).CmdFileQuit() }
 
-// CmdFileQuit says "Quit Mayoi"
+// CmdFileQuit says "Quit Lidelle"
 // in the language of msgs.
 func (msgs Messages) CmdFileQuit() string {
 	return Catalog.Format(msgs.locale, "cmdFileQuit", nil)
 }
 
-// CmdFileUninstallCLI says "Uninstall 'mayoi' Command"
+// CmdFileUninstallCLI says "Uninstall 'lidelle' Command"
 // in the language the app shows.
 func CmdFileUninstallCLI() string { return In(i18n.Locale()).CmdFileUninstallCLI() }
 
-// CmdFileUninstallCLI says "Uninstall 'mayoi' Command"
+// CmdFileUninstallCLI says "Uninstall 'lidelle' Command"
 // in the language of msgs.
 func (msgs Messages) CmdFileUninstallCLI() string {
 	return Catalog.Format(msgs.locale, "cmdFileUninstallCLI", nil)
@@ -5526,11 +5526,11 @@ func (msgs Messages) CopyRelativePath() string {
 	return Catalog.Format(msgs.locale, "copyRelativePath", nil)
 }
 
-// CrashDetail says "The report says where in Mayoi's code it happened, with Mayoi's version and your system. It holds none of your files,…"
+// CrashDetail says "The report says where in Lidelle's code it happened, with Lidelle's version and your system. It holds none of your fi…"
 // in the language the app shows.
 func CrashDetail() string { return In(i18n.Locale()).CrashDetail() }
 
-// CrashDetail says "The report says where in Mayoi's code it happened, with Mayoi's version and your system. It holds none of your files,…"
+// CrashDetail says "The report says where in Lidelle's code it happened, with Lidelle's version and your system. It holds none of your fi…"
 // in the language of msgs.
 func (msgs Messages) CrashDetail() string {
 	return Catalog.Format(msgs.locale, "crashDetail", nil)
@@ -5546,31 +5546,31 @@ func (msgs Messages) CrashDontAsk() string {
 	return Catalog.Format(msgs.locale, "crashDontAsk", nil)
 }
 
-// CrashQuestion says "Mayoi quit unexpectedly. Send a crash report?"
+// CrashQuestion says "Lidelle quit unexpectedly. Send a crash report?"
 // in the language the app shows.
 func CrashQuestion() string { return In(i18n.Locale()).CrashQuestion() }
 
-// CrashQuestion says "Mayoi quit unexpectedly. Send a crash report?"
+// CrashQuestion says "Lidelle quit unexpectedly. Send a crash report?"
 // in the language of msgs.
 func (msgs Messages) CrashQuestion() string {
 	return Catalog.Format(msgs.locale, "crashQuestion", nil)
 }
 
-// CrashRecoveredQuestion says "Mayoi ran into an error. Send an error report?"
+// CrashRecoveredQuestion says "Lidelle ran into an error. Send an error report?"
 // in the language the app shows.
 func CrashRecoveredQuestion() string { return In(i18n.Locale()).CrashRecoveredQuestion() }
 
-// CrashRecoveredQuestion says "Mayoi ran into an error. Send an error report?"
+// CrashRecoveredQuestion says "Lidelle ran into an error. Send an error report?"
 // in the language of msgs.
 func (msgs Messages) CrashRecoveredQuestion() string {
 	return Catalog.Format(msgs.locale, "crashRecoveredQuestion", nil)
 }
 
-// QuitTitle says "Quit Mayoi?"
+// QuitTitle says "Quit Lidelle?"
 // in the language the app shows.
 func QuitTitle() string { return In(i18n.Locale()).QuitTitle() }
 
-// QuitTitle says "Quit Mayoi?"
+// QuitTitle says "Quit Lidelle?"
 // in the language of msgs.
 func (msgs Messages) QuitTitle() string {
 	return Catalog.Format(msgs.locale, "quitTitle", nil)
@@ -7494,21 +7494,21 @@ func (msgs Messages) FailSave(name string, err string) string {
 	return Catalog.Format(msgs.locale, "failSave", map[string]any{"name": name, "err": err})
 }
 
-// FailAppIcon says "Could not show the icon: {err}. Mayoi shows its own."
+// FailAppIcon says "Could not show the icon: {err}. Lidelle shows its own."
 // in the language the app shows.
 func FailAppIcon(err string) string { return In(i18n.Locale()).FailAppIcon(err) }
 
-// FailAppIcon says "Could not show the icon: {err}. Mayoi shows its own."
+// FailAppIcon says "Could not show the icon: {err}. Lidelle shows its own."
 // in the language of msgs.
 func (msgs Messages) FailAppIcon(err string) string {
 	return Catalog.Format(msgs.locale, "failAppIcon", map[string]any{"err": err})
 }
 
-// FailStartHC says "Could not start the terminal in herdr-core, so it runs in Mayoi: {err}"
+// FailStartHC says "Could not start the terminal in herdr-core, so it runs in Lidelle: {err}"
 // in the language the app shows.
 func FailStartHC(err string) string { return In(i18n.Locale()).FailStartHC(err) }
 
-// FailStartHC says "Could not start the terminal in herdr-core, so it runs in Mayoi: {err}"
+// FailStartHC says "Could not start the terminal in herdr-core, so it runs in Lidelle: {err}"
 // in the language of msgs.
 func (msgs Messages) FailStartHC(err string) string {
 	return Catalog.Format(msgs.locale, "failStartHC", map[string]any{"err": err})
@@ -8136,11 +8136,11 @@ func (msgs Messages) ItemsCount(count int) string {
 	return Catalog.Format(msgs.locale, "itemsCount", map[string]any{"count": count})
 }
 
-// KeymapNoCommand says "Mayoi has no command {name}"
+// KeymapNoCommand says "Lidelle has no command {name}"
 // in the language the app shows.
 func KeymapNoCommand(name string) string { return In(i18n.Locale()).KeymapNoCommand(name) }
 
-// KeymapNoCommand says "Mayoi has no command {name}"
+// KeymapNoCommand says "Lidelle has no command {name}"
 // in the language of msgs.
 func (msgs Messages) KeymapNoCommand(name string) string {
 	return Catalog.Format(msgs.locale, "keymapNoCommand", map[string]any{"name": name})
@@ -14664,11 +14664,11 @@ func (msgs Messages) HcAddTitle(host string) string {
 	return Catalog.Format(msgs.locale, "hcAddTitle", map[string]any{"host": host})
 }
 
-// HcAddDetail says "Mayoi adds {host} to hc as a machine, which may copy hc to it. Its shells then keep running after Mayoi quits. Until …"
+// HcAddDetail says "Lidelle adds {host} to hc as a machine, which may copy hc to it. Its shells then keep running after Lidelle quits. Un…"
 // in the language the app shows.
 func HcAddDetail(host string) string { return In(i18n.Locale()).HcAddDetail(host) }
 
-// HcAddDetail says "Mayoi adds {host} to hc as a machine, which may copy hc to it. Its shells then keep running after Mayoi quits. Until …"
+// HcAddDetail says "Lidelle adds {host} to hc as a machine, which may copy hc to it. Its shells then keep running after Lidelle quits. Un…"
 // in the language of msgs.
 func (msgs Messages) HcAddDetail(host string) string {
 	return Catalog.Format(msgs.locale, "hcAddDetail", map[string]any{"host": host})
@@ -14774,11 +14774,11 @@ func (msgs Messages) HcInstallTitle() string {
 	return Catalog.Format(msgs.locale, "hcInstallTitle", nil)
 }
 
-// HcInstallDetail says "terminalBackend is \"hc\", but hc isn't installed, so terminals run in Mayoi. herdr's installer puts hc in ~/.local/bin…"
+// HcInstallDetail says "terminalBackend is \"hc\", but hc isn't installed, so terminals run in Lidelle. herdr's installer puts hc in ~/.local/b…"
 // in the language the app shows.
 func HcInstallDetail() string { return In(i18n.Locale()).HcInstallDetail() }
 
-// HcInstallDetail says "terminalBackend is \"hc\", but hc isn't installed, so terminals run in Mayoi. herdr's installer puts hc in ~/.local/bin…"
+// HcInstallDetail says "terminalBackend is \"hc\", but hc isn't installed, so terminals run in Lidelle. herdr's installer puts hc in ~/.local/b…"
 // in the language of msgs.
 func (msgs Messages) HcInstallDetail() string {
 	return Catalog.Format(msgs.locale, "hcInstallDetail", nil)
@@ -14968,34 +14968,66 @@ func (msgs Messages) NoteDialogFailed(err string) string {
 	return Catalog.Format(msgs.locale, "noteDialogFailed", map[string]any{"err": err})
 }
 
-// NoteIntelBuild says "This is the Intel build, which runs slower on this Mac and can crash. The next update installs the Apple silicon build."
+// NoteIntelBuild says "This Intel build runs through Rosetta. Use the Apple silicon build on this Mac."
 // in the language the app shows.
 func NoteIntelBuild() string { return In(i18n.Locale()).NoteIntelBuild() }
 
-// NoteIntelBuild says "This is the Intel build, which runs slower on this Mac and can crash. The next update installs the Apple silicon build."
+// NoteIntelBuild says "This Intel build runs through Rosetta. Use the Apple silicon build on this Mac."
 // in the language of msgs.
 func (msgs Messages) NoteIntelBuild() string {
 	return Catalog.Format(msgs.locale, "noteIntelBuild", nil)
 }
 
-// CmdHelpReportProblem says "Report a Problem…"
+// CmdHelpReportProblem says "Copy Problem Report"
 // in the language the app shows.
 func CmdHelpReportProblem() string { return In(i18n.Locale()).CmdHelpReportProblem() }
 
-// CmdHelpReportProblem says "Report a Problem…"
+// CmdHelpReportProblem says "Copy Problem Report"
 // in the language of msgs.
 func (msgs Messages) CmdHelpReportProblem() string {
 	return Catalog.Format(msgs.locale, "cmdHelpReportProblem", nil)
 }
 
-// ReportProblem says "Report…"
+// ReportProblem says "Copy Report"
 // in the language the app shows.
 func ReportProblem() string { return In(i18n.Locale()).ReportProblem() }
 
-// ReportProblem says "Report…"
+// ReportProblem says "Copy Report"
 // in the language of msgs.
 func (msgs Messages) ReportProblem() string {
 	return Catalog.Format(msgs.locale, "reportProblem", nil)
+}
+
+// ProblemReportSystem says "Lidelle {version} on {os}/{arch}"
+// in the language the app shows.
+func ProblemReportSystem(version string, os string, arch string) string {
+	return In(i18n.Locale()).ProblemReportSystem(version, os, arch)
+}
+
+// ProblemReportSystem says "Lidelle {version} on {os}/{arch}"
+// in the language of msgs.
+func (msgs Messages) ProblemReportSystem(version string, os string, arch string) string {
+	return Catalog.Format(msgs.locale, "problemReportSystem", map[string]any{"version": version, "os": os, "arch": arch})
+}
+
+// ProblemReportPrompt says "What did you do, and what did you expect to happen?"
+// in the language the app shows.
+func ProblemReportPrompt() string { return In(i18n.Locale()).ProblemReportPrompt() }
+
+// ProblemReportPrompt says "What did you do, and what did you expect to happen?"
+// in the language of msgs.
+func (msgs Messages) ProblemReportPrompt() string {
+	return Catalog.Format(msgs.locale, "problemReportPrompt", nil)
+}
+
+// ProblemReportCopied says "Copied the problem report"
+// in the language the app shows.
+func ProblemReportCopied() string { return In(i18n.Locale()).ProblemReportCopied() }
+
+// ProblemReportCopied says "Copied the problem report"
+// in the language of msgs.
+func (msgs Messages) ProblemReportCopied() string {
+	return Catalog.Format(msgs.locale, "problemReportCopied", nil)
 }
 
 // TermMoveEditorArea says "Move to Editor Area"
@@ -15204,11 +15236,11 @@ func (msgs Messages) UntrackedGoTo(trash string) string {
 	return Catalog.Format(msgs.locale, "untrackedGoTo", map[string]any{"trash": trash})
 }
 
-// UpdateAvailable says "Mayoi {version} is available"
+// UpdateAvailable says "Lidelle {version} is available"
 // in the language the app shows.
 func UpdateAvailable(version string) string { return In(i18n.Locale()).UpdateAvailable(version) }
 
-// UpdateAvailable says "Mayoi {version} is available"
+// UpdateAvailable says "Lidelle {version} is available"
 // in the language of msgs.
 func (msgs Messages) UpdateAvailable(version string) string {
 	return Catalog.Format(msgs.locale, "updateAvailable", map[string]any{"version": version})
@@ -15386,16 +15418,6 @@ func (msgs Messages) WelcomeRecent() string {
 	return Catalog.Format(msgs.locale, "welcomeRecent", nil)
 }
 
-// WelcomeStar says "Star on GitHub"
-// in the language the app shows.
-func WelcomeStar() string { return In(i18n.Locale()).WelcomeStar() }
-
-// WelcomeStar says "Star on GitHub"
-// in the language of msgs.
-func (msgs Messages) WelcomeStar() string {
-	return Catalog.Format(msgs.locale, "welcomeStar", nil)
-}
-
 // WelcomeStart says "Start"
 // in the language the app shows.
 func WelcomeStart() string { return In(i18n.Locale()).WelcomeStart() }
@@ -15406,11 +15428,11 @@ func (msgs Messages) WelcomeStart() string {
 	return Catalog.Format(msgs.locale, "welcomeStart", nil)
 }
 
-// WelcomeTagline says "迷い · a small, quick code editor"
+// WelcomeTagline says "A small, quick code editor"
 // in the language the app shows.
 func WelcomeTagline() string { return In(i18n.Locale()).WelcomeTagline() }
 
-// WelcomeTagline says "迷い · a small, quick code editor"
+// WelcomeTagline says "A small, quick code editor"
 // in the language of msgs.
 func (msgs Messages) WelcomeTagline() string {
 	return Catalog.Format(msgs.locale, "welcomeTagline", nil)
@@ -16440,11 +16462,11 @@ func (msgs Messages) PrefTitleIconTheme() string {
 	return Catalog.Format(msgs.locale, "prefTitleIconTheme", nil)
 }
 
-// PrefDescIconTheme says "The icons of files and folders: Mayoi's own, or those of an icon theme a plugin brings."
+// PrefDescIconTheme says "The icons of files and folders: Lidelle's own, or those of an icon theme a plugin brings."
 // in the language the app shows.
 func PrefDescIconTheme() string { return In(i18n.Locale()).PrefDescIconTheme() }
 
-// PrefDescIconTheme says "The icons of files and folders: Mayoi's own, or those of an icon theme a plugin brings."
+// PrefDescIconTheme says "The icons of files and folders: Lidelle's own, or those of an icon theme a plugin brings."
 // in the language of msgs.
 func (msgs Messages) PrefDescIconTheme() string {
 	return Catalog.Format(msgs.locale, "prefDescIconTheme", nil)
@@ -16482,11 +16504,11 @@ func (msgs Messages) PrefTitleAppIcon() string {
 	return Catalog.Format(msgs.locale, "prefTitleAppIcon", nil)
 }
 
-// PrefDescAppIcon says "Mayoi's icon in the Dock and app switcher, or on its windows and taskbar, while it runs."
+// PrefDescAppIcon says "Lidelle's icon in the Dock and app switcher, or on its windows and taskbar, while it runs."
 // in the language the app shows.
 func PrefDescAppIcon() string { return In(i18n.Locale()).PrefDescAppIcon() }
 
-// PrefDescAppIcon says "Mayoi's icon in the Dock and app switcher, or on its windows and taskbar, while it runs."
+// PrefDescAppIcon says "Lidelle's icon in the Dock and app switcher, or on its windows and taskbar, while it runs."
 // in the language of msgs.
 func (msgs Messages) PrefDescAppIcon() string {
 	return Catalog.Format(msgs.locale, "prefDescAppIcon", nil)
@@ -17100,11 +17122,11 @@ func (msgs Messages) PrefTitleTerminalBackend() string {
 	return Catalog.Format(msgs.locale, "prefTitleTerminalBackend", nil)
 }
 
-// PrefDescTerminalBackend says "What runs a terminal's shell: Mayoi, or herdr-core, whose shells outlive the window."
+// PrefDescTerminalBackend says "What runs a terminal's shell: Lidelle, or herdr-core, whose shells outlive the window."
 // in the language the app shows.
 func PrefDescTerminalBackend() string { return In(i18n.Locale()).PrefDescTerminalBackend() }
 
-// PrefDescTerminalBackend says "What runs a terminal's shell: Mayoi, or herdr-core, whose shells outlive the window."
+// PrefDescTerminalBackend says "What runs a terminal's shell: Lidelle, or herdr-core, whose shells outlive the window."
 // in the language of msgs.
 func (msgs Messages) PrefDescTerminalBackend() string {
 	return Catalog.Format(msgs.locale, "prefDescTerminalBackend", nil)
@@ -17446,11 +17468,11 @@ func (msgs Messages) PrefTitleAiSecretFiles() string {
 	return Catalog.Format(msgs.locale, "prefTitleAiSecretFiles", nil)
 }
 
-// PrefDescAiSecretFiles says "Files whose lines AI commit messages leave out, after Mayoi's own: a name, a path, \"dir/\" or \"**\"; \"!\" first sends one."
+// PrefDescAiSecretFiles says "Files whose lines AI commit messages leave out, after Lidelle's own: a name, a path, \"dir/\" or \"**\"; \"!\" first sends …"
 // in the language the app shows.
 func PrefDescAiSecretFiles() string { return In(i18n.Locale()).PrefDescAiSecretFiles() }
 
-// PrefDescAiSecretFiles says "Files whose lines AI commit messages leave out, after Mayoi's own: a name, a path, \"dir/\" or \"**\"; \"!\" first sends one."
+// PrefDescAiSecretFiles says "Files whose lines AI commit messages leave out, after Lidelle's own: a name, a path, \"dir/\" or \"**\"; \"!\" first sends …"
 // in the language of msgs.
 func (msgs Messages) PrefDescAiSecretFiles() string {
 	return Catalog.Format(msgs.locale, "prefDescAiSecretFiles", nil)
@@ -17506,11 +17528,11 @@ func (msgs Messages) PrefTitleLocale() string {
 	return Catalog.Format(msgs.locale, "prefTitleLocale", nil)
 }
 
-// PrefDescLocale says "The language Mayoi shows."
+// PrefDescLocale says "The language Lidelle shows."
 // in the language the app shows.
 func PrefDescLocale() string { return In(i18n.Locale()).PrefDescLocale() }
 
-// PrefDescLocale says "The language Mayoi shows."
+// PrefDescLocale says "The language Lidelle shows."
 // in the language of msgs.
 func (msgs Messages) PrefDescLocale() string {
 	return Catalog.Format(msgs.locale, "prefDescLocale", nil)
@@ -17526,11 +17548,11 @@ func (msgs Messages) PrefTitleCrashReports() string {
 	return Catalog.Format(msgs.locale, "prefTitleCrashReports", nil)
 }
 
-// PrefDescCrashReports says "What Mayoi does with the report of a crash at the next launch."
+// PrefDescCrashReports says "What Lidelle does with the report of a crash at the next launch."
 // in the language the app shows.
 func PrefDescCrashReports() string { return In(i18n.Locale()).PrefDescCrashReports() }
 
-// PrefDescCrashReports says "What Mayoi does with the report of a crash at the next launch."
+// PrefDescCrashReports says "What Lidelle does with the report of a crash at the next launch."
 // in the language of msgs.
 func (msgs Messages) PrefDescCrashReports() string {
 	return Catalog.Format(msgs.locale, "prefDescCrashReports", nil)
@@ -17546,11 +17568,11 @@ func (msgs Messages) PrefTitleUsageStats() string {
 	return Catalog.Format(msgs.locale, "prefTitleUsageStats", nil)
 }
 
-// PrefDescUsageStats says "Sends an anonymous count once a day and on each update, with the version and system. No files or account."
+// PrefDescUsageStats says "Sends anonymous counts to the configured analytics server once a day and after an update. Each count includes the ver…"
 // in the language the app shows.
 func PrefDescUsageStats() string { return In(i18n.Locale()).PrefDescUsageStats() }
 
-// PrefDescUsageStats says "Sends an anonymous count once a day and on each update, with the version and system. No files or account."
+// PrefDescUsageStats says "Sends anonymous counts to the configured analytics server once a day and after an update. Each count includes the ver…"
 // in the language of msgs.
 func (msgs Messages) PrefDescUsageStats() string {
 	return Catalog.Format(msgs.locale, "prefDescUsageStats", nil)
@@ -17566,11 +17588,11 @@ func (msgs Messages) PrefTitleConfirmBeforeQuit() string {
 	return Catalog.Format(msgs.locale, "prefTitleConfirmBeforeQuit", nil)
 }
 
-// PrefDescConfirmBeforeQuit says "Asks before Cmd+Q quits Mayoi."
+// PrefDescConfirmBeforeQuit says "Asks before Cmd+Q quits Lidelle."
 // in the language the app shows.
 func PrefDescConfirmBeforeQuit() string { return In(i18n.Locale()).PrefDescConfirmBeforeQuit() }
 
-// PrefDescConfirmBeforeQuit says "Asks before Cmd+Q quits Mayoi."
+// PrefDescConfirmBeforeQuit says "Asks before Cmd+Q quits Lidelle."
 // in the language of msgs.
 func (msgs Messages) PrefDescConfirmBeforeQuit() string {
 	return Catalog.Format(msgs.locale, "prefDescConfirmBeforeQuit", nil)
@@ -17596,14 +17618,34 @@ func (msgs Messages) PrefDescSyncIgnored() string {
 	return Catalog.Format(msgs.locale, "prefDescSyncIgnored", nil)
 }
 
-// PrefDefaultTheme says "Mayoi"
+// PrefDefaultTheme says "Lidelle"
 // in the language the app shows.
 func PrefDefaultTheme() string { return In(i18n.Locale()).PrefDefaultTheme() }
 
-// PrefDefaultTheme says "Mayoi"
+// PrefDefaultTheme says "Lidelle"
 // in the language of msgs.
 func (msgs Messages) PrefDefaultTheme() string {
 	return Catalog.Format(msgs.locale, "prefDefaultTheme", nil)
+}
+
+// ThemeLidelleDark says "Lidelle Dark"
+// in the language the app shows.
+func ThemeLidelleDark() string { return In(i18n.Locale()).ThemeLidelleDark() }
+
+// ThemeLidelleDark says "Lidelle Dark"
+// in the language of msgs.
+func (msgs Messages) ThemeLidelleDark() string {
+	return Catalog.Format(msgs.locale, "themeLidelleDark", nil)
+}
+
+// ThemeLidelleLight says "Lidelle Light"
+// in the language the app shows.
+func ThemeLidelleLight() string { return In(i18n.Locale()).ThemeLidelleLight() }
+
+// ThemeLidelleLight says "Lidelle Light"
+// in the language of msgs.
+func (msgs Messages) ThemeLidelleLight() string {
+	return Catalog.Format(msgs.locale, "themeLidelleLight", nil)
 }
 
 // PrefDefaultAppearance says "System"
@@ -17646,11 +17688,11 @@ func (msgs Messages) PrefDefaultTerminalLocation() string {
 	return Catalog.Format(msgs.locale, "prefDefaultTerminalLocation", nil)
 }
 
-// PrefDefaultTerminalBackend says "Mayoi"
+// PrefDefaultTerminalBackend says "Lidelle"
 // in the language the app shows.
 func PrefDefaultTerminalBackend() string { return In(i18n.Locale()).PrefDefaultTerminalBackend() }
 
-// PrefDefaultTerminalBackend says "Mayoi"
+// PrefDefaultTerminalBackend says "Lidelle"
 // in the language of msgs.
 func (msgs Messages) PrefDefaultTerminalBackend() string {
 	return Catalog.Format(msgs.locale, "prefDefaultTerminalBackend", nil)
@@ -18650,11 +18692,11 @@ func (msgs Messages) PluginViewLoading() string {
 	return Catalog.Format(msgs.locale, "pluginViewLoading", nil)
 }
 
-// PluginViewUnknown says "Mayoi can't draw a node of type {type}."
+// PluginViewUnknown says "Lidelle can't draw a node of type {type}."
 // in the language the app shows.
 func PluginViewUnknown(type_ string) string { return In(i18n.Locale()).PluginViewUnknown(type_) }
 
-// PluginViewUnknown says "Mayoi can't draw a node of type {type}."
+// PluginViewUnknown says "Lidelle can't draw a node of type {type}."
 // in the language of msgs.
 func (msgs Messages) PluginViewUnknown(type_ string) string {
 	return Catalog.Format(msgs.locale, "pluginViewUnknown", map[string]any{"type": type_})
@@ -18700,11 +18742,11 @@ func (msgs Messages) ProblemsShow() string {
 	return Catalog.Format(msgs.locale, "problemsShow", nil)
 }
 
-// PluginsBundled says "Comes with Mayoi"
+// PluginsBundled says "Comes with Lidelle"
 // in the language the app shows.
 func PluginsBundled() string { return In(i18n.Locale()).PluginsBundled() }
 
-// PluginsBundled says "Comes with Mayoi"
+// PluginsBundled says "Comes with Lidelle"
 // in the language of msgs.
 func (msgs Messages) PluginsBundled() string {
 	return Catalog.Format(msgs.locale, "pluginsBundled", nil)
@@ -18890,21 +18932,21 @@ func (msgs Messages) PluginsLocal() string {
 	return Catalog.Format(msgs.locale, "pluginsLocal", nil)
 }
 
-// PluginsMayoiSettings says "Formatting"
+// PluginsLidelleSettings says "Formatting"
 // in the language the app shows.
-func PluginsMayoiSettings() string { return In(i18n.Locale()).PluginsMayoiSettings() }
+func PluginsLidelleSettings() string { return In(i18n.Locale()).PluginsLidelleSettings() }
 
-// PluginsMayoiSettings says "Formatting"
+// PluginsLidelleSettings says "Formatting"
 // in the language of msgs.
-func (msgs Messages) PluginsMayoiSettings() string {
-	return Catalog.Format(msgs.locale, "pluginsMayoiSettings", nil)
+func (msgs Messages) PluginsLidelleSettings() string {
+	return Catalog.Format(msgs.locale, "pluginsLidelleSettings", nil)
 }
 
-// PluginsNone says "No plugins yet. Install one below, or write one with mayoi plugin new."
+// PluginsNone says "No plugins yet. Install one below, or write one with lidelle plugin new."
 // in the language the app shows.
 func PluginsNone() string { return In(i18n.Locale()).PluginsNone() }
 
-// PluginsNone says "No plugins yet. Install one below, or write one with mayoi plugin new."
+// PluginsNone says "No plugins yet. Install one below, or write one with lidelle plugin new."
 // in the language of msgs.
 func (msgs Messages) PluginsNone() string {
 	return Catalog.Format(msgs.locale, "pluginsNone", nil)
@@ -18920,11 +18962,11 @@ func (msgs Messages) PluginsNotInIndex(name string) string {
 	return Catalog.Format(msgs.locale, "pluginsNotInIndex", map[string]any{"name": name})
 }
 
-// PluginsNotStarted says "The plugins start with Mayoi's first window."
+// PluginsNotStarted says "The plugins start with Lidelle's first window."
 // in the language the app shows.
 func PluginsNotStarted() string { return In(i18n.Locale()).PluginsNotStarted() }
 
-// PluginsNotStarted says "The plugins start with Mayoi's first window."
+// PluginsNotStarted says "The plugins start with Lidelle's first window."
 // in the language of msgs.
 func (msgs Messages) PluginsNotStarted() string {
 	return Catalog.Format(msgs.locale, "pluginsNotStarted", nil)
@@ -18990,11 +19032,11 @@ func (msgs Messages) PluginsRunning(time_ string) string {
 	return Catalog.Format(msgs.locale, "pluginsRunning", map[string]any{"time": time_})
 }
 
-// PluginsSafeMode says "Mayoi started with --disable-plugins: only the plugins it comes with run."
+// PluginsSafeMode says "Lidelle started with --disable-plugins: only the plugins it comes with run."
 // in the language the app shows.
 func PluginsSafeMode() string { return In(i18n.Locale()).PluginsSafeMode() }
 
-// PluginsSafeMode says "Mayoi started with --disable-plugins: only the plugins it comes with run."
+// PluginsSafeMode says "Lidelle started with --disable-plugins: only the plugins it comes with run."
 // in the language of msgs.
 func (msgs Messages) PluginsSafeMode() string {
 	return Catalog.Format(msgs.locale, "pluginsSafeMode", nil)
@@ -19150,21 +19192,21 @@ func (msgs Messages) PluginsCrashes() string {
 	return Catalog.Format(msgs.locale, "pluginsCrashes", nil)
 }
 
-// PluginsContributes says "Adds to Mayoi"
+// PluginsContributes says "Adds to Lidelle"
 // in the language the app shows.
 func PluginsContributes() string { return In(i18n.Locale()).PluginsContributes() }
 
-// PluginsContributes says "Adds to Mayoi"
+// PluginsContributes says "Adds to Lidelle"
 // in the language of msgs.
 func (msgs Messages) PluginsContributes() string {
 	return Catalog.Format(msgs.locale, "pluginsContributes", nil)
 }
 
-// PluginsContributesNone says "This plugin adds nothing Mayoi can list."
+// PluginsContributesNone says "This plugin adds nothing Lidelle can list."
 // in the language the app shows.
 func PluginsContributesNone() string { return In(i18n.Locale()).PluginsContributesNone() }
 
-// PluginsContributesNone says "This plugin adds nothing Mayoi can list."
+// PluginsContributesNone says "This plugin adds nothing Lidelle can list."
 // in the language of msgs.
 func (msgs Messages) PluginsContributesNone() string {
 	return Catalog.Format(msgs.locale, "pluginsContributesNone", nil)
@@ -19866,11 +19908,11 @@ func (msgs Messages) NavGone(path string) string {
 	return Catalog.Format(msgs.locale, "navGone", map[string]any{"path": path})
 }
 
-// DefinitionElsewhere says "The definition is at {uri}, which Mayoi can't open"
+// DefinitionElsewhere says "The definition is at {uri}, which Lidelle can't open"
 // in the language the app shows.
 func DefinitionElsewhere(uri string) string { return In(i18n.Locale()).DefinitionElsewhere(uri) }
 
-// DefinitionElsewhere says "The definition is at {uri}, which Mayoi can't open"
+// DefinitionElsewhere says "The definition is at {uri}, which Lidelle can't open"
 // in the language of msgs.
 func (msgs Messages) DefinitionElsewhere(uri string) string {
 	return Catalog.Format(msgs.locale, "definitionElsewhere", map[string]any{"uri": uri})
@@ -19916,11 +19958,11 @@ func (msgs Messages) LspNavigationNone() string {
 	return Catalog.Format(msgs.locale, "lspNavigationNone", nil)
 }
 
-// LspLocationElsewhere says "Mayoi can't open {uri}"
+// LspLocationElsewhere says "Lidelle can't open {uri}"
 // in the language the app shows.
 func LspLocationElsewhere(uri string) string { return In(i18n.Locale()).LspLocationElsewhere(uri) }
 
-// LspLocationElsewhere says "Mayoi can't open {uri}"
+// LspLocationElsewhere says "Lidelle can't open {uri}"
 // in the language of msgs.
 func (msgs Messages) LspLocationElsewhere(uri string) string {
 	return Catalog.Format(msgs.locale, "lspLocationElsewhere", map[string]any{"uri": uri})
@@ -20098,13 +20140,13 @@ func (msgs Messages) LspNoAnswer() string {
 	return Catalog.Format(msgs.locale, "lspNoAnswer", nil)
 }
 
-// LspExitUnchecked says "it quit with status 127, and Mayoi couldn't reach {host} to check whether {command} is installed"
+// LspExitUnchecked says "it quit with status 127, and Lidelle couldn't reach {host} to check whether {command} is installed"
 // in the language the app shows.
 func LspExitUnchecked(host string, command string) string {
 	return In(i18n.Locale()).LspExitUnchecked(host, command)
 }
 
-// LspExitUnchecked says "it quit with status 127, and Mayoi couldn't reach {host} to check whether {command} is installed"
+// LspExitUnchecked says "it quit with status 127, and Lidelle couldn't reach {host} to check whether {command} is installed"
 // in the language of msgs.
 func (msgs Messages) LspExitUnchecked(host string, command string) string {
 	return Catalog.Format(msgs.locale, "lspExitUnchecked", map[string]any{"host": host, "command": command})
@@ -20670,21 +20712,21 @@ func (msgs Messages) PrefDescAgentSessionsClaudeDirs() string {
 	return Catalog.Format(msgs.locale, "prefDescAgentSessionsClaudeDirs", nil)
 }
 
-// PrefTitleTerminalClaudeTheme says "Match Claude Code to Mayoi Theme"
+// PrefTitleTerminalClaudeTheme says "Match Claude Code to Lidelle Theme"
 // in the language the app shows.
 func PrefTitleTerminalClaudeTheme() string { return In(i18n.Locale()).PrefTitleTerminalClaudeTheme() }
 
-// PrefTitleTerminalClaudeTheme says "Match Claude Code to Mayoi Theme"
+// PrefTitleTerminalClaudeTheme says "Match Claude Code to Lidelle Theme"
 // in the language of msgs.
 func (msgs Messages) PrefTitleTerminalClaudeTheme() string {
 	return Catalog.Format(msgs.locale, "prefTitleTerminalClaudeTheme", nil)
 }
 
-// PrefDescTerminalClaudeTheme says "Claude Code on this machine takes Mayoi's theme wherever it starts, in the config folder of $CLAUDE_CONFIG_DIR or ~/.…"
+// PrefDescTerminalClaudeTheme says "Claude Code on this machine takes Lidelle's theme wherever it starts, in the config folder of $CLAUDE_CONFIG_DIR or ~…"
 // in the language the app shows.
 func PrefDescTerminalClaudeTheme() string { return In(i18n.Locale()).PrefDescTerminalClaudeTheme() }
 
-// PrefDescTerminalClaudeTheme says "Claude Code on this machine takes Mayoi's theme wherever it starts, in the config folder of $CLAUDE_CONFIG_DIR or ~/.…"
+// PrefDescTerminalClaudeTheme says "Claude Code on this machine takes Lidelle's theme wherever it starts, in the config folder of $CLAUDE_CONFIG_DIR or ~…"
 // in the language of msgs.
 func (msgs Messages) PrefDescTerminalClaudeTheme() string {
 	return Catalog.Format(msgs.locale, "prefDescTerminalClaudeTheme", nil)
@@ -21928,41 +21970,41 @@ func (msgs Messages) GhResolveFailed(error string) string {
 	return Catalog.Format(msgs.locale, "ghResolveFailed", map[string]any{"error": error})
 }
 
-// CmdFileAddContextMenu says "Add 'Open with Mayoi' to Explorer"
+// CmdFileAddContextMenu says "Add 'Open with Lidelle' to Explorer"
 // in the language the app shows.
 func CmdFileAddContextMenu() string { return In(i18n.Locale()).CmdFileAddContextMenu() }
 
-// CmdFileAddContextMenu says "Add 'Open with Mayoi' to Explorer"
+// CmdFileAddContextMenu says "Add 'Open with Lidelle' to Explorer"
 // in the language of msgs.
 func (msgs Messages) CmdFileAddContextMenu() string {
 	return Catalog.Format(msgs.locale, "cmdFileAddContextMenu", nil)
 }
 
-// CmdFileRemoveContextMenu says "Remove 'Open with Mayoi' from Explorer"
+// CmdFileRemoveContextMenu says "Remove 'Open with Lidelle' from Explorer"
 // in the language the app shows.
 func CmdFileRemoveContextMenu() string { return In(i18n.Locale()).CmdFileRemoveContextMenu() }
 
-// CmdFileRemoveContextMenu says "Remove 'Open with Mayoi' from Explorer"
+// CmdFileRemoveContextMenu says "Remove 'Open with Lidelle' from Explorer"
 // in the language of msgs.
 func (msgs Messages) CmdFileRemoveContextMenu() string {
 	return Catalog.Format(msgs.locale, "cmdFileRemoveContextMenu", nil)
 }
 
-// ContextMenuOpen says "Open with Mayoi"
+// ContextMenuOpen says "Open with Lidelle"
 // in the language the app shows.
 func ContextMenuOpen() string { return In(i18n.Locale()).ContextMenuOpen() }
 
-// ContextMenuOpen says "Open with Mayoi"
+// ContextMenuOpen says "Open with Lidelle"
 // in the language of msgs.
 func (msgs Messages) ContextMenuOpen() string {
 	return Catalog.Format(msgs.locale, "contextMenuOpen", nil)
 }
 
-// ContextMenuAdded says "'Open with Mayoi' is in Explorer's right-click menu."
+// ContextMenuAdded says "'Open with Lidelle' is in Explorer's right-click menu."
 // in the language the app shows.
 func ContextMenuAdded() string { return In(i18n.Locale()).ContextMenuAdded() }
 
-// ContextMenuAdded says "'Open with Mayoi' is in Explorer's right-click menu."
+// ContextMenuAdded says "'Open with Lidelle' is in Explorer's right-click menu."
 // in the language of msgs.
 func (msgs Messages) ContextMenuAdded() string {
 	return Catalog.Format(msgs.locale, "contextMenuAdded", nil)
@@ -21978,41 +22020,41 @@ func (msgs Messages) ContextMenuAddedDetail() string {
 	return Catalog.Format(msgs.locale, "contextMenuAddedDetail", nil)
 }
 
-// ContextMenuAddFailed says "'Open with Mayoi' could not be added to Explorer."
+// ContextMenuAddFailed says "'Open with Lidelle' could not be added to Explorer."
 // in the language the app shows.
 func ContextMenuAddFailed() string { return In(i18n.Locale()).ContextMenuAddFailed() }
 
-// ContextMenuAddFailed says "'Open with Mayoi' could not be added to Explorer."
+// ContextMenuAddFailed says "'Open with Lidelle' could not be added to Explorer."
 // in the language of msgs.
 func (msgs Messages) ContextMenuAddFailed() string {
 	return Catalog.Format(msgs.locale, "contextMenuAddFailed", nil)
 }
 
-// ContextMenuRemoved says "'Open with Mayoi' is removed from Explorer."
+// ContextMenuRemoved says "'Open with Lidelle' is removed from Explorer."
 // in the language the app shows.
 func ContextMenuRemoved() string { return In(i18n.Locale()).ContextMenuRemoved() }
 
-// ContextMenuRemoved says "'Open with Mayoi' is removed from Explorer."
+// ContextMenuRemoved says "'Open with Lidelle' is removed from Explorer."
 // in the language of msgs.
 func (msgs Messages) ContextMenuRemoved() string {
 	return Catalog.Format(msgs.locale, "contextMenuRemoved", nil)
 }
 
-// ContextMenuRemoveFailed says "'Open with Mayoi' could not be removed from Explorer."
+// ContextMenuRemoveFailed says "'Open with Lidelle' could not be removed from Explorer."
 // in the language the app shows.
 func ContextMenuRemoveFailed() string { return In(i18n.Locale()).ContextMenuRemoveFailed() }
 
-// ContextMenuRemoveFailed says "'Open with Mayoi' could not be removed from Explorer."
+// ContextMenuRemoveFailed says "'Open with Lidelle' could not be removed from Explorer."
 // in the language of msgs.
 func (msgs Messages) ContextMenuRemoveFailed() string {
 	return Catalog.Format(msgs.locale, "contextMenuRemoveFailed", nil)
 }
 
-// ContextMenuNotAdded says "'Open with Mayoi' is not in Explorer's right-click menu."
+// ContextMenuNotAdded says "'Open with Lidelle' is not in Explorer's right-click menu."
 // in the language the app shows.
 func ContextMenuNotAdded() string { return In(i18n.Locale()).ContextMenuNotAdded() }
 
-// ContextMenuNotAdded says "'Open with Mayoi' is not in Explorer's right-click menu."
+// ContextMenuNotAdded says "'Open with Lidelle' is not in Explorer's right-click menu."
 // in the language of msgs.
 func (msgs Messages) ContextMenuNotAdded() string {
 	return Catalog.Format(msgs.locale, "contextMenuNotAdded", nil)
@@ -22988,11 +23030,11 @@ func (msgs Messages) ClaudeThemeReplaced(theme string) string {
 	return Catalog.Format(msgs.locale, "claudeThemeReplaced", map[string]any{"theme": theme})
 }
 
-// ClaudeThemeLost says "A theme chosen in Claude Code replaced Mayoi's, so Mayoi stopped matching it. Turn this off and on to match again."
+// ClaudeThemeLost says "A theme chosen in Claude Code replaced Lidelle's, so Lidelle stopped matching it. Turn this off and on to match again."
 // in the language the app shows.
 func ClaudeThemeLost() string { return In(i18n.Locale()).ClaudeThemeLost() }
 
-// ClaudeThemeLost says "A theme chosen in Claude Code replaced Mayoi's, so Mayoi stopped matching it. Turn this off and on to match again."
+// ClaudeThemeLost says "A theme chosen in Claude Code replaced Lidelle's, so Lidelle stopped matching it. Turn this off and on to match again."
 // in the language of msgs.
 func (msgs Messages) ClaudeThemeLost() string {
 	return Catalog.Format(msgs.locale, "claudeThemeLost", nil)
@@ -23020,21 +23062,21 @@ func (msgs Messages) ClaudeThemeTooOld(version string, least string) string {
 	return Catalog.Format(msgs.locale, "claudeThemeTooOld", map[string]any{"version": version, "least": least})
 }
 
-// ClaudeThemeTaken says "{path} isn't Mayoi's, so Mayoi left it. Move it away, then turn this off and on."
+// ClaudeThemeTaken says "{path} isn't Lidelle's, so Lidelle left it. Move it away, then turn this off and on."
 // in the language the app shows.
 func ClaudeThemeTaken(path string) string { return In(i18n.Locale()).ClaudeThemeTaken(path) }
 
-// ClaudeThemeTaken says "{path} isn't Mayoi's, so Mayoi left it. Move it away, then turn this off and on."
+// ClaudeThemeTaken says "{path} isn't Lidelle's, so Lidelle left it. Move it away, then turn this off and on."
 // in the language of msgs.
 func (msgs Messages) ClaudeThemeTaken(path string) string {
 	return Catalog.Format(msgs.locale, "claudeThemeTaken", map[string]any{"path": path})
 }
 
-// ClaudeThemeMalformed says "{path} isn't valid JSON, so Mayoi left it. Fix it, then turn this off and on."
+// ClaudeThemeMalformed says "{path} isn't valid JSON, so Lidelle left it. Fix it, then turn this off and on."
 // in the language the app shows.
 func ClaudeThemeMalformed(path string) string { return In(i18n.Locale()).ClaudeThemeMalformed(path) }
 
-// ClaudeThemeMalformed says "{path} isn't valid JSON, so Mayoi left it. Fix it, then turn this off and on."
+// ClaudeThemeMalformed says "{path} isn't valid JSON, so Lidelle left it. Fix it, then turn this off and on."
 // in the language of msgs.
 func (msgs Messages) ClaudeThemeMalformed(path string) string {
 	return Catalog.Format(msgs.locale, "claudeThemeMalformed", map[string]any{"path": path})

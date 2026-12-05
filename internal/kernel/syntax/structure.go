@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/kernel/text"
 )
 
 // collectBrackets recovers after a missing delimiter by discarding only the

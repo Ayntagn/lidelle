@@ -1,5 +1,5 @@
-// Package settings keeps what Mayoi remembers between launches, in JSON
-// files: the preferences in one, and the state Mayoi keeps itself in
+// Package settings keeps what Lidelle remembers between launches, in JSON
+// files: the preferences in one, and the state Lidelle keeps itself in
 // another beside it.
 package settings
 
@@ -16,11 +16,11 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"mayoi/internal/remote"
+	"lidelle/internal/remote"
 )
 
-// Settings are what Mayoi remembers between launches: the preferences,
-// in settings.json, and the state Mayoi keeps itself, in state.json
+// Settings are what Lidelle remembers between launches: the preferences,
+// in settings.json, and the state Lidelle keeps itself, in state.json
 // beside it. A window's frame is its StateKey's.
 type Settings struct {
 	Prefs
@@ -58,7 +58,7 @@ type Settings struct {
 	archivedGen uint64
 }
 
-// State is what Mayoi keeps itself, not what a person chooses: the
+// State is what Lidelle keeps itself, not what a person chooses: the
 // recent folders, the windows with the folder, the layout and the files
 // open in each, and the sessions of the folders closed.
 type State struct {
@@ -72,13 +72,13 @@ type State struct {
 	// window has open, by folder, which the next window to open one gets
 	// back.
 	Sessions map[string]*Session `json:"sessions,omitempty"`
-	// ServerOffers are the languages whose plugin of the index Mayoi
+	// ServerOffers are the languages whose plugin of the index Lidelle
 	// offered, and, as "missing:" and the language, those whose server it
 	// said was not installed: each is told of once.
 	ServerOffers []string `json:"serverOffers,omitempty"`
 	// ArchivedSessions are the sessions of the coding agents the Sessions
 	// view keeps out of its list, and shows under Archived, the one
-	// archived first first. Mayoi keeps them here, never in the agents'
+	// archived first first. Lidelle keeps them here, never in the agents'
 	// own files.
 	ArchivedSessions []ArchivedSession `json:"archivedSessions,omitempty"`
 	// DiffOneFileFolded remembers whether unchanged lines were folded in
@@ -136,7 +136,7 @@ type PluginSource struct {
 }
 
 // Prefs are the settings a person chooses, which an edit of the file
-// applies as Mayoi runs: not the windows and the layout it keeps itself.
+// applies as Lidelle runs: not the windows and the layout it keeps itself.
 type Prefs struct {
 	// ZoomLevel scales all window content by 1.2 to this power.
 	ZoomLevel  float32 `json:"zoomLevel"`
@@ -261,15 +261,15 @@ type Prefs struct {
 	// "bloodmoon" for Blood Moon or "gtavi" for GTA VI, which are always
 	// dark, "claude" for Claude, "qoder" for Qoder,
 	// "grokbot" for Grok Bot or "cursor" for Cursor, light or dark as
-	// Appearance is, or "" for Mayoi's own.
+	// Appearance is, or "" for Lidelle's own.
 	Theme string `json:"theme,omitempty"`
 	// IconTheme is the id of the file icon theme a plugin contributes, as
-	// "material-icon-theme.default", or "" for Mayoi's own icons.
+	// "material-icon-theme.default", or "" for Lidelle's own icons.
 	IconTheme string `json:"iconTheme,omitempty"`
 	// IconThemeAssociations give files and folders icons of the icon
 	// theme, by the ids of its icons.
 	IconThemeAssociations *IconAssociations `json:"iconThemeAssociations,omitempty"`
-	// AppIcon is the icon Mayoi shows while it runs, "amber" for Amber, or
+	// AppIcon is the icon Lidelle shows while it runs, "amber" for Amber, or
 	// "" for its own. An icon it doesn't know shows as its own.
 	AppIcon string `json:"appIcon,omitempty"`
 	// SidebarRight puts the sidebar right of the editors, rather than left.
@@ -285,10 +285,10 @@ type Prefs struct {
 	// of the editor area, or "" in the panel. The file keeps "", as the
 	// default is "editor".
 	TerminalLocation string `json:"terminalLocation"`
-	// TerminalBackend is what runs a terminal's shell: "" Mayoi itself,
+	// TerminalBackend is what runs a terminal's shell: "" Lidelle itself,
 	// or "hc" a terminal of herdr-core, which outlives the window.
 	TerminalBackend string `json:"terminalBackend,omitempty"`
-	// TerminalShell is the program a new local terminal of Mayoi's own
+	// TerminalShell is the program a new local terminal of Lidelle's own
 	// runs: a path to it, or a name on the path. "" runs the user's shell,
 	// as the terminal picks it. Terminals of a host or of herdr-core run
 	// their own.
@@ -298,7 +298,7 @@ type Prefs struct {
 	TerminalShellArgs []string `json:"terminalShellArgs,omitempty"`
 	// TerminalBackendHcPath is the hc to run when TerminalBackend is
 	// "hc": a path to the program, a folder that has it, or a name on
-	// the path. Mayoi finds hc there first, and on the path or in
+	// the path. Lidelle finds hc there first, and on the path or in
 	// ~/.local/bin without it.
 	TerminalBackendHcPath string `json:"terminalBackendHcPath,omitempty"`
 	// TerminalBackendHcEnv is the environment of hc's commands when
@@ -314,7 +314,7 @@ type Prefs struct {
 	// ~/.claude-* folder and $CLAUDE_CONFIG_DIR. A folder may start with ~.
 	AgentSessionsClaudeDirs []string `json:"agentSessionsClaudeDirs,omitempty"`
 	// TerminalClaudeTheme has Claude Code of this machine use a theme
-	// made of the colors of Mayoi's, in its config folder of
+	// made of the colors of Lidelle's, in its config folder of
 	// $CLAUDE_CONFIG_DIR or ~/.claude.
 	TerminalClaudeTheme bool `json:"terminalClaudeTheme,omitempty"`
 	// ProjectTabs keeps the folders open in one window, a rail on its left
@@ -323,27 +323,27 @@ type Prefs struct {
 	// ProjectTabStyle is a project's own label, color and icon on the rail
 	// of project tabs, by its folder.
 	ProjectTabStyle map[string]TabStyle `json:"projectTabStyle,omitempty"`
-	// Locale is the language Mayoi shows, as "en", "zh-Hans" or "ja", or ""
+	// Locale is the language Lidelle shows, as "en", "zh-Hans" or "ja", or ""
 	// for the one the system's languages prefer.
 	Locale string `json:"locale,omitempty"`
 	// AIModel is the model of Mon's AI gateway that writes commit
-	// messages, "" for Mayoi's choice.
+	// messages, "" for Lidelle's choice.
 	AIModel string `json:"aiModel,omitempty"`
 	// AISecretFiles are patterns of files whose lines a commit message's
-	// AI never sees, after Mayoi's own: a name, or the end of a path with
+	// AI never sees, after Lidelle's own: a name, or the end of a path with
 	// "/", its start with "/" first, "**" for any folders, "/" last for a
 	// folder, and "!" first to send a file that matched before. What looks
 	// like a key is left out whatever it says. A folder can't set it, so
 	// that a repository can't send what its cloner keeps out.
 	AISecretFiles []string `json:"aiSecretFiles,omitempty"`
-	// CrashReports is what Mayoi does with the report of a crash at the
+	// CrashReports is what Lidelle does with the report of a crash at the
 	// next launch: "" asks whether to send it to Mon, "always" sends it
 	// and "never" doesn't.
 	CrashReports string `json:"crashReports,omitempty"`
-	// UsageStats sends anonymous counts of Mayoi's use: one a day while
+	// UsageStats sends anonymous counts of Lidelle's use: one a day while
 	// it is open, and one as it updates, with its version and system.
 	UsageStats bool `json:"usageStats"`
-	// ConfirmBeforeQuit asks before Cmd+Q and the menu's Quit quit Mayoi.
+	// ConfirmBeforeQuit asks before Cmd+Q and the menu's Quit quit Lidelle.
 	// Quitting otherwise, as to update or to log out, never asks.
 	ConfirmBeforeQuit bool `json:"confirmBeforeQuit"`
 	// SyncIgnored is what settings sync leaves on this machine: keys of
@@ -369,7 +369,7 @@ type Prefs struct {
 	// several: the formatter's id, or its plugin's name.
 	Formatters map[string]string `json:"formatters,omitempty"`
 	// PluginSources are the plugins installed from Git and where each came
-	// from, as ~/.mayoi/plugins/plugins.json has them, which Mayoi keeps
+	// from, as ~/.lidelle/plugins/plugins.json has them, which Lidelle keeps
 	// here for settings sync to bring to the person's other machines.
 	PluginSources map[string]PluginSource `json:"pluginSources,omitempty"`
 }
@@ -420,7 +420,7 @@ const (
 
 // MachineKept are the keys of the preferences settings sync leaves on
 // this machine whatever SyncIgnored says, as a development build's looks,
-// which would otherwise change the everyday Mayoi's.
+// which would otherwise change the everyday Lidelle's.
 var MachineKept []string
 
 // SyncKept returns the keys of the preferences settings sync leaves on
@@ -625,7 +625,7 @@ type Tab struct {
 	Number   int    `json:"number,omitempty"`
 	// Language is the language chosen for the tab's document, "" for the
 	// one its file name gives, and LanguagePlugin the plugin that declares
-	// it, "" for Mayoi's own.
+	// it, "" for Lidelle's own.
 	Language       string `json:"language,omitempty"`
 	LanguagePlugin string `json:"languagePlugin,omitempty"`
 	// Issue is the number of the issue, or of the pull request whose
@@ -1258,7 +1258,7 @@ func (s *Settings) OnPrefsWritten(fn func()) {
 // projects on the rail, by folders of this machine, and the hc to run
 // with its environment, which may hold secrets and runs as a terminal
 // opens, and the folders of Claude Code of this machine, and whether its
-// Claude Code takes Mayoi's theme, which writes the config of this machine.
+// Claude Code takes Lidelle's theme, which writes the config of this machine.
 var unsynced = []string{"scmRepositoryOpen", "scmRemotes", "syncIgnored", "projectTabStyle", "terminalShell", "terminalShellArgs", "terminalBackendHcPath", "terminalBackendHcEnv", "agentSessionsClaudeDirs", "terminalClaudeTheme"}
 
 // PrefKeys are the keys of the preferences in the settings' file.

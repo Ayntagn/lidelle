@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"mayoi/internal/kernel/media"
+	"lidelle/internal/kernel/media"
 )
 
 func TestCSVIndexPagingAndStableSorting(t *testing.T) {

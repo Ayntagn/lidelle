@@ -1,4 +1,4 @@
-/* Theme: cold-tool, retuned to Mayoi's icon (pixel gold on indigo night)
+/* Theme: cold-tool, retuned to Lidelle's icon (pixel gold on indigo night)
    Fonts — put this in <head> before tokens.css:
    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Noto+Serif+JP:wght@600&display=swap">
    Change values freely for the project. Keep the names. */
@@ -41,7 +41,6 @@
   --font-display: "IBM Plex Sans", system-ui, sans-serif;
   --font-body: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
-  --font-jp: "Noto Serif JP", "Hiragino Mincho ProN", serif;
   --fs-xs: 0.75rem; /* 12px */
   --fs-sm: 0.8125rem; /* 13px */
   --fs-base: 0.9375rem; /* 15px */
@@ -153,7 +152,7 @@
   --stage-dot: #2b2366;
 }
 
-/* Mayoi's own theme palettes, read from cmd/mayoi/theme.go, for the live theme preview.
+/* Lidelle's own theme palettes, read from cmd/lidelle/theme.go, for the live theme preview.
    --th-<palette>-<role>; translucent roles are flattened over the editor. */
 :root {
   /* blood */
@@ -396,66 +395,66 @@
   --th-matrix-ansi-red: #ff5b6b;
   --th-matrix-added: #22e06b;
   --th-matrix-modified: #e7b85a;
-  /* mayoi-dark */
-  --th-mayoi-dark-editor: #18181d;
-  --th-mayoi-dark-chrome: #131317;
-  --th-mayoi-dark-strip: #131317;
-  --th-mayoi-dark-border: #26262e;
-  --th-mayoi-dark-text: #d6d6de;
-  --th-mayoi-dark-muted: #8c8c99;
-  --th-mayoi-dark-faint: #666672;
-  --th-mayoi-dark-accent: #8b7cf6;
-  --th-mayoi-dark-active: #26243b;
-  --th-mayoi-dark-line: #202025;
-  --th-mayoi-dark-selection: #3b365f;
-  --th-mayoi-dark-gutter: #62626e;
-  --th-mayoi-dark-gutter-now: #b9b9c6;
-  --th-mayoi-dark-status: #131317;
-  --th-mayoi-dark-status-fg: #8c8c99;
-  --th-mayoi-dark-kw: #b99cf7;
-  --th-mayoi-dark-type: #7dcfe0;
-  --th-mayoi-dark-fn: #8fb4ff;
-  --th-mayoi-dark-str: #a9d48f;
-  --th-mayoi-dark-num: #f2a679;
-  --th-mayoi-dark-com: #747481;
-  --th-mayoi-dark-punc: #8a8e9e;
-  --th-mayoi-dark-plain: #d6d6de;
-  --th-mayoi-dark-ansi-green: #a9d48f;
-  --th-mayoi-dark-ansi-yellow: #e8c482;
-  --th-mayoi-dark-ansi-blue: #8fb4ff;
-  --th-mayoi-dark-ansi-red: #f0718b;
-  --th-mayoi-dark-added: #4fa86d;
-  --th-mayoi-dark-modified: #e8b86d;
-  /* mayoi-light */
-  --th-mayoi-light-editor: #fcfcfd;
-  --th-mayoi-light-chrome: #f4f4f7;
-  --th-mayoi-light-strip: #f4f4f7;
-  --th-mayoi-light-border: #e4e4ea;
-  --th-mayoi-light-text: #2a2a33;
-  --th-mayoi-light-muted: #6c6c79;
-  --th-mayoi-light-faint: #8e8e9a;
-  --th-mayoi-light-accent: #6d5bd0;
-  --th-mayoi-light-active: #e4e1f2;
-  --th-mayoi-light-line: #f4f4f5;
-  --th-mayoi-light-selection: #dfdcf4;
-  --th-mayoi-light-gutter: #93939f;
-  --th-mayoi-light-gutter-now: #4a4a55;
-  --th-mayoi-light-status: #f4f4f7;
-  --th-mayoi-light-status-fg: #6c6c79;
-  --th-mayoi-light-kw: #7c3bd6;
-  --th-mayoi-light-type: #0b7c99;
-  --th-mayoi-light-fn: #2a5bd7;
-  --th-mayoi-light-str: #3d8a28;
-  --th-mayoi-light-num: #c2571a;
-  --th-mayoi-light-com: #868692;
-  --th-mayoi-light-punc: #6c6f80;
-  --th-mayoi-light-plain: #2a2a33;
-  --th-mayoi-light-ansi-green: #3d8a28;
-  --th-mayoi-light-ansi-yellow: #a86a0c;
-  --th-mayoi-light-ansi-blue: #2a5bd7;
-  --th-mayoi-light-ansi-red: #c8264f;
-  --th-mayoi-light-added: #317e4d;
-  --th-mayoi-light-modified: #936520;
+  /* lidelle-dark */
+  --th-lidelle-dark-editor: #18181d;
+  --th-lidelle-dark-chrome: #131317;
+  --th-lidelle-dark-strip: #131317;
+  --th-lidelle-dark-border: #26262e;
+  --th-lidelle-dark-text: #d6d6de;
+  --th-lidelle-dark-muted: #8c8c99;
+  --th-lidelle-dark-faint: #666672;
+  --th-lidelle-dark-accent: #8b7cf6;
+  --th-lidelle-dark-active: #26243b;
+  --th-lidelle-dark-line: #202025;
+  --th-lidelle-dark-selection: #3b365f;
+  --th-lidelle-dark-gutter: #62626e;
+  --th-lidelle-dark-gutter-now: #b9b9c6;
+  --th-lidelle-dark-status: #131317;
+  --th-lidelle-dark-status-fg: #8c8c99;
+  --th-lidelle-dark-kw: #b99cf7;
+  --th-lidelle-dark-type: #7dcfe0;
+  --th-lidelle-dark-fn: #8fb4ff;
+  --th-lidelle-dark-str: #a9d48f;
+  --th-lidelle-dark-num: #f2a679;
+  --th-lidelle-dark-com: #747481;
+  --th-lidelle-dark-punc: #8a8e9e;
+  --th-lidelle-dark-plain: #d6d6de;
+  --th-lidelle-dark-ansi-green: #a9d48f;
+  --th-lidelle-dark-ansi-yellow: #e8c482;
+  --th-lidelle-dark-ansi-blue: #8fb4ff;
+  --th-lidelle-dark-ansi-red: #f0718b;
+  --th-lidelle-dark-added: #4fa86d;
+  --th-lidelle-dark-modified: #e8b86d;
+  /* lidelle-light */
+  --th-lidelle-light-editor: #fcfcfd;
+  --th-lidelle-light-chrome: #f4f4f7;
+  --th-lidelle-light-strip: #f4f4f7;
+  --th-lidelle-light-border: #e4e4ea;
+  --th-lidelle-light-text: #2a2a33;
+  --th-lidelle-light-muted: #6c6c79;
+  --th-lidelle-light-faint: #8e8e9a;
+  --th-lidelle-light-accent: #6d5bd0;
+  --th-lidelle-light-active: #e4e1f2;
+  --th-lidelle-light-line: #f4f4f5;
+  --th-lidelle-light-selection: #dfdcf4;
+  --th-lidelle-light-gutter: #93939f;
+  --th-lidelle-light-gutter-now: #4a4a55;
+  --th-lidelle-light-status: #f4f4f7;
+  --th-lidelle-light-status-fg: #6c6c79;
+  --th-lidelle-light-kw: #7c3bd6;
+  --th-lidelle-light-type: #0b7c99;
+  --th-lidelle-light-fn: #2a5bd7;
+  --th-lidelle-light-str: #3d8a28;
+  --th-lidelle-light-num: #c2571a;
+  --th-lidelle-light-com: #868692;
+  --th-lidelle-light-punc: #6c6f80;
+  --th-lidelle-light-plain: #2a2a33;
+  --th-lidelle-light-ansi-green: #3d8a28;
+  --th-lidelle-light-ansi-yellow: #a86a0c;
+  --th-lidelle-light-ansi-blue: #2a5bd7;
+  --th-lidelle-light-ansi-red: #c8264f;
+  --th-lidelle-light-added: #317e4d;
+  --th-lidelle-light-modified: #936520;
   /* pumpkin */
   --th-pumpkin-editor: #1a1512;
   --th-pumpkin-chrome: #130f0d;

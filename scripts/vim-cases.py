@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Types each command below in vim itself and writes the text and cursor it
-# leaves to cmd/mayoi/testdata/vim.json, which TestVimLikeVim checks vim
+# leaves to cmd/lidelle/testdata/vim.json, which TestVimLikeVim checks vim
 # mode against. Run it after adding a command, with vim on the PATH.
 # Usage: scripts/vim-cases.py
 #
@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "cmd", "mayoi", "testdata", "vim.json")
+OUT = os.path.join(ROOT, "cmd", "lidelle", "testdata", "vim.json")
 
 T1 = "one two.three  four\n  five (six [x]) end\n\nlast line\n"
 T2 = "alpha beta gamma\nsecond line\nthird\n"

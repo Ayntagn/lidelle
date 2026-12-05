@@ -7,21 +7,21 @@ import (
 )
 
 func TestEnvironmentHelper(t *testing.T) {
-	if os.Getenv("MAYOI_VFS_ENV_HELPER") != "1" {
+	if os.Getenv("LIDELLE_VFS_ENV_HELPER") != "1" {
 		return
 	}
 	cwd, _ := os.Getwd()
-	_, unset := os.LookupEnv("MAYOI_VFS_REMOVE")
-	json.NewEncoder(os.Stdout).Encode(map[string]any{"cwd": cwd, "literal": os.Getenv("MAYOI_VFS_LITERAL"), "override": os.Getenv("MAYOI_VFS_OVERRIDE"), "removed": !unset})
+	_, unset := os.LookupEnv("LIDELLE_VFS_REMOVE")
+	json.NewEncoder(os.Stdout).Encode(map[string]any{"cwd": cwd, "literal": os.Getenv("LIDELLE_VFS_LITERAL"), "override": os.Getenv("LIDELLE_VFS_OVERRIDE"), "removed": !unset})
 	os.Exit(0)
 }
 
 func TestCommandEnvironment(t *testing.T) {
-	t.Setenv("MAYOI_VFS_REMOVE", "inherited")
-	t.Setenv("MAYOI_VFS_OVERRIDE", "old")
+	t.Setenv("LIDELLE_VFS_REMOVE", "inherited")
+	t.Setenv("LIDELLE_VFS_OVERRIDE", "old")
 	root := t.TempDir()
 	literal := "spaces, quotes \" and $` stay literal"
-	cmd, err := CommandEnvironment(root, []string{"MAYOI_VFS_ENV_HELPER=1", "MAYOI_VFS_OVERRIDE=new", "MAYOI_VFS_LITERAL=" + literal}, []string{"MAYOI_VFS_REMOVE"}, nil, os.Args[0], "-test.run=^TestEnvironmentHelper$")
+	cmd, err := CommandEnvironment(root, []string{"LIDELLE_VFS_ENV_HELPER=1", "LIDELLE_VFS_OVERRIDE=new", "LIDELLE_VFS_LITERAL=" + literal}, []string{"LIDELLE_VFS_REMOVE"}, nil, os.Args[0], "-test.run=^TestEnvironmentHelper$")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestCommandEnvironment(t *testing.T) {
 	if !os.SameFile(wantDir, actualDir) || got.Literal != literal || got.Override != "new" || !got.Removed {
 		t.Fatalf("child environment: %+v", got)
 	}
-	if os.Getenv("MAYOI_VFS_REMOVE") != "inherited" || os.Getenv("MAYOI_VFS_OVERRIDE") != "old" {
+	if os.Getenv("LIDELLE_VFS_REMOVE") != "inherited" || os.Getenv("LIDELLE_VFS_OVERRIDE") != "old" {
 		t.Fatal("changed the parent environment")
 	}
 }

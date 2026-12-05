@@ -23,7 +23,7 @@ func TestPoolReusesWorkers(t *testing.T) {
 			return workerPipe{}, errors.New("ssh is gone")
 		}
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
-		cmd.Env = append(os.Environ(), "MAYOI_FAKE_REMOTE=ssh")
+		cmd.Env = append(os.Environ(), "LIDELLE_FAKE_REMOTE=ssh")
 		hideConsole(cmd)
 		in, err := cmd.StdinPipe()
 		if err != nil {
@@ -204,7 +204,7 @@ func fakeOpener(fail *atomic.Bool) (func() (workerPipe, error), func() []started
 			return workerPipe{}, errors.New("ssh is gone")
 		}
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
-		cmd.Env = append(os.Environ(), "MAYOI_FAKE_REMOTE=ssh")
+		cmd.Env = append(os.Environ(), "LIDELLE_FAKE_REMOTE=ssh")
 		hideConsole(cmd)
 		in, err := cmd.StdinPipe()
 		if err != nil {

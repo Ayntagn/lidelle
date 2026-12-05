@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"mayoi/internal/kernel/syntax/model"
+	"lidelle/internal/kernel/syntax/model"
 )
 
 func TestInspectSVGGeometryAndRisks(t *testing.T) {

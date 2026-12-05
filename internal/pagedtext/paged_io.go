@@ -7,8 +7,8 @@ import (
 	"errors"
 	"io"
 
-	"mayoi/internal/fileio"
-	"mayoi/internal/kernel/text"
+	"lidelle/internal/fileio"
+	"lidelle/internal/kernel/text"
 )
 
 // OpenReader captures an edited revision, excluding its UTF-8 BOM. The
