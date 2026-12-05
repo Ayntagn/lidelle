@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- The Settings window title includes the Lidelle name.
 - The editor has the Lidelle name, a new multicolor icon, and the `lidelle` shell command.
 - macOS returns large-file indexing buffers as soon as the index is ready.
 - Large plain-text files use less memory while you type.

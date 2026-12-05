@@ -1560,7 +1560,7 @@
   "cmdFileSettingsJSON": "打开设置 (JSON)",
   "cmdFileKeybindingsJSON": "打开键盘快捷方式 (JSON)",
   "cmdFileFolderSettings": "打开文件夹设置 (JSON)",
-  "prefsTitle": "设置",
+  "prefsTitle": "Lidelle 设置",
   "prefsSearch": "搜索设置",
   "prefsFound": "找到 {count} 项设置",
   "prefsChangedCount": "已更改 {count} 项",

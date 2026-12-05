@@ -15782,11 +15782,11 @@ func (msgs Messages) CmdFileFolderSettings() string {
 	return Catalog.Format(msgs.locale, "cmdFileFolderSettings", nil)
 }
 
-// PrefsTitle says "Settings"
+// PrefsTitle says "Lidelle Settings"
 // in the language the app shows.
 func PrefsTitle() string { return In(i18n.Locale()).PrefsTitle() }
 
-// PrefsTitle says "Settings"
+// PrefsTitle says "Lidelle Settings"
 // in the language of msgs.
 func (msgs Messages) PrefsTitle() string {
 	return Catalog.Format(msgs.locale, "prefsTitle", nil)

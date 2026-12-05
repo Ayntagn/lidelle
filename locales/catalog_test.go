@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestSettingsWindowTitle(t *testing.T) {
+	for _, tt := range []struct {
+		locale string
+		want   string
+	}{
+		{"en", "Lidelle Settings"},
+		{"zh-Hans", "Lidelle 设置"},
+		{"ja", "Lidelle の設定"},
+	} {
+		if got := In(tt.locale).PrefsTitle(); got != tt.want {
+			t.Errorf("%s settings window title = %q, want %q", tt.locale, got, tt.want)
+		}
+	}
+}
+
 func TestCatalogKeyParity(t *testing.T) {
 	read := func(lang string) map[string]json.RawMessage {
 		t.Helper()

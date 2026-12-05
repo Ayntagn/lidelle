@@ -1560,7 +1560,7 @@
   "cmdFileSettingsJSON": "設定を開く (JSON)",
   "cmdFileKeybindingsJSON": "キーボード ショートカットを開く (JSON)",
   "cmdFileFolderSettings": "フォルダーの設定を開く (JSON)",
-  "prefsTitle": "設定",
+  "prefsTitle": "Lidelle の設定",
   "prefsSearch": "設定を検索",
   "prefsFound": "{count} 件の設定",
   "prefsChangedCount": "{count} 件変更済み",

@@ -1788,7 +1788,7 @@
   "cmdFileSettingsJSON": "Open Settings (JSON)",
   "cmdFileKeybindingsJSON": "Open Keyboard Shortcuts (JSON)",
   "cmdFileFolderSettings": "Open Folder Settings (JSON)",
-  "prefsTitle": "Settings",
+  "prefsTitle": "Lidelle Settings",
   "prefsSearch": "Search settings",
   "prefsFound": "{count, plural, one {# setting found} other {# settings found}}",
   "prefsChangedCount": "{count, plural, one {# setting changed} other {# settings changed}}",
