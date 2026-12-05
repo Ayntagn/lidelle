@@ -85,6 +85,10 @@ var vue = sync.OnceValue(func() chroma.Lexer {
 // LexerOverride supplies a plugin lexer, or nil for Mayoi's own choice.
 var LexerOverride func(path string) chroma.Lexer
 
+// plainLexer keeps the built-in plain-text language metadata for consumers
+// such as the editor's autoclosing rules.
+type plainLexer struct{ chroma.Lexer }
+
 // Lexer returns the lexer of a file by its name, nil for plain text.
 func Lexer(path string) chroma.Lexer {
 	if LexerOverride != nil {
@@ -124,6 +128,9 @@ func Lexer(path string) chroma.Lexer {
 	}
 	if l == nil {
 		return nil
+	}
+	if l.Config().Name == "plaintext" {
+		return plainLexer{l}
 	}
 	return chroma.Coalesce(l)
 }
@@ -393,6 +400,9 @@ func (h *Highlighter) Close() {
 // the background unless the last pass has them. It returns at once.
 func (h *Highlighter) Request(src Source, first, last int) {
 	if h == nil || h.lexer == nil {
+		return
+	}
+	if _, plain := h.lexer.(plainLexer); plain {
 		return
 	}
 	n := src.LineCount()

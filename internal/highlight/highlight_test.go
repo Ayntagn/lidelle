@@ -21,6 +21,20 @@ func (r *recordingLexer) Tokenise(opts *chroma.TokeniseOptions, text string) (ch
 	return r.Lexer.Tokenise(opts, text)
 }
 
+func TestPlainTextDoesNotScheduleHighlighting(t *testing.T) {
+	h := New(Lexer("notes.txt"), nil)
+	t.Cleanup(h.Close)
+	if got := Name(h.Lexer()); got != "plaintext" {
+		t.Fatalf("plain-text lexer name = %q", got)
+	}
+	h.Request(newSource([]string{"plain text", "second line"}, 1), 0, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.running || h.want.src != nil {
+		t.Fatal("plain text scheduled a syntax pass")
+	}
+}
+
 func TestLongLineBypassesLexer(t *testing.T) {
 	l := &recordingLexer{Lexer: Lexer("x.go")}
 	long := strings.Repeat("文", MaxLineRunes+1)
