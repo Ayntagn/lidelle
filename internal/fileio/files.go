@@ -207,10 +207,9 @@ func Stage(ctx context.Context, path string, perm fs.FileMode, write func(io.Wri
 	return stageFile(ctx, path, f, perm, -1, true, true, write)
 }
 
-// StageClone creates a copy-on-write sibling and writes only its changed suffix.
-// Its identity describes the new bytes; the existing prefix was already validated
-// by the caller before cloning and is never read or materialized by this stage.
-func StageClone(ctx context.Context, path string, source Version, prefix, size int64, write func(io.Writer) error) (*Staged, error) {
+// StageClone creates a copy-on-write sibling and writes from offset. The
+// caller identifies the changed range. Bytes outside it remain in the clone.
+func StageClone(ctx context.Context, path string, source Version, offset, size int64, write func(io.Writer) error) (*Staged, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -231,7 +230,7 @@ func StageClone(ctx context.Context, path string, source Version, prefix, size i
 		os.Remove(temp)
 		return nil, err
 	}
-	if _, err := f.Seek(prefix, io.SeekStart); err != nil {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		f.Close()
 		os.Remove(temp)
 		return nil, err

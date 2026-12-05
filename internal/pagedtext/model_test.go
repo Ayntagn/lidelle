@@ -91,6 +91,43 @@ func TestPagedCapturedReaderSurvivesClose(t *testing.T) {
 	}
 }
 
+func TestPagedSaveKeepsUnchangedSuffixAcrossRevisions(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "crlf.log")
+	original := []byte("\ufeff" + strings.Repeat("first 😺\r\n", 60_000))
+	if err := os.WriteFile(path, original, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+
+	for _, line := range []int64{0, 11_000, 3} {
+		at, err := p.LineOffset(ctx, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := p.ReadWindow(ctx, at, 32<<10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := p.Replace(page, 0, 1, "F"); !changed || err != nil {
+			t.Fatalf("edit on line %d = %v, %v", line, changed, err)
+		}
+		original[at] = 'F'
+		info, err := p.Save(ctx, path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(got, original) || p.Modified() || info.Mode().Perm() != 0o640 {
+			t.Fatalf("save on line %d changed other bytes or metadata: %v", line, err)
+		}
+	}
+}
+
 func benchmarkLog(b *testing.B, size int) string {
 	b.Helper()
 	file := filepath.Join(b.TempDir(), "fixture.log")

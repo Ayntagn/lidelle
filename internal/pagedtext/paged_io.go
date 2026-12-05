@@ -116,6 +116,10 @@ func (c *pageCapture) materialize(ctx context.Context, limit int64) ([]byte, err
 }
 
 func (c *pageCapture) write(ctx context.Context, w io.Writer, from int64) error {
+	return c.writeSpan(ctx, w, from, c.state.size())
+}
+
+func (c *pageCapture) writeSpan(ctx context.Context, w io.Writer, from, to int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -123,11 +127,12 @@ func (c *pageCapture) write(ctx context.Context, w io.Writer, from int64) error 
 		return err
 	}
 	if from < c.state.start() {
-		if _, err := io.WriteString(w, fileBOM[from:]); err != nil {
+		if _, err := io.WriteString(w, fileBOM[from:min(to, c.state.start())]); err != nil {
 			return err
 		}
 		from = c.state.start()
 	}
+	remaining := to - from
 	from -= c.state.start()
 	if c.state.forced {
 		if from != 0 {
@@ -141,17 +146,22 @@ func (c *pageCapture) write(ctx context.Context, w io.Writer, from int64) error 
 	}
 	index, local := c.state.pieceAt(from)
 	for _, piece := range c.state.pieces[index:] {
+		if remaining <= 0 {
+			break
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		length := min(piece.length-local, remaining)
 		if piece.added == "" {
-			r := io.NewSectionReader(c.source.reader, piece.start+local, piece.length-local)
+			r := io.NewSectionReader(c.source.reader, piece.start+local, length)
 			if _, err := fileio.Copy(ctx, w, r); err != nil {
 				return err
 			}
-		} else if _, err := io.WriteString(w, piece.added[local:]); err != nil {
+		} else if _, err := io.WriteString(w, piece.added[local:local+length]); err != nil {
 			return err
 		}
+		remaining -= length
 		local = 0
 	}
 	return c.source.check()
@@ -230,12 +240,7 @@ func (c *pageCapture) commonPrefix() int64 {
 	for ai < len(a.pieces) && bi < len(b.pieces) {
 		first, second := a.pieces[ai], b.pieces[bi]
 		n := min(first.length-aoff, second.length-boff)
-		if first.added == "" && second.added == "" {
-			if first.start+aoff != second.start+boff {
-				break
-			}
-		} else if first.added == "" || second.added == "" ||
-			first.added[aoff:aoff+n] != second.added[boff:boff+n] {
+		if first.slice(aoff, aoff+n) != second.slice(boff, boff+n) {
 			break
 		}
 		prefix += n
@@ -251,6 +256,28 @@ func (c *pageCapture) commonPrefix() int64 {
 		}
 	}
 	return prefix
+}
+
+// The existing suffix can stay in a clone only when its physical offset
+// stays the same. Forced line endings may change every physical offset.
+func (c *pageCapture) commonSuffix(prefix int64) int64 {
+	a, b := c.disk, c.state
+	if a == nil || a.forced || b.forced || a.start() != b.start() || a.size() != b.size() {
+		return 0
+	}
+	limit := b.size() - max(prefix, b.start())
+	var suffix int64
+	for suffix < limit {
+		last := b.length() - suffix - 1
+		ai, aoff := a.pieceAt(last)
+		bi, boff := b.pieceAt(last)
+		n := min(aoff+1, boff+1, limit-suffix)
+		if a.pieces[ai].slice(aoff+1-n, aoff+1) != b.pieces[bi].slice(boff+1-n, boff+1) {
+			break
+		}
+		suffix += n
+	}
+	return suffix
 }
 
 func (c *pageCapture) diskDigest(ctx context.Context) ([sha256.Size]byte, error) {
@@ -273,17 +300,21 @@ func stagePage(ctx context.Context, target string, actual fileio.Version, c *pag
 	if !actual.Exists {
 		perm = 0o644
 	}
-	prefix := c.commonPrefix()
-	if clone && prefix > 0 && prefix >= actual.Size-actual.Size/3 {
-		staged, err := fileio.StageClone(ctx, target, actual, prefix, c.state.size(), func(w io.Writer) error {
-			return c.write(ctx, w, prefix)
-		})
-		if err == nil || ctx.Err() != nil {
-			return staged, err
-		}
-		// A filesystem that cannot clone still gets the same atomic write.
-		if err := actual.Check(); err != nil {
-			return nil, err
+	if clone {
+		prefix := c.commonPrefix()
+		suffix := c.commonSuffix(prefix)
+		size := c.state.size()
+		if kept := prefix + suffix; kept > 0 && kept >= actual.Size-actual.Size/3 {
+			staged, err := fileio.StageClone(ctx, target, actual, prefix, size, func(w io.Writer) error {
+				return c.writeSpan(ctx, w, prefix, size-suffix)
+			})
+			if err == nil || ctx.Err() != nil {
+				return staged, err
+			}
+			// A filesystem that cannot clone still gets the same atomic write.
+			if err := actual.Check(); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return fileio.Stage(ctx, target, perm, func(w io.Writer) error {
