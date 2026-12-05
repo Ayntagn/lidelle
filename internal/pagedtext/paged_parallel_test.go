@@ -11,10 +11,13 @@ func TestParallelIndexKeepsCRLFAndUTF8IntactAtBatchBoundaries(t *testing.T) {
 	copy(data[2*parallelBatchBytes-2:], "😺")
 	copy(data[len(data)-4:], "\r\n\r\n")
 	index := sourceIndex{reader: bytes.NewReader(data), end: int64(len(data))}
-	buffer := new(parallelIndexBuffer)
+	buffer, release := parallelIndexBuffer()
+	if release != nil {
+		defer release()
+	}
 	var got textMetrics
 	for batch := range 3 {
-		scan, err := index.scanBatch(batch, buffer[:])
+		scan, err := index.scanBatch(batch, buffer)
 		if err != nil {
 			t.Fatal(err)
 		}

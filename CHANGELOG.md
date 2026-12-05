@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- macOS returns large-file indexing buffers as soon as the index is ready.
 - Large plain-text files use less memory while you type.
 - Scrolling large files repeats less line measurement and highlighting work.
 - Saving small edits in large files is faster on filesystems that support cloning.

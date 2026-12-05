@@ -15,7 +15,7 @@ const indexBatchBytes = 256 << 10
 const parallelBatchBytes = 1 << 20
 const blocksPerBatch = parallelBatchBytes / pageBlockBytes
 
-type parallelIndexBuffer [parallelBatchBytes + 2*utf8.UTFMax]byte
+const parallelIndexBufferBytes = parallelBatchBytes + 2*utf8.UTFMax
 
 type indexBatch struct {
 	summaries [blocksPerBatch]blockMetrics
@@ -48,9 +48,10 @@ func (i *sourceIndex) startParallel(ctx context.Context, release func()) bool {
 		var next atomic.Int64
 		for range concurrency {
 			workers.Go(func() {
-				// A worker reuses its buffer through the build and drops it
-				// when the index is complete.
-				buffer := new(parallelIndexBuffer)
+				buffer, releaseBuffer := parallelIndexBuffer()
+				if releaseBuffer != nil {
+					defer releaseBuffer()
+				}
 				for {
 					select {
 					case build.window <- struct{}{}:
@@ -62,7 +63,7 @@ func (i *sourceIndex) startParallel(ctx context.Context, release func()) bool {
 						<-build.window
 						return
 					}
-					result, err := i.scanBatch(batch, buffer[:])
+					result, err := i.scanBatch(batch, buffer)
 					if err != nil {
 						cancel()
 						return
