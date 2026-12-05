@@ -96,14 +96,8 @@ func TestShortcutsDoNotCollide(t *testing.T) {
 			a := newApp(&fakeHost{}, settings.Default(), settings.Default().NewWindow())
 			t.Cleanup(a.shutdown)
 			taken := map[keymap.Stroke]string{}
-			if goos != "darwin" {
-				for k := ui.Key1; k <= ui.Key9; k++ {
-					taken[keymap.Stroke{Mods: ui.Alt, Key: k}] = "a tab"
-				}
-			}
-			taken[keymap.Stroke{Mods: ui.Ctrl, Key: ui.KeyR}] = "file.openRecent"
 			for _, cmd := range a.commands() {
-				accel := cmd.accel
+				accel := defaultAccel(cmd)
 				if goos == "darwin" {
 					// Command, also on the system the test runs on.
 					accel = strings.ReplaceAll(accel, "CmdOrCtrl", "Cmd")
@@ -115,7 +109,7 @@ func TestShortcutsDoNotCollide(t *testing.T) {
 					}
 					continue
 				}
-				if other, ok := taken[st]; ok {
+				if other, ok := taken[st]; ok && !sharedEditorShortcut(cmd.id, other) {
 					t.Errorf("%s and %s both take %s", cmd.id, other, accel)
 				}
 				taken[st] = cmd.id

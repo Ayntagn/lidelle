@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -65,5 +66,48 @@ func TestStashPopAndDrop(t *testing.T) {
 	hs.settleGit()
 	if len(a.git.stashes) != 0 {
 		t.Fatalf("stashes after dropping %+v", a.git.stashes)
+	}
+}
+
+func TestStashPickerApplyKeepsStashAndBlameShowsCommit(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.gitRepo()
+	a := hs.a
+	hs.settleGit()
+	a.openFile(hs.path("main.go"), true)
+	hs.settle()
+	a.run("git.copyBlameHash")
+	hs.settle()
+	hash := hs.tt.Clipboard()
+	if len(hash) < 40 || strings.Contains(hash, " ") {
+		t.Fatalf("Copy Commit Hash wrote %q", hash)
+	}
+	a.run("git.blameCommit")
+	hs.settle()
+	if tab := a.activeTab(); tab.diff == nil || tab.diff.commit == nil || tab.diff.commit.key() != hash {
+		t.Fatal("Show Commit for Current Line did not open the correct commit")
+	}
+
+	change := []byte("package main\n\n// Reapply this line.\n")
+	if err := os.WriteFile(hs.path("main.go"), change, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.gitChanged()
+	hs.settleGit()
+	a.run("git.stash")
+	if a.prompt == nil {
+		t.Fatal("Stash did not request a message")
+	}
+	if message := a.prompt.done("apply from picker"); message != "" {
+		t.Fatal(message)
+	}
+	a.prompt = nil
+	hs.settleGit()
+	a.run("git.stashes")
+	hs.settle()
+	clickFeature(t, hs, "Apply")
+	hs.settleGit()
+	if data, err := os.ReadFile(hs.path("main.go")); err != nil || string(data) != string(change) || len(a.git.stashes) != 1 {
+		t.Fatalf("Apply did not restore the working file and retain the stash: %q, %v", data, err)
 	}
 }

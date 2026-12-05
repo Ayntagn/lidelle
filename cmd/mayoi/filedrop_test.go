@@ -86,7 +86,7 @@ func TestDroppingFiles(t *testing.T) {
 	}
 
 	// Beside the column: a column of their own.
-	a.dropFilesBeside([]string{hs.path("internal/a/a.go")}, col, true)
+	a.dropFilesBeside([]string{hs.path("internal/a/a.go")}, col, true, false)
 	hs.settle()
 	if len(a.cols) != 2 || tabNames(a.cols[1]) != "a.go" || a.col != 1 {
 		t.Fatalf("split: %d columns, col %d", len(a.cols), a.col)
@@ -94,7 +94,7 @@ func TestDroppingFiles(t *testing.T) {
 	// Dropped binary files keep their column and open in the Hex Viewer.
 	bin := hs.path("blob.bin")
 	os.WriteFile(bin, []byte{0, 1, 2, 0, 0, 3}, 0o644)
-	a.dropFilesBeside([]string{bin}, a.cols[1], true)
+	a.dropFilesBeside([]string{bin}, a.cols[1], true, false)
 	hs.settle()
 	if len(a.cols) != 3 {
 		t.Fatalf("%d columns after dropping a binary file beside", len(a.cols))
@@ -104,7 +104,7 @@ func TestDroppingFiles(t *testing.T) {
 		return v != nil && v.hex != nil && v.hex.file != nil
 	})
 	// Only folders beside a column split nothing.
-	a.dropFilesBeside([]string{hs.path("web")}, a.cols[1], false)
+	a.dropFilesBeside([]string{hs.path("web")}, a.cols[1], false, false)
 	hs.settle()
 	if len(a.cols) != 3 || hs.h.folders[len(hs.h.folders)-1] != hs.path("web") {
 		t.Errorf("%d columns, folders %q", len(a.cols), hs.h.folders)

@@ -3,6 +3,7 @@ package main
 import (
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -37,6 +38,7 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"file.openFolderWindow", t.CmdFileOpenFolderWindow(), "Alt+CmdOrCtrl+O", a.chooseFolderWindow},
 		// ⌃R, which the view takes itself, so that a terminal keeps it.
 		{"file.openRecent", t.CmdFileOpenRecent(), "", a.openRecentPicker},
+		{"file.switchProject", t.CmdFileSwitchProject(), "Ctrl+CmdOrCtrl+P", a.openRecentPicker},
 		{"file.clearRecent", t.CmdFileClearRecent(), "", a.clearRecent},
 		{"remote.connect", t.CmdRemoteConnect(), "", a.openRemotePicker},
 		{"remote.openConfig", t.CmdRemoteOpenConfig(), "", a.openSSHConfig},
@@ -61,6 +63,9 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"file.rename", t.CmdFileRename(), "", a.renameActive},
 		{"file.close", t.CmdFileClose(), "CmdOrCtrl+W", a.closeActive},
 		{"file.reopenClosed", t.CmdFileReopenClosed(), "Shift+CmdOrCtrl+T", a.reopenClosed},
+		{"file.closeOthers", t.TabCloseOthers(), "", func() { a.closeOthers(a.column(), a.activeTab()) }},
+		{"file.closeRight", t.TabCloseRight(), "", func() { a.closeTabsToRight(a.activeTab()) }},
+		{"file.closeSaved", t.TabCloseSaved(), "", func() { a.closeSavedTabs(a.column()) }},
 		{"file.closeFolder", t.CmdFileCloseFolder(), "", a.closeFolder},
 		{"file.closeProject", t.CmdFileCloseProject(), "", func() { a.host.closeProject() }},
 		{"account.signIn", t.CmdAccountSignIn(), "", func() { a.host.signIn() }},
@@ -87,6 +92,7 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"edit.findInFiles", t.CmdEditFindInFiles(), "Shift+CmdOrCtrl+F", func() { a.showSearch(false) }},
 		{"edit.replaceInFiles", t.CmdEditReplaceInFiles(), "Shift+CmdOrCtrl+H", func() { a.showSearch(true) }},
 		{"sel.comment", t.CmdSelComment(), "CmdOrCtrl+/", a.editActive(toggleComment)},
+		{"sel.blockComment", t.CmdSelBlockComment(), "Alt+CmdOrCtrl+/", a.editActive(toggleBlockComment)},
 		{"sel.indent", t.CmdSelIndent(), "CmdOrCtrl+]", a.editActive(func(d *editor) { indentLines(d, false) })},
 		{"sel.outdent", t.CmdSelOutdent(), "CmdOrCtrl+[", a.editActive(func(d *editor) { indentLines(d, true) })},
 		// The arrows with Alt are the editor's own keys, which the terminal
@@ -125,9 +131,15 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"sel.indent4", t.CmdSelIndentSpaces(4), "", a.editActive(func(d *editor) { d.indent = indentStyle{size: 4} })},
 		{"sel.indent8", t.CmdSelIndentSpaces(8), "", a.editActive(func(d *editor) { d.indent = indentStyle{size: 8} })},
 		{"sel.camelCase", t.CmdSelCamelCase(), "", a.editActive(camelCase)},
-		{"sel.joinLines", t.CmdSelJoinLines(), "", a.editActive(joinSelLines)},
+		{"sel.joinLines", t.CmdSelJoinLines(), "Ctrl+J", a.editActive(joinSelLines)},
 		{"sel.sortAsc", t.CmdSelSortAsc(), "", a.editActive(func(d *editor) { sortLines(d, false) })},
 		{"sel.sortDesc", t.CmdSelSortDesc(), "", a.editActive(func(d *editor) { sortLines(d, true) })},
+		{"sel.uniqueLines", t.CmdSelUniqueLines(), "", a.editActive(uniqueLines)},
+		{"sel.uppercase", t.CmdSelUppercase(), "", a.editActive(transformCase(strings.ToUpper))},
+		{"sel.lowercase", t.CmdSelLowercase(), "", a.editActive(transformCase(strings.ToLower))},
+		{"sel.titleCase", t.CmdSelTitleCase(), "", a.editActive(transformCase(titleCase))},
+		{"sel.expand", t.CmdSelExpand(), "Ctrl+Shift+CmdOrCtrl+Right", a.editActive(expandSyntaxSelection)},
+		{"sel.shrink", t.CmdSelShrink(), "Ctrl+Shift+CmdOrCtrl+Left", a.editActive(shrinkSyntaxSelection)},
 		{"sel.format", t.CmdSelFormat(), "Shift+Alt+F", a.formatActive},
 		{"editor.changeLanguage", t.CmdEditorChangeLanguage(), "", a.openLanguagePicker},
 		{"sel.trimWhitespace", t.CmdSelTrimWhitespace(), "", a.editActive(a.trimActive)},
@@ -152,8 +164,9 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"edit.fold", t.CmdEditFold(), "Alt+CmdOrCtrl+[", func() { a.foldInContext(true) }},
 		{"edit.unfold", t.CmdEditUnfold(), "Alt+CmdOrCtrl+]", func() { a.foldInContext(false) }},
 		{"edit.toggleFold", t.CmdEditToggleFold(), "", a.editActive(a.toggleFoldCmd)},
-		{"edit.foldAll", t.CmdEditFoldAll(), "", a.editActive(a.foldAllCmd)},
-		{"edit.unfoldAll", t.CmdEditUnfoldAll(), "", a.editActive(a.unfoldAllCmd)},
+		{"edit.foldAll", t.CmdEditFoldAll(), "Shift+Alt+CmdOrCtrl+[", a.editActive(a.foldAllCmd)},
+		{"edit.unfoldAll", t.CmdEditUnfoldAll(), "Shift+Alt+CmdOrCtrl+]", a.editActive(a.unfoldAllCmd)},
+		{"edit.foldLevel", t.CmdEditFoldLevel(), "", a.askFoldLevel},
 		{"go.bracket", t.CmdGoBracket(), "Shift+CmdOrCtrl+\\", a.editActive(goToBracket)},
 		{"go.definition", t.CmdGoDefinition(), "F12", a.goToDefinition},
 		{"go.typeDefinition", t.CmdGoTypeDefinition(), "", a.jumpCommand(lsp.TypeDefinition)},
@@ -169,8 +182,15 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"go.commands", t.CmdGoCommands(), "Shift+CmdOrCtrl+P", func() { a.openQuick(">") }},
 		{"go.line", t.CmdGoLine(), "Ctrl+G", func() { a.openQuick(":") }},
 		{"go.symbol", t.CmdGoSymbol(), "Shift+CmdOrCtrl+O", func() { a.openQuick("@") }},
-		{"go.nextTab", t.CmdGoNextTab(), "Ctrl+Tab", func() { a.cycleTab(1) }},
-		{"go.prevTab", t.CmdGoPrevTab(), "Ctrl+Shift+Tab", func() { a.cycleTab(-1) }},
+		{"go.workspaceSymbol", t.CmdGoWorkspaceSymbol(), "Ctrl+CmdOrCtrl+O", a.askWorkspaceSymbol},
+		{"go.nextMethod", t.CmdGoNextMethod(), "Ctrl+Alt+Down", func() { a.stepDeclaration(true) }},
+		{"go.prevMethod", t.CmdGoPrevMethod(), "Ctrl+Alt+Up", func() { a.stepDeclaration(false) }},
+		{"go.nextProblem", t.CmdGoNextProblem(), "F8", func() { a.stepProblem(true) }},
+		{"go.prevProblem", t.CmdGoPrevProblem(), "Shift+F8", func() { a.stepProblem(false) }},
+		{"go.nextTab", t.CmdGoNextTab(), "Ctrl+PageDown", func() { a.cycleTab(1) }},
+		{"go.prevTab", t.CmdGoPrevTab(), "Ctrl+PageUp", func() { a.cycleTab(-1) }},
+		{"go.mruNext", t.CmdGoMRUNext(), "Ctrl+Tab", func() { a.switchRecentTab(1) }},
+		{"go.mruPrevious", t.CmdGoMRUPrevious(), "Ctrl+Shift+Tab", func() { a.switchRecentTab(-1) }},
 		{"go.nextProject", t.CmdGoNextProject(), "Shift+CmdOrCtrl+]", func() { a.host.stepProject(1) }},
 		{"go.prevProject", t.CmdGoPrevProject(), "Shift+CmdOrCtrl+[", func() { a.host.stepProject(-1) }},
 		{"view.sidebar", t.CmdViewSidebar(), "CmdOrCtrl+B", a.toggleSidebar},
@@ -178,8 +198,10 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"view.explorer", t.CmdViewExplorer(), "Shift+CmdOrCtrl+E", a.showExplorer},
 		{"view.filterExplorer", t.CmdViewFilterExplorer(), "Shift+CmdOrCtrl+U", a.focusExplorerFilter},
 		{"view.compactFolders", t.CmdViewCompactFolders(), "", a.toggleCompactFolders},
+		{"view.revealExplorer", t.CmdViewRevealExplorer(), "Shift+CmdOrCtrl+J", a.revealActiveInExplorer},
+		{"view.collapseExplorer", t.CmdViewCollapseExplorer(), "", a.collapseExplorer},
 		{"view.search", t.CmdViewSearch(), "", func() { a.showSearch(false) }},
-		{"view.scm", t.CmdViewScm(), "Ctrl+Shift+G", a.showSourceControl},
+		{"view.scm", t.CmdViewScm(), "Ctrl+Shift+G", a.focusSourceControl},
 		{"view.sessions", t.CmdViewSessions(), "", a.showSessions},
 		{"view.archivedSessions", t.CmdViewArchivedSessions(), "", a.toggleArchivedSessions},
 		{"view.github", t.CmdViewGitHub(), "", a.showGitHub},
@@ -241,6 +263,8 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"git.blame", t.CmdGitBlame(), "", a.toggleBlame},
 		{"git.openFileOnRemote", t.CmdGitOpenFileOnRemote(), "", func() { a.activeFileOnRemote(false) }},
 		{"git.copyPermalink", t.CmdGitCopyPermalink(), "", func() { a.activeFileOnRemote(true) }},
+		{"git.blameCommit", t.CmdGitBlameCommit(), "", func() { a.blameCommit(a.activeEditor(), false) }},
+		{"git.copyBlameHash", t.CmdGitCopyBlameHash(), "", func() { a.blameCommit(a.activeEditor(), true) }},
 		{"git.fetch", t.CmdGitFetch(), "", a.fetch},
 		{"git.pull", t.CmdGitPull(), "", a.pull},
 		{"git.push", t.CmdGitPush(), "", a.push},
@@ -263,16 +287,28 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"view.panelPosition.bottom", t.CmdViewPanelBottom(), "", func() { a.setPanelPosition("") }},
 		{"view.panelPosition.left", t.CmdViewPanelLeft(), "", func() { a.setPanelPosition("left") }},
 		{"view.panelPosition.right", t.CmdViewPanelRight(), "", func() { a.setPanelPosition("right") }},
+		{"view.panel", t.CmdViewPanel(), "CmdOrCtrl+J", a.togglePanelVisibility},
+		{"view.inspector", t.CmdViewInspector(), "Alt+CmdOrCtrl+I", a.toggleInspector},
 		{"view.lockColumn", t.CmdViewLockColumn(), "", func() { a.toggleColumnLock(a.column()) }},
-		// Split Down has Ctrl+Shift+D off macOS, none there: ⌘D and ⇧⌘D open
-		// an empty column instead, as iTerm2's split an empty pane.
+		// ⌘D and ⇧⌘D still open empty panes on macOS.
 		{"view.splitRight", t.CmdViewSplitRight(), "CmdOrCtrl+\\", a.splitRight},
-		{"view.splitDown", t.CmdViewSplitDown(), "", a.splitDown},
+		{"view.splitDown", t.CmdViewSplitDown(), "Alt+CmdOrCtrl+\\", a.splitDown},
 		{"view.zoomPane", t.CmdViewZoomPane(), "Shift+CmdOrCtrl+Y", a.toggleZoomPane},
 		{"view.newColumnRight", t.CmdViewNewColumnRight(), "CmdOrCtrl+D", func() { a.newEmptyColumn(false) }},
 		{"view.newColumnDown", t.CmdViewNewColumnDown(), "Shift+CmdOrCtrl+D", func() { a.newEmptyColumn(true) }},
 		{"view.nextColumn", t.CmdViewNextColumn(), "Alt+CmdOrCtrl+Right", func() { a.focusColumnBy(1) }},
 		{"view.prevColumn", t.CmdViewPrevColumn(), "Alt+CmdOrCtrl+Left", func() { a.focusColumnBy(-1) }},
+		{"view.focusLeft", t.CmdViewFocusLeft(), "Ctrl+CmdOrCtrl+Left", func() { a.focusPaneToward(false, false) }},
+		{"view.focusRight", t.CmdViewFocusRight(), "Ctrl+CmdOrCtrl+Right", func() { a.focusPaneToward(false, true) }},
+		{"view.focusUp", t.CmdViewFocusUp(), "Ctrl+CmdOrCtrl+Up", func() { a.focusPaneToward(true, false) }},
+		{"view.focusDown", t.CmdViewFocusDown(), "Ctrl+CmdOrCtrl+Down", func() { a.focusPaneToward(true, true) }},
+		{"view.moveTabSplitRight", t.CmdViewMoveTabSplitRight(), "", func() { a.moveTabToSplit(false) }},
+		{"view.moveTabSplitDown", t.CmdViewMoveTabSplitDown(), "", func() { a.moveTabToSplit(true) }},
+		{"view.moveTabNextPane", t.CmdViewMoveTabNextPane(), "", a.moveTabToNextPane},
+		{"view.swapPanes", t.CmdViewSwapPanes(), "", a.swapPanes},
+		{"view.rotatePanes", t.CmdViewRotatePanes(), "", a.rotatePanes},
+		{"view.equalizePanes", t.CmdViewEqualizePanes(), "Shift+Alt+CmdOrCtrl+\\", a.equalizePanes},
+		{"view.closePane", t.CmdViewClosePane(), "Alt+CmdOrCtrl+W", a.closePane},
 		{"view.moveTabNext", t.CmdViewMoveTabNext(), "", func() { a.moveTabBy(1) }},
 		{"view.moveTabPrev", t.CmdViewMoveTabPrev(), "", func() { a.moveTabBy(-1) }},
 		{"view.togglePinTab", t.CmdViewTogglePinTab(), "", a.togglePinTab},
@@ -304,6 +340,7 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"view.appearance.system", t.CmdViewAppearanceSystem(), "", func() { a.setAppearance("") }},
 		{"view.appearance.light", t.CmdViewAppearanceLight(), "", func() { a.setAppearance("light") }},
 		{"view.appearance.dark", t.CmdViewAppearanceDark(), "", func() { a.setAppearance("dark") }},
+		{"view.appearance.toggle", t.CmdViewAppearanceToggle(), "Shift+Alt+CmdOrCtrl+L", a.toggleAppearance},
 		{"view.selectTheme", t.CmdViewSelectTheme(), "", a.openThemePicker},
 		{"view.theme.mayoi", "Mayoi", "", func() { a.setTheme("") }},
 		{"view.theme.matrix", t.CmdViewThemeMatrix(), "", func() { a.setTheme(themeMatrix) }},
@@ -321,6 +358,12 @@ func (a *app) commandsIn(t locales.Messages) []command {
 		{"view.theme." + themeGXCharcoal, t.PrefOptThemeGxcharcoal(), "", func() { a.setTheme(themeGXCharcoal) }},
 		{"view.iconTheme.mayoi", "Mayoi", "", func() { a.setIconTheme("") }},
 		{localeCommand + "system", t.CmdViewLocaleSystem(), "", func() { a.setLocale("") }},
+	}
+	for n := 1; n <= 9; n++ {
+		number := strconv.Itoa(n)
+		cmds = append(cmds, command{"go.tab" + number, t.CmdGoTabNumber(number), tabAccel() + number, func() {
+			a.showTabKey(ui.Key1 + ui.Key(n-1))
+		}})
 	}
 	// The languages, each named in itself.
 	for _, tag := range mygo.App.Languages() {
@@ -483,6 +526,14 @@ func (a *app) setAppearance(appearance string) {
 	a.themeChanged()
 }
 
+func (a *app) toggleAppearance() {
+	if a.pal != nil && a.pal.dark {
+		a.setAppearance("light")
+	} else {
+		a.setAppearance("dark")
+	}
+}
+
 // setTheme gives the windows Mayoi's own theme for "", The Matrix for
 // "matrix" or Claude for "claude", in their appearance.
 func (a *app) setTheme(theme string) {
@@ -608,7 +659,12 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 	}
 	item := func(id string) *mygo.MenuItem {
 		cmd := byID[id]
-		return &mygo.MenuItem{Label: cmd.label, Accelerator: a.menuAccel(cmd), Click: func(_ *mygo.MenuItem, win *mygo.Window) {
+		label, accel := cmd.label, a.nativeMenuAccel(cmd)
+		if accel == "" && cmd.id != "" {
+			// The menu must leave editor-local shortcuts and chords to the focused control.
+			label = a.withKey(label, id)
+		}
+		return &mygo.MenuItem{Label: label, Accelerator: accel, Click: func(_ *mygo.MenuItem, win *mygo.Window) {
 			run(id, win)
 		}}
 	}
@@ -658,7 +714,7 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 	recent = append(recent, more, mygo.Separator(), forget)
 	file := []*mygo.MenuItem{
 		item("file.new"), item("file.newWindow"), item("file.openFolder"), item("file.openFolderWindow"),
-		{Label: locales.MenuOpenRecent(), Submenu: recent},
+		{Label: locales.MenuOpenRecent(), Submenu: recent}, item("file.switchProject"),
 	}
 	if remoteSupported {
 		// Reconnecting and disconnecting are of a remote folder's window.
@@ -696,7 +752,8 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 	folderSettings := item("file.folderSettings")
 	folderSettings.Disabled = a.root == "" || remote.Is(a.root)
 	file = append(file, item("file.settingsJSON"), item("file.keybindings"), item("file.keybindingsJSON"), folderSettings, mygo.Separator(),
-		item("file.close"), item("file.reopenClosed"), item("file.closeFolder"), item("file.closeProject"),
+		item("file.close"), item("file.reopenClosed"), item("file.closeOthers"), item("file.closeRight"), item("file.closeSaved"),
+		mygo.Separator(), item("file.closeFolder"), item("file.closeProject"),
 	)
 	if cli {
 		file = append(file, mygo.Separator(), item("file.installCLI"), item("file.uninstallCLI"))
@@ -776,6 +833,10 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 	attachHC := item("view.attachHC")
 	_, hasHC := byID["view.attachHC"]
 	attachHC.Hidden = !hasHC
+	tabNumbers := make([]*mygo.MenuItem, 0, 9)
+	for n := 1; n <= 9; n++ {
+		tabNumbers = append(tabNumbers, item("go.tab"+strconv.Itoa(n)))
+	}
 	menus := []*mygo.MenuItem{
 		appMenu,
 		{Label: locales.MenuFile(), Submenu: file},
@@ -784,7 +845,7 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 			cut, copyItem, {Role: mygo.RolePaste}, selectAll, mygo.Separator(),
 			item("edit.find"), item("edit.replace"), item("edit.findNext"), item("edit.findPrev"), mygo.Separator(),
 			item("edit.findInFiles"), item("edit.replaceInFiles"), mygo.Separator(),
-			item("edit.fold"), item("edit.unfold"), item("edit.toggleFold"), item("edit.foldAll"), item("edit.unfoldAll"), mygo.Separator(),
+			item("edit.fold"), item("edit.unfold"), item("edit.toggleFold"), item("edit.foldAll"), item("edit.unfoldAll"), item("edit.foldLevel"), mygo.Separator(),
 			{Label: locales.MenuMarkdown(), Submenu: []*mygo.MenuItem{
 				item("markdown.toggleTask"), item("markdown.toggleList"), item("markdown.toggleQuote"), mygo.Separator(),
 				item("markdown.moveItemUp"), item("markdown.moveItemDown"), mygo.Separator(),
@@ -796,15 +857,18 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 		{Label: locales.MenuSelection(), Submenu: []*mygo.MenuItem{
 			item("sel.line"), mygo.Separator(),
 			item("sel.addCursorAbove"), item("sel.addCursorBelow"), item("sel.addNextOccurrence"), item("sel.selectAllOccurrences"), mygo.Separator(),
-			item("sel.comment"), item("sel.indent"), item("sel.outdent"), mygo.Separator(),
+			item("sel.comment"), item("sel.blockComment"), item("sel.indent"), item("sel.outdent"), mygo.Separator(),
 			item("sel.moveUp"), item("sel.moveDown"), item("sel.copyUp"), item("sel.copyDown"), mygo.Separator(),
 			item("sel.lineBelow"), item("sel.lineAbove"), item("sel.deleteLine"), item("sel.joinLines"), mygo.Separator(),
-			item("sel.sortAsc"), item("sel.sortDesc"), item("sel.camelCase"), mygo.Separator(),
+			item("sel.sortAsc"), item("sel.sortDesc"), item("sel.uniqueLines"), mygo.Separator(),
+			item("sel.camelCase"), item("sel.uppercase"), item("sel.lowercase"), item("sel.titleCase"), mygo.Separator(),
+			item("sel.expand"), item("sel.shrink"), mygo.Separator(),
 			item("sel.format"), item("sel.insertSnippet"), item("sel.complete"),
 		}},
 		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
 			item("view.sidebar"), checkbox("view.sidebarRight", a.settings.SidebarRight), item("view.explorer"), item("view.search"), item("view.scm"), github, sessions, archived, mygo.Separator(),
 			item("view.filterExplorer"), checkbox("view.compactFolders", a.settings.ExplorerCompactFolders), mygo.Separator(),
+			item("view.revealExplorer"), item("view.collapseExplorer"), mygo.Separator(),
 			checkbox("view.wordWrap", a.prefs().WordWrap), item("view.wordWrapTab"), item("view.togglePreview"), item("view.toggleLivePreview"), item("view.previewToSide"),
 			{Label: locales.MenuOpenMarkdownAs(), Submenu: []*mygo.MenuItem{
 				radio("view.markdownOpen.source", a.prefs().MarkdownMode == ""),
@@ -818,7 +882,13 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 			checkbox("view.vim", a.prefs().Vim), checkbox("view.projectTabs", a.settings.ProjectTabs), mygo.Separator(),
 			item("view.splitRight"), item("view.splitDown"), item("view.newColumnRight"), item("view.newColumnDown"),
 			item("view.nextColumn"), item("view.prevColumn"), item("view.zoomPane"),
+			{Label: locales.MenuPaneLayout(), Submenu: []*mygo.MenuItem{
+				item("view.focusLeft"), item("view.focusRight"), item("view.focusUp"), item("view.focusDown"), mygo.Separator(),
+				item("view.moveTabSplitRight"), item("view.moveTabSplitDown"), item("view.moveTabNextPane"), mygo.Separator(),
+				item("view.swapPanes"), item("view.rotatePanes"), item("view.equalizePanes"), item("view.closePane"),
+			}},
 			item("view.moveTabNext"), item("view.moveTabPrev"), mygo.Separator(),
+			item("view.togglePinTab"), checkbox("view.inspector", a.inspector != nil), item("view.panel"),
 			item("view.terminal"), item("view.newTerminal"), item("view.terminalTab"), item("view.terminalMove"), attachHC, installHC,
 			checkbox("view.terminalLocation", a.settings.TerminalLocation == "editor"),
 			{Label: locales.MenuPanelPosition(), Submenu: []*mygo.MenuItem{
@@ -829,7 +899,7 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 			item("view.zoomIn"), item("view.zoomOut"), item("view.zoomReset"), mygo.Separator(),
 			{Label: locales.MenuTheme(), Submenu: []*mygo.MenuItem{
 				item("view.selectTheme"), mygo.Separator(),
-				appearance("view.appearance.system", ""), appearance("view.appearance.light", "light"), appearance("view.appearance.dark", "dark"),
+				appearance("view.appearance.system", ""), appearance("view.appearance.light", "light"), appearance("view.appearance.dark", "dark"), item("view.appearance.toggle"),
 				mygo.Separator(), theme("view.theme.mayoi", ""), theme("view.theme.matrix", themeMatrix), theme("view.theme.claude", themeClaude),
 				theme("view.theme.qoder", themeQoder), theme("view.theme.grokbot", themeGrokBot), theme("view.theme.cursor", themeCursor),
 				theme("view.theme.purplegold", themePurpleGold), theme("view.theme.pumpkin", themePumpkin),
@@ -843,11 +913,13 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 			{Role: mygo.RoleToggleFullScreen}, {Role: mygo.RoleToggleDevTools},
 		}},
 		{Label: locales.MenuGo(), Submenu: []*mygo.MenuItem{
-			item("go.quickOpen"), item("go.commands"), item("go.symbol"), item("go.line"), item("go.bracket"), mygo.Separator(),
+			item("go.quickOpen"), item("go.commands"), item("go.symbol"), item("go.workspaceSymbol"), item("go.line"), item("go.bracket"), mygo.Separator(),
 			item("go.definition"), item("go.typeDefinition"), item("go.sourceDefinition"),
 			item("go.implementation"), item("go.references"), item("go.hover"), mygo.Separator(),
+			item("go.nextMethod"), item("go.prevMethod"), item("go.nextProblem"), item("go.prevProblem"), mygo.Separator(),
 			item("go.back"), item("go.forward"), mygo.Separator(),
-			item("go.nextTab"), item("go.prevTab"), mygo.Separator(),
+			item("go.mruNext"), item("go.mruPrevious"), item("go.nextTab"), item("go.prevTab"),
+			{Label: locales.MenuGoToTab(), Submenu: tabNumbers}, mygo.Separator(),
 			item("go.nextProject"), item("go.prevProject"),
 		}},
 		{Label: locales.MenuGit(), Submenu: []*mygo.MenuItem{
@@ -859,7 +931,8 @@ func (a *app) menu(cli bool, run func(id string, win *mygo.Window)) *mygo.Menu {
 			item("git.switchBranch"), item("git.switchWorktree"), item("git.createBranch"), item("git.fetch"), item("git.pull"), item("git.push"), mygo.Separator(),
 			item("git.stash"), item("git.stashUntracked"), item("git.stashes"), mygo.Separator(),
 			prItem("git.openPullRequest"), prItem("git.showPullRequestChecks"), prItem("git.newIssue"), mygo.Separator(),
-			checkbox("git.blame", a.prefs().Blame), item("git.openFileOnRemote"), item("git.copyPermalink"), item("git.refresh"), mygo.Separator(),
+			checkbox("git.blame", a.prefs().Blame), item("git.blameCommit"), item("git.copyBlameHash"),
+			item("git.openFileOnRemote"), item("git.copyPermalink"), item("git.refresh"), mygo.Separator(),
 			item("review.comment"), reviewItem("review.next"), reviewItem("review.previous"),
 			reviewItem("review.copy"), reviewItem("review.send"), reviewItem("review.clear"),
 		}},
@@ -890,6 +963,26 @@ func (a *app) menuAccel(cmd command) string {
 	return cmd.accel
 }
 
+// nativeMenuAccel gives the menu a user shortcut only when it does the
+// same thing regardless of which element has the keyboard.
+func (a *app) nativeMenuAccel(cmd command) string {
+	keys := a.keys.Last(commandNames(cmd.id)...)
+	if len(keys) != 1 {
+		return a.menuAccel(cmd)
+	}
+	for _, binding := range a.keys.Bindings {
+		if !binding.Removal() && len(binding.Keys) > 0 && binding.Keys[0] == keys[0] &&
+			(binding.When != nil || len(binding.Keys) > 1) {
+			return ""
+		}
+	}
+	binding, _ := a.keys.Lookup(keys, nil)
+	if binding != nil && len(binding.Args) == 0 && slices.Contains(commandNames(cmd.id), binding.Command) {
+		return keys[0].Accel()
+	}
+	return ""
+}
+
 // terminalFocused reports whether a terminal has the keyboard, of the
 // panel or of a tab.
 func (a *app) terminalFocused(c *ui.Context) bool {
@@ -905,15 +998,10 @@ func (a *app) terminalFocused(c *ui.Context) bool {
 func (a *app) shortcuts(c *ui.Context) {
 	// ⌃R, unless a terminal has the keyboard: shells search their history
 	// with it. Vim's normal mode redoes with it.
-	if !a.terminalFocused(c) && !a.vimTakesCtrl(c) && !a.keyBound(ui.Ctrl, ui.KeyR) && c.Shortcut(ui.Ctrl, ui.KeyR) {
+	if !a.terminalFocused(c) && !a.vimTakesCtrl(c) && a.viewKeyEnabled("file.openRecent", ui.Ctrl, ui.KeyR) && c.Shortcut(ui.Ctrl, ui.KeyR) {
 		a.openRecentPicker()
 	}
-	// ⌘1…9, Alt+1…9 on Windows and Linux, shows a tab of the column, as in
-	// browsers.
 	for k := ui.Key1; k <= ui.Key9; k++ {
-		if !a.keyBound(tabMod(), k) && c.Shortcut(tabMod(), k) {
-			a.showTabKey(k)
-		}
 		// ⌃⌘1…9, Ctrl+Alt+1…9 on Windows and Linux, shows a project of
 		// the rail.
 		if mods := tabMod() | ui.Ctrl; a.settings.ProjectTabs && !a.keyBound(mods, k) && c.Shortcut(mods, k) {
@@ -927,11 +1015,11 @@ func (a *app) shortcuts(c *ui.Context) {
 	a.menuKeys(c)
 }
 
-// showTabKey shows the tab of the column of digit k, 9 the last.
+// showTabKey shows the tab numbered k, or the last for 9 in a shorter strip.
 func (a *app) showTabKey(k ui.Key) {
 	col := a.column()
 	i := int(k - ui.Key1)
-	if k == ui.Key9 {
+	if k == ui.Key9 && i >= len(col.tabs) {
 		i = len(col.tabs) - 1
 	}
 	a.activate(col, i, true)

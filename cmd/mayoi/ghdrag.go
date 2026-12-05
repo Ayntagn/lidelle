@@ -90,10 +90,10 @@ func (a *app) dropLinksOnColumn(d *linkDrag, col *column) {
 
 // dropLinksBeside opens the items dragged in a column of their own
 // beside col.
-func (a *app) dropLinksBeside(d *linkDrag, col *column, after bool) {
-	nc := a.splitColumn(col, after)
+func (a *app) dropLinksBeside(d *linkDrag, col *column, after, down bool) {
+	nc := a.splitTile(col.node, after, down)
 	a.dropLinks(d, nc, 0)
 	if len(nc.tabs) == 0 {
-		a.removeColumn(nc)
+		a.unsplit(col, nc)
 	}
 }

@@ -80,7 +80,7 @@ func editorBox(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 
 // On macOS ⌘D and ⇧⌘D are the menu's keys of New Column Right and New
 // Column Below, which the menu bar runs before the focused editor or
-// terminal sees them. Split Right keeps ⌘\\ and Split Down has no key there,
+// terminal sees them. Split Right keeps ⌘\\ and Split Down uses ⌥⌘\\ there,
 // and both still show the tab again. Add Next Occurrence takes ⌃⌘G.
 func TestSplitKeysOnMacOS(t *testing.T) {
 	onOS(t, "darwin")
@@ -90,7 +90,7 @@ func TestSplitKeysOnMacOS(t *testing.T) {
 	hs.settle()
 	ran := ""
 	m := a.menu(false, func(id string, _ *mygo.Window) { ran = id; a.run(id) })
-	for label, want := range map[string]string{"Split Right": "CmdOrCtrl+\\", "Split Down": "",
+	for label, want := range map[string]string{"Split Right": "CmdOrCtrl+\\", "Split Down": "Alt+CmdOrCtrl+\\",
 		"New Column Right": "CmdOrCtrl+D", "New Column Below": "Shift+CmdOrCtrl+D"} {
 		if got := barItem(t, m, "View", label).Accelerator; got != want {
 			t.Errorf("%s: %q, want %q", label, got, want)
@@ -99,7 +99,7 @@ func TestSplitKeysOnMacOS(t *testing.T) {
 	if got := barItem(t, m, "Selection", "Add Next Occurrence").Accelerator; got != "Ctrl+CmdOrCtrl+G" {
 		t.Errorf("Add Next Occurrence: %q", got)
 	}
-	for id, want := range map[string]string{"view.splitRight": "⌘\\", "view.splitDown": "", "view.newColumnRight": "⌘D",
+	for id, want := range map[string]string{"view.splitRight": "⌘\\", "view.splitDown": "⌥⌘\\", "view.newColumnRight": "⌘D",
 		"view.newColumnDown": "⇧⌘D", "sel.addNextOccurrence": "⌃⌘G"} {
 		if got := a.keyHint(id); got != want {
 			t.Errorf("%s reads %q, want %q", id, got, want)

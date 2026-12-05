@@ -175,8 +175,11 @@ func (a *app) sidebar(c *ui.Context) {
 					a.tree.Refresh()
 					a.indexRead.Invalidate()
 				}
-				if a.iconButton(c, iconCollapse, locales.CollapseFolders(), false).Clicked() {
-					a.files.Open.Clear()
+				if a.canRevealExplorerPath(a.activeFile()) && a.iconButton(c.Key("reveal-active"), iconFileSearch, a.withKey(locales.CmdViewRevealExplorer(), "view.revealExplorer"), false).Clicked() {
+					a.post(a.revealActiveInExplorer)
+				}
+				if a.iconButton(c.Key("collapse-folders"), iconCollapse, a.withKey(locales.CmdViewCollapseExplorer(), "view.collapseExplorer"), false).Clicked() {
+					a.post(a.collapseExplorer)
 				}
 			})
 			if t := a.tree; a.filter.previous == nil && t.Loaded(a.root) && len(t.Children(a.root)) == 0 {
@@ -500,6 +503,9 @@ func (a *app) fileTree(c *ui.Context) {
 			}
 			if m.Item(locales.CopyLabel()).Chosen() {
 				action = func() { a.copyFiles(paths...) }
+			}
+			if m.Item(locales.ExplorerDuplicate()).Disabled(multi).Chosen() {
+				action = func() { a.copyPathsInto([]string{path}, remote.Dir(path)) }
 			}
 			if m.Item(locales.PasteLabel()).Disabled(len(a.clipboardSources()) == 0).Chosen() {
 				action = func() { a.pasteFiles(dir) }
@@ -907,6 +913,38 @@ func (a *app) revealInTree(path string) {
 		}
 		d = next
 	}
+}
+
+func (a *app) canRevealExplorerPath(path string) bool {
+	return path != "" && a.tree != nil && remote.Contains(a.root, path) && remote.Clean(path) != remote.Clean(a.root)
+}
+
+func (a *app) revealActiveInExplorer() { a.revealExplorerPath(a.activeFile()) }
+
+func (a *app) revealExplorerPath(path string) {
+	if !a.canRevealExplorerPath(path) {
+		return
+	}
+	if a.filter.previous != nil {
+		if _, shown := a.filter.projection.entries[path]; !shown {
+			a.filter.query = ""
+			a.syncExplorerFilter()
+		}
+	}
+	a.showExplorer()
+	a.revealInTree(path)
+}
+
+func (a *app) collapseExplorer() {
+	if a.tree == nil {
+		return
+	}
+	a.filter.query = ""
+	a.syncExplorerFilter()
+	a.files.Open.Clear()
+	a.selectInTree = ""
+	a.treeSynced = a.activeFile()
+	a.rememberTabs()
 }
 
 func (a *app) askNewEntry(dir string, folder bool) {

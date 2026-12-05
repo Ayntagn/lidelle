@@ -218,7 +218,7 @@ func (p *Paged) applyEdits(page *Page, edits []Edit) (bool, error) {
 
 func replacementBytes(edit Edit, page *Page, ending, preferred text.LineEnding) string {
 	value := edit.Text
-	if strings.IndexAny(value, "\r\n") < 0 {
+	if !strings.ContainsAny(value, "\r\n") {
 		return strings.Clone(value)
 	}
 	mixed := ending == text.Mixed || page != nil && (len(page.crlf) != 0 || len(page.cr) != 0)

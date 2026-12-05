@@ -169,6 +169,79 @@ func sectionComment(before string) (string, [2]string) {
 	return "", [2]string{"<!--", "-->"}
 }
 
+func blockCommentAt(d *document, snap ui.TextSnapshot, first, last int) [2]string {
+	if d.hl == nil {
+		return [2]string{}
+	}
+	if jsxChildrenLines(d, snap, first, last) {
+		return [2]string{"{/*", "*/}"}
+	}
+	switch name := highlight.Name(d.hl.Lexer()); name {
+	case "Go", "C", "C++", "C#", "Java", "JavaScript", "TypeScript", "TSX", "react", "Rust", "Swift",
+		"Kotlin", "Scala", "Dart", "Zig", "Objective-C", "PHP", "Groovy", "Protocol Buffer", "GLSL",
+		"JSON5", "SCSS", "Less", "SQL", "MySQL", "PostgreSQL SQL dialect":
+		return [2]string{"/*", "*/"}
+	case "vue", "Svelte":
+		start, _ := snap.LineRange(first)
+		mark, block := sectionComment(snap.Slice(0, start))
+		if mark == "//" {
+			return [2]string{"/*", "*/"}
+		}
+		return block
+	case "Haskell", "Elm":
+		return [2]string{"{-", "-}"}
+	case "Lua":
+		return [2]string{"--[[", "]]"}
+	case "PowerShell":
+		return [2]string{"<#", "#>"}
+	default:
+		return blockComments[name]
+	}
+}
+
+func toggleBlockComment(d *editor) {
+	snap := d.buf.Snapshot()
+	first, last := lineSpan(snap, d.sel)
+	pair := blockCommentAt(d.document, snap, first, last)
+	open, close := pair[0], pair[1]
+	if open == "" {
+		return
+	}
+	start, end := min(d.sel[0], d.sel[1]), max(d.sel[0], d.sel[1])
+	if start == end {
+		lineStart, lineEnd := snap.LineRange(first)
+		line := snap.Slice(lineStart, lineEnd)
+		trimmed := strings.TrimLeft(line, " \t")
+		start = lineStart + len(line) - len(trimmed)
+		end = lineEnd - len(trimmed) + len(strings.TrimRight(trimmed, " \t"))
+	}
+	before := snap.Slice(start, end)
+	openN, closeN := utf8.RuneCountInString(open), utf8.RuneCountInString(close)
+	if inner, ok := strings.CutPrefix(before, open); ok && strings.HasSuffix(inner, close) {
+		selection := d.sel
+		for i, offset := range selection {
+			selection[i] = max(start, min(offset-openN, end-openN-closeN))
+		}
+		d.edit(selection, textEdit{start, start + openN, ""}, textEdit{end - closeN, end, ""})
+		return
+	}
+	if start >= openN && end+closeN <= snap.Len() && snap.Slice(start-openN, start) == open &&
+		snap.Slice(end, end+closeN) == close {
+		d.edit([2]int{d.sel[0] - openN, d.sel[1] - openN},
+			textEdit{start - openN, start, ""}, textEdit{end, end + closeN, ""})
+		return
+	}
+	if strings.Contains(before, close) {
+		return
+	}
+	sel := [2]int{min(max(start, d.sel[0]), end) + openN, min(max(start, d.sel[1]), end) + openN}
+	if start == end {
+		d.edit(sel, textEdit{start, end, open + close})
+	} else {
+		d.edit(sel, textEdit{start, start, open}, textEdit{end, end, close})
+	}
+}
+
 // leading returns the whitespace that starts s.
 func leading(s string) string {
 	return s[:len(s)-len(strings.TrimLeft(s, " \t"))]
@@ -902,10 +975,17 @@ func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
 		cmd = func(d *editor) { tab(d, outdent) }
 	case ev.Key == ui.KeyEnter && m == 0:
 		cmd = newline
-	case ev.Key == ui.KeyEnter && m == cmdKey && mdTaskKey(d):
+	case ev.Key == ui.KeyEnter && m == cmdKey && mdTaskKey(d) && a.viewKeyEnabled("markdown.toggleTask", m, ev.Key):
 		cmd = toggleMdTask
 	case ev.Key == ui.KeyEnter && (m == cmdKey || m == cmdKey|ui.Shift):
 		above := m&ui.Shift != 0
+		id := "sel.lineBelow"
+		if above {
+			id = "sel.lineAbove"
+		}
+		if !a.viewKeyEnabled(id, m, ev.Key) {
+			return false
+		}
 		cmd = func(d *editor) { insertLine(d, above) }
 	case ev.Key == ui.KeyZ && m == cmdKey:
 		cmd = func(d *editor) { d.undo() }
@@ -916,9 +996,19 @@ func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
 		cmd = func(d *editor) { mdMoveItem(d, down) }
 	case (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown) && (m == ui.Alt || m == ui.Alt|ui.Shift):
 		down := ev.Key == ui.KeyDown
+		dir := "Up"
+		if down {
+			dir = "Down"
+		}
 		if m&ui.Shift != 0 {
+			if !a.viewKeyEnabled("sel.copy"+dir, m, ev.Key) {
+				return false
+			}
 			cmd = func(d *editor) { copyLines(d, down) }
 		} else {
+			if !a.viewKeyEnabled("sel.move"+dir, m, ev.Key) {
+				return false
+			}
 			cmd = func(d *editor) { moveLines(d, down) }
 		}
 	case ev.Key == ui.KeyHome && (m == 0 || m == ui.Shift),

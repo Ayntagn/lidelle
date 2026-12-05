@@ -89,6 +89,7 @@ var viewKeys = map[string]string{
 	"markdown.moveItemUp": "Shift+CmdOrCtrl+Up", "markdown.moveItemDown": "Shift+CmdOrCtrl+Down",
 	"file.openRecent": "Ctrl+R",
 	"sel.complete":    "Ctrl+Space",
+	"sel.lineBelow":   "CmdOrCtrl+Enter",
 }
 
 // paletteEntries are the commands the palette runs, by title, made once
@@ -142,6 +143,10 @@ func (a *app) commandOn(id string) bool {
 		return s.Vim
 	case "view.sidebarRight":
 		return s.SidebarRight
+	case "view.inspector":
+		return a.inspector != nil
+	case "view.panel":
+		return a.window.PanelOpen
 	case "view.compactFolders":
 		return s.ExplorerCompactFolders
 	case "view.terminalLocation":

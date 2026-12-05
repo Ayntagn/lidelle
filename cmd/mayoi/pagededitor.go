@@ -112,15 +112,6 @@ func (d *editor) pagedLocalSelection() [2]int {
 	return sel
 }
 
-// selectPagedRange takes physical content offsets, excluding the file's BOM.
-func (d *editor) selectPagedRange(start, end int64) error {
-	if err := d.flushPagedEdit(); err != nil {
-		return err
-	}
-	base := d.paged.TextStart()
-	return d.placePagedSelection([2]int64{base + start, base + end})
-}
-
 func (d *editor) placePagedSelection(sel [2]int64) error {
 	s := d.pagedView()
 	if err := d.syncPagedWindow(); err != nil {
@@ -159,25 +150,6 @@ func (d *editor) pagedVisibleNormalizedRange() (start, end int64) {
 		return s.normalizedStart, s.normalizedStart + int64(len(s.window.Text))
 	}
 	return 0, 0
-}
-
-func (d *editor) pagedVisibleRange() (start, end int64) {
-	if s := d.pageView; s != nil && s.version == d.paged.Version() {
-		base := d.paged.TextStart()
-		return s.window.Start - base, s.window.End - base
-	}
-	return 0, 0
-}
-
-func (d *editor) pagedVisibleRuneRange(start, end int64) (from, to int, ok bool) {
-	first, last := d.pagedVisibleRange()
-	if first == last || end < first || start > last || start > end {
-		return 0, 0, false
-	}
-	s := d.pageView
-	left, _ := s.window.LogicalOffset(max(start, first) + d.paged.TextStart())
-	right, _ := s.window.LogicalOffset(min(end, last) + d.paged.TextStart())
-	return utf8.RuneCountInString(s.window.Text[:left]), utf8.RuneCountInString(s.window.Text[:right]), true
 }
 
 func (d *editor) flushPagedEdit() error {

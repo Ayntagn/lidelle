@@ -25,6 +25,10 @@ func macKeys() bool { return hostOS == "darwin" }
 var otherAccels = map[string]string{
 	"edit.findNext":          "F3",
 	"sel.addNextOccurrence":  "Ctrl+D",
+	"sel.blockComment":       "Shift+Alt+A",
+	"sel.joinLines":          "Alt+J",
+	"sel.expand":             "Shift+Alt+Right",
+	"sel.shrink":             "Shift+Alt+Left",
 	"view.splitDown":         "Ctrl+Shift+D",
 	"view.newColumnRight":    "",
 	"view.newColumnDown":     "",
@@ -33,14 +37,28 @@ var otherAccels = map[string]string{
 	"view.toggleLivePreview": "Shift+Alt+V",
 	"file.saveAll":           "",
 	"file.openFolderWindow":  "",
-	"view.nextColumn":        "",
-	"view.prevColumn":        "",
+	"view.nextColumn":        "Ctrl+F6",
+	"view.prevColumn":        "Ctrl+Shift+F6",
+	"view.focusLeft":         "Ctrl+Shift+F7",
+	"view.focusRight":        "Ctrl+Shift+F8",
+	"view.focusUp":           "Ctrl+Shift+F9",
+	"view.focusDown":         "Ctrl+Shift+F10",
+	"view.equalizePanes":     "Ctrl+Shift+F11",
+	"view.closePane":         "Ctrl+Shift+W",
+	"view.inspector":         "Shift+Alt+I",
+	"view.appearance.toggle": "Shift+Alt+L",
+	"file.switchProject":     "Ctrl+Shift+R",
 	"go.back":                "Alt+Left",
 	"go.forward":             "Alt+Right",
+	"go.workspaceSymbol":     "Shift+Alt+O",
+	"go.nextMethod":          "Alt+PageDown",
+	"go.prevMethod":          "Alt+PageUp",
 	"git.collapseAllFiles":   "",
 	"git.expandAllFiles":     "",
 	"edit.fold":              "",
 	"edit.unfold":            "",
+	"edit.foldAll":           "Ctrl+Shift+F1",
+	"edit.unfoldAll":         "Ctrl+Shift+F2",
 	// VS Code's on Windows: AltGr with an arrow types nothing.
 	"sel.addCursorAbove": "Ctrl+Alt+Up",
 	"sel.addCursorBelow": "Ctrl+Alt+Down",
@@ -106,6 +124,13 @@ func tabMod() ui.Modifiers {
 	return ui.Alt
 }
 
+func tabAccel() string {
+	if macKeys() {
+		return "CmdOrCtrl+"
+	}
+	return "Alt+"
+}
+
 // keyText is an accelerator as its keys read: "⇧⌘P" on macOS, "Ctrl+Shift+P"
 // elsewhere.
 func keyText(accel string) string {
@@ -158,6 +183,9 @@ func (a *app) commandCaps(cmd command) []string {
 	accel := a.menuAccel(cmd)
 	if accel == "" && cmd.accel == "" {
 		accel = platformAccel(cmd.id, viewKeys[cmd.id])
+		if st, ok := parseAccel(accel); ok && !a.viewKeyEnabled(cmd.id, st.Mods, st.Key) {
+			accel = ""
+		}
 	}
 	if keys := chordKeys(cmd.id); accel == "" && keys != nil && !a.keys.Removes(commandNames(cmd.id)...) {
 		return chordCaps(keys)
@@ -185,6 +213,7 @@ func (a *app) menuKeys(c *ui.Context) {
 // the shell has the other keys with Control, which edit its line.
 var shellSkips = map[string]bool{
 	"go.quickOpen": true, "go.commands": true, "go.nextTab": true, "go.prevTab": true,
+	"go.mruNext": true, "go.mruPrevious": true,
 	"view.terminal": true, "view.newTerminal": true, "view.sidebar": true,
 	"view.zoomIn": true, "view.zoomOut": true, "view.zoomReset": true,
 	"edit.find": true,
@@ -197,9 +226,6 @@ func (a *app) shellSkip(s keymap.Stroke) (id string, ok bool) {
 	if macKeys() {
 		return "", false
 	}
-	if s.Mods == tabMod() && s.Key >= ui.Key1 && s.Key <= ui.Key9 {
-		return "", true
-	}
 	for _, cmd := range a.commands() {
 		st, ok := keymap.ParseAccel(a.menuAccel(cmd))
 		if !ok || st != s || isMultiCommand(cmd.id) {
@@ -207,6 +233,10 @@ func (a *app) shellSkip(s keymap.Stroke) (id string, ok bool) {
 		}
 		ctrlShift := s.Mods&(ui.Ctrl|ui.Shift) == ui.Ctrl|ui.Shift && s.Key != ui.KeyC && s.Key != ui.KeyV
 		fkey := s.Key >= ui.KeyF1 && s.Key <= ui.KeyF12
+		tabNumber := s.Mods == tabMod() && s.Key >= ui.Key1 && s.Key <= ui.Key9 && strings.HasPrefix(cmd.id, "go.tab")
+		if tabNumber {
+			return "", true
+		}
 		if shellSkips[cmd.id] || ctrlShift || fkey {
 			return cmd.id, true
 		}

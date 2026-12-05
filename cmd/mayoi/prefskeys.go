@@ -211,13 +211,21 @@ func (k *keysPane) rows(a *app) []keyRow {
 		}
 		for _, i := range same {
 			for _, j := range same {
-				if i != j {
+				overload := rows[i].source == keyDefault && rows[j].source == keyDefault &&
+					sharedEditorShortcut(rows[i].cmd.id, rows[j].cmd.id)
+				if i != j && !overload {
 					rows[i].others = append(rows[i].others, rows[j].cmd.label)
 				}
 			}
 		}
 	}
 	return rows
+}
+
+// Command-Enter inserts a line in source editors and toggles a task in
+// Markdown prose. Both contexts keep their command in Settings.
+func sharedEditorShortcut(a, b string) bool {
+	return a == "sel.lineBelow" && b == "markdown.toggleTask" || b == "sel.lineBelow" && a == "markdown.toggleTask"
 }
 
 // match reports whether the search finds the row.
@@ -647,7 +655,7 @@ func (k *keysPane) recordAccel(id string) bool {
 	}
 	for _, cmd := range k.w.m.wins[0].a.commands() {
 		if cmd.id == id {
-			if st, ok := parseAccel(k.w.m.wins[0].a.menuAccel(cmd)); ok {
+			if st, ok := parseAccel(k.w.m.wins[0].a.nativeMenuAccel(cmd)); ok {
 				k.stroke(st)
 				return true
 			}
@@ -664,6 +672,10 @@ func (k *keysPane) conflicts() []string {
 	var out []string
 	for _, r := range k.rows(k.w.m.wins[0].a) {
 		if r.cmd.id != k.recording.id && slices.Equal(r.keys, k.strokes) {
+			if st, ok := parseAccel(defaultAccel(*k.recording)); ok && len(k.strokes) == 1 && st == k.strokes[0] &&
+				r.source == keyDefault && sharedEditorShortcut(r.cmd.id, k.recording.id) {
+				continue
+			}
 			out = append(out, r.cmd.label)
 		}
 	}

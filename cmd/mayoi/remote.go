@@ -837,6 +837,11 @@ func (a *app) shutdown() {
 		return
 	}
 	a.closeCompletion()
+	a.cancelWorkspaceSymbols()
+	if a.inspector != nil {
+		a.inspector.clearRead()
+		a.inspector = nil
+	}
 	a.closePluginWindow()
 	a.loadsClosed = true
 	for _, col := range a.cols {

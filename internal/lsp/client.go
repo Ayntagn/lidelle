@@ -119,6 +119,8 @@ type Client struct {
 	caps struct {
 		Hover, Definition, Completion, Formatting  bool
 		TypeDefinition, Implementation, References bool
+		DocumentSymbols                            bool
+		WorkspaceSymbols                           bool
 		Commands                                   []string
 		Experimental                               map[string]json.RawMessage
 		// Sync is the text document sync kind: 1 full, 2 incremental.
@@ -227,7 +229,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 		}
 	}()
 	workspaceCaps := map[string]any{"workspaceFolders": true, "configuration": true,
-		"workspaceEdit": map[string]any{"documentChanges": true}}
+		"workspaceEdit": map[string]any{"documentChanges": true}, "symbol": map[string]any{}}
 	if c.watches != nil && len(c.watches.roots) > 0 {
 		workspaceCaps["didChangeWatchedFiles"] = map[string]bool{"dynamicRegistration": true, "relativePatternSupport": true}
 	}
@@ -249,6 +251,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 				"typeDefinition":     map[string]any{"linkSupport": true},
 				"implementation":     map[string]any{"linkSupport": true},
 				"references":         map[string]any{},
+				"documentSymbol":     map[string]bool{"hierarchicalDocumentSymbolSupport": true},
 				"completion":         map[string]any{"contextSupport": true, "completionItem": map[string]any{"snippetSupport": true}},
 				"formatting":         map[string]any{},
 				"publishDiagnostics": map[string]any{"relatedInformation": false, "versionSupport": true, "dataSupport": true},
@@ -275,12 +278,14 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	}
 	var init struct {
 		Capabilities struct {
-			HoverProvider          json.RawMessage `json:"hoverProvider"`
-			DefinitionProvider     json.RawMessage `json:"definitionProvider"`
-			TypeDefinitionProvider json.RawMessage `json:"typeDefinitionProvider"`
-			ImplementationProvider json.RawMessage `json:"implementationProvider"`
-			ReferencesProvider     json.RawMessage `json:"referencesProvider"`
-			ExecuteCommandProvider struct {
+			HoverProvider           json.RawMessage `json:"hoverProvider"`
+			DefinitionProvider      json.RawMessage `json:"definitionProvider"`
+			TypeDefinitionProvider  json.RawMessage `json:"typeDefinitionProvider"`
+			ImplementationProvider  json.RawMessage `json:"implementationProvider"`
+			ReferencesProvider      json.RawMessage `json:"referencesProvider"`
+			DocumentSymbolProvider  json.RawMessage `json:"documentSymbolProvider"`
+			WorkspaceSymbolProvider json.RawMessage `json:"workspaceSymbolProvider"`
+			ExecuteCommandProvider  struct {
 				Commands []string `json:"commands"`
 			} `json:"executeCommandProvider"`
 			CompletionProvider         json.RawMessage `json:"completionProvider"`
@@ -303,6 +308,8 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	c.caps.TypeDefinition = on(cp.TypeDefinitionProvider)
 	c.caps.Implementation = on(cp.ImplementationProvider)
 	c.caps.References = on(cp.ReferencesProvider)
+	c.caps.DocumentSymbols = on(cp.DocumentSymbolProvider)
+	c.caps.WorkspaceSymbols = on(cp.WorkspaceSymbolProvider)
 	c.caps.CodeActions = on(cp.CodeActionProvider)
 	var actions struct {
 		Kinds []string `json:"codeActionKinds"`
