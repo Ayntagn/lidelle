@@ -9,7 +9,13 @@ import (
 )
 
 const indexBatchBytes = 256 << 10
-const blocksPerBatch = indexBatchBytes / pageBlockBytes
+
+// Larger reads amortize the positioned read and version checks on large
+// files. Serial seeks still use 256 KiB so a first viewport stays cheap.
+const parallelBatchBytes = 1 << 20
+const blocksPerBatch = parallelBatchBytes / pageBlockBytes
+
+type parallelIndexBuffer [parallelBatchBytes + 2*utf8.UTFMax]byte
 
 type indexBatch struct {
 	summaries [blocksPerBatch]blockMetrics
@@ -30,7 +36,7 @@ func (i *sourceIndex) startParallel(ctx context.Context, release func()) bool {
 	if size < 64<<20 || runtime.GOMAXPROCS(0) < 2 {
 		return false
 	}
-	count := int((size + indexBatchBytes - 1) / indexBatchBytes)
+	count := int((size + parallelBatchBytes - 1) / parallelBatchBytes)
 	concurrency := min(runtime.GOMAXPROCS(0), 8)
 	build := &indexBuild{batches: make(map[int]indexBatch, 2*concurrency), window: make(chan struct{}, 2*concurrency)}
 	i.building = build
@@ -42,8 +48,9 @@ func (i *sourceIndex) startParallel(ctx context.Context, release func()) bool {
 		var next atomic.Int64
 		for range concurrency {
 			workers.Go(func() {
-				buffer := indexBuffers.Get().(*indexBuffer)
-				defer indexBuffers.Put(buffer)
+				// A worker reuses its buffer through the build and drops it
+				// when the index is complete.
+				buffer := new(parallelIndexBuffer)
 				for {
 					select {
 					case build.window <- struct{}{}:
@@ -74,8 +81,8 @@ func (i *sourceIndex) startParallel(ctx context.Context, release func()) bool {
 }
 
 func (i *sourceIndex) scanBatch(batch int, buffer []byte) (indexBatch, error) {
-	begin := i.start + int64(batch)*indexBatchBytes
-	end := min(begin+indexBatchBytes, i.end)
+	begin := i.start + int64(batch)*parallelBatchBytes
+	end := min(begin+parallelBatchBytes, i.end)
 	readStart := max(i.start, begin-utf8.UTFMax)
 	data := buffer[:min(end+utf8.UTFMax, i.end)-readStart]
 	if err := readAt(i.reader, data, readStart); err != nil {
