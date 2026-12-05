@@ -7,16 +7,20 @@ needs a `## <version>` section here, or its build fails.
 
 - Undo and redo task edits directly in Markdown Reading view while keeping the preview open.
 - The macOS title bar aligns its window controls within 38 pt.
-- Appearance puts Mayoi Dark, Mayoi Light and the three Lidelle themes first, with Sidebar Vibrancy directly below the theme gallery.
+- Appearance shows Mayoi Dark, Mayoi Light and the three Lidelle themes first, with Sidebar Vibrancy below the gallery.
 
-- Open PDFs in a native viewer and CSV or TSV files as sortable tables. SVG previews check for external content and unsupported features.
-- Binary files open in a read-only Hex Viewer. Use **Open as Hex** to inspect the disk bytes of any local file.
+- Open PDFs in a native viewer and CSV or TSV files as sortable tables.
+- SVG previews check for external content and unsupported features.
+- The read-only Hex Viewer opens for binary files and can also show any local file with **Open as Hex**.
 - Filter the Explorer and clear the filter to return to the previous selection, folders and scroll position.
 - Use **Zoom Pane** to fill the editor area with one pane while keeping the split layout.
-- Appearance includes **Sidebar Vibrancy**, off by default, and the **Ayu Light**, **Arcaea (Tairitsu)** and **GX Charcoal** themes.
-- Large local UTF-8 files open in an editable viewport with shared undo across splits, streaming literal search, and atomic saves. Use **Load Full Buffer** for whole-document tools.
-- Go and JSON provide offline diagnostics and save formatting. Go symbols also power breadcrumbs and folding when no language server supplies them.
-- The caret stays visible when the editor is idle. Closed tabs release document and preview memory, and unused language servers shut down after a minute.
+- Appearance offers Ayu Light, Arcaea (Tairitsu) and GX Charcoal, with Sidebar Vibrancy off by default.
+- Large local UTF-8 files open in an editable viewport with undo shared across splits, streaming search and atomic saves.
+- Use **Load Full Buffer** to enable whole-document tools in large files.
+- Go and JSON provide offline diagnostics and save formatting.
+- Go symbols provide breadcrumbs and folding when no language server supplies them.
+- The caret stays visible while the editor is idle.
+- Closed tabs release document and preview memory, and unused language servers shut down after a minute.
 - Reopening a closed terminal (⇧⌘T) starts a new shell in the folder it was last in, keeping the name you gave it.
 - On Windows, opening the SSH host picker no longer flashes terminal windows.
 - Saving from an editable diff now applies format-on-save, save code actions and whitespace trimming.
