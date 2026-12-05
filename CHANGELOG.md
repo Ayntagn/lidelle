@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Markdown tables stay readable when a split pane is restored after zooming.
 - The Settings window title includes the Lidelle name.
 - The editor has the Lidelle name, a new multicolor icon, and the `lidelle` shell command.
 - macOS returns large-file indexing buffers as soon as the index is ready.

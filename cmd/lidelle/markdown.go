@@ -2778,10 +2778,10 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 	for _, w := range cols {
 		total += w
 	}
-	// As wide as its text asks, as long as there is room.
-	width = min(width, total)
+	imageWidth := min(width, total)
+	// Let the current layout constrain the table when the preview has no bounds yet.
 	const r = 6
-	ui.Row(c).Width(width).MaxWidthPercent(100).AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c).Width(total).MaxWidthPercent(100).AlignItems(ui.Stretch).Children(func() {
 		for k, cell := range b.cells {
 			share := 1 / float32(len(b.cells))
 			if k < len(cols) && total > 0 {
@@ -2867,7 +2867,7 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 							base += len(markdownFindText(cell[:n]))
 						}
 						if n < len(cell) {
-							a.markdownImage(c, m, path, cell[n], width*share-size*1.5)
+							a.markdownImage(c, m, path, cell[n], imageWidth*share-size*1.5)
 							base += len(markdownFindRun(cell[n]))
 							n++
 						}

@@ -1833,6 +1833,37 @@ func TestMarkdownSpansHighlight(t *testing.T) {
 	}
 }
 
+func TestMarkdownTableWidthBeforePaneLayout(t *testing.T) {
+	hs := newHarness(t, true)
+	a := hs.a
+	path := hs.path("stations.md")
+	const source = "| Station | Depth |\n| --- | ---: |\n| East Basin | 3.2 m |\n"
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.openFile(path, true)
+	hs.settle()
+	d := a.activeEditor()
+	a.run("view.togglePreview")
+	hs.until("preview", func() bool { return d.preview != nil && d.preview.loaded })
+	hs.settle()
+	before, ok := hs.tt.Find("Station")
+	if !ok {
+		t.Fatal("missing table header in the preview")
+	}
+
+	v := d.preview
+	tt := ui.NewTester(func(c *ui.Context) {
+		font := ui.Font{Family: c.Theme().Font, Size: a.settings.FontSize}
+		a.markdownRow(c, v, 0, 1, font, nil)
+	}, 360, 320)
+	tt.Frame()
+	after, ok := tt.Find("Station")
+	if !ok || after.H > 2*a.settings.FontSize || after.W < before.W*0.75 {
+		t.Fatalf("table header wrapped before pane layout: %v, previously %v", after, before)
+	}
+}
+
 func TestMarkdownSplitKeepsPreviewPlace(t *testing.T) {
 	for _, side := range []bool{false, true} {
 		name := "in place"
