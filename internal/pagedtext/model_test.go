@@ -1,0 +1,178 @@
+package pagedtext
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestPagedEditFrozenOriginalAndConflict(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "large.log")
+	before := "\ufeff" + strings.Repeat("first 😺\r\n", 60_000) + "last\r\n"
+	if err := os.WriteFile(file, []byte(before), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	p, info, err := Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	if info.Size() != int64(len(before)) || p.TextStart() != 3 {
+		t.Fatal("lost file size or BOM")
+	}
+	last, err := p.LineOffset(ctx, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := p.ReadWindow(ctx, last, 32<<10)
+	if err != nil || window.Text != "last\n" {
+		t.Fatalf("last viewport = %q, %v", window.Text, err)
+	}
+	if changed, err := p.Replace(window, 0, 4, "new 😸"); !changed || err != nil || !p.Modified() {
+		t.Fatalf("replace = %v, %v, dirty = %v", changed, err, p.Modified())
+	}
+	if !p.Undo(false) || p.Modified() || !p.Undo(true) || !p.Modified() {
+		t.Fatal("undo and redo did not restore revisions")
+	}
+	if _, err := p.Save(ctx, file, false); err != nil {
+		t.Fatal(err)
+	}
+	after := strings.TrimSuffix(before, "last\r\n") + "new 😸\r\n"
+	if data, err := os.ReadFile(file); err != nil || string(data) != after || p.Modified() {
+		t.Fatalf("saved content or revision differs, err = %v", err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("save lost permissions: %v, %v", info, err)
+	}
+	if err := os.WriteFile(file, []byte("outside"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := p.OpenReader(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(data, []byte(after[3:])) {
+		t.Fatalf("open revision changed with outside write: %v", err)
+	}
+	if _, err := p.Save(ctx, file, false); !errors.Is(err, ErrDiskConflict) {
+		t.Fatalf("overwrote external change: %v", err)
+	}
+}
+
+func TestPagedCapturedReaderSurvivesClose(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "large.txt")
+	data := strings.Repeat("a line\n", 120_000)
+	if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := Open(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, version, err := p.OpenReader(ctx)
+	if err != nil || version != p.Version() {
+		t.Fatalf("revision capture = %d, %v", version, err)
+	}
+	p.Close()
+	t.Cleanup(func() { r.Close() })
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != data {
+		t.Fatalf("reader after close = %d bytes, %v", len(got), err)
+	}
+}
+
+func benchmarkLog(b *testing.B, size int) string {
+	b.Helper()
+	file := filepath.Join(b.TempDir(), "fixture.log")
+	line := "2026-12-05T10:30:04.000Z INFO editor test request completed successful operation.\n"
+	const tail = "tail\n"
+	body := strings.Repeat(line, (size-len(tail))/len(line))
+	data := body + strings.Repeat("x", size-len(body)-len(tail)) + tail
+	if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	return file
+}
+
+func BenchmarkPagedOpen(b *testing.B) {
+	ctx := context.Background()
+	for _, mb := range []int{8, 32} {
+		b.Run(strconv.Itoa(mb)+"MiB", func(b *testing.B) {
+			file := benchmarkLog(b, mb<<20)
+			b.ReportAllocs()
+			for b.Loop() {
+				p, info, err := Open(ctx, file)
+				if err != nil {
+					b.Fatal(err)
+				}
+				window, err := p.ReadWindow(ctx, 0, 32<<10)
+				if info.Size() != int64(mb<<20) || err != nil || !strings.HasPrefix(window.Text, "2026-12-05") || len(window.Text) != 32<<10 {
+					b.Fatalf("incorrect opening viewport: %d bytes, %v", len(window.Text), err)
+				}
+				b.StopTimer()
+				p.Close()
+				<-p.IndexDone()
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+func BenchmarkPagedTailSave(b *testing.B) {
+	ctx := context.Background()
+	for _, mb := range []int{8, 32} {
+		b.Run(strconv.Itoa(mb)+"MiB", func(b *testing.B) {
+			file := benchmarkLog(b, mb<<20)
+			p, _, err := Open(ctx, file)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer p.Close()
+			<-p.IndexDone()
+			b.ReportAllocs()
+			want := "edit"
+			for b.Loop() {
+				b.StopTimer()
+				window, err := p.ReadWindow(ctx, p.Size()-5, 32<<10)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if changed, err := p.Replace(window, 0, 4, want); err != nil || !changed {
+					b.Fatalf("edit did not apply: %v, %v", changed, err)
+				}
+				b.StartTimer()
+				info, err := p.Save(ctx, file, false)
+				if err != nil || info.Size() != int64(mb<<20) {
+					b.Fatalf("wrong save size or error: %v, %v", info, err)
+				}
+				b.StopTimer()
+				f, err := os.Open(file)
+				if err != nil {
+					b.Fatal(err)
+				}
+				var tail [5]byte
+				_, err = f.ReadAt(tail[:], info.Size()-5)
+				f.Close()
+				if err != nil || string(tail[:]) != want+"\n" {
+					b.Fatalf("wrong saved suffix: %q, %v", tail, err)
+				}
+				if want == "edit" {
+					want = "tail"
+				} else {
+					want = "edit"
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}

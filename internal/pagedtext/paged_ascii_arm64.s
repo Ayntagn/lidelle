@@ -1,0 +1,62 @@
+#include "textflag.h"
+
+// Accumulate CR, LF and adjacent CRLF counts in byte lanes. Reduce every
+// 255 vectors so that even an all-CR or all-LF block cannot overflow a lane.
+TEXT ·countASCIIVectors(SB), NOSPLIT, $0-49
+	MOVD data_base+0(FP), R0
+	MOVD data_len+8(FP), R1
+	ADD R0, R1, R2
+	MOVD $0, R4
+	MOVD $0, R5
+	MOVD $0, R6
+	VMOVI $13, V2.B16
+	VMOVI $10, V3.B16
+	VEOR V6.B16, V6.B16, V6.B16 // Previous vector's CR mask.
+	VEOR V12.B16, V12.B16, V12.B16
+	CBZ R1, done
+
+batch:
+	ADD $4080, R0, R9
+	CMP R2, R9
+	CSEL HI, R2, R9, R9
+	VEOR V9.B16, V9.B16, V9.B16
+	VEOR V10.B16, V10.B16, V10.B16
+	VEOR V11.B16, V11.B16, V11.B16
+
+vector:
+	VLD1.P 16(R0), [V0.B16]
+	VCMEQ V2.B16, V0.B16, V4.B16
+	VCMEQ V3.B16, V0.B16, V5.B16
+	VEXT $15, V4.B16, V6.B16, V7.B16
+	VAND V5.B16, V7.B16, V7.B16
+	VORR V0.B16, V12.B16, V12.B16
+	VSUB V4.B16, V9.B16, V9.B16
+	VSUB V5.B16, V10.B16, V10.B16
+	VSUB V7.B16, V11.B16, V11.B16
+	VMOV V4.B16, V6.B16
+	CMP R9, R0
+	BNE vector
+
+	VUADDLV V9.B16, V13
+	VUADDLV V10.B16, V14
+	VUADDLV V11.B16, V15
+	VMOV V13.H[0], R10
+	VMOV V14.H[0], R11
+	VMOV V15.H[0], R12
+	ADD R10, R4
+	ADD R11, R5
+	ADD R12, R6
+	CMP R2, R0
+	BNE batch
+
+done:
+	VMOV V12.D[0], R10
+	VMOV V12.D[1], R11
+	ORR R10, R11, R10
+	TST $0x8080808080808080, R10
+	CSET EQ, R10
+	MOVD R4, cr+24(FP)
+	MOVD R5, lf+32(FP)
+	MOVD R6, pairs+40(FP)
+	MOVB R10, ascii+48(FP)
+	RET

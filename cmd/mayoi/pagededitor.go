@@ -1,0 +1,779 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+
+	"mayoi/internal/highlight"
+	"mayoi/internal/kernel/syntax"
+	"mayoi/internal/kernel/text"
+	"mayoi/internal/linediff"
+	"mayoi/internal/pagedtext"
+	"mayoi/locales"
+)
+
+const viewportBytes = 32 << 10
+
+type pagedEditor struct {
+	window          pagedtext.Page
+	buf             *ui.TextBuffer
+	bufVersion      uint64
+	version         uint64
+	line, column    int
+	utf16Column     int
+	normalizedStart int64
+	sel             [2]int64
+	placed, reveal  bool
+	err             error
+	lexer           *highlight.Highlighter
+	colors          colorCache
+	lex             []ui.TextRange
+	lexPal          *palette
+	lexVersion      uint64
+	lexFirst        int
+	lexLast         int
+}
+
+func (d *editor) closePagedView() {
+	if s := d.pageView; s != nil && s.lexer != nil {
+		s.lexer.Close()
+	}
+	d.pageView = nil
+}
+
+func (d *editor) pagedView() *pagedEditor {
+	if d.pageView == nil {
+		start := d.paged.TextStart()
+		d.pageView = &pagedEditor{buf: ui.NewTextBuffer(""), sel: [2]int64{start, start}, reveal: true}
+	}
+	return d.pageView
+}
+
+// loadPagedWindow keeps only the editor viewport in MyGo's rope. The
+// shared model is authoritative for dirty state, navigation and history.
+func (d *editor) loadPagedWindow(offset int64) error {
+	s := d.pagedView()
+	ctx := context.Background()
+	window, err := d.paged.ReadWindow(ctx, offset, viewportBytes)
+	if err != nil {
+		return err
+	}
+	line, col, err := d.paged.Position(ctx, window.Start)
+	if err != nil {
+		return err
+	}
+	var utf16Col int64
+	if col != 0 {
+		if _, utf16Col, err = d.paged.UTF16Position(ctx, window.Start); err != nil {
+			return err
+		}
+	}
+	start, err := d.paged.NormalizedOffset(ctx, window.Start)
+	if err != nil {
+		return err
+	}
+	s.window = window
+	s.line, s.column, s.normalizedStart = int(line), int(col), start
+	s.utf16Column = int(utf16Col)
+	s.version = d.paged.Version()
+	s.buf.Set(window.Text)
+	s.bufVersion = s.buf.Version()
+	s.placed = false
+	return nil
+}
+
+func (d *editor) syncPagedWindow() error {
+	s := d.pagedView()
+	if s.version == d.paged.Version() {
+		return nil
+	}
+	start := d.paged.MapOffset(s.window, s.window.Start)
+	if s.version != 0 {
+		for i, off := range s.sel {
+			s.sel[i] = d.paged.MapOffset(s.window, off)
+		}
+	}
+	return d.loadPagedWindow(start)
+}
+
+func (d *editor) pagedLocalSelection() [2]int {
+	s := d.pagedView()
+	var sel [2]int
+	for i, off := range s.sel {
+		at, _ := s.window.LogicalOffset(min(max(off, s.window.Start), s.window.End))
+		sel[i] = utf8.RuneCountInString(s.window.Text[:at])
+	}
+	return sel
+}
+
+// selectPagedRange takes physical content offsets, excluding the file's BOM.
+func (d *editor) selectPagedRange(start, end int64) error {
+	if err := d.flushPagedEdit(); err != nil {
+		return err
+	}
+	base := d.paged.TextStart()
+	return d.placePagedSelection([2]int64{base + start, base + end})
+}
+
+func (d *editor) placePagedSelection(sel [2]int64) error {
+	s := d.pagedView()
+	if err := d.syncPagedWindow(); err != nil {
+		return err
+	}
+	for i, off := range sel {
+		sel[i] = min(max(off, d.paged.TextStart()), d.paged.Size())
+	}
+	if sel[1] < s.window.Start || sel[1] > s.window.End || sel[0] < s.window.Start || sel[0] > s.window.End {
+		ctx := context.Background()
+		line, _, err := d.paged.Position(ctx, min(sel[0], sel[1]))
+		if err != nil {
+			return err
+		}
+		start, err := d.paged.LineOffset(ctx, max(0, line-3))
+		if err != nil {
+			return err
+		}
+		// A single very long line can extend over many viewports.
+		if sel[1]-start >= viewportBytes {
+			start = max(start, sel[1]-viewportBytes/3)
+		}
+		if err := d.loadPagedWindow(start); err != nil {
+			return err
+		}
+		d.vscroll.Y, d.hscroll.X = 0, 0
+	}
+	s.sel, s.placed, s.reveal = sel, false, true
+	d.sel = d.pagedLocalSelection()
+	d.caret = d.sel[1]
+	return nil
+}
+
+func (d *editor) pagedVisibleNormalizedRange() (start, end int64) {
+	if s := d.pageView; s != nil && s.version == d.paged.Version() {
+		return s.normalizedStart, s.normalizedStart + int64(len(s.window.Text))
+	}
+	return 0, 0
+}
+
+func (d *editor) pagedVisibleRange() (start, end int64) {
+	if s := d.pageView; s != nil && s.version == d.paged.Version() {
+		base := d.paged.TextStart()
+		return s.window.Start - base, s.window.End - base
+	}
+	return 0, 0
+}
+
+func (d *editor) pagedVisibleRuneRange(start, end int64) (from, to int, ok bool) {
+	first, last := d.pagedVisibleRange()
+	if first == last || end < first || start > last || start > end {
+		return 0, 0, false
+	}
+	s := d.pageView
+	left, _ := s.window.LogicalOffset(max(start, first) + d.paged.TextStart())
+	right, _ := s.window.LogicalOffset(min(end, last) + d.paged.TextStart())
+	return utf8.RuneCountInString(s.window.Text[:left]), utf8.RuneCountInString(s.window.Text[:right]), true
+}
+
+func (d *editor) flushPagedEdit() error {
+	s := d.pageView
+	if s == nil || s.buf.Version() == s.bufVersion {
+		return nil
+	}
+	value := s.buf.String()
+	old := s.window.Text
+	from, to, replacement := pagedChange(old, value)
+	selection := d.pagedLocalSelection()
+	// The native viewport only sees the intersection of a global selection.
+	// If it was replaced, also replace the selected bytes outside the view.
+	if lo, hi := min(s.sel[0], s.sel[1]), max(s.sel[0], s.sel[1]); lo < s.window.Start || hi > s.window.End {
+		snap := ui.NewTextBuffer(old).Snapshot()
+		prefix := snap.Slice(0, min(selection[0], selection[1]))
+		suffix := snap.Slice(max(selection[0], selection[1]), snap.Len())
+		if len(value) >= len(prefix)+len(suffix) && strings.HasPrefix(value, prefix) && strings.HasSuffix(value, suffix) {
+			replacement := value[len(prefix) : len(value)-len(suffix)]
+			ctx := context.Background()
+			start, err := d.paged.NormalizedOffset(ctx, lo)
+			if err != nil {
+				return err
+			}
+			end, err := d.paged.NormalizedOffset(ctx, hi)
+			if err != nil {
+				return err
+			}
+			s.bufVersion = s.buf.Version()
+			if _, err := d.paged.Apply([]pagedtext.Edit{{Span: text.Span{Start: int(start), End: int(end)}, Text: replacement}}); err != nil {
+				return err
+			}
+			return d.pagedAfterEdit(start + pagedNormalizedLen(replacement))
+		}
+	}
+	s.bufVersion = s.buf.Version()
+	if from == to && replacement == "" {
+		return nil
+	}
+	changed, err := d.paged.Replace(s.window, from, to, replacement)
+	if err != nil {
+		_ = d.syncPagedWindow()
+		return err
+	}
+	if changed {
+		return d.pagedAfterEdit(s.normalizedStart + int64(from) + pagedNormalizedLen(replacement))
+	}
+	return nil
+}
+
+func pagedChange(before, after string) (from, to int, replacement string) {
+	for from < min(len(before), len(after)) && before[from] == after[from] {
+		from++
+	}
+	for from > 0 && (from < len(before) && !utf8.RuneStart(before[from]) || from < len(after) && !utf8.RuneStart(after[from])) {
+		from--
+	}
+	suffix := 0
+	for suffix < min(len(before), len(after))-from && before[len(before)-1-suffix] == after[len(after)-1-suffix] {
+		suffix++
+	}
+	for suffix > 0 && (!utf8.RuneStart(before[len(before)-suffix]) || !utf8.RuneStart(after[len(after)-suffix])) {
+		suffix--
+	}
+	return from, len(before) - suffix, after[from : len(after)-suffix]
+}
+
+func pagedNormalizedLen(value string) int64 {
+	return int64(len(value) - strings.Count(value, "\r\n"))
+}
+
+func (d *editor) pagedAfterEdit(normalized int64) error {
+	physical, err := d.paged.PhysicalOffset(context.Background(), normalized)
+	if err != nil {
+		return err
+	}
+	return d.placePagedSelection([2]int64{physical, physical})
+}
+
+func (d *editor) applyPagedEdits(edits []pagedtext.Edit) (bool, error) {
+	if err := d.flushPagedEdit(); err != nil {
+		return false, err
+	}
+	changed, err := d.paged.Apply(edits)
+	if err != nil || !changed {
+		return changed, err
+	}
+	return true, d.pagedAfterEdit(int64(edits[0].Span.Start) + pagedNormalizedLen(edits[0].Text))
+}
+
+func (d *editor) pagedUndo(redo bool) bool {
+	if d.locked() || d.flushPagedEdit() != nil || !d.paged.Undo(redo) {
+		return false
+	}
+	if err := d.syncPagedWindow(); err != nil {
+		return false
+	}
+	d.pageView.reveal = true
+	return true
+}
+
+func (d *editor) selectPagedLine(line, col int) error {
+	if err := d.flushPagedEdit(); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	segment, err := d.paged.ReadLineSegment(ctx, int64(max(0, line-1)), 0, viewportBytes)
+	if errors.Is(err, pagedtext.ErrPageRange) {
+		end := d.paged.Size()
+		return d.placePagedSelection([2]int64{end, end})
+	}
+	if err != nil {
+		return err
+	}
+	byteCol, runes := 0, max(col-1, 0)
+	for runes > 0 {
+		for byteCol < len(segment.Text) && runes > 0 {
+			_, n := utf8.DecodeRuneInString(segment.Text[byteCol:])
+			byteCol += n
+			runes--
+		}
+		if segment.LineDone || runes == 0 {
+			break
+		}
+		physical, err := segment.PhysicalOffset(byteCol)
+		if err != nil {
+			return err
+		}
+		start, err := d.paged.LineOffset(ctx, int64(max(0, line-1)))
+		if err != nil {
+			return err
+		}
+		segment, err = d.paged.ReadLineSegment(ctx, int64(max(0, line-1)), physical-start, viewportBytes)
+		if err != nil {
+			return err
+		}
+		byteCol = 0
+	}
+	at, err := segment.PhysicalOffset(byteCol)
+	if err != nil {
+		return err
+	}
+	return d.placePagedSelection([2]int64{at, at})
+}
+
+func (a *app) pagedEditorView(c *ui.Context, d *editor) {
+	s := d.pagedView()
+	if err := d.flushPagedEdit(); err != nil {
+		s.err = err
+	}
+	if err := d.syncPagedWindow(); err != nil {
+		s.err = err
+	}
+	if s.version == 0 {
+		if s.err != nil {
+			ui.Text(c, s.err.Error()).Padding(editorPadY, gutterGap)
+		}
+		return
+	}
+	a.refreshPagedMarks(d)
+	cmds := d.cmds
+	d.cmds = nil
+	for _, command := range cmds {
+		command(d)
+	}
+	if d.pending != nil {
+		for i, at := range d.pending {
+			s.sel[i], _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
+		}
+		s.placed, s.reveal = false, !d.quiet
+		d.pending, d.quiet = nil, false
+	}
+	if d.hidden {
+		d.hidden = false
+		d.vscroll.Y = d.hiddenY
+		s.placed = false
+	}
+	p, f := a.pal, a.font
+	snap := s.buf.Snapshot()
+	lines := snap.LineCount()
+	reported := max(s.line+lines, d.pagedLineCount())
+	gutter := a.editorGutterWidth(reported)
+	d.gutterW, d.textX = gutter, gutter+gutterGap
+	view := d.hscroll.Bounds(c)
+	if view.H > 0 {
+		d.lastView = view
+	} else {
+		view = d.lastView
+	}
+	g := geometry{lineH: f.lineH, n: lines}
+	wrap := a.wraps(d)
+	if wrap {
+		g.lines = &d.lines
+		d.hscroll.X = 0
+	}
+	first, last := a.linesInView(g, d.vscroll.Y, view.H)
+	width := view.W
+	if !wrap {
+		for line := first; line <= last; line++ {
+			width = max(width, d.textX+float32(columns(snap.Line(line)))*f.charW+textPadR)
+		}
+	}
+	ui.ScrollHorizontal(c).TrackScroll(&d.hscroll).Fill().Background(p.editor).Children(func() {
+		area := ui.TextAreaBufferBase(c, s.buf).Font(f.family).FontSize(f.size).FontWeight(f.weight).
+			FontFeatures(f.featureList()...).FixedLineHeight(f.lineH).TextColor(p.text).
+			TabSize(float32(f.tabSize)).FillHeight().
+			Padding(editorPadY, textPadR, editorPadY, d.textX).
+			Label(locales.EditorLabel(d.name())).ReadOnly(a.chording() || d.locked()).
+			ContextMenu(func(m *ui.Menu) { m.EditItems() }).
+			SelectionColor(p.selected).TrackScroll(&d.vscroll).
+			ScrollbarInsets(barInset, max(0, d.hscroll.MaxX-d.hscroll.X)+barInset, barInset, 0)
+		if width > 0 {
+			area.Width(width)
+		} else {
+			area.FillWidth()
+		}
+		if wrap {
+			area.TrackLines(&d.lines)
+		} else {
+			area.NoWrap()
+		}
+		if !s.placed {
+			d.sel = d.pagedLocalSelection()
+			d.caret = d.sel[1]
+			area.SetTextSelection(d.sel[0], d.sel[1])
+			if !s.reveal {
+				// A scroll step made in another part of the document parks
+				// the caret at the window edge without changing its offset.
+				d.vscroll.Y = max(0, d.vscroll.Y)
+			}
+			s.placed, s.reveal = true, false
+		} else if anchor, caret := area.TextAnchorCaret(); d.sel != [2]int{anchor, caret} {
+			d.sel, d.caret = [2]int{anchor, caret}, caret
+			for i, at := range d.sel {
+				s.sel[i], _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
+			}
+		}
+		if d.focusNext {
+			d.focusNext = false
+			d.vscroll.Focus(c)
+		}
+		a.takeKeys(area, placeEditor, func(ev ui.InputEvent) bool { return a.pagedKey(d, ev) })
+		if !d.vscroll.Focused(c) {
+			area.SelectionColor(p.selectedDim)
+		}
+		area.TextRanges(a.pagedSyntax(d, snap, first, last)...)
+		if len(plugins.diagnosticsOf(d.path)) != 0 {
+			for _, dg := range diagnosticRuns(d.document, snap, first, last, d.diagnosticOrigin()) {
+				start, _ := snap.LineRange(dg.line)
+				area.TextRanges(ui.TextRange{Start: start + dg.start, End: start + dg.end,
+					Underline: true, DecorationColor: p.diagColor(dg.severity)})
+			}
+			a.restHover(c, d, area, g, snap, false)
+		}
+		for _, match := range a.pagedFindMatches(d) {
+			col := p.match
+			if match.cur {
+				col = p.matchNow
+			}
+			area.TextRanges(ui.TextRange{Start: match.from, End: match.to, Background: col})
+		}
+		focused := d.vscroll.Focused(c)
+		caretLine := snap.LineAt(min(d.caret, snap.Len()))
+		area.Draw(func(pt *ui.Painter, r ui.Rect) {
+			y := r.Y + editorPadY + g.top(caretLine) - d.vscroll.Y
+			if d.sel[0] == d.sel[1] && y+f.lineH > r.Y && y < r.Y+r.H {
+				pt.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: g.top(caretLine+1) - g.top(caretLine)}, p.line, 0)
+			}
+		})
+		area.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+			x := r.X + d.hscroll.X
+			pt.Fill(ui.Rect{X: x, Y: r.Y, W: d.textX - 2, H: r.H}, p.editor, 0)
+			_, nh := pt.MeasureText(0, ui.Span{Text: "0", Font: f.family, Size: f.size})
+			first, last := a.linesInView(g, d.vscroll.Y, r.H)
+			for line := first; line <= last; line++ {
+				global := s.line + line
+				label := strconv.Itoa(global + 1)
+				color := p.gutter
+				if line == caretLine && focused {
+					color = p.gutterNow
+				}
+				y := r.Y + editorPadY + g.top(line) - d.vscroll.Y
+				if d.git.Version == s.version && global < len(d.git.Lines) {
+					bar := ui.Rect{X: x + gutter - 7, Y: y, W: 3, H: f.lineH}
+					switch d.git.Lines[global] {
+					case linediff.Added:
+						pt.Fill(bar, p.added, 0)
+					case linediff.Modified:
+						pt.Fill(bar, p.changed, 0)
+					case linediff.Deleted, linediff.DeletedBelow:
+						bar.W, bar.H = 7, 5
+						pt.Fill(bar, p.removed, 2.5)
+					}
+				}
+				pt.RichText(x+gutter-14-foldColW-float32(len(label))*f.charW, y+(f.lineH-nh)/2, 0,
+					ui.Span{Text: label, Font: f.family, Size: f.size, Color: color})
+			}
+		})
+	})
+	if s.err != nil {
+		a.fail("%s", s.err.Error())
+		s.err = nil
+	}
+}
+
+func (a *app) pagedKey(d *editor, ev ui.InputEvent) bool {
+	s := d.pageView
+	switch ev.Kind {
+	case ui.InputPointerDown, ui.InputScroll:
+		a.hushRest()
+	case ui.InputPointerMove:
+		if ev.Button < 0 {
+			a.rest.hushed = false
+		}
+	case ui.InputKeyDown:
+		if a.hoverKey(d, ev) {
+			return true
+		}
+		a.hushRest()
+	}
+	if ev.Kind == ui.InputCommand {
+		switch ev.Text {
+		case "cut":
+			a.copyPagedSelection(d, true)
+		case "copy":
+			if min(s.sel[0], s.sel[1]) >= s.window.Start && max(s.sel[0], s.sel[1]) <= s.window.End {
+				return false
+			}
+			a.copyPagedSelection(d, false)
+		case "selectAll":
+			d.selectAllPaged()
+		case "undo", "redo":
+			d.pagedUndo(ev.Text == "redo")
+		default:
+			return false
+		}
+		a.invalidate()
+		return true
+	}
+	if ev.Kind == ui.InputScroll && ev.DY != 0 && a.font.lineH > 0 {
+		before := ev.DY < 0 && d.vscroll.Y+ev.DY < 0 && s.window.Start > d.paged.TextStart()
+		after := ev.DY > 0 && d.vscroll.Y+ev.DY > d.vscroll.MaxY && !s.window.EOF
+		if before || after {
+			if err := a.scrollPaged(d, ev.DY); err != nil {
+				a.fail("%s", err.Error())
+			}
+			a.invalidate()
+			return true
+		}
+		return false
+	}
+	if ev.Kind != ui.InputKeyDown {
+		return false
+	}
+	cmd := ui.Ctrl
+	if macKeys() {
+		cmd = ui.Super
+	}
+	if ev.Key == ui.KeyZ && (ev.Mods == cmd || ev.Mods == cmd|ui.Shift) || ev.Key == ui.KeyY && ev.Mods == ui.Ctrl && cmd == ui.Ctrl {
+		d.pagedUndo(ev.Key == ui.KeyY || ev.Mods&ui.Shift != 0)
+		a.invalidate()
+		return true
+	}
+	if ev.Key == ui.KeyA && ev.Mods == cmd {
+		d.selectAllPaged()
+		a.invalidate()
+		return true
+	}
+	if ev.Key == ui.KeyX && ev.Mods == cmd {
+		a.copyPagedSelection(d, true)
+		a.invalidate()
+		return true
+	}
+	if ev.Mods&^(ui.Shift|cmd) != 0 || d.sel[0] != d.sel[1] && ev.Mods&ui.Shift == 0 {
+		return false
+	}
+	start, end := d.paged.TextStart(), d.paged.Size()
+	var at int64
+	switch {
+	case ev.Mods&cmd != 0 && (ev.Key == ui.KeyHome || ev.Key == ui.KeyUp):
+		at = start
+	case ev.Mods&cmd != 0 && (ev.Key == ui.KeyEnd || ev.Key == ui.KeyDown):
+		at = end
+	case ev.Mods&cmd != 0:
+		return false
+	case (ev.Key == ui.KeyLeft || ev.Key == ui.KeyUp) && d.sel[1] == 0 && s.window.Start > start:
+		at = s.window.Start - 1
+	case (ev.Key == ui.KeyRight || ev.Key == ui.KeyDown) && d.sel[1] == s.buf.Len() && !s.window.EOF:
+		ctx := context.Background()
+		page, err := d.paged.ReadWindow(ctx, s.window.End, utf8.UTFMax)
+		if err != nil || len(page.Text) == 0 {
+			return false
+		}
+		_, width := utf8.DecodeRuneInString(page.Text)
+		at, _ = page.PhysicalOffset(width)
+	case ev.Key == ui.KeyPageDown && !s.window.EOF && d.vscroll.Y+a.font.lineH*2 >= d.vscroll.MaxY:
+		at = s.window.End
+	case ev.Key == ui.KeyPageUp && s.window.Start > start && d.vscroll.Y < a.font.lineH:
+		at = max(start, s.window.Start-viewportBytes/2)
+	default:
+		return false
+	}
+	anchor := at
+	if ev.Mods&ui.Shift != 0 {
+		anchor = s.sel[0]
+	}
+	if err := d.placePagedSelection([2]int64{anchor, at}); err != nil {
+		a.fail("%s", err.Error())
+	}
+	a.invalidate()
+	return true
+}
+
+func (a *app) scrollPaged(d *editor, dy float32) error {
+	if err := d.flushPagedEdit(); err != nil {
+		return err
+	}
+	s := d.pageView
+	ctx := context.Background()
+	var start int64
+	var y float32
+	if dy > 0 {
+		line := int((d.vscroll.Y + dy) / a.font.lineH)
+		line = min(line, max(0, s.buf.Snapshot().LineCount()-1))
+		at, _ := s.buf.Snapshot().LineRange(line)
+		start, _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
+		if start == s.window.Start {
+			// Long lines are shown in bounded, horizontally navigable slices.
+			start = s.window.End
+		}
+	} else {
+		rows := max(1, int((d.lastView.H-dy)/a.font.lineH))
+		first := max(0, s.line-rows)
+		var err error
+		start, err = d.paged.LineOffset(ctx, int64(first))
+		if err != nil {
+			return err
+		}
+		if s.column > 0 {
+			start = max(start, s.window.Start-viewportBytes/2)
+		} else {
+			y = max(0, float32(s.line-first)*a.font.lineH+dy)
+		}
+	}
+	if err := d.loadPagedWindow(start); err != nil {
+		return err
+	}
+	d.vscroll.Y = y
+	return nil
+}
+
+func (d *editor) selectAllPaged() {
+	if d.flushPagedEdit() == nil {
+		s := d.pagedView()
+		s.sel, s.placed = [2]int64{d.paged.TextStart(), d.paged.Size()}, false
+	}
+}
+
+func (a *app) copyPagedSelection(d *editor, cut bool) {
+	if err := d.flushPagedEdit(); err != nil {
+		a.fail("%s", err.Error())
+		return
+	}
+	s := d.pagedView()
+	lo, hi := min(s.sel[0], s.sel[1]), max(s.sel[0], s.sel[1])
+	if lo == hi && cut {
+		snap := s.buf.Snapshot()
+		line := snap.LineAt(min(d.caret, snap.Len()))
+		from, to := snap.LineRange(line)
+		lo, _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, from))
+		hi, _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, min(to+1, snap.Len())))
+	}
+	const maxCopyBytes = 8 << 20
+	if hi-lo > maxCopyBytes {
+		a.fail("%s", locales.ErrTooLarge())
+		return
+	}
+	if hi == lo {
+		return
+	}
+	ctx := context.Background()
+	r, _, err := d.paged.OpenReader(ctx)
+	if err == nil {
+		defer r.Close()
+		_, err = r.Seek(lo-d.paged.TextStart(), io.SeekStart)
+	}
+	if err == nil {
+		var data []byte
+		data, err = io.ReadAll(io.LimitReader(r, hi-lo))
+		if err == nil {
+			value := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
+			a.services.WriteClipboard(value)
+		}
+	}
+	if err == nil && cut && !d.locked() {
+		var start, end int64
+		start, err = d.paged.NormalizedOffset(ctx, lo)
+		if err == nil {
+			end, err = d.paged.NormalizedOffset(ctx, hi)
+		}
+		if err == nil {
+			_, err = d.applyPagedEdits([]pagedtext.Edit{{Span: text.Span{Start: int(start), End: int(end)}}})
+		}
+	}
+	if err != nil {
+		a.fail("%s", err.Error())
+	}
+}
+
+func byteAtRune(str string, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	for from := range str {
+		if n == 0 {
+			return from
+		}
+		n--
+	}
+	return len(str)
+}
+
+func (d *document) pagedLineCount() int {
+	if version := d.paged.Version(); d.pagedCount != version && d.paged.Indexed() {
+		if lines, err := d.paged.BuildIndex(context.Background()); err == nil {
+			d.pagedCount, d.pagedLines = version, int(lines)
+		}
+	}
+	return d.pagedLines
+}
+
+func (a *app) pagedSyntax(d *editor, snap ui.TextSnapshot, first, last int) []ui.TextRange {
+	s := d.pageView
+	language := text.DetectLanguage(d.path, nil)
+	if language != text.Go && language != text.JSON {
+		if s.lexer == nil {
+			s.lexer = highlight.New(highlight.Lexer(d.path), a.invalidate)
+		}
+		if s.lexer.Lexer() == nil {
+			return nil
+		}
+		s.lexer.Request(snap, first, last)
+		return s.colors.ranges(s.lexer, a.pal, snap, first, last, a.font.bold())
+	}
+	if s.lexVersion == snap.Version() && s.lexPal == a.pal && s.lexFirst == first && s.lexLast == last {
+		return s.lex
+	}
+	s.lexVersion, s.lexPal, s.lexFirst, s.lexLast = snap.Version(), a.pal, first, last
+	s.lex = s.lex[:0]
+	var state syntax.LineState
+	for line := range last + 1 {
+		start, end := snap.LineRange(line)
+		if end-start > highlight.MaxLineRunes {
+			state = syntax.LineState{}
+			continue
+		}
+		value := snap.Slice(start, end)
+		tokens, next := syntax.LexLine(language, value, state)
+		state = next
+		if line < first {
+			continue
+		}
+		for _, token := range tokens {
+			kind := pagedTokenKind(token.Kind)
+			if kind == highlight.Plain {
+				continue
+			}
+			from := start + utf8.RuneCountInString(value[:token.Span.Start])
+			to := from + utf8.RuneCountInString(value[token.Span.Start:token.Span.End])
+			s.lex = append(s.lex, ui.TextRange{Start: from, End: to, Color: a.pal.syntax[kind]})
+		}
+	}
+	return s.lex
+}
+
+func pagedTokenKind(kind syntax.TokenKind) highlight.Kind {
+	switch kind {
+	case syntax.TokenKeyword:
+		return highlight.Keyword
+	case syntax.TokenBuiltinType:
+		return highlight.Type
+	case syntax.TokenNumber:
+		return highlight.Number
+	case syntax.TokenString, syntax.TokenRawString, syntax.TokenRune:
+		return highlight.String
+	case syntax.TokenComment:
+		return highlight.Comment
+	case syntax.TokenOperator:
+		return highlight.Operator
+	case syntax.TokenPunctuation:
+		return highlight.Punctuation
+	case syntax.TokenKey:
+		return highlight.Attribute
+	case syntax.TokenBool, syntax.TokenNull:
+		return highlight.Constant
+	default:
+		return highlight.Plain
+	}
+}
