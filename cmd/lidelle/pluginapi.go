@@ -250,7 +250,7 @@ func (h *pluginHost) Call(p *plugin.Plugin, generation uint64, method string, ra
 	case "commands.list":
 		return main(func(a *app) (any, error) {
 			var out []map[string]string
-			for _, c := range a.commands() {
+			for _, c := range a.listedCommands() {
 				out = append(out, map[string]string{"id": c.id, "title": c.label})
 			}
 			return out, nil

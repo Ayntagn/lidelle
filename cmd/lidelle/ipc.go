@@ -276,7 +276,7 @@ func (m *lidelle) target(req cli.Request) (*desktop, error) {
 // commandList is what lidelle commands prints: a line for each command,
 // its identifier, name, shortcut and argument, apart by tabs.
 func (a *app) commandList() string {
-	cmds := a.commands()
+	cmds := a.listedCommands()
 	slices.SortFunc(cmds, func(x, y command) int { return strings.Compare(x.id, y.id) })
 	sep := "+"
 	if macKeys() {
@@ -304,7 +304,7 @@ func (a *app) commandList() string {
 // cliCommands are what runs the commands the lidelle command names, checked
 // first: an unknown command, or an argument one does not take, runs none.
 func (a *app) cliCommands(want []cli.Command, cwd string) ([]func(), error) {
-	cmds := a.commands()
+	cmds := a.listedCommands()
 	var runs []func()
 	for _, c := range want {
 		i := slices.IndexFunc(cmds, func(cmd command) bool { return cmd.id == c.ID })

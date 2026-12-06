@@ -31,6 +31,8 @@ const (
 	placeExplorer
 	placeDiff
 	placeViewer
+	// placeCommand is a command chosen by name, without a keyboard focus requirement.
+	placeCommand
 )
 
 // takeKeys has el take the keys of the shortcuts of the file first while
@@ -358,7 +360,7 @@ func (a *app) commandID(name string) string {
 	if id, ok := vscodeCommands[name]; ok {
 		return id
 	}
-	for _, cmd := range a.commands() {
+	for _, cmd := range a.listedCommands() {
 		if cmd.id == name {
 			return name
 		}
@@ -448,6 +450,9 @@ func (a *app) runBinding(name string, args json.RawMessage, where keyPlace) {
 	case "explorer.newFile", "explorer.newFolder":
 		a.askNewEntry(a.targetDir(), name == "explorer.newFolder")
 	default:
+		if a.runWaveCommand(name, where) {
+			return
+		}
 		id := a.commandID(name)
 		if id == "" {
 			a.tell(note{message: locales.KeymapNoCommand(name)})
@@ -465,7 +470,7 @@ func (a *app) runBinding(name string, args json.RawMessage, where keyPlace) {
 			run()
 			return
 		}
-		a.run(id)
+		a.runIn(id, where)
 	}
 }
 

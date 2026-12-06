@@ -400,6 +400,23 @@ func (a *app) commandsIn(t locales.Messages) []command {
 	return cmds
 }
 
+// listedCommands includes the commands exposed through explicit discovery.
+func (a *app) listedCommands() []command {
+	t := locales.In(i18n.Locale())
+	return a.appendWaveCommands(a.commandsIn(t), t)
+}
+
+func (a *app) appendWaveCommands(cmds []command, t locales.Messages) []command {
+	base := len(cmds)
+	cmds = append(cmds, a.wave2aCommands(t)...)
+	cmds = append(cmds, a.wave2bCommands(t)...)
+	for i := base; i < len(cmds); i++ {
+		id := cmds[i].id
+		cmds[i].run = func() { a.runWaveCommand(id, placeCommand) }
+	}
+	return cmds
+}
+
 // solveActiveConflicts shows the three-way merge of the file of the tab
 // shown when it is in conflict.
 func (a *app) solveActiveConflicts() {
@@ -412,9 +429,14 @@ func (a *app) solveActiveConflicts() {
 // folder, before the folder.
 const recentCommand = "file.recent:"
 
-func (a *app) run(id string) {
+func (a *app) run(id string) { a.runIn(id, placeCommand) }
+
+func (a *app) runIn(id string, where keyPlace) {
 	if dir, ok := strings.CutPrefix(id, recentCommand); ok {
 		a.switchFolder(dir)
+		return
+	}
+	if a.runWaveCommand(id, where) {
 		return
 	}
 	for _, cmd := range a.commands() {
@@ -423,6 +445,16 @@ func (a *app) run(id string) {
 			return
 		}
 	}
+}
+
+func (a *app) runWaveCommand(id string, where keyPlace) bool {
+	switch id {
+	case cmdSignatureHelp, cmdQuickFix, cmdRelatedFile, cmdAddCursorsToLineEnds, cmdEditorConfig, cmdMinifyJSON:
+		return a.runWave2ACommand(id, where)
+	case cmdQuickLook, cmdScratchpad, cmdRunProjectTask:
+		return a.runWave2BCommand(id, where)
+	}
+	return false
 }
 
 // chooseFolder asks for a folder to open in the window, or shows the

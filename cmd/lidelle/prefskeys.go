@@ -81,8 +81,10 @@ var keyGroups = []struct {
 	{locales.MenuHelp, []string{"help."}},
 }
 
-// pluginsKeyGroup is the group of the commands of plugins, in keyGroups.
-const pluginsKeyGroup = 6
+const (
+	viewKeyGroup    = 3
+	pluginsKeyGroup = 6
+)
 
 // keyGroup is the group of the command of id, of keyGroups: the last for
 // one of no menu.
@@ -94,6 +96,9 @@ func keyGroup(id string) int {
 	}
 	if plugins != nil && plugins.reg.CommandPlugin(id) != nil {
 		return pluginsKeyGroup
+	}
+	if id == cmdQuickLook {
+		return viewKeyGroup
 	}
 	return len(keyGroups) - 1
 }
@@ -172,7 +177,7 @@ func defaultAccel(cmd command) string {
 func (k *keysPane) rows(a *app) []keyRow {
 	km := k.w.m.keys
 	var rows []keyRow
-	for _, cmd := range a.commands() {
+	for _, cmd := range a.listedCommands() {
 		names := commandNames(cmd.id)
 		r := keyRow{cmd: cmd}
 		if keys := km.Last(names...); keys != nil {

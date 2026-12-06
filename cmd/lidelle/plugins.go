@@ -547,7 +547,7 @@ func (a *app) skippedKeys() []plugin.KeyContrib {
 		return nil
 	}
 	got := map[string]bool{}
-	for _, c := range a.commands() {
+	for _, c := range a.listedCommands() {
 		if c.accel != "" {
 			got[c.id+"\x00"+c.accel] = true
 		}

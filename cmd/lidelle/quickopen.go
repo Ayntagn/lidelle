@@ -30,8 +30,10 @@ type quickOpen struct {
 	pathAt  [2]int // the line and column after that path, if any
 	probe   quickPathProbe
 	stale   bool
-	moved   bool     // the choice changed, to scroll into view once
-	used    []string // the commands the palette ran last, the last first
+	moved   bool // the choice changed, to scroll into view once
+	// extendedPalette is whether the cache holds rows tied to this opening.
+	extendedPalette bool
+	used            []string // the commands the palette ran last, the last first
 	// shook is when Return found nothing to open, which shakes the box.
 	shook time.Time
 }
@@ -43,6 +45,7 @@ func (q *quickOpen) resetResults(query string) {
 }
 
 func (a *app) openQuick(query string) {
+	a.clearWavePalette()
 	q := &a.quick
 	q.probe.epoch++
 	a.picksOpened++
@@ -54,10 +57,20 @@ func (a *app) openQuick(query string) {
 }
 
 func (a *app) closeQuick() {
+	a.clearWavePalette()
 	a.quick.probe.epoch++
 	a.quick.open = false
 	if a.focus != paneTerminal {
 		a.focusColumn()
+	}
+}
+
+func (a *app) clearWavePalette() {
+	if a.quick.extendedPalette {
+		a.palette = nil
+		a.quick.extendedPalette = false
+		a.quick.results = nil
+		a.quick.stale = true
 	}
 }
 
@@ -123,13 +136,14 @@ func (a *app) quickOpenView(c *ui.Context) {
 	}
 	p := a.pal
 	line, col, isLine := gotoLine(q.query)
-	symQuery, isSym := strings.CutPrefix(strings.TrimLeft(q.query, " "), "@")
-	if isSym {
-		a.quickSymbols(c, symQuery)
+	query := strings.TrimLeft(q.query, " ")
+	if cmdQuery, isCmd := strings.CutPrefix(query, ">"); isCmd {
+		a.quickCommands(c, cmdQuery)
 		return
 	}
-	if cmdQuery, isCmd := strings.CutPrefix(strings.TrimLeft(q.query, " "), ">"); isCmd {
-		a.quickCommands(c, cmdQuery)
+	a.clearWavePalette()
+	if symQuery, isSym := strings.CutPrefix(query, "@"); isSym {
+		a.quickSymbols(c, symQuery)
 		return
 	}
 	if !isLine && (q.stale || q.shown != q.query) {

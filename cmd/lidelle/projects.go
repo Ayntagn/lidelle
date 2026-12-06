@@ -172,6 +172,7 @@ func (m *lidelle) newFrame(h *desktop) *frame {
 		// A window whose projects moved to another has none left here.
 		for _, h := range f.tabs {
 			h.a.keepSession()
+			h.a.closeWave2BResources()
 			h.a.closeTerminals()
 			h.a.shutdown()
 			m.wins = slices.DeleteFunc(m.wins, func(w *desktop) bool { return w == h })
@@ -507,6 +508,7 @@ func (m *lidelle) dropProject(h *desktop) {
 		return
 	}
 	a.keepSession()
+	a.closeWave2BResources()
 	a.closeTerminals()
 	a.shutdown()
 	a.resetSearch()

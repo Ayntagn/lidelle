@@ -66,6 +66,9 @@ func commandGroup(t locales.Messages, id string) string {
 			return p.Title()
 		}
 	}
+	if id == cmdQuickLook {
+		return t.MenuView()
+	}
 	return ""
 }
 
@@ -92,9 +95,8 @@ var viewKeys = map[string]string{
 	"sel.lineBelow":   "CmdOrCtrl+Enter",
 }
 
-// paletteEntries are the commands the palette runs, by title, made once
-// for the window, and again when the language changes: the commands do
-// not change.
+// paletteEntries are the commands the palette runs, by title. When a list
+// has Wave 2 commands, Quick Open releases it on leaving command mode.
 func (a *app) paletteEntries() []paletteEntry {
 	if a.palette != nil {
 		return a.palette
@@ -103,7 +105,7 @@ func (a *app) paletteEntries() []paletteEntry {
 		t := locales.In(language)
 		titles := map[string]string{}
 		if i18n.Locale() != language {
-			for _, cmd := range a.commandsIn(t) {
+			for _, cmd := range a.appendWaveCommands(a.commandsIn(t), t) {
 				titles[cmd.id] = groupTitle(commandGroup(t, cmd.id), cmd.label)
 			}
 		}
@@ -111,7 +113,14 @@ func (a *app) paletteEntries() []paletteEntry {
 	}
 	shown := locales.In(i18n.Locale())
 	english, chinese := matchedTitles("en"), matchedTitles("zh-Hans")
-	for _, cmd := range a.commandsIn(shown) {
+	base := a.commandsIn(shown)
+	cmds := a.appendWaveCommands(base, shown)
+	extended := len(cmds) > len(base)
+	if extended || a.quick.extendedPalette {
+		a.quick.stale = true
+	}
+	a.quick.extendedPalette = extended
+	for _, cmd := range cmds {
 		if cmd.id == "go.commands" {
 			continue
 		}

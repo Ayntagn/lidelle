@@ -44,11 +44,8 @@ type pluginPicker struct {
 }
 
 // openPluginPicker shows a plugin's items; done gets the index of the one
-// chosen, or -1. A box already open answers -1 first.
+// chosen, or -1. A box it replaces answers -1 once the new state is set.
 func (a *app) openPluginPicker(items []pickItem, placeholder string, done func(int)) {
-	if pk := &a.pluginPick; pk.open && pk.done != nil {
-		pk.done(-1)
-	}
 	a.picksOpened++
 	labels := make([]string, len(items))
 	for i, it := range items {
@@ -60,16 +57,26 @@ func (a *app) openPluginPicker(items []pickItem, placeholder string, done func(i
 			labels[i] += " " + it.Description
 		}
 	}
-	a.pluginPick = pluginPicker{open: true, stale: true, items: items, labels: labels, placeholder: placeholder, icon: iconPlug, done: done}
+	if previous := a.replacePluginPicker(pluginPicker{
+		open: true, stale: true, items: items, labels: labels, placeholder: placeholder, icon: iconPlug, done: done,
+	}); previous != nil {
+		previous(-1)
+	}
+}
+
+// replacePluginPicker detaches the old state before its callback can open
+// another picker.
+func (a *app) replacePluginPicker(next pluginPicker) func(int) {
+	done := a.pluginPick.done
+	a.pluginPick = next
+	return done
 }
 
 func (a *app) closePluginPicker(chosen int) {
-	pk := &a.pluginPick
-	if !pk.open {
+	if !a.pluginPick.open {
 		return
 	}
-	done := pk.done
-	pk.open, pk.done = false, nil
+	done := a.replacePluginPicker(pluginPicker{})
 	if a.focus != paneTerminal {
 		a.focusColumn()
 	}
@@ -100,7 +107,11 @@ func (a *app) pluginPickerView(c *ui.Context) {
 		}
 	}
 	// Return on nothing found shakes the box, as the palette does.
+	opened := a.picksOpened
 	choose := func(i int) {
+		if !pk.open || a.picksOpened != opened {
+			return
+		}
 		if i < 0 || i >= len(pk.results) {
 			pk.shook = c.Now()
 			return
@@ -173,7 +184,12 @@ func (a *app) pluginPickRow(c *ui.Context, i int, m workspace.Match) {
 		row.ScrollIntoView()
 	}
 	if row.Clicked() {
-		a.post(func() { a.closePluginPicker(m.Index) })
+		opened := a.picksOpened
+		a.post(func() {
+			if a.picksOpened == opened {
+				a.closePluginPicker(m.Index)
+			}
+		})
 	}
 	row.Transition(hoverFade)
 	row.Children(func() {
