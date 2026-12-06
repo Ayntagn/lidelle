@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"strings"
 	"testing"
@@ -11,29 +12,32 @@ import (
 
 func TestNativeCaretSettlesAndResumesEditing(t *testing.T) {
 	var a app
-	var clock, now time.Time
+	builds := 0
 	buf := ui.NewTextBuffer("hello")
 	tt := ui.NewTester(func(c *ui.Context) {
+		builds++
 		root := ui.Column(c).Fill()
 		a.idleFrame(c, root)
-		if start := nativeBlinkClock(c); start != nil {
-			clock = *start
-		}
-		now = c.Now()
 		root.Children(func() { ui.TextAreaBufferBase(c, buf).Label("Editor").Fill() })
 	}, 640, 444)
 	if err := tt.Click("Editor"); err != nil {
 		t.Fatal(err)
 	}
+	visible := bytes.Clone(tt.Image().Pix)
+	before := builds
+	tt.Advance(time.Second/2 + 100*time.Millisecond)
+	if bytes.Equal(visible, tt.Image().Pix) || builds != before {
+		t.Fatal("caret blink should repaint without building the view")
+	}
 	tt.Advance(caretIdle + time.Second)
-	tt.Frame()
-	if age := now.Sub(clock); age != 60*caretBlink {
-		t.Fatalf("idle native blink phase: %v", age)
+	if !bytes.Equal(visible, tt.Image().Pix) || builds != before {
+		t.Fatal("the idle caret should remain visible without rebuilding")
 	}
 	tt.Type("x")
-	tt.Frame()
-	if age := now.Sub(clock); age >= caretBlink || !strings.Contains(buf.String(), "x") {
-		t.Fatalf("typing did not restore the native blink: age %v, text %q", age, buf.String())
+	visible = bytes.Clone(tt.Image().Pix)
+	tt.Advance(600 * time.Millisecond)
+	if bytes.Equal(visible, tt.Image().Pix) || !strings.Contains(buf.String(), "x") {
+		t.Fatalf("typing did not restore the caret blink: text %q", buf.String())
 	}
 }
 

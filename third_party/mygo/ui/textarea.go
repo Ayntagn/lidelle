@@ -140,6 +140,15 @@ func (a *area) edited(b *buffer, first int, old []paragraph, after int) {
 // sync gets the heights in step with the buffer and the layouts' params,
 // which a new width or style changes.
 func (a *area) sync(b *buffer, params text.Params) {
+	// Unwrapped paragraphs keep their heights when the box changes
+	// width. A paragraph that needs to realign does so when it is used.
+	if params.NoWrap {
+		previous := a.params
+		previous.Width = params.Width
+		if params == previous {
+			a.params.Width = params.Width
+		}
+	}
 	if params != a.params {
 		for i := range b.paras {
 			pr := &b.paras[i]
@@ -190,9 +199,10 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 		n := b.end(p) - b.start(p) + utf8.RuneCountInString(compose)
 		spans = text.EncodeSpans([]text.Span{{End: n, ObjectWidth: hiddenWidth}})
 	} else {
-		spans, block, gap = ed.rangeKey(b.start(p), b.end(p)), -1, ed.gapAbove(p)
+		spans, block, gap = ed.rangeKeyKeeping(b.start(p), b.end(p), pr.spans), -1, ed.gapAbove(p)
 	}
-	if pr.layout != nil && pr.compose == compose && pr.spans == spans && pr.block == block && pr.gap == gap {
+	if pr.layout != nil && pr.compose == compose && pr.spans == spans && pr.block == block && pr.gap == gap &&
+		a.sameParagraphWidth(pr.layout) {
 		return pr.layout
 	}
 	t := b.text(p)
@@ -227,6 +237,11 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 	pr.layout, pr.compose, pr.spans, pr.block, pr.gap, pr.h, pr.known = l, compose, spans, block, gap, l.Height, true
 	pr.guessed = false
 	return l
+}
+
+func (a *area) sameParagraphWidth(l *text.Layout) bool {
+	return l.Params.Width == a.params.Width || a.params.NoWrap &&
+		(a.params.Align == text.Left || a.params.Align == text.Start && !l.Lines[0].RTL)
 }
 
 // sampleWords is a line of words whose letters average how wide a column
@@ -559,7 +574,7 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 		l := a.paraLayout(ed, i)
 		y := oy + float32(a.hs.top(i)-a.scroll)
 		start, end := b.start(i), b.end(i)
-		_, sp := ed.rangeSpans(start, end)
+		sp := ed.rangePaint(start, end)
 		p.textBackgrounds(l, ox, y, ts, sp)
 		if focused {
 			for _, selected := range ed.selectedRanges() {
@@ -593,18 +608,10 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 			}
 		}
 	}
-	if focused && !ed.readOnly {
-		rt := e.c.rt
-		phase := e.c.now.Sub(rt.blinkStart)
-		const blink = 530 * time.Millisecond
-		if (phase/blink)%2 == 0 {
-			x, y, h := a.caretAt(ed, ed.caret, ed.composeCaret)
-			p.add(scene.Op{Kind: scene.OpFill, Rect: p.snap(Rect{ox + x, oy + float32(y-a.scroll), 0, h}), Color: t.Accent.scene(), Wide: p.wide(t.Accent, Color{}, Color{}), Opacity: p.opacity})
-			op := &p.s.Ops[len(p.s.Ops)-1]
-			op.Rect.W = max(round(p.scale), 1)
-		}
-		if phase < 30*time.Second {
-			e.c.After(blink - phase%blink)
-		}
+	if focused && !ed.readOnly && p.caretVisible() {
+		x, y, h := a.caretAt(ed, ed.caret, ed.composeCaret)
+		p.add(scene.Op{Kind: scene.OpFill, Rect: p.snap(Rect{ox + x, oy + float32(y-a.scroll), 0, h}), Color: t.Accent.scene(), Wide: p.wide(t.Accent, Color{}, Color{}), Opacity: p.opacity})
+		op := &p.s.Ops[len(p.s.Ops)-1]
+		op.Rect.W = max(round(p.scale), 1)
 	}
 }

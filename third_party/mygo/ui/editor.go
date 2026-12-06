@@ -82,11 +82,13 @@ type editor struct {
 	blockFn func(p *Painter, b TextBlock, r Rect)
 	// gaps put room above paragraphs (TextGaps), sorted by paragraph.
 	gaps []TextGap
-	// paintStyles, paintSpans and painted hold what rangeSpans returns to
-	// paint a text, used again for the next: painting keeps none.
+	// Span buffers are reused between paragraphs. A layout keeps a copy
+	// of its encoded style, and painting keeps none of the buffers.
 	paintStyles []text.Span
 	paintSpans  []Span
 	painted     spanPaint
+	shapeStyles []text.Span
+	spanKey     []byte
 	// layout is what the last frame laid out of a single-line input or a
 	// selectable text; area lays out a text area (textarea.go).
 	layout           *text.Layout

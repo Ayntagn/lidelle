@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"lidelle/internal/kernel/text"
 )
 
 func TestPagedEditFrozenOriginalAndConflict(t *testing.T) {
@@ -167,6 +169,35 @@ func TestReplaceWindowKeepsUpdatedBytesAndVersion(t *testing.T) {
 	all, err := model.ReadWindow(ctx, 0, 32)
 	if err != nil || all.Text != "héllo\nnext line\n" {
 		t.Fatalf("window edits produced %q, error %v", all.Text, err)
+	}
+}
+
+func TestReplaceWindowGrowsAndKeepsMixedOffsets(t *testing.T) {
+	ctx := t.Context()
+	input := "first\r\nsecond\rthird\n" + strings.Repeat("keep reading\n", maxWindow)
+	model, err := NewPaged(strings.NewReader(input), int64(len(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	page, err := model.ReadWindow(ctx, 0, maxWindow)
+	if err != nil || page.End != maxWindow || page.EOF {
+		t.Fatalf("initial window ends at %d, EOF %v, error %v", page.End, page.EOF, err)
+	}
+	updated := "first\n世界econd\n" + page.Text[len("first\nsecond\n"):]
+	next, changed, err := model.ReplaceWindow(page, 6, 7, updated)
+	if err != nil || !changed || next.Text != updated || next.End != maxWindow+5 || next.EOF {
+		t.Fatalf("updated window length %d, end %d, EOF %v, changed %v, error %v", len(next.Text), next.End, next.EOF, changed, err)
+	}
+	if off, err := next.PhysicalOffset(len("first\n世界econd\n")); err != nil || off != int64(len("first\r\n世界econd\r")) {
+		t.Fatalf("updated offset %d, error %v", off, err)
+	}
+	if next.endingAt(len("first\n世界econd\n")) != text.CR || page.endingAt(len("first\nsecond\n")) != text.CR {
+		t.Fatal("the edit did not preserve line endings in both revisions")
+	}
+	restored, changed, err := model.ReplaceWindow(next, 6, 12, page.Text)
+	if err != nil || !changed || restored.Text != page.Text || restored.End != page.End {
+		t.Fatalf("restored window length %d, end %d, changed %v, error %v", len(restored.Text), restored.End, changed, err)
 	}
 }
 

@@ -165,7 +165,11 @@ func (sp Span) style(base Style) Style {
 // Params a value layouts are cached by.
 func EncodeSpans(spans []Span) string {
 	var scratch [96]byte
-	b := scratch[:0]
+	return string(AppendSpans(scratch[:0], spans))
+}
+
+// AppendSpans appends the layout key for spans to b.
+func AppendSpans(b []byte, spans []Span) []byte {
 	str := func(s string) {
 		b = binary.AppendUvarint(b, uint64(len(s)))
 		b = append(b, s...)
@@ -190,7 +194,7 @@ func EncodeSpans(spans []Span) string {
 		}
 		str(sp.Lang)
 	}
-	return string(b)
+	return b
 }
 
 // DecodeSpans reads what EncodeSpans wrote.

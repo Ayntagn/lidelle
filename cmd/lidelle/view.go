@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	_ "embed"
 	"fmt"
-	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -1085,9 +1084,11 @@ func (a *app) dropMark(c *ui.Context) {
 func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
 	p := a.pal
 	d := t.ed
+	path := t.path()
 	var parts []crumb
-	if path := t.path(); path != "" {
-		parts = crumbsOf(path, a.root, homeDir())
+	if path != "" {
+		col.pathCrumbs.update(path, a.root, homeDir())
+		parts = col.pathCrumbs.parts
 	} else if t.diff != nil && t.diff.commit != nil && t.diff.commit.pr != nil {
 		parts = []crumb{{locales.PullRequest(), ""}, {t.name(), ""}}
 	} else if t.diff != nil && t.diff.commit != nil && t.diff.commit.from != "" {
@@ -1128,7 +1129,7 @@ func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
 		for i, part := range parts {
 			last := i == len(parts)-1
 			if last {
-				icon, col := fileIcon(p, cmp.Or(t.path(), part.name))
+				icon, col := fileIcon(p, cmp.Or(path, part.name))
 				switch {
 				case t.diff != nil && t.diff.commit != nil && t.diff.commit.pr != nil:
 					icon, col = iconPullRequest, p.accent
@@ -1143,8 +1144,8 @@ func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
 				// A folder: its files in a box below it.
 				k := &a.crumbs
 				on := k.open && k.tab == t && k.dir == part.dir
-				b := ui.ButtonBase(c.Key("crumb:"+part.dir)).Height(crumbsH-6).Padding(0, 4).Margin(0, -4).Radius(4).
-					AlignItems(ui.Center).Shrink(0).Label(locales.CrumbsFolderTip(part.name))
+				b := ui.ButtonBase(c.Key(col.pathCrumbs.keys[i])).Height(crumbsH-6).Padding(0, 4).Margin(0, -4).Radius(4).
+					AlignItems(ui.Center).Shrink(0).Label(col.pathCrumbs.labels[i])
 				if on || b.Hovered() {
 					b.Background(p.hover)
 				}
@@ -1167,7 +1168,12 @@ func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
 				// lists them.
 				k := &a.crumbs
 				on := k.open && k.self && k.tab == t
-				label := locales.CrumbsCurrentFileTip(part.name)
+				label := ""
+				if path != "" {
+					label = col.pathCrumbs.labels[i]
+				} else {
+					label = locales.CrumbsCurrentFileTip(part.name)
+				}
 				b := ui.ButtonBase(c.Key("crumb-file")).Height(crumbsH-6).Padding(0, 5).Margin(0, -5, 0, 0).Radius(4).
 					AlignItems(ui.Center).Shrink(1).MinWidth(24).Label(label)
 				if on || b.Hovered() {
@@ -1345,6 +1351,38 @@ type statusVisibility struct {
 	language      bool
 }
 
+type statusLabels struct {
+	locale   string
+	fit, row int
+	position string
+	fitLines string
+	lines    string
+}
+
+func (s *statusLabels) setLocale() locales.Messages {
+	locale := i18n.Locale()
+	if s.locale != locale {
+		*s = statusLabels{locale: locale}
+	}
+	return locales.In(locale)
+}
+
+func (s *statusLabels) widthLabels(n int) (position, lines string) {
+	text := s.setLocale()
+	if s.fit != n || s.position == "" {
+		s.fit, s.position, s.fitLines = n, text.StatusPos(n, 999), text.LinesCount(n)
+	}
+	return s.position, s.fitLines
+}
+
+func (s *statusLabels) lineLabel(n int) string {
+	text := s.setLocale()
+	if s.row != n || s.lines == "" {
+		s.row, s.lines = n, text.LinesCount(n)
+	}
+	return s.lines
+}
+
 // statusFit returns which parts of the status bar show in width: as the
 // window narrows, the least needed go first, each only once the bar
 // would not hold it. The position is measured at its widest, so that the
@@ -1365,7 +1403,8 @@ func (a *app) statusFit(c *ui.Context, width float32) statusVisibility {
 		w  float32
 	}
 	// In the order they go.
-	var parts []part
+	var room [12]part
+	parts := room[:0]
 	add := func(on *bool, w float32) { parts = append(parts, part{on, w}) }
 	if m := a.themeMascot(); m != nil {
 		w, _ := m.size(1)
@@ -1414,7 +1453,8 @@ func (a *app) statusFit(c *ui.Context, width float32) statusVisibility {
 	default:
 		snap := d.buf.Snapshot()
 		n := snap.LineCount()
-		used += measure(locales.StatusPos(n, 999), false)
+		position, lines := a.status.widthLabels(n)
+		used += measure(position, false)
 		if a.prefs().Vim {
 			// The mode's badge, and the keys typed after it.
 			used += measure(d.vim.mode.String(), false) + 2*6
@@ -1434,7 +1474,7 @@ func (a *app) statusFit(c *ui.Context, width float32) statusVisibility {
 		eol := lineEndingLabel(d.ending)
 		add(&v.encoding, measure(d.encoding.label(), false))
 		folder()
-		add(&v.lines, measure(locales.LinesCount(n), false))
+		add(&v.lines, measure(lines, false))
 		add(&v.eol, measure(eol, false))
 		add(&v.indent, measure(d.indent.String(), false))
 		add(&v.language, measure(documentLanguageName(d.document), false))
@@ -1740,7 +1780,7 @@ func (a *app) statusBar(c *ui.Context) {
 		}
 		item("pos", pos, a.withKey(locales.GoToLineLabel(), "go.line"), nil, func() { a.openQuick(":") })
 		if visible.lines {
-			item("lines", locales.LinesCount(lineCount), "", nil, nil)
+			item("lines", a.status.lineLabel(lineCount), "", nil, nil)
 		}
 		menuItem(visible.indent, "indent", d.indent.String(), locales.Indentation(), func(m *ui.Menu) {
 			if m.Item(locales.CmdSelIndentTabs()).Checked(d.indent.tabs).Chosen() {
@@ -1791,11 +1831,12 @@ func abs(n int) int {
 var welcomeLogo []byte
 
 var logo = sync.OnceValue(func() *ui.Bitmap {
-	art, err := png.Decode(bytes.NewReader(welcomeLogo))
+	art, err := ui.DecodeBitmap(welcomeLogo)
 	if err != nil {
 		panic(err)
 	}
-	return ui.NewBitmap(art)
+	art.ReleasePixels()
+	return art
 })
 
 // welcome shows while no file is open: what to start with, and the

@@ -36,7 +36,8 @@ type column struct {
 	tabScroll  ui.ScrollState
 	tabWheelTo float32
 	// body is where the tab shown is, which a tab dragged is dropped on.
-	body ui.Handle
+	body       ui.Handle
+	pathCrumbs pathCrumbs
 	// filesOver is set while files dragged from another app are over the
 	// column, as the frame before found.
 	filesOver bool

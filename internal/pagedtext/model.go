@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -16,6 +18,10 @@ import (
 )
 
 const Threshold = 512 << 10
+
+// WindowEditSlack lets a visible page grow during a series of edits before
+// it is read again at its ordinary size.
+const WindowEditSlack = 1024
 
 var (
 	ErrDiskConflict = errors.New("document changed on disk")
@@ -123,9 +129,8 @@ func (p *Paged) ReplaceWindow(page Page, from, to int, updated string) (Page, bo
 	replacement := updated[from:end]
 	changed, err := p.Replace(page, from, to, replacement)
 	if err != nil || !changed ||
-		len(page.crlf) != 0 || len(page.cr) != 0 ||
 		strings.ContainsAny(page.Text[from:to], "\n") || strings.ContainsAny(replacement, "\r\n") ||
-		len(updated) > maxWindow {
+		len(updated)+len(page.crlf) > maxWindow+WindowEditSlack {
 		return Page{}, changed, err
 	}
 	p.mu.RLock()
@@ -133,9 +138,26 @@ func (p *Paged) ReplaceWindow(page Page, from, to int, updated string) (Page, bo
 	if p.closed || p.version != page.version+1 || len(p.mappings[len(p.mappings)-1].repairs) != 0 {
 		return Page{}, true, nil
 	}
+	delta := len(updated) - len(page.Text)
+	page.crlf = shiftEndings(page.crlf, from, delta)
+	page.cr = shiftEndings(page.cr, from, delta)
 	page.Text, page.version = updated, p.version
-	page.End = page.Start + int64(len(updated))
+	page.End += int64(delta)
 	return page, true, nil
+}
+
+// An edit without line breaks changes only the offsets of endings after it.
+// Other views can still hold the old page and its offset tables.
+func shiftEndings(offsets []uint16, from, delta int) []uint16 {
+	if delta == 0 || len(offsets) == 0 || int(offsets[len(offsets)-1]) <= from {
+		return offsets
+	}
+	first := sort.Search(len(offsets), func(i int) bool { return int(offsets[i]) > from })
+	offsets = slices.Clone(offsets)
+	for i := first; i < len(offsets); i++ {
+		offsets[i] = uint16(int(offsets[i]) + delta)
+	}
+	return offsets
 }
 
 // Apply edits normalized UTF-8 byte spans as one undo step. The spans must be

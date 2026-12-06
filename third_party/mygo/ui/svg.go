@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -34,6 +35,7 @@ import (
 // paths for those.
 type SVG struct {
 	doc  *svg.Doc
+	load func() *svg.Doc
 	id   uint64
 	w, h float32
 }
@@ -58,6 +60,26 @@ func MustParseSVG(data []byte) *SVG {
 		panic("ui: " + err.Error())
 	}
 	return s
+}
+
+// LazySVG is for bundled artwork with known dimensions. It can take part
+// in layout immediately and parses its SVG only when the shapes are drawn.
+// As with MustParseSVG, invalid artwork panics.
+func LazySVG(w, h float32, data func() []byte) *SVG {
+	return &SVG{id: lastSVG.Add(1), w: w, h: h, load: sync.OnceValue(func() *svg.Doc {
+		doc, err := svg.Parse(data())
+		if err != nil {
+			panic("ui: " + err.Error())
+		}
+		return doc
+	})}
+}
+
+func (s *SVG) document() *svg.Doc {
+	if s.load != nil {
+		return s.load()
+	}
+	return s.doc
 }
 
 // Size returns the size the SVG says it has, its width and height or
@@ -228,10 +250,11 @@ func (p *Painter) drawIcon(s *SVG, r Rect, c Color, rotate float32) {
 func (rt *engine) rasterizeIcon() (int, int, []byte) {
 	j := &rt.svgs.job
 	img := rt.canvasFor(j.cw, j.ch)
+	doc := j.s.document()
 	if j.rotate != 0 {
-		j.s.doc.DrawRotated(img, color.NRGBA{A: 255}, float64(j.w), float64(j.h), float64(j.rotate), nil)
+		doc.DrawRotated(img, color.NRGBA{A: 255}, float64(j.w), float64(j.h), float64(j.rotate), nil)
 	} else {
-		j.s.doc.Draw(img, color.NRGBA{A: 255}, false, nil)
+		doc.Draw(img, color.NRGBA{A: 255}, false, nil)
 	}
 	n := j.cw * j.ch
 	if cap(rt.svgs.mask) < n {
@@ -270,7 +293,7 @@ func (p *Painter) drawSVG(s *SVG, box Rect, fit Fit, radius [4]float32, current 
 	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
 		return
 	}
-	if !s.doc.UsesCurrentColor() {
+	if !s.document().UsesCurrentColor() {
 		current = Color{}
 	}
 	// Pictures are bitmaps in sRGB: current draws there as its nearest
@@ -313,7 +336,7 @@ func (rt *engine) picture(k pictureKey) *scene.Image {
 		img = scene.NewImageRGBA(k.w, k.h, make([]byte, k.w*k.h*4))
 	}
 	c := k.color
-	k.s.doc.Draw(&image.RGBA{Pix: img.Pix, Stride: k.w * 4, Rect: image.Rect(0, 0, k.w, k.h)}, color.NRGBA{c.R, c.G, c.B, c.A}, k.stretch, svgFonts{rt.text})
+	k.s.document().Draw(&image.RGBA{Pix: img.Pix, Stride: k.w * 4, Rect: image.Rect(0, 0, k.w, k.h)}, color.NRGBA{c.R, c.G, c.B, c.A}, k.stretch, svgFonts{rt.text})
 	img.Changed()
 	pics[k] = &picture{img: img, used: rt.frame}
 	return img

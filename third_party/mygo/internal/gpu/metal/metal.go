@@ -436,8 +436,10 @@ type Renderer struct {
 	// under it). pre fetches the drawables of frames following each
 	// other, and pending is a frame waiting for its drawable (present.go).
 	synced, holes bool
-	pre           presenter
-	pending       pendingFrame
+	// backdrop is whether the layer's drawables can be sampled.
+	backdrop bool
+	pre      presenter
+	pending  pendingFrame
 	// post runs a function on the main thread (SetPost), fetched has the
 	// presenter's thread draw pending through it, and wake is what Ready
 	// was given while a frame was pending.
@@ -514,9 +516,7 @@ func New(layer uintptr) (r *Renderer, err error) {
 		}
 		send(ml, "setDevice:", r.device)
 		send(ml, "setPixelFormat:", pixelFormatBGRA8Unorm)
-		// Effects read their backdrops from the drawable, which their
-		// passes sample then.
-		send(ml, "setFramebufferOnly:", 0)
+		send(ml, "setFramebufferOnly:", 1)
 		// Two drawables are too few: on a ProMotion display, frames
 		// waited for one most of each refresh. Three, as Core
 		// Animation makes while a window animates, also let both instance
@@ -1583,6 +1583,22 @@ func hasHoles(s *scene.Scene) bool {
 	return false
 }
 
+// needsBackdrop checks the effects that sample this render target. Effects
+// in a canvas use that canvas's shader-readable texture instead.
+func needsBackdrop(s *scene.Scene) bool {
+	if len(s.Effects) == 0 {
+		return false
+	}
+	for _, op := range s.Ops {
+		if op.Kind == scene.OpEffect && op.Start >= 0 && int(op.Start) < len(s.Effects) {
+			if effect := s.Effects[op.Start].Effect; effect != nil && effect.Backdrop {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Ready reports whether a frame following the last one can draw at once,
 // as none waits for its drawable (present.go); otherwise wake runs, on the
 // main thread, once it has.
@@ -1623,7 +1639,9 @@ func (r *Renderer) render(s *scene.Scene) error {
 		// pixels a DIP, not more a point.
 		scale /= float64(s.Zoom)
 	}
-	changes := r.layerChanges(s, scale)
+	backdrop := needsBackdrop(s)
+	changeBackdrop := r.backdrop != backdrop
+	changes := r.layerChanges(s, scale) || changeBackdrop
 	if r.pending.cb != 0 {
 		// A frame not paced by the display, as a resize's, draws after
 		// the one waiting for its drawable, which fetches none for it
@@ -1636,11 +1654,20 @@ func (r *Renderer) render(s *scene.Scene) error {
 		// No drawable is being fetched while the layer changes.
 		r.pre.wait()
 	}
+	if changeBackdrop {
+		r.pre.drain()
+		on := uintptr(1)
+		if backdrop {
+			on = 0
+		}
+		send(r.layer, "setFramebufferOnly:", on)
+		r.backdrop = backdrop
+	}
 	r.cur = &r.formats[0]
 	if r.wide {
 		r.cur = &r.formats[1]
 	}
-	changed := r.setLayerWide(r.wide)
+	changed := r.setLayerWide(r.wide) || changeBackdrop
 	changed = r.fit(s.Width, s.Height, scale) || changed
 	// A frame changing the layer, or showing web views, which move with
 	// the window's other changes, presents with the Core Animation

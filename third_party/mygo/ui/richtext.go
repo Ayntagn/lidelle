@@ -195,6 +195,19 @@ func encodeSpans(spans []Span) string {
 func (rt *engine) richParams(width float32, spans []Span) text.Params {
 	t := rt.c.theme
 	style := text.Style{Family: t.Font, Size: t.FontSize, Lang: rt.lang}
+	if len(spans) == 1 {
+		s := spans[0]
+		p := text.Params{Text: s.Text, Width: width, Style: style}
+		sp := spanStyle(s, 0)
+		if sp != (text.Span{}) {
+			sp.End = utf8.RuneCountInString(s.Text)
+			if sp != rt.lastSpan {
+				rt.lastSpan, rt.lastSpanKey = sp, text.EncodeSpans([]text.Span{sp})
+			}
+			p.Spans = rt.lastSpanKey
+		}
+		return p
+	}
 	// Views measure the same spans frame after frame.
 	for i := range rt.measured {
 		m := &rt.measured[i]
@@ -234,7 +247,16 @@ type measuredSpans struct {
 func (p *Painter) RichText(x, y, width float32, spans ...Span) (w, h float32) {
 	l := p.rt.text.Layout(p.rt.richParams(width, spans))
 	t := p.rt.c.theme
-	p.textLayout(l, x, y, t.Text, textStyle{size: t.FontSize}, newSpanPaint(spans))
+	color := t.Text
+	var paint *spanPaint
+	if len(spans) == 1 && !spanDecorated(spans[0]) {
+		if spans[0].Color.A > 0 {
+			color = spans[0].Color
+		}
+	} else {
+		paint = newSpanPaint(spans)
+	}
+	p.textLayout(l, x, y, color, textStyle{size: t.FontSize}, paint)
 	return l.Width, l.Height
 }
 
@@ -261,12 +283,20 @@ type spanPaint struct {
 }
 
 func newSpanPaint(spans []Span) *spanPaint {
-	sc := &spanCache{}
-	sc.update(spans)
-	if !sc.paints {
+	if !slices.ContainsFunc(spans, func(s Span) bool { return s.Color.A > 0 || spanDecorated(s) }) {
 		return nil
 	}
-	return &spanPaint{spans: spans, styles: sc.styles}
+	styles := make([]text.Span, len(spans))
+	end := 0
+	for i, s := range spans {
+		end += utf8.RuneCountInString(s.Text)
+		styles[i].End = end
+	}
+	return &spanPaint{spans: spans, styles: styles}
+}
+
+func spanDecorated(s Span) bool {
+	return s.Underline || s.WavyUnderline || s.Strikethrough || s.Background.A > 0
 }
 
 // paintSpans returns how to paint the spans of the element's text, which

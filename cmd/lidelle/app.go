@@ -231,6 +231,7 @@ type app struct {
 	filter   explorerFilter
 	// crumbs is the box a folder of the breadcrumbs opens.
 	crumbs  crumbsPicker
+	status  statusLabels
 	fileRow int
 	// explorerSel are the files and folders Shift and Cmd choose with the
 	// row chosen, by their paths, none while it is chosen alone;

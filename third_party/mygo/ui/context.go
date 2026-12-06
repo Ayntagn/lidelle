@@ -98,6 +98,7 @@ func (c *context) reset(now time.Time, w, h float32) {
 	}
 	c.rt.epoch++
 	c.rt.beginInputs()
+	c.rt.caretStart = time.Time{}
 	if uint32(c.rt.epoch) == 0 {
 		c.rt.arena.rt = nil
 		c.rt.arena = &elementOwner{rt: c.rt}
@@ -410,6 +411,15 @@ func (rt *engine) instant() bool { return rt.instantFrame == rt.frame && rt.fram
 // After asks for another frame after d, for something that changes with
 // time, such as a clock.
 func (c *context) After(d time.Duration) { c.rt.scheduleAt(c.now.Add(d)) }
+
+// LastCaretActivity is when the window last reset its text caret on input.
+func (c *context) LastCaretActivity() time.Time { return c.rt.blinkStart }
+
+// SetCaretBlink sets the blink phase from start and keeps the caret visible
+// after activeFor. A zero duration keeps it visible immediately.
+func (c *context) SetCaretBlink(start time.Time, activeFor time.Duration) {
+	c.rt.caretStart, c.rt.caretFor = start, activeFor
+}
 
 // ReadClipboard returns the text on the clipboard, and WriteClipboard
 // puts text there, for widgets that copy and paste themselves. Call them

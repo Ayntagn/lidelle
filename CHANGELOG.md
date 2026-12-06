@@ -5,6 +5,10 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Typing in a newly edited tab updates its unsaved indicator immediately.
+- Large files keep visible lines laid out when you edit without changing line breaks.
+- Idle editor carets stop redrawing the window, and native windows release more graphics memory after input stops.
+- Startup loads icons and translations as their controls need them.
 - Use **Signature Help** and **Quick Fix…** for language server signatures and single-file fixes.
 - Jump between matching source, test and header files with **Go to Related File**.
 - Use **Add Cursors to Line Ends** to place a caret on each selected line.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -21,6 +22,31 @@ import (
 // folder, as a commit's.
 type crumb struct {
 	name, dir string
+}
+
+type pathCrumbs struct {
+	path, root, home, locale string
+	parts                    []crumb
+	labels, keys             []string
+}
+
+func (p *pathCrumbs) update(path, root, home string) {
+	locale := i18n.Locale()
+	if p.path == path && p.root == root && p.home == home && p.locale == locale {
+		return
+	}
+	p.path, p.root, p.home, p.locale = path, root, home, locale
+	p.parts = crumbsOf(path, root, home)
+	p.labels, p.keys = make([]string, len(p.parts)), make([]string, len(p.parts))
+	msgs := locales.In(locale)
+	for i, part := range p.parts {
+		if part.dir != "" {
+			p.labels[i] = msgs.CrumbsFolderTip(part.name)
+			p.keys[i] = "crumb:" + part.dir
+		} else {
+			p.labels[i] = msgs.CrumbsCurrentFileTip(part.name)
+		}
+	}
 }
 
 // crumbsOf returns the crumbs of a file's path: from the folder open in

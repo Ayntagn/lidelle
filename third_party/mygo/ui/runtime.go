@@ -137,6 +137,8 @@ type engine struct {
 
 	// measured are the last spans laid out outside elements (richParams).
 	measured     [8]measuredSpans
+	lastSpan     text.Span
+	lastSpanKey  string
 	nextMeasured int
 	paths        paths
 	svgs         svgs
@@ -407,6 +409,8 @@ type engine struct {
 	access      bool
 	accessNodes int
 	blinkStart  time.Time
+	caretStart  time.Time
+	caretFor    time.Duration
 	inFrame     bool
 	dark        bool
 	darkKnown   bool

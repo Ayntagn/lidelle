@@ -115,7 +115,10 @@ func (a *app) explorerRows() explorerTree {
 		if kids == nil {
 			return nil
 		}
-		paths := make([]string, 0, len(kids))
+		paths := kids
+		if v.compact {
+			paths = make([]string, 0, len(kids))
+		}
 		for _, first := range kids {
 			path, name := first, filepath.Base(first)
 			if v.compact && (parent == a.root || !workspace.Skipped(filepath.Base(parent))) {
@@ -165,7 +168,9 @@ func (a *app) explorerRows() explorerTree {
 				}
 			}
 			v.rows[path] = explorerRow{first: first, name: name, parent: parent, depth: depth, visible: visible}
-			paths = append(paths, path)
+			if v.compact {
+				paths = append(paths, path)
+			}
 		}
 		return paths
 	}

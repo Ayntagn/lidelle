@@ -178,7 +178,7 @@ func (e *node) paintInput(p *Painter) {
 	}
 	var sp *spanPaint
 	if !ed.password {
-		_, sp = ed.rangeSpans(0, ed.buf.n)
+		sp = ed.rangePaint(0, ed.buf.n)
 	}
 	p.textBackgrounds(l, ox, oy, ts, sp)
 	if focused {
@@ -196,22 +196,30 @@ func (e *node) paintInput(p *Painter) {
 			p.Fill(Rect{ox + r.X, oy + r.Y + r.H - 2, r.W, 1}, ts.color, 0)
 		}
 	}
-	if focused && !ed.readOnly {
-		rt := e.c.rt
-		phase := e.c.now.Sub(rt.blinkStart)
-		const blink = 530 * time.Millisecond
-		if (phase/blink)%2 == 0 {
-			x, y, h := l.CaretAt(text.CaretPosition{Index: ed.displayIndex(ed.caret) + ed.composeCaret, Affinity: ed.caretAffinity})
-			p.add(scene.Op{Kind: scene.OpFill, Rect: p.snap(Rect{ox + x, oy + y, 0, h}), Color: t.Accent.scene(), Wide: p.wide(t.Accent, Color{}, Color{}), Opacity: p.opacity})
-			op := &p.s.Ops[len(p.s.Ops)-1]
-			op.Rect.W = max(round(p.scale), 1)
-		}
-		if phase < 30*time.Second {
-			e.c.After(blink - phase%blink)
-		}
+	if focused && !ed.readOnly && p.caretVisible() {
+		x, y, h := l.CaretAt(text.CaretPosition{Index: ed.displayIndex(ed.caret) + ed.composeCaret, Affinity: ed.caretAffinity})
+		p.add(scene.Op{Kind: scene.OpFill, Rect: p.snap(Rect{ox + x, oy + y, 0, h}), Color: t.Accent.scene(), Wide: p.wide(t.Accent, Color{}, Color{}), Opacity: p.opacity})
+		op := &p.s.Ops[len(p.s.Ops)-1]
+		op.Rect.W = max(round(p.scale), 1)
 	}
 	p.popClip()
 	p.clip = saved
+}
+
+// The focused caret stays visible once the user pauses. Blinking only
+// changes its paint, so it does not need to rebuild the view or its text.
+func (p *Painter) caretVisible() bool {
+	const blink = 530 * time.Millisecond
+	start, rest := p.rt.caretStart, p.rt.caretFor
+	if start.IsZero() {
+		start, rest = p.rt.blinkStart, 30*time.Second
+	}
+	phase := max(0, p.Now().Sub(start))
+	if phase >= rest {
+		return true
+	}
+	p.After(min(blink-phase%blink, rest-phase))
+	return (phase/blink)%2 == 0
 }
 
 // rangeSpans returns the TextRanges in runes start up to end of the text,
@@ -228,8 +236,17 @@ func (ed *editor) rangeSpans(start, end int) (string, *spanPaint) {
 // end lay out, as rangeSpans does, without how to paint them: a layout
 // needs no more, and a text only colored costs nothing.
 func (ed *editor) rangeKey(start, end int) string {
-	key, _ := ed.styleRanges(ed.inReach(start), start, end, false)
+	return ed.rangeKeyKeeping(start, end, "")
+}
+
+func (ed *editor) rangeKeyKeeping(start, end int, previous string) string {
+	key, _ := ed.styleRanges(ed.inReach(start), start, end, false, true, previous)
 	return key
+}
+
+func (ed *editor) rangePaint(start, end int) *spanPaint {
+	_, paint := ed.styleRanges(ed.inReach(start), start, end, true, false, "")
+	return paint
 }
 
 // inReach returns the ranges from the first that can reach rune start.
@@ -250,12 +267,11 @@ func (ed *editor) inReach(start int) []TextRange {
 // spansOf is rangeSpans of ranges, sorted and apart: those from the first
 // starting at end or later are out of reach.
 func (ed *editor) spansOf(ranges []TextRange, start, end int) (string, *spanPaint) {
-	return ed.styleRanges(ranges, start, end, true)
+	return ed.styleRanges(ranges, start, end, true, true, "")
 }
 
-// styleRanges is spansOf, building how to paint the ranges only if paint
-// is set. Without it, it builds nothing unless a range changes the layout.
-func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (string, *spanPaint) {
+// styleRanges builds the paint runs or a shape key, as requested.
+func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint, shape bool, previous string) (string, *spanPaint) {
 	reach := len(ranges)
 	if !paint {
 		shaped := false
@@ -291,7 +307,7 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 	if paint {
 		styles, spans = ed.paintStyles[:0], ed.paintSpans[:0]
 	} else {
-		styles = make([]text.Span, 0, 2*reach+1)
+		styles = ed.shapeStyles[:0]
 	}
 	at := 0
 	add := func(from, to int, r *TextRange) {
@@ -328,16 +344,24 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 		painted = painted || r.paints()
 	}
 	key := ""
-	if shaped {
-		key = text.EncodeSpans(styles)
+	if shaped && shape {
+		ed.spanKey = text.AppendSpans(ed.spanKey[:0], styles)
+		key = previous
+		if key != string(ed.spanKey) {
+			key = string(ed.spanKey)
+		}
 	}
 	var sp *spanPaint
 	if paint {
+		clear(ed.paintStyles[min(len(styles), len(ed.paintStyles)):])
 		ed.paintStyles, ed.paintSpans = styles, spans
 		if painted {
 			ed.painted = spanPaint{spans: spans, styles: styles}
 			sp = &ed.painted
 		}
+	} else {
+		clear(ed.shapeStyles[min(len(styles), len(ed.shapeStyles)):])
+		ed.shapeStyles = styles
 	}
 	return key, sp
 }

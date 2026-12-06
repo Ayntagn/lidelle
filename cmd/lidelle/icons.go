@@ -13,7 +13,7 @@ import (
 
 // Icons from Lucide (ISC license), drawn in the color of the text.
 func lucide(body string) *ui.SVG {
-	return ui.MustParseSVG(lucideSVG(body))
+	return ui.LazySVG(24, 24, func() []byte { return lucideSVG(body) })
 }
 
 // lucideSVG is the SVG of the shapes body, drawn as Lucide's icons are.

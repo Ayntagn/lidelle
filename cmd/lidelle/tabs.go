@@ -188,12 +188,12 @@ func (a *app) tabStrip(c *ui.Context, col *column) {
 						x.Children(func() {
 							switch {
 							case t.ed != nil && t.ed.dirty() && !x.Hovered():
-								ui.Box(c.Key("dot")).Size(8, 8).Radius(4).Background(p.text.Alpha(0.7)).Transition(dotPop)
+								ui.Box(c.Key("dot")).Size(8, 8).Radius(4).Background(p.text.Alpha(0.7))
 							case t.pinned && !x.Hovered():
 								// A pinned tab shows its pin, the cross under the pointer.
 								ui.Icon(c.Key("pin"), iconPin).FontSize(12).TextColor(p.muted).Transition(crossFade)
 							case active || hovered || x.Hovered():
-								ui.Icon(c.Key("x"), iconX).FontSize(13).TextColor(p.muted).Transition(crossFade)
+								ui.Icon(c.Key("x"), iconX).FontSize(13).TextColor(p.muted)
 							}
 						})
 						if x.Clicked() {

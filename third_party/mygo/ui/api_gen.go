@@ -325,6 +325,15 @@ func (_handle *Context) DisableAnimations() {
 	_ctx.DisableAnimations()
 }
 
+// LastCaretActivity is when the window last reset its text caret on input.
+func (_handle *Context) LastCaretActivity() time.Time {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return *new(time.Time)
+	}
+	return _ctx.LastCaretActivity()
+}
+
 // Locale returns the language the app shows (mygo.App.Locale), a BCP 47
 // tag such as "en" or "zh-Hans", for what the view says in it. Text is in
 // it unless an element says otherwise (Element.Lang). A frame follows its
@@ -448,6 +457,16 @@ func (_handle *Context) Router() *Router {
 		return nil
 	}
 	return _ctx.Router()
+}
+
+// SetCaretBlink sets the blink phase from start and keeps the caret visible
+// after activeFor. A zero duration keeps it visible immediately.
+func (_handle *Context) SetCaretBlink(start time.Time, activeFor time.Duration) {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return
+	}
+	_ctx.SetCaretBlink(start, activeFor)
 }
 
 // SetTheme makes the frame use t, for the window's root and the widgets

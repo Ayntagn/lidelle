@@ -210,8 +210,9 @@ func (d *editor) flushPagedEdit() error {
 	var window pagedtext.Page
 	var changed bool
 	var err error
-	if abs(len(value)-min(viewportBytes, len(old))) <= 1024 &&
-		(s.window.EOF || len(value) >= viewportBytes-1024) {
+	bytesAfter := s.window.End - s.window.Start + int64(len(value)-len(old))
+	if bytesAfter <= viewportBytes+pagedtext.WindowEditSlack &&
+		(s.window.EOF || bytesAfter >= viewportBytes-pagedtext.WindowEditSlack) {
 		window, changed, err = d.paged.ReplaceWindow(s.window, from, to, value)
 	} else {
 		changed, err = d.paged.Replace(s.window, from, to, replacement)

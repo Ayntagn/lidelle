@@ -33,8 +33,8 @@ import (
 // typed functions for the keys of an app's catalog, which register it
 // (Register), so that an app rarely uses a Catalog itself.
 //
-// A Catalog reads the file of a language when it first formats a message
-// in it, and keeps it. It is safe for concurrent use.
+// A Catalog reads the file of a language on first use and parses messages
+// as they are requested. It is safe for concurrent use.
 type Catalog struct {
 	source    string
 	namespace string // of a library's catalog
@@ -68,7 +68,8 @@ type langMsgs struct {
 	fsys fs.FS
 	file string
 	once sync.Once
-	msgs map[string]*Message
+	raw  map[string]string
+	msgs sync.Map // message key to *Message, including nil for invalid messages
 }
 
 // langs returns the languages of the catalog, source first.
@@ -371,13 +372,22 @@ func (c *Catalog) message(tag, key string) *Message {
 	if l == nil {
 		return nil
 	}
-	l.once.Do(func() { l.msgs = l.load() })
-	return l.msgs[key]
+	l.once.Do(func() { l.raw = l.load() })
+	if m, ok := l.msgs.Load(key); ok {
+		return m.(*Message)
+	}
+	source, ok := l.raw[key]
+	if !ok {
+		return nil
+	}
+	m, _ := parseMessage(source)
+	cached, _ := l.msgs.LoadOrStore(key, m)
+	return cached.(*Message)
 }
 
-// load reads the messages of a language. A message that does not parse is
-// left out, as mygo generate reports it: its key falls back.
-func (l *langMsgs) load() map[string]*Message {
+// load keeps the sources of messages in a language. Metadata and the JSON
+// parse buffers can go as soon as the file has been read.
+func (l *langMsgs) load() map[string]string {
 	data, err := fs.ReadFile(l.fsys, path.Clean(l.file))
 	if err != nil {
 		return nil
@@ -386,7 +396,7 @@ func (l *langMsgs) load() map[string]*Message {
 	if json.Unmarshal(data, &raw) != nil {
 		return nil
 	}
-	msgs := make(map[string]*Message, len(raw))
+	msgs := make(map[string]string)
 	for key, v := range raw {
 		if strings.HasPrefix(key, "@") {
 			continue
@@ -395,9 +405,7 @@ func (l *langMsgs) load() map[string]*Message {
 		if json.Unmarshal(v, &s) != nil {
 			continue
 		}
-		if m, err := parseMessage(s); err == nil {
-			msgs[key] = m
-		}
+		msgs[key] = s
 	}
 	return msgs
 }
