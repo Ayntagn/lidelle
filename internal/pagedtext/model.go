@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"lidelle/internal/fileio"
@@ -108,6 +109,33 @@ func (p *Paged) SetLineEnding(ending text.LineEnding) (bool, error) {
 
 func (p *Paged) Replace(page Page, from, to int, value string) (bool, error) {
 	return p.applyEdits(&page, []Edit{{Span: text.Span{Start: from, End: to}, Text: value}})
+}
+
+// ReplaceWindow applies an edit from a viewport's already updated text. A
+// nonempty returned page can keep using that viewport without reading it
+// back from the piece table.
+func (p *Paged) ReplaceWindow(page Page, from, to int, updated string) (Page, bool, error) {
+	end := len(updated) - (len(page.Text) - to)
+	if from < 0 || to < from || to > len(page.Text) || end < from ||
+		updated[:from] != page.Text[:from] || updated[end:] != page.Text[to:] {
+		return Page{}, false, ErrEdit
+	}
+	replacement := updated[from:end]
+	changed, err := p.Replace(page, from, to, replacement)
+	if err != nil || !changed ||
+		len(page.crlf) != 0 || len(page.cr) != 0 ||
+		strings.ContainsAny(page.Text[from:to], "\n") || strings.ContainsAny(replacement, "\r\n") ||
+		len(updated) > maxWindow {
+		return Page{}, changed, err
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed || p.version != page.version+1 || len(p.mappings[len(p.mappings)-1].repairs) != 0 {
+		return Page{}, true, nil
+	}
+	page.Text, page.version = updated, p.version
+	page.End = page.Start + int64(len(updated))
+	return page, true, nil
 }
 
 // Apply edits normalized UTF-8 byte spans as one undo step. The spans must be

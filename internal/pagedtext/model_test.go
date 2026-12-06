@@ -141,6 +141,35 @@ func benchmarkLog(b *testing.B, size int) string {
 	return file
 }
 
+func TestReplaceWindowKeepsUpdatedBytesAndVersion(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "events.log")
+	if err := os.WriteFile(path, []byte("héllo\nnext line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model, _, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	page, err := model.ReadWindow(ctx, 0, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := "h世界llo\n"
+	edited, changed, err := model.ReplaceWindow(page, 1, 3, updated)
+	if err != nil || !changed || edited.Text != updated || edited.End != int64(len(updated)) {
+		t.Fatalf("edit returned %+v, changed %v, error %v", edited, changed, err)
+	}
+	if _, changed, err := model.ReplaceWindow(edited, 1, 7, page.Text); err != nil || !changed {
+		t.Fatalf("updated window could not be edited again: changed %v, error %v", changed, err)
+	}
+	all, err := model.ReadWindow(ctx, 0, 32)
+	if err != nil || all.Text != "héllo\nnext line\n" {
+		t.Fatalf("window edits produced %q, error %v", all.Text, err)
+	}
+}
+
 func BenchmarkPagedOpen(b *testing.B) {
 	ctx := context.Background()
 	for _, mb := range []int{8, 32} {

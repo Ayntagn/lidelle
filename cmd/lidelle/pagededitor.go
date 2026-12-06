@@ -38,7 +38,15 @@ type pagedEditor struct {
 	lexVersion      uint64
 	lexFirst        int
 	lexLast         int
+	lexLanguage     text.LanguageID
+	lexRows         []pagedSyntaxRow
 	widths          [64]pagedLineWidth
+}
+
+type pagedSyntaxRow struct {
+	text          string
+	before, after syntax.LineState
+	tokens        []syntax.Token
 }
 
 type pagedLineWidth struct {
@@ -192,14 +200,40 @@ func (d *editor) flushPagedEdit() error {
 			return d.pagedAfterEdit(start + pagedNormalizedLen(replacement))
 		}
 	}
+	previous := s.bufVersion
 	s.bufVersion = s.buf.Version()
 	if from == to && replacement == "" {
 		return nil
 	}
-	changed, err := d.paged.Replace(s.window, from, to, replacement)
+	// Let the window's end move a little as the user types. Keep its
+	// bounds close to the normal size so scrolling still works in pages.
+	var window pagedtext.Page
+	var changed bool
+	var err error
+	if abs(len(value)-min(viewportBytes, len(old))) <= 1024 &&
+		(s.window.EOF || len(value) >= viewportBytes-1024) {
+		window, changed, err = d.paged.ReplaceWindow(s.window, from, to, value)
+	} else {
+		changed, err = d.paged.Replace(s.window, from, to, replacement)
+	}
 	if err != nil {
 		_ = d.syncPagedWindow()
 		return err
+	}
+	if window.Text != "" {
+		s.window, s.version = window, s.version+1
+		caret := utf8.RuneCountInString(value[:from+len(replacement)])
+		dirty := s.buf.Snapshot().LineAt(caret)
+		for i := range s.widths {
+			hint := &s.widths[i]
+			if hint.version == previous && hint.line != dirty+1 {
+				hint.version = s.bufVersion
+			}
+		}
+		at := window.Start + int64(from+len(replacement))
+		s.sel, s.placed, s.reveal = [2]int64{at, at}, false, true
+		d.sel, d.caret = [2]int{caret, caret}, caret
+		return nil
 	}
 	if changed {
 		return d.pagedAfterEdit(s.normalizedStart + int64(from) + pagedNormalizedLen(replacement))
@@ -706,21 +740,31 @@ func (a *app) pagedSyntax(d *editor, snap ui.TextSnapshot, first, last int) []ui
 	}
 	s.lexVersion, s.lexPal, s.lexFirst, s.lexLast = snap.Version(), a.pal, first, last
 	s.lex = s.lex[:0]
+	if s.lexLanguage != language {
+		s.lexLanguage = language
+		clear(s.lexRows)
+	}
+	if s.lexRows == nil {
+		s.lexRows = make([]pagedSyntaxRow, 64)
+	}
 	var state syntax.LineState
-	var tokenBuffer [64]syntax.Token
-	tokens := tokenBuffer[:0]
 	for line := range last + 1 {
 		start, end := snap.LineRange(line)
 		if end-start > highlight.MaxLineRunes {
 			state = syntax.LineState{}
 			continue
 		}
-		value := snap.Slice(start, end)
-		tokens, state = syntax.AppendLineTokens(tokens[:0], language, value, state)
+		value := snap.Line(line)
+		row := &s.lexRows[line%len(s.lexRows)]
+		if row.text != value || row.before != state {
+			row.text, row.before = value, state
+			row.tokens, row.after = syntax.AppendLineTokens(row.tokens[:0], language, value, state)
+		}
+		state = row.after
 		if line < first {
 			continue
 		}
-		for _, token := range tokens {
+		for _, token := range row.tokens {
 			kind := pagedTokenKind(token.Kind)
 			if kind == highlight.Plain {
 				continue
