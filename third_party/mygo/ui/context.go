@@ -167,6 +167,15 @@ func (c *context) finish() {
 	c.dirty, c.spareDirty = c.used, 0
 }
 
+// releaseSpare drops the cleared arena chunks while the window is idle.
+// The last frame's nodes stay available for painting and input.
+func (c *context) releaseSpare() {
+	n := (c.used + chunkSize - 1) / chunkSize
+	clear(c.chunks[n:])
+	c.chunks = c.chunks[:n]
+	c.spare = nil
+}
+
 // clearArena drops what the first dirty elements reference, and keeps the
 // storage of keep elements and one chunk more.
 func clearArena(chunks [][]node, dirty, keep int) [][]node {

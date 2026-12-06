@@ -519,6 +519,9 @@ func (h *windowHost) idle() {
 		return
 	}
 	h.soft.Release()
+	h.rt.c.releaseSpare()
+	clear(h.rt.measured[:])
+	h.rt.svgs.canvas, h.rt.svgs.mask = nil, nil
 	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
 		s.Idle()
 	}
