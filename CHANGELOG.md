@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Quick Look comes to the foreground on macOS, and Escape in the Explorer closes the preview.
 - On macOS, Command-period opens Quick Fix and Shift-Option-I adds line-end carets without inserting an accent.
 - Typing in a newly edited tab updates its unsaved indicator immediately.
 - Large files keep visible lines laid out during edits within a line, including files with mixed line endings.

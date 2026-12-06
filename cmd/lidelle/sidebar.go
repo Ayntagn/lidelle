@@ -736,7 +736,7 @@ func (a *app) fileTree(c *ui.Context) {
 			action = func() { a.askUpload(a.root) }
 		}
 	})
-	if a.files.List.Shortcut(c, 0, ui.KeyEscape) && a.treeRename == nil {
+	if a.files.List.Shortcut(c, 0, ui.KeyEscape) && a.treeRename == nil && !a.closeQuickLook() {
 		if a.filter.previous != nil {
 			a.filter.query = ""
 			a.focusFiles = true

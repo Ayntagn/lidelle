@@ -183,6 +183,25 @@ func TestQuickLookReportsInvalidFiles(t *testing.T) {
 	hs.until("failed preview notice", func() bool { return hs.tt.HasText("Quick Look could not preview go.mod.") })
 }
 
+func TestQuickLookEscapeFromExplorerReapsPreview(t *testing.T) {
+	hs := newHarness(t, true)
+	a := hs.a
+	calls := fakeQuickLook(t, a)
+	mustClick(t, hs, 0, "main.go")
+	hs.key(0, ui.KeySpace)
+	call := awaitQuickLook(t, calls, hs.path("main.go"))
+
+	a.focusFiles = true
+	hs.until("Explorer focus", func() bool { return a.keyFocus == placeExplorer })
+	hs.key(0, ui.KeyEscape)
+	awaitQuickLookCancel(t, call)
+	call.done <- context.Canceled
+	hs.until("reaped preview", func() bool { return !quickLookRunning(a) })
+	if hs.tt.HasText("Quick Look could not preview main.go.") {
+		t.Fatal("closing the preview displayed an error")
+	}
+}
+
 func TestQuickLookCloseKeepsSCMFocus(t *testing.T) {
 	hs := newHarness(t, false)
 	a := hs.a
