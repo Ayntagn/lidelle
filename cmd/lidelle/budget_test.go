@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"lidelle/internal/git"
+	"lidelle/internal/pagedtext"
 )
 
 // budgetFrames is how many frames each budget takes the median of.
@@ -172,7 +173,7 @@ func TestBudgets(t *testing.T) {
 		// App-side mirrors currently refresh the document-wide paragraph cache.
 		// CI measured 6.26-9.40 ms; allow headroom for a shared runner.
 		{"type frame with snippet mirrors", 12 * time.Millisecond, false, func(t *testing.T, hs *harness) func() {
-			d := bigDoc(hs)
+			d := editableBudgetDoc(t, hs)
 			hs.place(d, 5000, 5000)
 			insertTestSnippet(hs, d, "${1:name} $1 ${2:value}$0")
 			t.Cleanup(func() { expectSnippetRanges(t, d) })
@@ -196,7 +197,7 @@ func TestBudgets(t *testing.T) {
 		// Typing at a caret on every "func" of the file: thousands of them,
 		// edited at once in one step of undo.
 		{"type frame with thousands of carets", 45 * time.Millisecond, false, func(t *testing.T, hs *harness) func() {
-			d := bigDoc(hs)
+			d := editableBudgetDoc(t, hs)
 			at := strings.Index(d.buf.String(), "func")
 			hs.place(d, at, at)
 			hs.key(ui.Super|ui.Shift, ui.KeyL)
@@ -206,7 +207,7 @@ func TestBudgets(t *testing.T) {
 			return func() { hs.tt.Type("a"); step(hs.tt) }
 		}},
 		{"select all occurrences", 30 * time.Millisecond, false, func(t *testing.T, hs *harness) func() {
-			d := bigDoc(hs)
+			d := editableBudgetDoc(t, hs)
 			at := strings.Index(d.buf.String(), "func")
 			return func() {
 				hs.place(d, at, at)
@@ -568,6 +569,31 @@ func bigDoc(hs *harness) *editor {
 	d := hs.a.activeEditor()
 	d.vscroll.Y = 4000
 	hs.settle()
+	return d
+}
+
+// Snippet mirrors and document-wide selections use the full-buffer editor.
+// Give them thousands of distinct lines without crossing the page threshold.
+func editableBudgetDoc(t *testing.T, hs *harness) *editor {
+	t.Helper()
+	var src strings.Builder
+	src.WriteString("package budget\n\n")
+	for i := range 2000 {
+		fmt.Fprintf(&src, "func row%d(v int) int {\n\treturn v + %d\n}\n\n", i, i)
+	}
+	if src.Len() >= pagedtext.Threshold {
+		t.Fatalf("full-buffer fixture grew to %d bytes", src.Len())
+	}
+	path := hs.path("editable.go")
+	if err := os.WriteFile(path, []byte(src.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hs.a.openFile(path, true)
+	hs.settle()
+	d := hs.a.activeEditor()
+	if d == nil || d.paged != nil || d.unread() {
+		t.Fatal("full-buffer fixture did not open editable")
+	}
 	return d
 }
 
