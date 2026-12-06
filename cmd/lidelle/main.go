@@ -1057,12 +1057,16 @@ func (m *lidelle) run(id string, win *mygo.Window) {
 // Asked again meanwhile, or while a window settles its changes, it
 // brings the question shown to the front.
 func (m *lidelle) beforeQuit() bool {
-	switch {
-	case m.life == lifeClosing:
-		return true
-	case m.settling():
+	if m.life != lifeClosing && m.settling() {
 		m.frontAsking()
 		return false
+	}
+	if !flushWave2BDrafts(m.wins) {
+		m.life = lifeOpen
+		return false
+	}
+	if m.life == lifeClosing {
+		return true
 	}
 	for _, w := range m.wins {
 		w.a.keepUntitled()

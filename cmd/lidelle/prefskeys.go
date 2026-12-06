@@ -73,7 +73,7 @@ var keyGroups = []struct {
 	{locales.MenuFile, []string{"file.", "remote."}},
 	{locales.MenuEdit, []string{"edit.", "markdown."}},
 	{locales.MenuSelection, []string{"sel."}},
-	{locales.MenuView, []string{"view.", "editor.", "image.", "mermaid."}},
+	{locales.MenuView, []string{"view.", "editor.", "image.", "mermaid.", "explorer."}},
 	{locales.MenuGo, []string{"go."}},
 	{locales.MenuGit, []string{"git.", "review."}},
 	{locales.MenuPlugins, []string{"plugins.", "script."}},
@@ -81,10 +81,7 @@ var keyGroups = []struct {
 	{locales.MenuHelp, []string{"help."}},
 }
 
-const (
-	viewKeyGroup    = 3
-	pluginsKeyGroup = 6
-)
+const pluginsKeyGroup = 6
 
 // keyGroup is the group of the command of id, of keyGroups: the last for
 // one of no menu.
@@ -96,9 +93,6 @@ func keyGroup(id string) int {
 	}
 	if plugins != nil && plugins.reg.CommandPlugin(id) != nil {
 		return pluginsKeyGroup
-	}
-	if id == cmdQuickLook {
-		return viewKeyGroup
 	}
 	return len(keyGroups) - 1
 }

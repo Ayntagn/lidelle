@@ -32,6 +32,8 @@ on the host.
 **View → Compact Folders** shows a chain of folders that each hold only one folder on one row, as
 `src/main/java/com/example`. The row's actions use its last folder.
 
+On macOS, press Space with a local file selected, or choose **Quick Look**, to open its system preview.
+
 ## Editor
 
 Tabs, line numbers, a highlighted caret line, and Chroma syntax highlighting. Files changed on disk reload unless you
@@ -76,6 +78,12 @@ Closing a changed file saves it without asking. Untitled files wait for ⌘S. Tu
 - Cut (⌘X) cuts the selection, or the entire line at the caret when nothing is selected. Undo restores it in one step.
 - Home goes to the first non-blank character of the line.
 - The status bar shows the file's indentation and line endings, and you can change either from there.
+- **Minify JSON** removes insignificant whitespace from an editable JSON buffer in one undoable edit.
+- **Go to Related File** jumps between related files in the same folder, such as a Go source file and its test.
+  It offers a picker when several files match.
+- A local folder can opt in to [EditorConfig](SETTINGS.md#folder-settings) rules for indentation, encoding and saving.
+- **Open Scratchpad** (⇧⌥⌘N on macOS, Ctrl+Alt+Shift+N on Windows and Linux) opens a shared text draft.
+  Lidelle saves the draft when you close it and keeps the draft open if saving fails.
 
 ### Multiple cursors
 
@@ -89,6 +97,8 @@ Type, delete, paste and undo at several places at once, as in VS Code.
   have no keys on Linux, as its desktops switch workspaces with Ctrl+Alt and the arrows; bind your own.
 - **Add Next Occurrence** (⌃⌘G on macOS, Ctrl+D on Windows and Linux) selects the word at the caret, then the next match each time: whole words when it
   started from a caret. **Select All Occurrences** (⇧⌘L) selects every match at once.
+- **Add Cursors to Line Ends** puts a caret at the end of each visible physical line covered by a selection.
+  Use ⇧⌥I on macOS or find the command in the palette.
 - Column selection selects the same columns on each line: drag with ⇧⌥ (Shift+Alt) or the middle button, or use
   **Column Select Up**, **Down**, **Left** and **Right** (⇧⌥⌘ with the arrows on macOS, Ctrl+Shift+Alt on Windows). Tabs and wide characters count
   by their width, and lines too short are left out.
@@ -623,6 +633,10 @@ search match opens with the match selected.
 
 ## Terminal
 
+**Run Project Task…** (⇧⌘B on macOS, Ctrl+Shift+B on Windows and Linux) finds tasks in the local project's
+Makefile, package.json, go.mod, Cargo.toml or pyproject.toml. The chosen task runs in a terminal that shows its
+output and exit code.
+
 Ghostty's emulator (libghostty-vt), in the panel or in a column tab. The panel is below the editors; **View → Panel
 Position**, the command palette's **Move Panel to Left**, **Right** and **Bottom**, and `keybindings.json`'s
 `workbench.action.positionPanelLeft` and its neighbours, and **Panel Position** in the menu of the panel's header, put
@@ -1082,8 +1096,14 @@ language servers, and they work on SSH folders with nothing installed on the hos
   to read or scroll it; it closes as the pointer leaves, and on Esc, a click or a key. Nothing shows where the server
   has nothing to say, while you drag or hold a modifier key, or with `editorHover` off.
 - An answer that comes after you opened Quick Open or another list leaves it be.
+- **Signature Help** shows the active function signature and highlights its current argument.
+  The language server can also trigger it while you type.
+- **Quick Fix…** lists fixes the language server offers for the selection. Supported single-file edits can
+  be applied and undone from the editor.
 - **Show Problems** lists every problem plugins found; the status bar counts them.
-- **Selection → Insert Snippet…** inserts a snippet of a plugin's. It shares placeholder editing with language
+- **Selection → Insert Snippet…** offers workspace, personal and plugin snippets. Put language-specific JSONC
+  files and `global.jsonc` in the workspace's `.lidelle/snippets` or the user data folder's `snippets` directory.
+  Snippets share placeholder editing with language
   server completions: Tab visits numbered placeholders in order, Shift+Tab goes back, and matching numbers edit
   together. Numbers may skip; `$0` is the final position, or the snippet's end when omitted.
 - A completion list takes Tab and Esc first. Otherwise Esc ends placeholder editing and keeps the text. Moving

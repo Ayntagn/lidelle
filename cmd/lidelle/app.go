@@ -802,6 +802,10 @@ func (a *app) docEditor(d *document) *editor {
 }
 
 func (a *app) saveActive() {
+	if a.scratchpad() != nil {
+		a.flushScratchpad()
+		return
+	}
 	t := a.activeTab()
 	if t != nil {
 		// Saving keeps a preview tab, changed or not.

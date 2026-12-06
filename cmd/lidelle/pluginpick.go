@@ -47,6 +47,14 @@ type pluginPicker struct {
 // chosen, or -1. A box it replaces answers -1 once the new state is set.
 func (a *app) openPluginPicker(items []pickItem, placeholder string, done func(int)) {
 	a.picksOpened++
+	next := pluginPicker{open: true, placeholder: placeholder, icon: iconPlug, done: done}
+	next.setItems(items)
+	if previous := a.replacePluginPicker(next); previous != nil {
+		previous(-1)
+	}
+}
+
+func (pk *pluginPicker) setItems(items []pickItem) {
 	labels := make([]string, len(items))
 	for i, it := range items {
 		if it.Icon != "" {
@@ -57,11 +65,7 @@ func (a *app) openPluginPicker(items []pickItem, placeholder string, done func(i
 			labels[i] += " " + it.Description
 		}
 	}
-	if previous := a.replacePluginPicker(pluginPicker{
-		open: true, stale: true, items: items, labels: labels, placeholder: placeholder, icon: iconPlug, done: done,
-	}); previous != nil {
-		previous(-1)
-	}
+	pk.items, pk.labels, pk.stale = items, labels, true
 }
 
 // replacePluginPicker detaches the old state before its callback can open
@@ -76,8 +80,9 @@ func (a *app) closePluginPicker(chosen int) {
 	if !a.pluginPick.open {
 		return
 	}
+	wave := a.wave2bPickerOpen()
 	done := a.replacePluginPicker(pluginPicker{})
-	if a.focus != paneTerminal {
+	if a.focus != paneTerminal && !wave {
 		a.focusColumn()
 	}
 	if done != nil {
@@ -142,7 +147,11 @@ func (a *app) pluginPickerView(c *ui.Context) {
 					}
 				})
 				if len(pk.results) == 0 {
-					ui.Text(c, locales.PluginPickNoMatches()).FontSize(13).TextColor(p.muted).Padding(12, 16)
+					message := a.wave2bPickerEmpty()
+					if message == "" {
+						message = locales.PluginPickNoMatches()
+					}
+					ui.Text(c, message).FontSize(13).TextColor(p.muted).Padding(12, 16)
 				} else if len(pk.results) > 200 {
 					if pk.moved {
 						pk.list.ScrollIntoView(pk.sel)

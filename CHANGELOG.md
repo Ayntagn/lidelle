@@ -5,6 +5,15 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Use **Signature Help** and **Quick Fix…** for language server signatures and single-file fixes.
+- Jump between matching source, test and header files with **Go to Related File**.
+- Use **Add Cursors to Line Ends** to place a caret on each selected line.
+- Use **Minify JSON** to compact the active JSON buffer in one undoable edit.
+- Enable EditorConfig in a local folder to apply its formatting and encoding rules on open and save.
+- Preview a selected local file with **Quick Look** in the macOS Explorer.
+- Use **Open Scratchpad** to keep a draft across projects.
+- Use **Run Project Task…** to run a discovered task and see its output and exit code in a terminal.
+- Choose workspace, personal and plugin snippets from **Insert Snippet…**.
 - On macOS, native windows start with less memory and release unused graphics resources sooner.
 - Syntax highlighting loads language grammars as files need them.
 - Typing in large files keeps unchanged lines laid out and reuses their syntax colors.

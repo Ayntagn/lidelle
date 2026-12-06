@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -28,6 +29,15 @@ func lostNote(host string) string {
 func (a *app) terminalExited(s *session, t *terminal.Terminal, code int) {
 	if s.term != t {
 		return // one restarted in its place
+	}
+	if s.task != nil {
+		if slices.Contains(a.terms, s) {
+			t.Feed([]byte("\r\n\x1b[0;2m" + fmt.Sprintf(wave2bText().TaskExited, code) + "\x1b[0m\r\n"))
+			if a.root == s.dir {
+				a.gitChanged()
+			}
+		}
+		return
 	}
 	if s.hc != "" {
 		a.hcExited(s, t)

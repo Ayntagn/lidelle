@@ -92,6 +92,7 @@ takes its default.
 | `autoSave`              | `true`        | `true`, `false`                                             | **File → Auto Save**                           |
 | `wordWrap`              | `false`       | `true`, `false`                                             | **View → Word Wrap**                           |
 | `trimTrailingWhitespace` | `false`      | `true`, `false`                                             |                                                |
+| `editorConfig`          | `false`       | `true`, `false` for local folders                            | **Settings → Editor** in the folder's settings |
 | `columnGuides`          | `[]`          | Integer column widths, such as `[80, 120]`                  |                                                |
 | `tabSize`               | `4`           | `1` to `8`                                                  |                                                |
 | `jsonlMode`             | `""`          | `""` (table), `"source"`                                    | **View → Open JSON Lines As**                  |
@@ -309,6 +310,10 @@ differ in width lines them up only roughly.
   formatting, in one step that **Undo** takes back. In Markdown, two or more spaces ending a line of text stay, as
   they make a line break. Auto Save leaves the line the caret is on. **Trim Trailing Whitespace** in the command
   palette trims the file now.
+- **`editorConfig`** lets a local folder apply matching `.editorconfig` rules when opening and saving files.
+  It supports `indent_style`, `indent_size`, `tab_width`, `end_of_line`, `charset`, `trim_trailing_whitespace`
+  and `insert_final_newline`. Turn it on in the folder's settings or with **Use EditorConfig for This Folder**
+  in the command palette. Encoding and whole-file save rules apply to files opened in the full buffer.
 - **`tabSize`** is how many columns a tab takes in the editor, the same on every system. It doesn't change
   what a key inserts: a file indented with spaces keeps its own indent size.
 - **`jsonlMode`** is how JSON Lines files, .jsonl and .ndjson, open: as a table, a row per line and a column per
@@ -528,7 +533,7 @@ window. **File → Open Folder Settings (JSON)** opens the file, and creates it 
 window, choose the folder in the menu at the top right: it lists only the preferences a folder can set, and the arrow
 beside one returns it to your setting.
 
-A folder can set these: `autoSave`, `wordWrap`, `columnGuides`, `trimTrailingWhitespace`, `jsonlMode`, `searchFollowSymlinks`, `markdownMode`, `previewMermaid`, `previewMath`,
+A folder can set these: `autoSave`, `wordWrap`, `columnGuides`, `trimTrailingWhitespace`, `editorConfig`, `jsonlMode`, `searchFollowSymlinks`, `markdownMode`, `previewMermaid`, `previewMath`,
 `terminalCopyOnSelect`, `diffHighlight`, `diffWhitespace`, `diffContext`, `diffCrossFiles`, `mergeAutoApply`,
 `blame`, `aiModel`, `vim`, `vimCtrlKeys`, `formatOnSave`, `organizeImportsOnSave`, `fixAllOnSave` and `formatters`.
 

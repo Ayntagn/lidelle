@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,10 +16,11 @@ import (
 	"lidelle/locales"
 )
 
-// snippet is a snippet of a plugin's, in VS Code's format.
+// snippet is a code snippet in VS Code's format.
 type snippet struct {
 	name, prefix, description string
 	body                      string
+	source                    snippetSource
 }
 
 // snippetsFor are the snippets the plugins have for a language, and for
@@ -37,27 +39,45 @@ func snippetsFor(lang string) []snippet {
 			if err != nil {
 				continue
 			}
-			var file map[string]struct {
-				Prefix      json.RawMessage `json:"prefix"`
-				Body        json.RawMessage `json:"body"`
-				Description string          `json:"description"`
-			}
-			if json.Unmarshal(keymap.StripJSONC(data), &file) != nil {
-				continue
-			}
-			for name, s := range file {
-				body := stringOrLines(s.Body, "\n")
-				for _, prefix := range stringsOf(s.Prefix) {
-					out = append(out, snippet{name: name, prefix: prefix, description: s.Description, body: body})
-				}
-				if len(stringsOf(s.Prefix)) == 0 {
-					out = append(out, snippet{name: name, prefix: name, description: s.Description, body: body})
-				}
+			if parsed, err := parseSnippets(data, 0); err == nil {
+				out = append(out, parsed...)
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].prefix < out[j].prefix })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].prefix < out[j].prefix })
 	return out
+}
+
+func parseSnippets(data []byte, limit int) ([]snippet, error) {
+	var file map[string]struct {
+		Prefix      json.RawMessage `json:"prefix"`
+		Body        json.RawMessage `json:"body"`
+		Description string          `json:"description"`
+	}
+	if err := json.Unmarshal(keymap.StripJSONC(data), &file); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(file))
+	for name := range file {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var out []snippet
+	for _, name := range names {
+		s := file[name]
+		body := strings.Join(stringsOf(s.Body), "\n")
+		prefixes := stringsOf(s.Prefix)
+		if len(prefixes) == 0 {
+			prefixes = []string{name}
+		}
+		for _, prefix := range prefixes {
+			out = append(out, snippet{name: name, prefix: prefix, description: s.Description, body: body, source: snippetPlugin})
+			if limit > 0 && len(out) == limit {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
 }
 
 func stringsOf(raw json.RawMessage) []string {
@@ -70,29 +90,39 @@ func stringsOf(raw json.RawMessage) []string {
 	return list
 }
 
-func stringOrLines(raw json.RawMessage, sep string) string {
-	return strings.Join(stringsOf(raw), sep)
-}
-
 // insertSnippet asks for a snippet of the document's language and puts it
 // at the selection.
 func (a *app) insertSnippet() {
+	if a.loadsClosed || a.wave2bModalOpen() {
+		return
+	}
 	d := a.textEditor()
 	if d == nil {
 		return
 	}
-	list := snippetsFor(languageOf(d.document))
+	root, lang := a.root, languageOf(d.document)
+	text := wave2bText()
+	userDir, err := wave2bDataDir()
+	if err != nil {
+		a.tell(note{message: snippetReadFailure(text.SnippetUser, "snippets", err)})
+	}
+	list := localSnippets(root, userDir, lang, func(scope snippetSource, name string, err error) {
+		a.tell(note{message: snippetReadFailure(scope.label(text), name, err)})
+	})
+	list = append(list, snippetsFor(lang)...)
 	if len(list) == 0 {
-		a.tell(note{message: locales.SnippetsNone(languageOf(d.document))})
+		a.tell(note{message: locales.SnippetsNone(lang)})
 		return
 	}
 	items := make([]pickItem, len(list))
 	for i, s := range list {
-		items[i] = pickItem{Label: s.prefix, Description: s.name, Detail: s.description, Icon: "braces"}
+		items[i] = pickItem{Label: s.prefix, Description: s.source.label(text) + " · " + s.name, Detail: s.description, Icon: "braces"}
 	}
-	a.openPluginPicker(items, locales.SnippetsPlaceholder(), func(i int) {
-		if i >= 0 {
-			a.queueEdit(d, func(d *editor) { expandSnippet(d, list[i].body, a.snippetVars(d)) })
+	a.openWave2BPicker(items, locales.SnippetsPlaceholder(), func(i int) {
+		if i >= 0 && i < len(list) && a.root == root && a.activeEditor() == d {
+			body := list[i].body
+			a.focusColumn()
+			a.queueEdit(d, func(d *editor) { expandSnippet(d, body, a.snippetVars(d)) })
 		}
 	})
 }
