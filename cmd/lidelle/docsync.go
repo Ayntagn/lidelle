@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"lidelle/internal/editorconfig"
 	"lidelle/internal/remote"
 	"lidelle/locales"
 )
@@ -76,6 +77,13 @@ func (a *app) nextSave(d *document) {
 	if d.sync != syncIdle || len(d.queued) == 0 {
 		return
 	}
+	config, err := a.configForSave(d)
+	if err != nil {
+		d.waiters, d.queued = d.queued, nil
+		a.answerSaves(d, err)
+		return
+	}
+	d.editorConfigIndent(config)
 	format := slices.ContainsFunc(d.queued, func(w saveWaiter) bool { return w.format })
 	actions := slices.ContainsFunc(d.queued, func(w saveWaiter) bool { return w.actions })
 	if d.paged == nil && (format || actions) {
@@ -95,6 +103,12 @@ func (a *app) nextSave(d *document) {
 		}
 	}
 	d.waiters, d.queued = d.queued, nil
+	if config != (editorconfig.Properties{}) {
+		ending, encoding := a.applySaveConfig(d, config)
+		a.answerSaves(d, d.saveLocalSnapshot(ending, encoding))
+		a.nextSave(d)
+		return
+	}
 	if d.paged == nil {
 		a.trimOnSave(d, d.waiters)
 	}

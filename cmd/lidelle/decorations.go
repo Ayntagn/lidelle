@@ -52,7 +52,8 @@ func (a *app) decorate(d *editor, snap ui.TextSnapshot, first, last int) *decora
 	// measured against, read at once.
 	w := d.window(snap, first-maxLineScan, last+maxLineScan+1)
 	// indentOf returns a line's indent in columns, -1 for a blank line.
-	indentOf := w.indent
+	tabStop := d.indent.tabWidth()
+	indentOf := func(line int) int { return w.indent(line, tabStop) }
 	lines := snap.LineCount()
 	// level returns a line's indent level; a blank line takes the deeper
 	// of the lines around it, so that the guides go on through it.
@@ -121,7 +122,8 @@ func (a *app) decorate(d *editor, snap ui.TextSnapshot, first, last int) *decora
 	dc.words = dc.words[:0]
 	if d.sel[0] == d.sel[1] {
 		if at, pair, ok := matchBracket(snap, caret); ok {
-			dc.brackets = append(dc.brackets, a.runeRectOf(snap, at, at+1), a.runeRectOf(snap, pair, pair+1))
+			f := a.editorFont(d)
+			dc.brackets = append(dc.brackets, f.runeRectOf(snap, at, at+1), f.runeRectOf(snap, pair, pair+1))
 		}
 	}
 	a.findWords(d, snap, first, last)
@@ -129,11 +131,11 @@ func (a *app) decorate(d *editor, snap ui.TextSnapshot, first, last int) *decora
 }
 
 // runeRectOf returns where the runes start up to end, on one line, are.
-func (a *app) runeRectOf(snap ui.TextSnapshot, start, end int) runeRect {
+func (f codeFont) runeRectOf(snap ui.TextSnapshot, start, end int) runeRect {
 	line := snap.LineAt(start)
 	s, e := snap.LineRange(line)
-	x0 := a.textWidth(snap.Slice(s, start))
-	x1 := a.textWidth(snap.Slice(s, min(end, e)))
+	x0 := f.width(snap.Slice(s, start))
+	x1 := f.width(snap.Slice(s, min(end, e)))
 	return runeRect{line, x0, max(x1, x0+2)}
 }
 
@@ -194,6 +196,7 @@ func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode
 // word at the caret, or of the text selected on one line.
 func (a *app) findWords(d *editor, snap ui.TextSnapshot, first, last int) {
 	dc := &d.deco
+	f := a.editorFont(d)
 	if a.find.open && len(a.find.matches) > 0 {
 		return // find shows its matches instead
 	}
@@ -253,8 +256,8 @@ func (a *app) findWords(d *editor, snap ui.TextSnapshot, first, last int) {
 			}
 			dc.words = append(dc.words, runeRect{
 				line: i,
-				x0:   a.textWidth(text[:k]),
-				x1:   a.textWidth(text[:end]),
+				x0:   f.width(text[:k]),
+				x1:   f.width(text[:end]),
 			})
 			if len(dc.words) > 400 {
 				return
@@ -358,6 +361,7 @@ func (a *app) selectedWhitespace(d *editor, snap ui.TextSnapshot, first, last in
 	if sa == sb {
 		return nil
 	}
+	f := a.editorFont(d)
 	var out []whitespaceMark
 	for i := max(first, snap.LineAt(sa)); i <= min(last, snap.LineAt(sb)); i++ {
 		s, e := snap.LineRange(i)
@@ -380,11 +384,11 @@ func (a *app) selectedWhitespace(d *editor, snap ui.TextSnapshot, first, last in
 			var w float32
 			switch {
 			case r == '\t':
-				w = a.font.afterTab(x) - x
+				w = f.afterTab(x) - x
 			case ascii:
-				w = a.font.charW
+				w = f.charW
 			default:
-				w = a.textWidth(text[:j]) - x
+				w = f.width(text[:j]) - x
 			}
 			if k >= from && (r == ' ' || r == '\t') && len(out) < 4000 {
 				out = append(out, whitespaceMark{line: i, x0: x, x1: x + w, tab: r == '\t'})

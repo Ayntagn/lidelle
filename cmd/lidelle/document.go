@@ -14,6 +14,7 @@ import (
 
 	"lidelle/internal/gitmarks"
 	"lidelle/internal/highlight"
+	"lidelle/internal/kernel/text"
 	"lidelle/internal/pagedtext"
 	"lidelle/internal/plugin"
 	"lidelle/internal/settings"
@@ -85,19 +86,19 @@ type document struct {
 	// savedSnap is the text on disk, which undoing back to makes the
 	// document clean again.
 	savedSnap ui.TextSnapshot
-	crlf      bool // saved with CRLF line endings
+	ending    text.LineEnding
 	// encoding is the one the file is written in, nil for UTF-8.
 	encoding *textEncoding
 	// longLine is the first line, from 1, of the text longer than
 	// maxLineBytes, 0 for none. Only a file of JSON Lines has one: its
 	// table shows it, and in place of its source the editor says why not.
-	longLine int
-	diskCRLF bool     // the file on disk has CRLF line endings
-	trimmed  trimSeen // the text last found without trailing whitespace
-	hl       *highlight.Highlighter
-	indent   indentStyle
-	hist     history
-	git      gitmarks.Marks
+	longLine   int
+	diskEnding text.LineEnding
+	trimmed    trimSeen // the text last found without trailing whitespace
+	hl         *highlight.Highlighter
+	indent     indentStyle
+	hist       history
+	git        gitmarks.Marks
 	// marks are vim mode's marks in the text, which move with its edits:
 	// those of m, and ' for where the cursor jumped from. changed is where
 	// the last change was, the mark . of vim. tracked are offsets that a
@@ -438,13 +439,13 @@ func (d *document) dirty() bool {
 				return true
 			}
 		}
-		return d.paged.Modified() || d.crlf != d.diskCRLF
+		return d.paged.Modified() || d.ending != d.diskEnding
 	}
 	snap := d.buf.Snapshot()
 	if d.path == "" && d.savedSnap.Len() == 0 && snap.Len() == 0 {
-		return d.crlf != d.diskCRLF
+		return d.ending != d.diskEnding
 	}
-	return snap.Version() != d.saved || d.crlf != d.diskCRLF
+	return snap.Version() != d.saved || d.ending != d.diskEnding
 }
 
 func (d *document) editVersion() uint64 {
@@ -486,7 +487,9 @@ func readDocument(id int, path string, notify func()) (*document, error) {
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	}
 	d := newDocument(id, path, string(data), highlight.New(highlight.Lexer(path), notify))
-	d.crlf, d.diskCRLF = crlf, crlf
+	if crlf {
+		d.ending, d.diskEnding = text.CRLF, text.CRLF
+	}
 	d.encoding = enc
 	return d, nil
 }
@@ -546,7 +549,7 @@ func (d *document) save() error {
 		return d.savePaged()
 	}
 	if !vfs.IsRemote(d.path) {
-		return d.saveLocalSnapshot()
+		return d.saveLocalSnapshot(d.ending, d.encoding)
 	}
 	snap, data, err := d.encode()
 	if err != nil {
@@ -555,7 +558,7 @@ func (d *document) save() error {
 	if _, err := vfs.WriteFile(d.path, data, 0o644); err != nil {
 		return err
 	}
-	d.wrote(snap, d.crlf)
+	d.wrote(snap, d.ending)
 	return nil
 }
 
@@ -567,24 +570,24 @@ func (d *document) encode() (ui.TextSnapshot, []byte, error) {
 	b.Grow(snap.ByteLen())
 	snap.WriteTo(&b)
 	data := b.Bytes()
-	if d.crlf {
-		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
+	if sep := endingSeparator(d.ending); sep != "\n" {
+		data = bytes.ReplaceAll(data, []byte("\n"), []byte(sep))
 	}
 	data, err := encodeText(data, d.encoding)
 	return snap, data, err
 }
 
-// wrote marks the text snap, with line endings crlf, the file's.
-func (d *document) wrote(snap ui.TextSnapshot, crlf bool) {
+// wrote marks the text snap with the line endings written to the file.
+func (d *document) wrote(snap ui.TextSnapshot, ending text.LineEnding) {
 	d.savedSnap, d.saved = snap, snap.Version()
 	d.diskTold = false
-	d.diskCRLF = crlf
+	d.diskEnding = ending
 }
 
 // measureWidest measures the longest line of the whole document.
 func (d *document) measureWidest() {
 	snap := d.buf.Snapshot()
-	w := &widthCounter{}
+	w := &widthCounter{tabStop: d.indent.tabWidth()}
 	snap.WriteTo(w)
 	d.widest = max(w.widest, w.col)
 	d.widestVersion = snap.Version()
@@ -592,7 +595,7 @@ func (d *document) measureWidest() {
 
 // widthCounter finds the longest line, in columns, of what is written to
 // it.
-type widthCounter struct{ col, widest int }
+type widthCounter struct{ col, widest, tabStop int }
 
 func (w *widthCounter) Write(p []byte) (int, error) {
 	for i := 0; i < len(p); {
@@ -603,7 +606,8 @@ func (w *widthCounter) Write(p []byte) (int, error) {
 			w.col = 0
 			i++
 		case c == '\t':
-			w.col += tabWidth() - w.col%tabWidth()
+			width := max(w.tabStop, 1)
+			w.col += width - w.col%width
 			i++
 		case c < utf8.RuneSelf:
 			w.col++
@@ -619,10 +623,14 @@ func (w *widthCounter) Write(p []byte) (int, error) {
 
 // columns returns how many columns s takes, with tabs to the next stop.
 func columns(s string) int {
+	return columnsWithTabs(s, tabWidth())
+}
+
+func columnsWithTabs(s string, tabStop int) int {
 	col := 0
 	for _, r := range s {
 		if r == '\t' {
-			col += tabWidth() - col%tabWidth()
+			col += tabStop - col%tabStop
 		} else {
 			col++
 		}

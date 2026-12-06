@@ -368,7 +368,7 @@ func (a *app) completionView(c *ui.Context, d *editor) {
 }
 
 func (a *app) completionBox(c *ui.Context, d *editor) *ui.Element {
-	s, f, view := &a.completion, a.font, d.lastView
+	s, f, view := &a.completion, a.editorFont(d), d.lastView
 	snap := d.buf.Snapshot()
 	g := a.geometry(d, snap.LineCount())
 	var x, top, bottom float32

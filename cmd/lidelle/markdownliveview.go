@@ -1132,7 +1132,7 @@ func (a *app) liveArea(c *ui.Context, d *editor, area ui.Element, f liveFrame) {
 			}
 		}
 	})
-	d.git.Refresh(d.path, snap, a.post)
+	d.refreshGitMarks(snap, a.post)
 
 	// The blocks rendered, over the room their lines keep, within the view.
 	if len(blocks) == 0 {

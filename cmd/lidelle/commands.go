@@ -126,10 +126,10 @@ func (a *app) commandsIn(t locales.Messages) []command {
 				a.editAll(cmd)()
 			}
 		}},
-		{"sel.indentTabs", t.CmdSelIndentTabs(), "", a.editActive(func(d *editor) { d.indent.tabs = true })},
-		{"sel.indent2", t.CmdSelIndentSpaces(2), "", a.editActive(func(d *editor) { d.indent = indentStyle{size: 2} })},
-		{"sel.indent4", t.CmdSelIndentSpaces(4), "", a.editActive(func(d *editor) { d.indent = indentStyle{size: 4} })},
-		{"sel.indent8", t.CmdSelIndentSpaces(8), "", a.editActive(func(d *editor) { d.indent = indentStyle{size: 8} })},
+		{"sel.indentTabs", t.CmdSelIndentTabs(), "", a.editActive(func(d *editor) { d.setIndentStyle(indentStyle{tabs: true}) })},
+		{"sel.indent2", t.CmdSelIndentSpaces(2), "", a.editActive(func(d *editor) { d.setIndentStyle(indentStyle{size: 2}) })},
+		{"sel.indent4", t.CmdSelIndentSpaces(4), "", a.editActive(func(d *editor) { d.setIndentStyle(indentStyle{size: 4}) })},
+		{"sel.indent8", t.CmdSelIndentSpaces(8), "", a.editActive(func(d *editor) { d.setIndentStyle(indentStyle{size: 8}) })},
 		{"sel.camelCase", t.CmdSelCamelCase(), "", a.editActive(camelCase)},
 		{"sel.joinLines", t.CmdSelJoinLines(), "Ctrl+J", a.editActive(joinSelLines)},
 		{"sel.sortAsc", t.CmdSelSortAsc(), "", a.editActive(func(d *editor) { sortLines(d, false) })},

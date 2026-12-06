@@ -733,10 +733,7 @@ func (a *app) saveDocElse(d *document, then, cancelled func()) {
 				return
 			}
 			a.dropKept(d)
-			d.path, d.markdown = path, false
-			d.language, d.languageOwner, d.lexerOwner = "", "", nil
-			d.hl.Close()
-			d.hl = highlight.New(highlight.Lexer(path), a.invalidate)
+			a.setSaveTarget(d, path)
 			a.saveDocElse(d, then, cancelled)
 			if a.tree != nil {
 				a.tree.Watch(path)
@@ -838,11 +835,21 @@ func (a *app) saveDocAs(d *document, path string) {
 		a.savePagedAs(d, path)
 		return
 	}
+	a.setSaveTarget(d, path)
+	a.saveDoc(d, nil)
+}
+
+const noSavedVersion = ^uint64(0)
+
+func (a *app) setSaveTarget(d *document, path string) {
+	if !sameDocumentPath(d.path, path) {
+		// The old saved snapshot and stamp belong to the source path.
+		d.saved, d.savedSnap, d.stamp = noSavedVersion, ui.TextSnapshot{}, nil
+	}
 	d.path, d.markdown = path, false
 	d.language, d.languageOwner, d.lexerOwner = "", "", nil
 	d.hl.Close()
 	d.hl = highlight.New(highlight.Lexer(path), a.invalidate)
-	a.saveDoc(d, nil)
 }
 
 func (a *app) saveAll() {
@@ -967,6 +974,9 @@ func (a *app) reloadDoc(d *document) {
 	}
 	data, err := os.ReadFile(d.path)
 	if err != nil {
+		return
+	}
+	if a.reloadEditorConfig(d, info, data) {
 		return
 	}
 	data, enc, long, err := decodeDocument(d.path, data)

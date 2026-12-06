@@ -649,10 +649,8 @@ func (a *app) format(d *editor, limit time.Duration, quiet bool, then func()) {
 	snap := d.buf.Snapshot()
 	version := snap.Version()
 	doc := a.docJSON(d.document)
-	opts := map[string]any{"tabSize": max(d.indent.size, 1), "insertSpaces": !d.indent.tabs}
-	if d.indent.tabs {
-		opts["tabSize"] = tabWidth()
-	}
+	size, spaces := d.formatIndent()
+	opts := map[string]any{"tabSize": size, "insertSpaces": spaces}
 	bg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()

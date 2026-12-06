@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 
+	"lidelle/internal/editorconfig"
 	"lidelle/internal/remote"
 	"lidelle/internal/settings"
 	"lidelle/locales"
@@ -69,16 +70,28 @@ func (a *app) dropFolderPrefs() {
 		fp.stop()
 	}
 	a.folderPrefs = nil
+	a.clearEditorConfigIndents()
 }
 
 // folderPrefsChanged applies what the folder chooses anew, as its file
 // changed: the files save themselves once it turns auto save on.
 func (a *app) folderPrefsChanged() {
+	if !a.editorConfigEnabled() {
+		a.clearEditorConfigIndents()
+	}
 	if a.prefs().AutoSave {
 		a.autoSaveAll()
 	}
 	a.invalidate()
 	a.host.menuChanged()
+}
+
+func (a *app) clearEditorConfigIndents() {
+	for _, d := range a.docs {
+		if d.indent.configured {
+			d.editorConfigIndent(editorconfig.Properties{})
+		}
+	}
 }
 
 // openFolderSettings opens the folder's own .lidelle/settings.json, made

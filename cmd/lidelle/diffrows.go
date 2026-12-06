@@ -219,7 +219,7 @@ func hunkHeader(f *diffFile, oldAt, n, newAt, m int) string {
 	if line <= 0 || line >= len(s.lines) {
 		return h
 	}
-	if scopes := scopesIn(len(s.lines), line, s.window()); len(scopes) > 0 {
+	if scopes := scopesIn(len(s.lines), line, s.window(), tabWidth()); len(scopes) > 0 {
 		t := strings.TrimSpace(s.lines[scopes[len(scopes)-1]])
 		if utf8.RuneCountInString(t) > 80 {
 			t = string([]rune(t)[:79]) + "…"

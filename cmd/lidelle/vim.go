@@ -823,20 +823,21 @@ func firstNonBlank(snap ui.TextSnapshot, l int) int {
 }
 
 // vimCol is the column of offset i in its line.
-func vimCol(snap ui.TextSnapshot, i int) int {
+func (d *editor) vimCol(snap ui.TextSnapshot, i int) int {
 	s, _ := snap.LineRange(snap.LineAt(i))
-	return columns(snap.Slice(s, i))
+	return d.indent.columns(snap.Slice(s, i))
 }
 
 // vimAtCol is the offset of line l at column col, or of its last rune when
 // it is shorter.
-func vimAtCol(snap ui.TextSnapshot, l, col int) int {
+func (d *editor) vimAtCol(snap ui.TextSnapshot, l, col int) int {
 	s, e := snap.LineRange(l)
 	c, i := 0, s
+	tabs := d.indent.tabWidth()
 	for _, r := range snap.Slice(s, e) {
 		w := 1
 		if r == '\t' {
-			w = tabWidth() - c%tabWidth()
+			w = tabs - c%tabs
 		}
 		if c+w > col {
 			break
@@ -894,9 +895,9 @@ func (a *app) vimMotion(d *editor, t *vtext, cur int, key string, arg rune, coun
 		}
 		if key == "j" || key == "k" {
 			if !v.hasWant {
-				v.want, v.hasWant = vimCol(snap, cur), true
+				v.want, v.hasWant = d.vimCol(snap, cur), true
 			}
-			return vimTarget{to: vimAtCol(snap, to, v.want), linewise: true}, true
+			return vimTarget{to: d.vimAtCol(snap, to, v.want), linewise: true}, true
 		}
 		return vimTarget{to: firstNonBlank(snap, to), linewise: true}, true
 	case "w", "W":
@@ -1445,7 +1446,7 @@ func (a *app) vimApply(d *editor, op string, r vimRange, cur int) {
 		if r.linewise {
 			caret = cur
 			if snap.LineAt(cur) != r.l1 {
-				caret = vimAtCol(snap, r.l1, vimCol(snap, cur))
+				caret = d.vimAtCol(snap, r.l1, d.vimCol(snap, cur))
 			}
 		}
 		vimPut(d, caret)
@@ -1743,7 +1744,7 @@ func (a *app) vimNormalRun(d *editor, c vimCmd, next vimMode) {
 			if rc.visual == vimVisualLine {
 				v.cursor, _ = snap.LineRange(min(line+rc.span, last))
 			} else if rc.col >= 0 {
-				v.cursor = vimAtCol(snap, min(line+rc.span, last), rc.col)
+				v.cursor = d.vimAtCol(snap, min(line+rc.span, last), rc.col)
 			}
 			v.replay = true
 			a.vimVisualRun(d, rc, rc.visual, vimNormal)
@@ -1866,9 +1867,9 @@ func (a *app) vimScroll(d *editor, snap ui.TextSnapshot, cur int, key string, co
 	line := snap.LineAt(cur)
 	to := min(max(line+by, 0), vimLast(snap))
 	if !v.hasWant {
-		v.want, v.hasWant = vimCol(snap, cur), true
+		v.want, v.hasWant = d.vimCol(snap, cur), true
 	}
-	vimPut(d, vimAtCol(snap, to, v.want))
+	vimPut(d, d.vimAtCol(snap, to, v.want))
 }
 
 // vimScrollTo scrolls the editor so that line shows at the middle of the
@@ -2116,7 +2117,7 @@ func (a *app) vimVisualRun(d *editor, c vimCmd, mode, next vimMode) {
 		if l1, l2 := snap.LineAt(lo), snap.LineAt(hi); mode == vimVisualLine || l1 != l2 {
 			rc.span = l2 - l1
 			if mode != vimVisualLine {
-				rc.col = vimCol(snap, hi)
+				rc.col = d.vimCol(snap, hi)
 			}
 		} else {
 			rc.span = hi - lo

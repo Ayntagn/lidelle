@@ -33,6 +33,7 @@ type Marks struct {
 	base   []string // the lines at HEAD; nil for a file Git has none of
 	of     []string // the base the hunks are of
 	loaded bool
+	cr     bool
 	blob   string // object ID of the last base, so a ref check can reuse it
 	closed bool
 	wake   *bg.Timer
@@ -64,17 +65,31 @@ const (
 // in the background reports through post, which runs a function on the
 // goroutine that calls Refresh.
 func (g *Marks) Refresh(path string, snap ui.TextSnapshot, post func(func())) {
+	g.RefreshEditor(path, snap, false, post)
+}
+
+// RefreshEditor compares a full editor buffer with HEAD. cr indicates that
+// the buffer treats standalone carriage returns as line separators.
+func (g *Marks) RefreshEditor(path string, snap ui.TextSnapshot, cr bool, post func(func())) {
 	if snap.ByteLen() > MaxBytes || snap.LineCount() > maxLines {
 		return
 	}
-	g.RefreshText(path, snap.Version(), func(context.Context) (string, bool) { return snap.String(), true }, post)
+	g.refreshText(path, snap.Version(), func(context.Context) (string, bool) { return snap.String(), true }, cr, post)
 }
 
 // RefreshText lets a paged document supply a bounded, captured revision.
 // read runs in the background only if Git has a base to compare it with.
 func (g *Marks) RefreshText(path string, version uint64, read func(context.Context) (string, bool), post func(func())) {
+	g.refreshText(path, version, read, false, post)
+}
+
+func (g *Marks) refreshText(path string, version uint64, read func(context.Context) (string, bool), cr bool, post func(func())) {
 	if path == "" || g.closed {
 		return
+	}
+	if g.cr != cr {
+		g.cr = cr
+		g.loaded, g.diffed, g.blob = false, false, ""
 	}
 	if !g.loaded && !g.head.Running() {
 		g.head.Invalidate()
@@ -87,10 +102,10 @@ func (g *Marks) RefreshText(path string, version uint64, read func(context.Conte
 			blob := strings.TrimSpace(string(id))
 			var base []string
 			if err == nil && blob != previous {
-				base = readBase(dir, blob)
+				base = readBase(dir, blob, cr)
 			}
 			post(func() {
-				if g.closed || !g.head.Done(path) || err == nil && g.blob == blob && g.loaded {
+				if g.closed || !g.head.Done(path) || g.cr != cr || err == nil && g.blob == blob && g.loaded {
 					return
 				}
 				g.loaded, g.diffed = true, false
@@ -147,7 +162,7 @@ func (g *Marks) RefreshText(path string, version uint64, read func(context.Conte
 	})
 }
 
-func readBase(dir, blob string) []string {
+func readBase(dir, blob string, cr bool) []string {
 	size, err := vfs.Output(dir, "git", "cat-file", "-s", blob)
 	if err != nil {
 		return nil
@@ -171,7 +186,14 @@ func readBase(dir, blob string) []string {
 	if cmd.Wait() != nil || err != nil || len(b) != n || bytes.Count(b, []byte{'\n'}) >= maxLines {
 		return nil
 	}
-	return strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	base := strings.ReplaceAll(string(b), "\r\n", "\n")
+	if cr {
+		base = strings.ReplaceAll(base, "\r", "\n")
+		if strings.Count(base, "\n") >= maxLines {
+			return nil
+		}
+	}
+	return strings.Split(base, "\n")
 }
 
 // Close drops the base and the last comparison and discards work in flight.

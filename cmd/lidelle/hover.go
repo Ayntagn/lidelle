@@ -197,9 +197,9 @@ func (a *app) restHover(c *ui.Context, d *editor, area ui.Element, g geometry, s
 		probe := restProbe{d, px, py, d.hscroll.X, d.vscroll.Y, view.W, g.height(), snap.Version()}
 		if r.probe != probe {
 			r.probe = probe
-			word, at, ok := a.pointedWord(g, snap, px-d.textX, py+d.vscroll.Y-editorPadY)
+			word, at, ok := a.pointedWord(d, g, snap, px-d.textX, py+d.vscroll.Y-editorPadY)
 			if !ok {
-				at, ok = a.pointedRune(g, snap, px-d.textX, py+d.vscroll.Y-editorPadY)
+				at, ok = a.pointedRune(d, g, snap, px-d.textX, py+d.vscroll.Y-editorPadY)
 				if d.paged == nil {
 					ok = ok && len(diagnosticsAt(d, at)) > 0
 				}
@@ -257,7 +257,7 @@ func (a *app) defPointed(c *ui.Context, d *editor, area ui.Element, g geometry, 
 	probe := restProbe{d, px, py, d.hscroll.X, d.vscroll.Y, d.lastView.W, g.height(), snap.Version()}
 	if d.defProbe != probe {
 		d.defProbe = probe
-		_, _, d.defFound = a.pointedWord(g, snap, px-d.textX, py+d.vscroll.Y-editorPadY)
+		_, _, d.defFound = a.pointedWord(d, g, snap, px-d.textX, py+d.vscroll.Y-editorPadY)
 	}
 	return d.defFound
 }
@@ -276,8 +276,8 @@ func (h *hoverCard) holds(x, y float32, at ui.Rect) bool {
 // text, x from the text's left and y from its first line's top as g
 // places the lines, and the rune there: none over the space past a line's
 // end, at a fold's mark, or on a rune not of a name.
-func (a *app) pointedWord(g geometry, snap ui.TextSnapshot, x, y float32) (word [2]int, at int, ok bool) {
-	at, ok = a.pointedRune(g, snap, x, y)
+func (a *app) pointedWord(d *editor, g geometry, snap ui.TextSnapshot, x, y float32) (word [2]int, at int, ok bool) {
+	at, ok = a.pointedRune(d, g, snap, x, y)
 	if !ok {
 		return
 	}
@@ -298,7 +298,7 @@ func (a *app) pointedWord(g geometry, snap ui.TextSnapshot, x, y float32) (word 
 }
 
 // pointedRune finds a glyph, including punctuation covered by a diagnostic.
-func (a *app) pointedRune(g geometry, snap ui.TextSnapshot, x, y float32) (at int, ok bool) {
+func (a *app) pointedRune(d *editor, g geometry, snap ui.TextSnapshot, x, y float32) (at int, ok bool) {
 	if x < 0 || y < 0 || g.n == 0 {
 		return
 	}
@@ -313,7 +313,7 @@ func (a *app) pointedRune(g geometry, snap ui.TextSnapshot, x, y float32) (at in
 	if l := g.laid(); l != nil {
 		i = laidRuneAt(l, line, s, len(runes), x, y)
 	} else {
-		i = a.font.runeAt(text, len(runes), x)
+		i = a.editorFont(d).runeAt(text, len(runes), x)
 	}
 	if i < 0 {
 		return
@@ -455,7 +455,7 @@ func (a *app) hoverAnchor(h *hoverCard) (ui.Rect, bool) {
 	} else {
 		if !h.xKnown {
 			s, _ := snap.LineRange(line)
-			h.x, h.xKnown = a.font.width(snap.Slice(s, at)), true
+			h.x, h.xKnown = a.editorFont(d).width(snap.Slice(s, at)), true
 		}
 		x = h.x
 	}

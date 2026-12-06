@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"lidelle/internal/kernel/text"
 	"lidelle/internal/remote"
 	"lidelle/internal/vfs"
 	"lidelle/locales"
@@ -350,13 +351,35 @@ func (a *app) loadRemote(d *document) {
 // remoteLoaded installs a file read in the background. Local failures
 // retain their tab; remote failures follow the host's existing policy.
 func (a *app) remoteLoaded(d *document, path string, info fs.FileInfo, data []byte, err error) {
+	a.installLoadedText(d, path, localLoad{info: info, data: data, err: err})
+}
+
+func (a *app) installLoadedText(d *document, path string, loaded localLoad) {
 	if !slices.Contains(a.docs, d) || d.path != path {
 		return
 	}
 	defer d.readDone()
 	var enc *textEncoding
+	data, err := loaded.data, loaded.err
+	ending := text.LF
 	long := 0
-	if err == nil {
+	switch {
+	case loaded.config != nil:
+		cfg := loaded.config
+		if cfg.warning != nil {
+			a.tell(note{message: cfg.warning.Error()})
+		}
+		if cfg.err != nil {
+			err = cfg.err
+		} else if cfg.decoded {
+			data, enc, ending = cfg.data, cfg.encoding, cfg.ending
+			if long = longLineOf(data); long > 0 && !isJSONLPath(path) {
+				err = errLongLine
+			}
+		} else {
+			data, enc, long, err = decodeDocument(path, data)
+		}
+	case err == nil:
 		data, enc, long, err = decodeDocument(path, data)
 	}
 	if errors.Is(err, errBinary) && !isCSV(d) && !isSVG(d) {
@@ -387,18 +410,21 @@ func (a *app) remoteLoaded(d *document, path string, info fs.FileInfo, data []by
 		return
 	}
 	d.sync, d.loadErr, d.longLine = syncIdle, nil, long
-	crlf := bytes.Contains(data, []byte("\r\n"))
-	if crlf {
+	if bytes.Contains(data, []byte("\r\n")) {
+		ending = text.CRLF
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	}
 	d.buf.Set(string(data))
 	d.hist = history{}
 	d.markSaved()
-	d.crlf, d.diskCRLF = crlf, crlf
+	d.ending, d.diskEnding = ending, ending
 	d.encoding = enc
 	d.indent = detectIndent(d.buf.Snapshot(), path)
+	if cfg := loaded.config; cfg != nil {
+		d.editorConfigIndent(cfg.props)
+	}
 	d.measureWidest()
-	d.stamp = stampOf(info)
+	d.stamp = stampOf(loaded.info)
 	for _, ed := range d.views {
 		if ts := ed.restoreTab; ts != nil {
 			ed.restoreTab = nil
@@ -494,7 +520,7 @@ func (a *app) writeRemote(d *document) {
 		a.answerSaves(d, err)
 		return
 	}
-	crlf, path := d.crlf, d.path
+	ending, path := d.ending, d.path
 	// The file as it was read, unless it changed on the host since.
 	expect := ""
 	if d.stamp != nil {
@@ -523,7 +549,7 @@ func (a *app) writeRemote(d *document) {
 				a.answerSaves(d, err)
 			default:
 				if d.path == path {
-					d.wrote(snap, crlf)
+					d.wrote(snap, ending)
 					d.stamp = stampOf(info)
 				}
 				if a.tree != nil {

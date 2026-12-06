@@ -172,10 +172,21 @@ func (f codeFont) afterTab(x float32) float32 {
 
 // indentWidth is the width of one level of indent of a style.
 func (f codeFont) indentWidth(s indentStyle) float32 {
+	if s.configured {
+		return float32(s.cols()) * f.charW
+	}
 	if s.tabs {
 		return f.tabW
 	}
 	return float32(s.size) * f.charW
+}
+
+func (a *app) editorFont(d *editor) codeFont {
+	f := a.font
+	if stop := int(d.indent.tabStop); stop != 0 {
+		f.tabSize, f.tabW = stop, float32(stop)*f.charW
+	}
+	return f
 }
 
 // gutterWidth is the width of the line numbers of a document of n lines.
@@ -199,7 +210,7 @@ func (a *app) editorView(c *ui.Context, d *editor) {
 		a.pagedEditorView(c, d)
 		return
 	}
-	p, f := a.pal, a.font
+	p, f := a.pal, a.editorFont(d)
 	kept, placed := false, false
 	switch {
 	case d.hidden:
@@ -611,7 +622,7 @@ func (a *app) editorView(c *ui.Context, d *editor) {
 			for i := first; i <= last; i++ {
 				s, e := snap.LineRange(i)
 				if e-s > d.widest {
-					d.widest = max(d.widest, columns(snap.Slice(s, e)))
+					d.widest = max(d.widest, d.indent.columns(snap.Slice(s, e)))
 				}
 			}
 		}
@@ -733,7 +744,7 @@ func (a *app) editorView(c *ui.Context, d *editor) {
 			matches = a.vimMatches(d, snap, first, last)
 		}
 		deco := a.decorate(d, snap, first, last)
-		d.git.Refresh(d.path, d.buf.Snapshot(), a.post)
+		d.refreshGitMarks(d.buf.Snapshot(), a.post)
 		marks := d.git.Lines
 		gitRuns := d.gitRuns()
 		guideW := f.indentWidth(d.indent)
@@ -1359,7 +1370,7 @@ func (a *app) revealColumn(d *editor, snap ui.TextSnapshot, caret int, viewW, te
 	s, _ := snap.LineRange(line)
 	// Measure the line as the area lays it out, tabs at the platform's
 	// stops.
-	x := textX + a.font.width(snap.Slice(s, min(caret, snap.Len())))
+	x := textX + a.editorFont(d).width(snap.Slice(s, min(caret, snap.Len())))
 	if d.pressing {
 		// The caret follows the pointer, which a margin would scroll on and
 		// on from inside the view: only past the edge, as far as it is past.

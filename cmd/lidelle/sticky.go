@@ -25,26 +25,26 @@ func scopes(snap ui.TextSnapshot, line int) []int {
 	if line <= 0 || line >= snap.LineCount() {
 		return nil
 	}
-	return scopesIn(snap.LineCount(), line, newLineWindow(snap, line-maxScopeScan, line+maxLineScan))
+	return scopesIn(snap.LineCount(), line, newLineWindow(snap, line-maxScopeScan, line+maxLineScan), tabWidth())
 }
 
 // scopesIn is scopes of a text of n lines, read from w, which has those
 // above line as far as the scan goes, and a few below for a blank line.
-func scopesIn(n, line int, w *lineWindow) []int {
-	out, _ := scopesWithin(n, line, w)
+func scopesIn(n, line int, w *lineWindow, tabStop int) []int {
+	out, _ := scopesWithin(n, line, w, tabStop)
 	return out
 }
 
 // scopesWithin is scopesIn, and whether the scan stayed within w: false
 // when it needed a line of the text that w does not have.
-func scopesWithin(n, line int, w *lineWindow) ([]int, bool) {
+func scopesWithin(n, line int, w *lineWindow, tabStop int) ([]int, bool) {
 	whole := true
 	indentOf := func(i int) (int, string) {
 		if !w.has(i) {
 			whole = whole && (i < 0 || i >= n)
 			return -1, ""
 		}
-		return w.indent(i), w.line(i)
+		return w.indent(i, tabStop), w.line(i)
 	}
 	// A blank line is as deep as the line below it.
 	cur := -1
@@ -134,15 +134,20 @@ func (d *editor) scopesOf(snap ui.TextSnapshot, line int) []int {
 	}
 	var s []int
 	if n := snap.LineCount(); line > 0 && line < n {
+		var indent indentStyle
+		if d.document != nil {
+			indent = d.indent
+		}
+		tabStop := indent.tabWidth()
 		// A line typed in reads the lines around it again: those near it
 		// first, and as far as the scan goes only when they do not tell.
 		from, to := line-maxScopeScan, line+maxLineScan
 		if w := d.win; w != nil && d.winVersion == snap.Version() && w.covers(max(from, 0), min(to, n)) {
-			s = scopesIn(n, line, w)
-		} else if probe, whole := scopesWithin(n, line, sc.probe(snap, line)); whole {
+			s = scopesIn(n, line, w, tabStop)
+		} else if probe, whole := scopesWithin(n, line, sc.probe(snap, line), tabStop); whole {
 			s = probe
 		} else {
-			s = scopesIn(n, line, d.window(snap, from, to))
+			s = scopesIn(n, line, d.window(snap, from, to), tabStop)
 		}
 	}
 	sc.lines[line] = s

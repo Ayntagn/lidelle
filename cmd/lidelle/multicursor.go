@@ -278,21 +278,26 @@ func (d *editor) collapse() {
 // columnOf returns the display column of rune i of a line: a tab goes to
 // the next stop, a wide rune takes two.
 func columnOf(line string, i int) int {
+	return indentStyle{}.columnOf(line, i)
+}
+
+func (s indentStyle) columnOf(line string, i int) int {
+	tabs := s.tabWidth()
 	col, k := 0, 0
 	for _, r := range line {
 		if k == i {
 			break
 		}
-		col += runeCols(r, col)
+		col += runeCols(r, col, tabs)
 		k++
 	}
 	return col
 }
 
-func runeCols(r rune, col int) int {
+func runeCols(r rune, col, tabs int) int {
 	switch {
 	case r == '\t':
-		return tabWidth() - col%tabWidth()
+		return tabs - col%tabs
 	case r < 0x300:
 		return 1
 	case unicode.In(r, unicode.Mn, unicode.Me) || r == 0x200D || r >= 0xFE00 && r <= 0xFE0F:
@@ -308,12 +313,17 @@ func runeCols(r rune, col int) int {
 // nearer edge of a tab or a wide rune that col falls in, or the line's
 // end, and whether the line reaches col.
 func runeAtColumn(line string, col int) (int, bool) {
+	return indentStyle{}.runeAtColumn(line, col)
+}
+
+func (s indentStyle) runeAtColumn(line string, col int) (int, bool) {
+	tabs := s.tabWidth()
 	c, k := 0, 0
 	for _, r := range line {
 		if c >= col {
 			return k, true
 		}
-		w := runeCols(r, c)
+		w := runeCols(r, c, tabs)
 		if c+w > col {
 			if col-c <= c+w-col {
 				return k, true
@@ -499,7 +509,7 @@ func (a *app) moveSpans(d *editor, how moveKind, dir int, extend bool) {
 			line, ls, text := lineAround(snap, s.caret)
 			goal = s.goal
 			if goal < 0 {
-				goal = columnOf(text, s.caret-ls)
+				goal = d.indent.columnOf(text, s.caret-ls)
 			}
 			next := line + dir
 			if r, ok := runAt(runs, next); ok {
@@ -518,7 +528,7 @@ func (a *app) moveSpans(d *editor, how moveKind, dir int, extend bool) {
 				to = n
 			default:
 				ns, ne := snap.LineRange(next)
-				k, _ := runeAtColumn(snap.Slice(ns, ne), goal)
+				k, _ := d.indent.runeAtColumn(snap.Slice(ns, ne), goal)
 				to = ns + k
 			}
 		}
@@ -833,7 +843,15 @@ func (a *app) tabSpans(d *editor, outdent bool) {
 	for k := len(order) - 1; k >= 0; k-- {
 		s, e := snap.LineRange(order[k])
 		line := snap.Slice(s, e)
-		if outdent {
+		if d.indent.configured {
+			if !outdent && strings.TrimSpace(line) == "" && len(order) > 1 {
+				continue
+			}
+			lead := leading(line)
+			if want := d.indent.step(lead, outdent); want != lead {
+				edits = append(edits, textEdit{s, s + len(lead), want})
+			}
+		} else if outdent {
 			if w := outdentWidth(line, d.indent); w > 0 {
 				edits = append(edits, textEdit{s, s + w, ""})
 			}
@@ -846,18 +864,21 @@ func (a *app) tabSpans(d *editor, outdent bool) {
 	}
 	moved := movedByEdits(edits)
 	k := utf8.RuneCountInString(unit)
-	starts := map[int]bool{}
+	starts := map[int]int{}
 	for _, e := range edits {
 		if e.text != "" {
-			starts[e.start] = true
+			starts[e.start] = k
+			if d.indent.configured {
+				starts[e.start] = len(e.text)
+			}
 		}
 	}
 	after := make([]cursor, len(all))
 	for i, s := range all {
 		ns := cursor{moved(s.anchor), moved(s.caret), -1}
-		if s.empty() && starts[s.caret] {
-			ns.anchor += k
-			ns.caret += k
+		if s.empty() {
+			ns.anchor += starts[s.caret]
+			ns.caret += starts[s.caret]
 		}
 		after[i] = ns
 	}
@@ -1121,12 +1142,12 @@ func (a *app) addCursor(d *editor, dir int) {
 	pl, ls, text := lineAround(snap, ps.caret)
 	goal := ps.goal
 	if goal < 0 {
-		goal = columnOf(text, ps.caret-ls)
+		goal = d.indent.columnOf(text, ps.caret-ls)
 	}
 
 	anchorCol, n := goal, 0
 	if !ps.empty() && snap.LineAt(ps.anchor) == pl {
-		anchorCol = columnOf(text, ps.anchor-ls)
+		anchorCol = d.indent.columnOf(text, ps.anchor-ls)
 	}
 	if r := d.added; r != nil && r.made == d.mark() && r.dir == dir {
 		anchorCol, n = r.anchorCol, r.n
@@ -1144,8 +1165,8 @@ func (a *app) addCursor(d *editor, dir int) {
 	}
 	s, e := snap.LineRange(line)
 	text = snap.Slice(s, e)
-	ia, _ := runeAtColumn(text, anchorCol)
-	ic, _ := runeAtColumn(text, goal)
+	ia, _ := d.indent.runeAtColumn(text, anchorCol)
+	ic, _ := d.indent.runeAtColumn(text, goal)
 	all[p].goal = goal
 	all = append(all, cursor{s + ia, s + ic, goal})
 	d.selectSpans(all, len(all)-1, false)
@@ -1161,7 +1182,7 @@ func (a *app) columnSelect(d *editor, dl, dc int) {
 	if cs == nil || cs.made != d.mark() {
 		al, as, at := lineAround(snap, d.sel[0])
 		cl, cs0, ct := lineAround(snap, d.sel[1])
-		cs = &columnSel{line: al, col: columnOf(at, d.sel[0]-as), toLine: cl, toCol: columnOf(ct, d.sel[1]-cs0)}
+		cs = &columnSel{line: al, col: d.indent.columnOf(at, d.sel[0]-as), toLine: cl, toCol: d.indent.columnOf(ct, d.sel[1]-cs0)}
 	}
 	line := cs.toLine + dl
 	if r, ok := runAt(a.multiHiddenRuns(d, snap), line); ok && dl != 0 {
@@ -1193,8 +1214,8 @@ func (a *app) columnTo(d *editor, l0, c0, l1, c1 int) {
 		}
 		s, e := snap.LineRange(l)
 		text := snap.Slice(s, e)
-		ia, okA := runeAtColumn(text, c0)
-		ic, okC := runeAtColumn(text, c1)
+		ia, okA := d.indent.runeAtColumn(text, c0)
+		ic, okC := d.indent.runeAtColumn(text, c1)
 		if c0 != c1 && !okA && !okC && l != l1 {
 			continue
 		}
@@ -1424,7 +1445,7 @@ func (a *app) otherCarets(d *editor, snap ui.TextSnapshot, first, last, caretLin
 	if len(d.cursors) == 0 || !focused {
 		return nil, nil
 	}
-	f := a.font
+	f := a.editorFont(d)
 	lo, _ := snap.LineRange(first)
 	_, hi := snap.LineRange(last)
 	k := sort.Search(len(d.cursors), func(i int) bool { return d.cursors[i].end() >= lo })
@@ -1463,8 +1484,7 @@ func (a *app) pointAt(d *editor, x, y float32) (line int, lx float32) {
 }
 
 // runeAtX returns the rune of a line nearest x along it.
-func (a *app) runeAtX(text string, x float32) int {
-	f := a.font
+func (f codeFont) runeAtX(text string, x float32) int {
 	var at float32
 	i := 0
 	for _, r := range text {
@@ -1507,7 +1527,7 @@ func (a *app) multiPointer(d *editor, ev ui.InputEvent) bool {
 		snap := d.buf.Snapshot()
 		s, e := snap.LineRange(line)
 		if add {
-			at := s + a.runeAtX(snap.Slice(s, e), lx)
+			at := s + a.editorFont(d).runeAtX(snap.Slice(s, e), lx)
 			d.mdrag = &multiDrag{anchor: at, to: at}
 			d.cmds = append(d.cmds, func(d *editor) { a.toggleCaret(d, at) })
 		} else {
@@ -1533,7 +1553,7 @@ func (a *app) multiPointer(d *editor, ev ui.InputEvent) bool {
 		} else {
 			snap := d.buf.Snapshot()
 			s, e := snap.LineRange(line)
-			md.to = s + a.runeAtX(snap.Slice(s, e), lx)
+			md.to = s + a.editorFont(d).runeAtX(snap.Slice(s, e), lx)
 		}
 		if !md.queued {
 			md.queued = true

@@ -32,11 +32,12 @@ type selectionShape struct {
 // selection finds the shape of the selections on lines first up to last.
 func (a *app) selection(d *editor, snap ui.TextSnapshot, first, last int) *selectionShape {
 	sh := &d.selShape
+	f := a.editorFont(d)
 	if sh.found && sh.version == snap.Version() && sh.sel == d.sel && slices.Equal(sh.cursors, d.cursors) &&
-		sh.first == first && sh.last == last && sh.font == a.font {
+		sh.first == first && sh.last == last && sh.font == f {
 		return sh
 	}
-	sh.version, sh.sel, sh.first, sh.last, sh.font, sh.found = snap.Version(), d.sel, first, last, a.font, true
+	sh.version, sh.sel, sh.first, sh.last, sh.font, sh.found = snap.Version(), d.sel, first, last, f, true
 	sh.cursors = append(sh.cursors[:0], d.cursors...)
 	sh.rects, sh.native = sh.rects[:0], false
 	if len(d.cursors) == 0 {

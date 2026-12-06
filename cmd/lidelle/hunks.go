@@ -7,9 +7,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
+	"lidelle/internal/kernel/text"
 	"lidelle/internal/linediff"
 	"lidelle/locales"
 )
+
+func (d *document) refreshGitMarks(snap ui.TextSnapshot, post func(func())) {
+	d.git.RefreshEditor(d.path, snap, d.ending == text.CR, post)
+}
 
 // editorHunks returns the runs of lines of an editor's document changed
 // since the last commit, when they are of its text as it is.
@@ -200,24 +205,20 @@ func (a *app) stageHunk(d *editor, h linediff.Hunk) {
 	if ctx.git.repo == nil || d.path == "" {
 		return
 	}
-	path, crlf := d.path, d.crlf
+	path, ending := d.path, d.ending
 	work := strings.Split(d.buf.Snapshot().String(), "\n")
 	d.peek = -1
 	ctx.gitDo("", func(r *git.Repo) error {
-		text, _, err := r.Show("", path)
+		indexText, _, err := r.Show("", path)
 		if err != nil {
 			return err
 		}
-		index := strings.Split(text, "\n")
+		index := splitIndexLines(indexText, ending)
 		picked := overlapping(linediff.Hunks(index, work), []linediff.Hunk{h})
 		if len(picked) == 0 {
 			return nil // staged already
 		}
-		sep := "\n"
-		if crlf {
-			sep = "\r\n"
-		}
-		return r.StageText(path, strings.Join(linediff.Apply(index, work, picked), sep))
+		return r.StageText(path, strings.Join(linediff.Apply(index, work, picked), endingSeparator(ending)))
 	}, nil)
 }
 

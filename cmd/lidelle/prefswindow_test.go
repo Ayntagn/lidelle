@@ -89,6 +89,14 @@ func TestPrefsTexts(t *testing.T) {
 			if f.Memory {
 				continue
 			}
+			if f.Key == "editorConfig" {
+				for _, prefix := range []string{"prefTitle", "prefDesc"} {
+					if prefTextIn(lang, prefix, f.Key) == "" {
+						t.Errorf("%s has no %s", lang, prefKey(prefix, f.Key))
+					}
+				}
+				continue
+			}
 			need = append(need, prefKey("prefTitle", f.Key), prefKey("prefDesc", f.Key))
 			if f.Kind == settings.KindEnum && f.Key != "locale" {
 				for _, o := range f.Options {

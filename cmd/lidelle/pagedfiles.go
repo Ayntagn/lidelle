@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/transform"
 
 	"lidelle/internal/bg"
+	"lidelle/internal/editorconfig"
 	"lidelle/internal/fileio"
 	"lidelle/internal/highlight"
 	"lidelle/internal/kernel/text"
@@ -26,10 +27,11 @@ import (
 )
 
 type localLoad struct {
-	info  fs.FileInfo
-	data  []byte
-	paged *pagedtext.Paged
-	err   error
+	info   fs.FileInfo
+	data   []byte
+	paged  *pagedtext.Paged
+	err    error
+	config *configLoad
 }
 
 func openLocalText(ctx context.Context, path string) localLoad {
@@ -124,8 +126,12 @@ func (a *app) pagedLoaded(d *document, loaded localLoad) {
 	d.hist = history{}
 	d.markSaved()
 	d.stamp = stampOf(loaded.info)
-	d.crlf = d.paged.LineEnding() == text.CRLF
-	d.diskCRLF = d.crlf
+	d.ending = text.LF
+	if d.paged.LineEnding() == text.CRLF {
+		d.ending = text.CRLF
+	}
+	d.diskEnding = d.ending
+	d.editorConfigIndent(editorconfig.Properties{})
 	d.encoding = nil
 	if d.paged.BOM() {
 		d.encoding = utf8BOMText
@@ -164,7 +170,7 @@ func (d *document) savePagedTo(path string, force bool) error {
 		return err
 	}
 	d.stamp = stampOf(info)
-	d.diskCRLF, d.diskTold = d.crlf, false
+	d.diskEnding, d.diskTold = d.ending, false
 	return nil
 }
 
@@ -172,12 +178,8 @@ func (d *document) preparePagedSave() error {
 	if err := d.flushPagedViews(); err != nil {
 		return err
 	}
-	if d.crlf != (d.paged.LineEnding() == text.CRLF) {
-		ending := text.LF
-		if d.crlf {
-			ending = text.CRLF
-		}
-		if _, err := d.paged.SetLineEnding(ending); err != nil {
+	if (d.ending == text.CRLF) != (d.paged.LineEnding() == text.CRLF) {
+		if _, err := d.paged.SetLineEnding(d.ending); err != nil {
 			return err
 		}
 	}
@@ -192,7 +194,7 @@ func (a *app) writePaged(d *document) {
 		a.nextSave(d)
 		return
 	}
-	model, path, crlf := d.paged, d.path, d.crlf
+	model, path, ending := d.paged, d.path, d.ending
 	d.sync = syncSaving
 	bg.Go(func() {
 		info, err := model.Save(context.Background(), path, force)
@@ -223,7 +225,7 @@ func (a *app) writePaged(d *document) {
 				a.answerSaves(d, err)
 			default:
 				d.stamp = stampOf(info)
-				d.diskCRLF, d.diskTold = crlf, false
+				d.diskEnding, d.diskTold = ending, false
 				a.answerSaves(d, nil)
 			}
 			a.nextSave(d)
@@ -384,7 +386,7 @@ func (a *app) installFullBuffer(d *document, data []byte) {
 	a.find.stale = true
 }
 
-func (d *document) saveLocalSnapshot() error {
+func (d *document) saveLocalSnapshot(ending text.LineEnding, enc *textEncoding) error {
 	ctx := context.Background()
 	actual, err := fileio.InspectStamp(ctx, d.path)
 	if err != nil {
@@ -401,7 +403,7 @@ func (d *document) saveLocalSnapshot() error {
 	}
 	snap := d.buf.Snapshot()
 	staged, err := fileio.Stage(ctx, d.path, mode, func(w io.Writer) error {
-		return writeSnapshot(w, snap, d.crlf, d.encoding)
+		return writeSnapshot(w, snap, ending, enc)
 	})
 	if err != nil {
 		return err
@@ -411,11 +413,12 @@ func (d *document) saveLocalSnapshot() error {
 		return err
 	}
 	d.stamp = stampOf(staged.Info())
-	d.wrote(snap, d.crlf)
+	d.ending, d.encoding = ending, enc
+	d.wrote(snap, ending)
 	return nil
 }
 
-func writeSnapshot(w io.Writer, snap ui.TextSnapshot, crlf bool, enc *textEncoding) error {
+func writeSnapshot(w io.Writer, snap ui.TextSnapshot, ending text.LineEnding, enc *textEncoding) error {
 	var encoder *transform.Writer
 	if enc != nil {
 		if len(enc.bom) > 0 {
@@ -428,8 +431,8 @@ func writeSnapshot(w io.Writer, snap ui.TextSnapshot, crlf bool, enc *textEncodi
 			w = encoder
 		}
 	}
-	if crlf {
-		w = crlfWriter{w}
+	if sep := endingSeparator(ending); sep != "\n" {
+		w = lineEndingWriter{w, sep}
 	}
 	_, err := snap.WriteTo(w)
 	if encoder != nil {
@@ -445,11 +448,14 @@ func fmtEncodeError(enc *textEncoding, err error) error {
 	return errors.Join(errors.New(locales.ErrCannotEncode(enc.name)), err)
 }
 
-type crlfWriter struct{ io.Writer }
+type lineEndingWriter struct {
+	io.Writer
+	separator string
+}
 
-func (w crlfWriter) Write(data []byte) (int, error) { return w.WriteString(string(data)) }
+func (w lineEndingWriter) Write(data []byte) (int, error) { return w.WriteString(string(data)) }
 
-func (w crlfWriter) WriteString(data string) (int, error) {
+func (w lineEndingWriter) WriteString(data string) (int, error) {
 	written := 0
 	for {
 		i := strings.IndexByte(data, '\n')
@@ -462,7 +468,7 @@ func (w crlfWriter) WriteString(data string) (int, error) {
 		if err != nil {
 			return written, err
 		}
-		if _, err := io.WriteString(w.Writer, "\r\n"); err != nil {
+		if _, err := io.WriteString(w.Writer, w.separator); err != nil {
 			return written, err
 		}
 		written++

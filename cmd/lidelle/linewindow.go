@@ -75,7 +75,7 @@ func (w *lineWindow) line(i int) string {
 
 // indent returns how many columns line i's indent takes, -1 for a blank
 // line or one outside the window.
-func (w *lineWindow) indent(i int) int {
+func (w *lineWindow) indent(i, tabStop int) int {
 	if !w.has(i) {
 		return -1
 	}
@@ -84,5 +84,5 @@ func (w *lineWindow) indent(i int) int {
 	if len(lead) == len(text) {
 		return -1
 	}
-	return columns(lead)
+	return columnsWithTabs(lead, tabStop)
 }

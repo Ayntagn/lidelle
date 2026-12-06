@@ -14,12 +14,18 @@ import (
 
 // indentStyle is how a document indents: with tabs, or with size spaces.
 type indentStyle struct {
-	tabs bool
-	size int
+	tabs       bool
+	configured bool
+	manual     bool
+	tabStop    uint8
+	size       int
 }
 
 // unit is the text of one level of indentation.
 func (s indentStyle) unit() string {
+	if s.configured {
+		return s.padding(0, s.cols())
+	}
 	if s.tabs {
 		return "\t"
 	}
@@ -28,10 +34,57 @@ func (s indentStyle) unit() string {
 
 // cols is how many columns one level takes.
 func (s indentStyle) cols() int {
-	if s.tabs {
-		return tabWidth()
+	if s.tabs && (!s.configured || s.manual) {
+		return s.tabWidth()
 	}
-	return s.size
+	return max(s.size, 1)
+}
+
+func (s indentStyle) tabWidth() int {
+	if s.tabStop != 0 {
+		return int(s.tabStop)
+	}
+	return tabWidth()
+}
+
+func (s indentStyle) columns(text string) int {
+	return columnsWithTabs(text, s.tabWidth())
+}
+
+// padding reaches to from column at, using tabs as long as a whole
+// physical tab stop fits and spaces for the remaining columns.
+func (s indentStyle) padding(at, to int) string {
+	if !s.tabs {
+		return strings.Repeat(" ", to-at)
+	}
+	width := s.tabWidth()
+	tabs := to/width - at/width
+	if tabs == 0 {
+		return strings.Repeat(" ", to-at)
+	}
+	return strings.Repeat("\t", tabs) + strings.Repeat(" ", to%width)
+}
+
+func (d *document) setIndentStyle(style indentStyle) {
+	style.manual = true
+	style.tabStop = d.indent.tabStop
+	style.configured = d.indent.configured
+	d.updateIndentStyle(style)
+}
+
+func (s indentStyle) step(lead string, outdent bool) string {
+	cols := s.columns(lead)
+	if outdent {
+		return s.padding(0, max(cols-s.cols(), 0))
+	}
+	return s.padding(0, cols+s.cols())
+}
+
+func (s indentStyle) deeper(lead string) string {
+	if !s.configured {
+		return lead + s.unit()
+	}
+	return s.step(lead, false)
 }
 
 func (s indentStyle) String() string {
@@ -289,6 +342,17 @@ func indentLines(d *editor, outdent bool) {
 	for i := last; i >= first; i-- {
 		s, e := snap.LineRange(i)
 		line := snap.Slice(s, e)
+		if d.indent.configured {
+			if !outdent && strings.TrimSpace(line) == "" && first != last {
+				continue
+			}
+			lead := leading(line)
+			if want := d.indent.step(lead, outdent); want != lead {
+				edits = append(edits, textEdit{s, s + len(lead), want})
+				sel = shiftSel(sel, s, len(want)-len(lead))
+			}
+			continue
+		}
 		if outdent {
 			n := outdentWidth(line, d.indent)
 			if n > 0 {
@@ -343,19 +407,31 @@ func tab(d *editor, outdent bool) {
 		return
 	}
 	text := tabAt(d, snap, a)
-	at := a + utf8.RuneCountInString(text)
-	d.edit([2]int{at, at}, textEdit{a, b, text})
+	start := a
+	if style := d.indent; style.configured && style.tabs {
+		s, _ := snap.LineRange(snap.LineAt(a))
+		before := snap.Slice(s, a)
+		if len(leading(before)) == len(before) {
+			start = s
+			cols := style.columns(before + text)
+			text = style.padding(0, cols)
+		}
+	}
+	at := start + utf8.RuneCountInString(text)
+	d.edit([2]int{at, at}, textEdit{start, b, text})
 }
 
 // tabAt returns what Tab types at offset a: a tab, or the spaces to the
 // next stop.
 func tabAt(d *editor, snap ui.TextSnapshot, a int) string {
-	if d.indent.tabs {
+	style := d.indent
+	if style.tabs && !style.configured {
 		return "\t"
 	}
 	s, _ := snap.LineRange(snap.LineAt(a))
-	col := columns(snap.Slice(s, a))
-	return strings.Repeat(" ", d.indent.size-col%d.indent.size)
+	col := style.columns(snap.Slice(s, a))
+	size := style.cols()
+	return style.padding(col, col+size-col%size)
 }
 
 // pairs are the brackets an indented block goes between.
@@ -394,7 +470,7 @@ func newlineAt(d *editor, snap ui.TextSnapshot, a, b int) (start, end int, text 
 		closer, opens := pairs[last]
 		block := opens || last == ':' && opensColonBlock(d.document)
 		if block {
-			text += d.indent.unit()
+			text = "\n" + d.indent.deeper(indent)
 			caret = a + utf8.RuneCountInString(text)
 			if rest := strings.TrimLeft(after, " \t"); opens && rest != "" && rest[0] == closer {
 				text += "\n" + indent
@@ -730,7 +806,7 @@ func insertLine(d *editor, above bool) {
 	indent := leading(text)
 	if t := strings.TrimRight(text, " \t"); !above && t != "" {
 		if _, opens := pairs[t[len(t)-1]]; opens {
-			indent += d.indent.unit()
+			indent = d.indent.deeper(indent)
 		}
 	}
 	n := utf8.RuneCountInString(indent)
@@ -1063,7 +1139,7 @@ func (a *app) jumpToScope(d *editor, line int) {
 	line = min(max(line, 0), snap.LineCount()-1)
 	s, e := snap.LineRange(line)
 	at := s + utf8.RuneCountInString(leading(snap.Slice(s, e)))
-	above := float32(len(scopes(snap, line)))
+	above := float32(len(d.scopesOf(snap, line)))
 	d.vscroll.Y = max(0, a.geometry(d, snap.LineCount()).top(line)-above*a.font.lineH)
 	d.selectRange(at, at, false)
 	d.vscroll.Focus()
@@ -1074,6 +1150,9 @@ func (a *app) jumpToScope(d *editor, line int) {
 func reindent(d *editor, style indentStyle) {
 	snap := d.buf.Snapshot()
 	from := d.indent.cols()
+	style.tabStop = d.indent.tabStop
+	style.configured = d.indent.configured
+	style.manual = true
 	var edits []textEdit
 	for i := range snap.LineCount() {
 		s, e := snap.LineRange(i)
@@ -1083,14 +1162,17 @@ func reindent(d *editor, style indentStyle) {
 		}
 		// Each level of the old style becomes one of the new; what is left
 		// over stays spaces.
-		cols := columns(lead)
+		cols := d.indent.columns(lead)
 		levels, rest := cols/max(from, 1), cols%max(from, 1)
-		want := strings.Repeat(style.unit(), levels) + strings.Repeat(" ", rest)
+		want := style.padding(0, levels*style.cols()+rest)
+		if !style.configured {
+			want = strings.Repeat(style.unit(), levels) + strings.Repeat(" ", rest)
+		}
 		if want != lead {
 			edits = append(edits, textEdit{s, s + len(lead), want})
 		}
 	}
-	d.indent = style
+	d.setIndentStyle(style)
 	if len(edits) > 0 {
 		d.edit(d.sel, edits...)
 	}

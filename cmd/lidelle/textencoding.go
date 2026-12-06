@@ -138,9 +138,13 @@ func decodeText(data []byte, legacy *textEncoding) ([]byte, *textEncoding, bool)
 // decodeAs decodes data in enc, if it is text in it that writes back the
 // same bytes, so that a save never changes what was not edited.
 func decodeAs(data []byte, enc *textEncoding) ([]byte, *textEncoding, bool) {
+	return decodeAsLossless(data, enc, true)
+}
+
+func decodeAsLossless(data []byte, enc *textEncoding, rejectReplacement bool) ([]byte, *textEncoding, bool) {
 	body := data[len(enc.bom):]
 	text, err := enc.enc.NewDecoder().Bytes(body)
-	if err != nil || !utf8.Valid(text) || bytes.ContainsRune(text, utf8.RuneError) || controlHeavy(text) {
+	if err != nil || !utf8.Valid(text) || rejectReplacement && bytes.ContainsRune(text, utf8.RuneError) || controlHeavy(text) {
 		return nil, nil, false
 	}
 	back, err := enc.enc.NewEncoder().Bytes(text)

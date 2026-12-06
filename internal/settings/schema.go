@@ -52,6 +52,8 @@ type Field struct {
 	// Folder lets a folder's own .lidelle/settings.json choose the
 	// preference for the windows of the folder.
 	Folder bool
+	// FolderOnly omits a folder preference from the personal settings scope.
+	FolderOnly bool
 	// Memory is what the windows remember, as which of Source Control's
 	// panels is open, rather than a choice: the window leaves it out.
 	Memory bool
@@ -83,6 +85,7 @@ var Schema = []Field{
 	{Key: "wordWrap", Category: CatEditor, Kind: KindBool, Folder: true},
 	{Key: "columnGuides", Category: CatEditor, Kind: KindJSON, Folder: true},
 	{Key: "trimTrailingWhitespace", Category: CatEditor, Kind: KindBool, Folder: true},
+	{Key: "editorConfig", Category: CatEditor, Kind: KindBool, Folder: true, FolderOnly: true},
 	{Key: "tabSize", Category: CatEditor, Kind: KindNumber, Min: 1, Max: 8, Step: 1},
 	{Key: "jsonlMode", Category: CatEditor, Kind: KindEnum, Options: []string{"", "source"}, Folder: true},
 	{Key: "editorAgentContext", Category: CatEditor, Kind: KindBool},

@@ -240,13 +240,14 @@ type wrappedLine struct {
 // width wide, laid them out.
 func (a *app) rowsOf(d *editor, snap ui.TextSnapshot, first, last int, width float32) *wrapRows {
 	wr := &d.rows
-	if wr.found && wr.version == snap.Version() && wr.first == first && wr.last == last && wr.width == width && wr.font == a.font {
+	f := a.editorFont(d)
+	if wr.found && wr.version == snap.Version() && wr.first == first && wr.last == last && wr.width == width && wr.font == f {
 		return wr
 	}
-	if wr.lines == nil || wr.version != snap.Version() || wr.font != a.font {
+	if wr.lines == nil || wr.version != snap.Version() || wr.font != f {
 		wr.lines = map[int]wrappedLine{}
 	}
-	wr.version, wr.first, wr.last, wr.width, wr.font, wr.found = snap.Version(), first, last, width, a.font, true
+	wr.version, wr.first, wr.last, wr.width, wr.font, wr.found = snap.Version(), first, last, width, f, true
 	clear(wr.starts)
 	wr.starts = wr.starts[:0]
 	for i := first; i <= last; i++ {
@@ -259,7 +260,7 @@ func (a *app) rowsOf(d *editor, snap ui.TextSnapshot, first, last int, width flo
 			wr.starts = append(wr.starts, lr.xs)
 			continue
 		}
-		xs := a.rowXs(snap, i, wr.runes)
+		xs := f.rowXs(snap, i, wr.runes)
 		wr.lines[i] = wrappedLine{slices.Clone(wr.runes), xs}
 		wr.starts = append(wr.starts, xs)
 	}
@@ -277,8 +278,7 @@ func (a *app) rowsOf(d *editor, snap ui.TextSnapshot, first, last int, width flo
 // rowXs returns the x's along line i where its rows, starting at runes,
 // start. ASCII goes by its cells; anything else is shaped a row at a time,
 // not up to each rune, for a long line to cost its length once.
-func (a *app) rowXs(snap ui.TextSnapshot, i int, runes []int) []float32 {
-	f := a.font
+func (f codeFont) rowXs(snap ui.TextSnapshot, i int, runes []int) []float32 {
 	s, e := snap.LineRange(i)
 	text := snap.Slice(s, e)
 	xs := make([]float32, 0, len(runes))

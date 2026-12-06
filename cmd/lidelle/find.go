@@ -425,6 +425,7 @@ func (a *app) visibleMatches(d *editor, first, last int) []matchRect {
 	from, _ := snap.LineRange(first)
 	_, to := snap.LineRange(last)
 	i := sort.Search(len(f.matches), func(i int) bool { return f.matches[i][1] > from })
+	font := a.editorFont(d)
 	var out []matchRect
 	for ; i < len(f.matches) && f.matches[i][0] <= to && len(out) < 500; i++ {
 		m := f.matches[i]
@@ -438,8 +439,8 @@ func (a *app) visibleMatches(d *editor, first, last int) []matchRect {
 			if line > start && m[1] <= s {
 				break // it ends with the line break before
 			}
-			x0 := a.textWidth(snap.Slice(s, max(m[0], s)))
-			x1 := a.textWidth(snap.Slice(s, min(m[1], e)))
+			x0 := font.width(snap.Slice(s, max(m[0], s)))
+			x1 := font.width(snap.Slice(s, min(m[1], e)))
 			out = append(out, matchRect{line: line, x0: x0, x1: max(x1, x0+2), cur: i == f.cur})
 			if m[1] <= e {
 				break

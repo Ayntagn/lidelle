@@ -361,7 +361,7 @@ func (d *editor) restore(s histStep) {
 	}
 	old := d.buf.Snapshot()
 	d.buf.Restore(s.snap)
-	if s.snap == d.savedSnap {
+	if d.saved != noSavedVersion && s.snap == d.savedSnap {
 		d.markSaved()
 	}
 	d.hist.snap, d.hist.typing = d.buf.Snapshot(), false

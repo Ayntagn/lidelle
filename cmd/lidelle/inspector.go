@@ -433,10 +433,7 @@ func (a *app) inspectorInfoView(c *ui.Context, s *inspector) {
 			a.inspectorValue(c, locales.InspectorSize(), sizeText(data.disk))
 		}
 		if d != nil {
-			encoding, ending, mode := d.encoding.label(), "LF", locales.InspectorFull()
-			if d.crlf {
-				ending = "CRLF"
-			}
+			encoding, ending, mode := d.encoding.label(), lineEndingLabel(d.ending), locales.InspectorFull()
 			if page := d.paged; page != nil {
 				mode = locales.InspectorPaged()
 				if page.BOM() {

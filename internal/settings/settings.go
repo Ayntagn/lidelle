@@ -177,6 +177,8 @@ type Prefs struct {
 	// EditorHover shows a name's hover card in the editor as the pointer
 	// rests on it, as Show Hover does from the keyboard.
 	EditorHover bool `json:"editorHover"`
+	// EditorConfig opts a local folder into .editorconfig rules for its files.
+	EditorConfig bool `json:"editorConfig,omitempty"`
 	// SearchFollowSymlinks includes linked directories in local Find in Files.
 	SearchFollowSymlinks bool `json:"searchFollowSymlinks"`
 	// PreviewMermaid draws the blocks of Mermaid of a Markdown preview as
@@ -1259,7 +1261,7 @@ func (s *Settings) OnPrefsWritten(fn func()) {
 // with its environment, which may hold secrets and runs as a terminal
 // opens, and the folders of Claude Code of this machine, and whether its
 // Claude Code takes Lidelle's theme, which writes the config of this machine.
-var unsynced = []string{"scmRepositoryOpen", "scmRemotes", "syncIgnored", "projectTabStyle", "terminalShell", "terminalShellArgs", "terminalBackendHcPath", "terminalBackendHcEnv", "agentSessionsClaudeDirs", "terminalClaudeTheme"}
+var unsynced = []string{"scmRepositoryOpen", "scmRemotes", "syncIgnored", "projectTabStyle", "terminalShell", "terminalShellArgs", "terminalBackendHcPath", "terminalBackendHcEnv", "agentSessionsClaudeDirs", "terminalClaudeTheme", "editorConfig"}
 
 // PrefKeys are the keys of the preferences in the settings' file.
 var PrefKeys = func() []string {

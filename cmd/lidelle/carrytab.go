@@ -97,7 +97,8 @@ func (a *app) adoptDocument(src *document) {
 	a.nextID++
 	doc := newDocument(a.nextID, src.path, src.savedSnap.String(), highlight.New(highlight.Lexer(src.path), a.invalidate))
 	doc.buf.Set(src.buf.String())
-	doc.crlf, doc.diskCRLF, doc.stamp, doc.indent = src.crlf, src.diskCRLF, src.stamp, src.indent
+	doc.ending, doc.diskEnding, doc.stamp, doc.indent = src.ending, src.diskEnding, src.stamp, src.indent
+	doc.encoding = src.encoding
 	doc.measureWidest()
 	a.docs = append(a.docs, doc)
 	if a.tree != nil {

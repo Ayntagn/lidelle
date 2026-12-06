@@ -158,7 +158,7 @@ func (a *app) editorReviewView(c *ui.Context, d *editor) bool {
 			v.contentW = max(v.contentW, d.gutterW+gutterGap+a.font.width(shown)+textPadR)
 		}
 	}
-	d.git.Refresh(d.path, snap, a.post)
+	d.refreshGitMarks(snap, a.post)
 	if d.hl != nil {
 		d.hl.Request(snap, first, last)
 	}

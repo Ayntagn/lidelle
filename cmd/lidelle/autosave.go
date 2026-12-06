@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"lidelle/internal/kernel/text"
 	"lidelle/internal/settings"
 	"lidelle/locales"
 )
@@ -17,7 +18,7 @@ const autoSaveDelay = time.Second
 // says once.
 type autoSave struct {
 	version uint64
-	crlf    bool
+	ending  text.LineEnding
 	timer   *time.Timer
 	failed  bool
 }
@@ -47,20 +48,20 @@ func (a *app) autoSaveTick() {
 	for _, d := range a.docs {
 		as := &d.autoSave
 		v := d.editVersion()
-		if v == as.version && d.crlf == as.crlf {
+		if v == as.version && d.ending == as.ending {
 			continue
 		}
-		as.version, as.crlf = v, d.crlf
+		as.version, as.ending = v, d.ending
 		if as.timer != nil {
 			as.timer.Stop()
 		}
 		if !d.dirty() || !a.autoSaves(d) {
 			continue
 		}
-		crlf := d.crlf
+		ending := d.ending
 		as.timer = time.AfterFunc(autoSaveDelay, func() {
 			a.post(func() {
-				if d.editVersion() == v && d.crlf == crlf {
+				if d.editVersion() == v && d.ending == ending {
 					a.autoSaveDoc(d)
 				}
 			})

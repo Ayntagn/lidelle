@@ -172,9 +172,12 @@ func (f *Folder) Set(key string, raw json.RawMessage) error {
 		return err
 	}
 	data = append(data, '\n')
+	if err := WriteFile(f.Path, data); err != nil {
+		return err
+	}
 	f.setValues(values)
 	f.written = data
-	return WriteFile(f.Path, data)
+	return nil
 }
 
 // Watch calls changed, on a goroutine of its own, each time something

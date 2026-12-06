@@ -13,6 +13,7 @@ import (
 	"lidelle/internal/bg"
 	"lidelle/internal/git"
 	"lidelle/internal/highlight"
+	kerneltext "lidelle/internal/kernel/text"
 	"lidelle/internal/linediff"
 	"lidelle/internal/settings"
 	"lidelle/internal/vfs"
@@ -623,7 +624,9 @@ func (a *app) makeMergeResult(v *mergeView, data []byte, diskErr error) {
 			start = strings.ReplaceAll(string(data), "\r\n", "\n")
 		}
 		v.doc = newDocument(a.nextID, v.path, cmp.Or(start, text), highlight.New(highlight.Lexer(v.path), a.invalidate))
-		v.doc.crlf, v.doc.diskCRLF = v.crlf, v.crlf
+		if v.crlf {
+			v.doc.ending, v.doc.diskEnding = kerneltext.CRLF, kerneltext.CRLF
+		}
 		a.docs = append(a.docs, v.doc)
 		if a.tree != nil {
 			a.tree.Watch(v.path)

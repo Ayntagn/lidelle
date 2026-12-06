@@ -33,7 +33,7 @@ func TestWordHighlightsAfterScrollingSelectionAway(t *testing.T) {
 		t.Fatalf("scroll changed selection from %v to %v", sel, d.sel)
 	}
 	at := strings.LastIndex(src, "drawStartsAt")
-	want := a.runeRectOf(snap, at, at+len("drawStartsAt"))
+	want := a.editorFont(d).runeRectOf(snap, at, at+len("drawStartsAt"))
 	if d.deco.first <= 0 || d.deco.last < want.line {
 		t.Fatalf("view %d..%d does not isolate the reference on line %d", d.deco.first, d.deco.last, want.line)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"lidelle/locales"
@@ -12,6 +13,10 @@ import (
 // spaces ending a line of text stay, as they break the line there. A line
 // keep reports stays as it is.
 func trimEdits(text string, markdown bool, keep func(line int) bool) []textEdit {
+	return whitespaceEdits(text, markdown, false, keep)
+}
+
+func whitespaceEdits(text string, markdown, allSpace bool, keep func(line int) bool) []textEdit {
 	var edits []textEdit
 	// runes is how many runes come before the byte at from.
 	runes, from := 0, 0
@@ -23,14 +28,22 @@ func trimEdits(text string, markdown bool, keep func(line int) bool) []textEdit 
 			end += start
 		}
 		ws := end
-		for ws > start && (text[ws-1] == ' ' || text[ws-1] == '\t') {
-			ws--
+		if allSpace {
+			ws = start + len(strings.TrimRightFunc(text[start:end], unicode.IsSpace))
+		} else {
+			for ws > start && (text[ws-1] == ' ' || text[ws-1] == '\t') {
+				ws--
+			}
 		}
 		hardBreak := markdown && ws > start && strings.HasSuffix(text[ws:end], "  ")
 		if ws < end && !hardBreak && (keep == nil || !keep(line)) {
 			runes += utf8.RuneCountInString(text[from:ws])
-			edits = append(edits, textEdit{runes, runes + end - ws, ""})
-			runes += end - ws
+			width := end - ws
+			if allSpace {
+				width = utf8.RuneCountInString(text[ws:end])
+			}
+			edits = append(edits, textEdit{runes, runes + width, ""})
+			runes += width
 			from = end
 		}
 		start = end + 1

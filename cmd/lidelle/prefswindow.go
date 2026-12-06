@@ -177,7 +177,19 @@ func (w *prefsWindow) invalidate() {
 // prefText is a message of the settings window by its key, as those of
 // each preference are: "prefTitleFontSize" for fontSize's title.
 func prefText(prefix, name string) string {
-	return locales.Catalog.Format(i18n.Locale(), prefKey(prefix, name), nil)
+	return prefTextIn(i18n.Locale(), prefix, name)
+}
+
+func prefTextIn(lang, prefix, name string) string {
+	if name == "editorConfig" {
+		switch prefix {
+		case "prefTitle":
+			return locales.In(lang).Wave2A(locales.EditorConfigPrefTitle)
+		case "prefDesc":
+			return locales.In(lang).Wave2A(locales.EditorConfigPrefDescription)
+		}
+	}
+	return locales.Catalog.Format(lang, prefKey(prefix, name), nil)
 }
 
 // prefKey is the key of the message of prefix for name, a key of the
@@ -247,7 +259,7 @@ func (w *prefsWindow) shown(folder bool) []settings.Field {
 	words := strings.Fields(strings.ToLower(w.query))
 	var out []settings.Field
 	for _, f := range settings.Schema {
-		if f.Memory || folder && !f.Folder {
+		if f.Memory || folder && !f.Folder || !folder && f.FolderOnly {
 			continue
 		}
 		if len(words) == 0 {
@@ -738,6 +750,9 @@ func (w *prefsWindow) row(c *ui.Context, f settings.Field, scope *prefFolder) {
 	user := m.s.Prefs
 	eff, changed := user, !user.IsDefaultKey(f.Key)
 	if scope != nil {
+		if f.FolderOnly {
+			user.Reset(f.Key)
+		}
 		eff, changed = scope.f.Apply(user), scope.f.Has(f.Key)
 	}
 	raw := eff.Raw(f.Key)

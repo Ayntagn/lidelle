@@ -1136,10 +1136,7 @@ func (a *app) lspFormat(d *editor, limit time.Duration, quiet bool, then func())
 	}
 	snap := d.buf.Snapshot()
 	version := snap.Version()
-	size, spaces := max(d.indent.size, 1), !d.indent.tabs
-	if d.indent.tabs {
-		size = tabWidth()
-	}
+	size, spaces := d.formatIndent()
 	uri := serverURI(d.path)
 	language, text := languageOf(d.document), snap.String()
 	go func() {

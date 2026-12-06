@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
+	kerneltext "lidelle/internal/kernel/text"
 	"lidelle/internal/linediff"
 	"lidelle/internal/vfs"
 	"lidelle/locales"
@@ -229,11 +230,11 @@ func (a *app) applyHunks(v *diffView, f *diffFile, hs []linediff.Hunk, act hunkA
 	}
 	switch act {
 	case hunkStage:
-		work, crlf, ok := a.workText(f)
+		work, ending, ok := a.workText(f)
 		ctx.gitDo("", func(r *git.Repo) error {
 			if !ok {
 				var err error
-				if work, crlf, err = readWork(path); err != nil {
+				if work, ending, err = readWork(path); err != nil {
 					return err
 				}
 			}
@@ -241,12 +242,12 @@ func (a *app) applyHunks(v *diffView, f *diffFile, hs []linediff.Hunk, act hunkA
 			if err != nil {
 				return err
 			}
-			index, lines := strings.Split(text, "\n"), strings.Split(work, "\n")
+			index, lines := splitIndexLines(text, ending), strings.Split(work, "\n")
 			picked := overlapping(splitHunks(index, lines), hs)
 			if len(picked) == 0 {
 				return nil
 			}
-			return r.StageText(path, joinLines(linediff.Apply(index, lines, picked), crlf))
+			return r.StageText(path, strings.Join(linediff.Apply(index, lines, picked), endingSeparator(ending)))
 		}, nil)
 	case hunkUnstage:
 		ctx.gitDo("", func(r *git.Repo) error {
@@ -258,13 +259,13 @@ func (a *app) applyHunks(v *diffView, f *diffFile, hs []linediff.Hunk, act hunkA
 			if err != nil {
 				return err
 			}
-			_, crlf, _ := readWork(path)
-			from, index := strings.Split(head, "\n"), strings.Split(text, "\n")
+			_, ending, _ := readWork(path)
+			from, index := splitIndexLines(head, ending), splitIndexLines(text, ending)
 			picked := overlapping(splitHunks(from, index), hs)
 			if len(picked) == 0 {
 				return nil
 			}
-			return r.StageText(path, joinLines(linediff.Apply(index, from, inverted(picked)), crlf))
+			return r.StageText(path, strings.Join(linediff.Apply(index, from, inverted(picked)), endingSeparator(ending)))
 		}, nil)
 	case hunkDiscard:
 		a.discardHunks(v, f, hs)
@@ -712,33 +713,42 @@ func (a *app) editorOf(doc *document) (*editor, bool) {
 	return hidden, false
 }
 
-// workText returns the text of a file of a diff in the work tree, with
-// its line endings as \n, and whether they are \r\n on disk, when it is
-// open in an editor; ok is false when it must be read from disk.
-func (a *app) workText(f *diffFile) (text string, crlf, ok bool) {
+// workText returns the work tree text from the editor, when open, with
+// normalized line breaks and the ending it would write.
+func (a *app) workText(f *diffFile) (string, kerneltext.LineEnding, bool) {
 	if doc := a.diffDoc(f); doc != nil {
-		return doc.buf.Snapshot().String(), doc.crlf, true
+		return doc.buf.Snapshot().String(), doc.ending, true
 	}
-	return "", false, false
+	return "", kerneltext.LF, false
 }
 
 // readWork reads a file of the work tree, with its line endings as \n,
-// and reports whether they were \r\n.
-func readWork(path string) (string, bool, error) {
+// and reports the ending it had on disk.
+func readWork(path string) (string, kerneltext.LineEnding, error) {
 	data, err := vfs.ReadFile(path)
 	if err != nil {
-		return "", false, err
+		return "", kerneltext.LF, err
 	}
-	crlf := bytes.Contains(data, []byte("\r\n"))
-	return strings.ReplaceAll(string(data), "\r\n", "\n"), crlf, nil
+	ending := kerneltext.LF
+	if bytes.Contains(data, []byte("\r\n")) {
+		ending = kerneltext.CRLF
+	} else if bytes.IndexByte(data, '\n') < 0 && bytes.IndexByte(data, '\r') >= 0 {
+		ending = kerneltext.CR
+	}
+	sep := endingSeparator(ending)
+	if sep == "\n" {
+		return string(data), ending, nil
+	}
+	return strings.ReplaceAll(string(data), sep, "\n"), ending, nil
 }
 
-// joinLines joins lines with the line ending of a file.
-func joinLines(lines []string, crlf bool) string {
-	if crlf {
-		return strings.Join(lines, "\r\n")
+// Git normalizes CRLF in Show. Normalize CR too when the working copy
+// uses CR line endings, for the same line numbering as the editor.
+func splitIndexLines(text string, ending kerneltext.LineEnding) []string {
+	if ending == kerneltext.CR {
+		text = strings.ReplaceAll(text, "\r", "\n")
 	}
-	return strings.Join(lines, "\n")
+	return strings.Split(text, "\n")
 }
 
 // appendAtCursor appends the lines of the compared side of the change

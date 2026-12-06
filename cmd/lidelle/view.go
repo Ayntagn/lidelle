@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
+	kerneltext "lidelle/internal/kernel/text"
 	"lidelle/internal/remote"
 	"lidelle/locales"
 )
@@ -1422,10 +1423,7 @@ func (a *app) statusFit(c *ui.Context, width float32) statusVisibility {
 		if d.diskGone {
 			used += measure(locales.DeletedOnDisk(), true)
 		}
-		eol := "LF"
-		if d.crlf {
-			eol = "CRLF"
-		}
+		eol := lineEndingLabel(d.ending)
 		add(&v.encoding, measure(d.encoding.label(), false))
 		folder()
 		add(&v.lines, measure(locales.LinesCount(n), false))
@@ -1719,7 +1717,7 @@ func (a *app) statusBar(c *ui.Context) {
 		}
 		line := snap.LineAt(caret)
 		s, _ := snap.LineRange(line)
-		col := columns(snap.Slice(s, caret))
+		col := d.indent.columns(snap.Slice(s, caret))
 		if line == 0 {
 			col += columnBase
 		}
@@ -1738,40 +1736,33 @@ func (a *app) statusBar(c *ui.Context) {
 		}
 		menuItem(visible.indent, "indent", d.indent.String(), locales.Indentation(), func(m *ui.Menu) {
 			if m.Item(locales.CmdSelIndentTabs()).Checked(d.indent.tabs).Chosen() {
-				d.indent.tabs = true
+				d.setIndentStyle(indentStyle{tabs: true})
 			}
 			for _, n := range []int{2, 4, 8} {
 				if m.Item(locales.CmdSelIndentSpaces(n)).Checked(!d.indent.tabs && d.indent.size == n).Chosen() {
-					d.indent = indentStyle{size: n}
+					d.setIndentStyle(indentStyle{size: n})
 				}
 			}
 			m.Separator()
 			if m.Item(locales.ConvertToTabs()).Chosen() {
-				a.editActive(func(d *editor) { reindent(d, indentStyle{tabs: true, size: tabWidth()}) })()
+				a.editActive(func(d *editor) { reindent(d, indentStyle{tabs: true}) })()
 			}
 			if m.Item(locales.ConvertToSpaces()).Chosen() {
-				size := d.indent.size
-				if d.indent.tabs {
-					size = tabWidth()
-				}
+				size := d.indent.cols()
 				a.editActive(func(d *editor) { reindent(d, indentStyle{size: size}) })()
 			}
 		})
 		if visible.encoding {
 			item("enc", d.encoding.label(), "", nil, nil)
 		}
-		eol := "LF"
-		if d.crlf {
-			eol = "CRLF"
-		}
+		eol := lineEndingLabel(d.ending)
 		menuItem(visible.eol, "eol", eol, locales.LineEndings(), func(m *ui.Menu) {
-			for _, crlf := range []bool{false, true} {
-				label := "LF"
-				if crlf {
-					label = "CRLF"
+			for _, ending := range []kerneltext.LineEnding{kerneltext.LF, kerneltext.CRLF, kerneltext.CR} {
+				if d.paged != nil && ending == kerneltext.CR {
+					continue
 				}
-				if m.Item(label).Checked(d.crlf == crlf).Chosen() {
-					d.crlf = crlf
+				if m.Item(lineEndingLabel(ending)).Checked(d.ending == ending).Chosen() {
+					d.ending = ending
 				}
 			}
 		})

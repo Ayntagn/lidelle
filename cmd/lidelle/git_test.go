@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	gitpkg "lidelle/internal/git"
+	"lidelle/internal/kernel/text"
 	"lidelle/internal/linediff"
 	"lidelle/internal/remote"
 	"lidelle/locales"
@@ -2945,7 +2946,7 @@ func TestRevertArrowKeepsLineEndingsAndFinalNewline(t *testing.T) {
 		t.Fatalf("hunks %v", hks)
 	}
 	d := a.docs[a.docIndex(hs.path("t.txt"))]
-	if !d.crlf {
+	if d.ending != text.CRLF {
 		t.Fatal("the document does not keep the file's CRLF")
 	}
 	a.errors = nil

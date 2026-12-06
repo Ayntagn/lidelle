@@ -79,6 +79,7 @@ func (a *app) startLocalReads(read localReader) {
 			})
 		})
 		path, root := d.path, a.root
+		useConfig := a.editorConfigApplies(path)
 		ctx, cancel := context.WithCancel(context.Background())
 		d.pagedLoad = cancel
 		bg.Go(func() {
@@ -87,6 +88,9 @@ func (a *app) startLocalReads(read localReader) {
 				loaded.info, loaded.data, loaded.err = read(path, maxOpenBytes)
 			} else {
 				loaded = openLocalText(ctx, path)
+			}
+			if useConfig && loaded.err == nil && loaded.paged == nil && editorConfigReadable(loaded.info) {
+				loaded.config = readEditorConfig(ctx, path, loaded.data)
 			}
 			stop := func() bool { return true }
 			if loaded.paged != nil {
@@ -108,7 +112,10 @@ func (a *app) startLocalReads(read localReader) {
 						if loaded.err == nil {
 							d.closePaged()
 						}
-						a.remoteLoaded(d, path, loaded.info, loaded.data, loaded.err)
+						if loaded.config != nil && !a.editorConfigApplies(path) {
+							loaded.config = nil
+						}
+						a.installLoadedText(d, path, loaded)
 					}
 				} else {
 					cancel()
