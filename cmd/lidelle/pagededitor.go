@@ -223,7 +223,8 @@ func (d *editor) flushPagedEdit() error {
 	}
 	if window.Text != "" {
 		s.window, s.version = window, s.version+1
-		caret := utf8.RuneCountInString(value[:from+len(replacement)])
+		offset := from + len(replacement)
+		caret := utf8.RuneCountInString(value[:offset])
 		dirty := s.buf.Snapshot().LineAt(caret)
 		for i := range s.widths {
 			hint := &s.widths[i]
@@ -231,7 +232,7 @@ func (d *editor) flushPagedEdit() error {
 				hint.version = s.bufVersion
 			}
 		}
-		at := window.Start + int64(from+len(replacement))
+		at, _ := window.PhysicalOffset(offset)
 		s.sel, s.placed, s.reveal = [2]int64{at, at}, false, true
 		d.sel, d.caret = [2]int{caret, caret}, caret
 		return nil

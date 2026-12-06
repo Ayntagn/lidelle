@@ -90,6 +90,28 @@ func TestPagedPromotionKeepsPendingNativeEdit(t *testing.T) {
 	}
 }
 
+func TestPagedEditorKeepsCaretAfterCRLF(t *testing.T) {
+	hs := newHarness(t, true)
+	path := hs.path("crlf.log")
+	data := strings.Repeat("event\r\n", 80_000)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hs.a.openFile(path, true)
+	hs.settle()
+	d := hs.a.activeEditor()
+	d.goToLine(2, 2)
+	step(hs.tt)
+	hs.tt.Type("X")
+	step(hs.tt)
+	hs.tt.Type("Y")
+	step(hs.tt)
+	want := "event\neXYvent\n"
+	if got := d.pageView.window.Text[:len(want)]; got != want {
+		t.Fatalf("consecutive edits = %q, want %q", got, want)
+	}
+}
+
 func TestPagedEditorSharedEditUndoAndSave(t *testing.T) {
 	hs := newHarness(t, true)
 	a := hs.a

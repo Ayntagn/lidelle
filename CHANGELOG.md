@@ -6,7 +6,7 @@ needs a `## <version>` section here, or its build fails.
 ## Unreleased
 
 - Typing in a newly edited tab updates its unsaved indicator immediately.
-- Large files keep visible lines laid out when you edit without changing line breaks.
+- Large files keep visible lines laid out during edits within a line, including files with mixed line endings.
 - Editor carets blink without rebuilding the view and stay visible once the editor is idle.
 - Startup loads icons and translations as their controls need them.
 - Use **Signature Help** and **Quick Fix…** for language server signatures and single-file fixes.
