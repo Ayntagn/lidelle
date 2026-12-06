@@ -112,3 +112,25 @@ func TestZoomPaneRestoresClampedEditorScroll(t *testing.T) {
 		t.Fatalf("manual scroll while zoomed = %v, want 2500 after restore", d.vscroll.Y)
 	}
 }
+
+func TestZoomPaneKeepsTheActiveTabVisible(t *testing.T) {
+	hs, col, _, _ := crowdedTabs(t)
+	a := hs.a
+	a.splitRight()
+	a.activate(col, len(col.tabs)-1, true)
+	hs.settle()
+	before := col.tabScroll.X
+	if before <= 0 || before != col.tabScroll.MaxX {
+		t.Fatalf("last tab was not fully visible in the split: scroll %v of %v", before, col.tabScroll.MaxX)
+	}
+	a.toggleZoomPane()
+	hs.settle()
+	if col.tabScroll.X >= before {
+		t.Fatal("zoom did not clamp the tab strip's scroll")
+	}
+	a.toggleZoomPane()
+	hs.settle()
+	if col.tabScroll.X != before {
+		t.Fatalf("last tab after restoring the split: scroll %v, want %v", col.tabScroll.X, before)
+	}
+}

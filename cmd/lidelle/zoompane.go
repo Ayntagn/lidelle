@@ -48,6 +48,10 @@ func (a *app) zoomPane(col *column) {
 }
 
 func (a *app) restoreZoomPane() {
+	if a.zoomed != nil {
+		// The wider strip may have scrolled back while zoomed.
+		a.zoomed.revealed = 0
+	}
 	s := a.zoomScroll
 	a.zoomed, a.zoomScroll = nil, zoomScroll{}
 	if d := s.editor; d != nil {
