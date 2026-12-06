@@ -17,7 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+
+	"lidelle/internal/lexers"
 )
 
 // Kind is the class of a token, which a palette colors.
@@ -787,7 +788,7 @@ func ByName(name string) chroma.Lexer {
 	case "vue":
 		return vue()
 	}
-	for _, l := range lexers.GlobalLexerRegistry.Lexers {
+	for _, l := range lexers.Registry().Lexers {
 		if ID(l) == strings.ToLower(name) {
 			return chroma.Coalesce(l)
 		}
@@ -802,7 +803,7 @@ func ByName(name string) chroma.Lexer {
 // display names, plain text left out.
 func Languages() []chroma.Lexer {
 	var list []chroma.Lexer
-	for _, l := range lexers.GlobalLexerRegistry.Lexers {
+	for _, l := range lexers.Registry().Lexers {
 		if l.Config().Name != "plaintext" {
 			list = append(list, l)
 		}

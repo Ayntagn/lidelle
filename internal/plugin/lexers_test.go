@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+
+	"lidelle/internal/lexers"
 )
 
 const privateGrammar = `<lexer><config><name>Private</name><alias>json</alias></config><rules><state name="root">

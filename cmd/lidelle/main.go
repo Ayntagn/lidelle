@@ -565,13 +565,17 @@ func main() {
 		m.startPlugins(slices.Contains(os.Args[1:], "--disable-plugins"))
 		// A plugin's theme may be dark, which its plugin tells.
 		setThemeSource(themeSource(m.s.Theme, m.s.Appearance))
-		m.startCloud()
-		m.startUpdates()
-		m.startUsage()
+		startServices := func() {
+			m.startCloud()
+			m.startUpdates()
+			m.startUsage()
+		}
 		if len(m.wins) == 0 {
+			startServices()
 			return
 		}
 		first := m.wins[0]
+		first.f.win.OnReadyToShow(func() { go mygo.RunOnMain(startServices) })
 		first.a.keysFailed(keys, keysErr)
 		m.setMenu(first.a)
 		if os.Getenv("LIDELLE_SNAPSHOT") == "" {

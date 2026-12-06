@@ -8,10 +8,9 @@ import (
 	"path"
 	"strings"
 
-	"github.com/alecthomas/chroma/v2/lexers"
-
 	"lidelle/internal/highlight"
 	"lidelle/internal/keymap"
+	"lidelle/internal/lexers"
 )
 
 func (a *app) detectPastedLanguage(d *document, text string) {

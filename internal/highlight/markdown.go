@@ -5,7 +5,8 @@ import (
 	"sync"
 
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+
+	"lidelle/internal/lexers"
 )
 
 // markToken is the token of ==highlighted== text, a type Chroma's own
@@ -18,7 +19,7 @@ const markToken = chroma.GenericUnderline
 // before them, count.
 var markdown = sync.OnceValue(func() chroma.Lexer {
 	// The registry finds the lexers of fenced code blocks.
-	l := chroma.MustNewLexer(lexers.Get("markdown").Config(), markdownRules).SetRegistry(lexers.GlobalLexerRegistry)
+	l := chroma.MustNewLexer(lexers.Get("markdown").Config(), markdownRules).SetRegistry(lexers.Registry())
 	return chroma.Coalesce(&markdownLexer{l})
 })
 

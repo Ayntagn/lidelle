@@ -5,6 +5,8 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- On macOS, native windows start with less memory and release unused graphics resources sooner.
+- Syntax highlighting loads language grammars as files need them.
 - Markdown tables stay readable when a split pane is restored after zooming.
 - The Settings window title includes the Lidelle name.
 - The editor has the Lidelle name, a new multicolor icon, and the `lidelle` shell command.

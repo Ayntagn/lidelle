@@ -5,7 +5,8 @@ import (
 	"strings"
 
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+
+	"lidelle/internal/lexers"
 )
 
 func (p *Plugin) loadLexers() error {
@@ -24,7 +25,7 @@ func (p *Plugin) loadLexers() error {
 			p.lexers = map[string]chroma.Lexer{}
 		}
 		// Keep plugin grammars private; Using can still reuse the built-in lexers.
-		p.lexers[strings.ToLower(language.ID)] = chroma.Coalesce(lexer.SetRegistry(lexers.GlobalLexerRegistry))
+		p.lexers[strings.ToLower(language.ID)] = chroma.Coalesce(lexer.SetRegistry(lexers.Registry()))
 	}
 	return nil
 }

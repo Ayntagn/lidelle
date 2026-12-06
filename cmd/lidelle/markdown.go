@@ -21,12 +21,12 @@ import (
 
 	"lidelle/internal/bg"
 	"lidelle/internal/highlight"
+	"lidelle/internal/lexers"
 	"lidelle/internal/remote"
 	"lidelle/internal/vfs"
 	"lidelle/locales"
 
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/egoist/mygo/ui"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"

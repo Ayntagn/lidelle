@@ -5,10 +5,13 @@
 - Mojian inspired the Zoom Pane interaction. [Mojian LICENSE](https://github.com/ox0pine/mojian/blob/538bce0edf80ddc756aaad5c64d81deb15874b0b/LICENSE)
 - Lidelle's interface uses Lucide icons, including icons derived from Feather. [Lucide LICENSE](https://github.com/lucide-icons/lucide/blob/main/LICENSE) · [Feather LICENSE](https://github.com/feathericons/feather/blob/master/LICENSE)
 
+- Chroma provides syntax highlighting. [Chroma v2.27.0 license](https://github.com/alecthomas/chroma/blob/v2.27.0/COPYING)
+
 ## MIT License
 
 - Copyright (c) 2026 chencheng <sorrycc@gmail.com>
 - Copyright (c) 2026 MyGo contributors (MyGo)
+- Copyright (c) 2017 Alec Thomas (Chroma)
 - Copyright (c) 2026 ox0pine (Mojian)
 - Copyright (c) 2013-present Cole Bemis (Feather icons in Lucide)
 - Copyright (c) 2013-2023 Cole Bemis (Feather)
