@@ -54,7 +54,8 @@ type lspServer struct {
 	cancel   context.CancelFunc
 	stopping atomic.Bool
 	stopOnce sync.Once
-	idle     *time.Timer // guarded by lspServers
+	idle     *time.Timer       // guarded by lspServers
+	wave2a   map[*app]struct{} // active signature help or quick fix, guarded by lspServers
 	// detached are the files a change of language took from it, whose
 	// diagnostics it may still send late, until it has them open again.
 	detachedMu sync.Mutex
@@ -353,6 +354,7 @@ func (s *lspServer) start(a *app, prev *lspServer) {
 	})
 	go func() {
 		<-c.Done()
+		s.closeWave2ALSP()
 		s.plugin.Log("warn", s.contrib.ID+" stopped")
 		// One stopped on purpose, or replaced, leaves the diagnostics to
 		// what comes after it.

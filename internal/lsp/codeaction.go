@@ -16,12 +16,13 @@ const (
 )
 
 type syncedDocument struct {
-	version           int
-	language, text    string
-	synced, diagnosed bool
-	diagnostics       []json.RawMessage
-	changed           chan struct{}
-	diagnosedAt       time.Time
+	version              int
+	language, text       string
+	synced, diagnosed    bool
+	versionedDiagnostics bool
+	diagnostics          []json.RawMessage
+	changed              chan struct{}
+	diagnosedAt          time.Time
 }
 
 // OpenContext synchronizes changed text within ctx and returns its protocol version.
@@ -46,6 +47,7 @@ func (c *Client) OpenContext(ctx context.Context, uri, language, text string) (i
 	doc.version++
 	doc.text, doc.language, doc.synced, doc.diagnosed = text, language, false, false
 	doc.diagnostics = nil
+	doc.versionedDiagnostics = false
 	close(doc.changed)
 	doc.changed = make(chan struct{})
 	version := doc.version
@@ -82,6 +84,7 @@ func (c *Client) publishedDiagnostics(params json.RawMessage) {
 			return
 		}
 		doc.diagnostics, doc.diagnosed = raw, true
+		doc.versionedDiagnostics = p.Version != nil
 		doc.diagnosedAt = time.Now()
 		close(doc.changed)
 		doc.changed = make(chan struct{})
@@ -206,6 +209,13 @@ type WorkspaceEdit struct {
 	ChangeAnnotations map[string]json.RawMessage `json:"changeAnnotations"`
 }
 
+var (
+	ErrWorkspaceEditUnsupported = errors.New("this action requires unsupported workspace edits")
+	ErrWorkspaceEditForeign     = errors.New("this action changes another file")
+	ErrWorkspaceEditResource    = errors.New("this action performs a file operation")
+	ErrWorkspaceEditVersion     = errors.New("this action targets an outdated document version")
+)
+
 // SourceActionEdits accepts only complete, unannotated text edits of uri at version.
 func SourceActionEdits(actions []CodeAction, kind, uri string, version int) ([]TextEdit, error) {
 	var out []TextEdit
@@ -242,21 +252,27 @@ func SourceActionEdits(actions []CodeAction, kind, uri string, version int) ([]T
 
 func (w *WorkspaceEdit) editsFor(uri string, version int) ([]TextEdit, error) {
 	if len(w.ChangeAnnotations) > 0 || len(w.Changes) > 0 && len(w.DocumentChanges) > 0 {
-		return nil, errors.New("this action requires unsupported workspace edits")
+		return nil, ErrWorkspaceEditUnsupported
 	}
 	var out []TextEdit
 	for target, edits := range w.Changes {
 		if target != uri {
-			return nil, errors.New("this action changes another file")
+			return nil, ErrWorkspaceEditForeign
 		}
 		out = append(out, edits...)
 	}
 	for _, change := range w.DocumentChanges {
-		if change.Kind != "" || change.TextDocument == nil || change.TextDocument.URI != uri {
-			return nil, errors.New("this action changes another file or performs a file operation")
+		if change.Kind != "" {
+			return nil, ErrWorkspaceEditResource
+		}
+		if change.TextDocument == nil {
+			return nil, ErrWorkspaceEditUnsupported
+		}
+		if change.TextDocument.URI != uri {
+			return nil, ErrWorkspaceEditForeign
 		}
 		if change.TextDocument.Version != nil && *change.TextDocument.Version != version {
-			return nil, errors.New("this action targets an outdated document version")
+			return nil, ErrWorkspaceEditVersion
 		}
 		out = append(out, change.Edits...)
 	}

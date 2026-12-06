@@ -13,6 +13,7 @@ import (
 	"golang.org/x/text/width"
 
 	"lidelle/internal/highlight"
+	"lidelle/locales"
 )
 
 // An editor has one selection its text area holds, d.sel, with the
@@ -1098,6 +1099,52 @@ func (a *app) multiCmd(fn func(d *editor)) func() {
 			return
 		}
 		a.queueEdit(d, fn)
+	}
+}
+
+func (a *app) lineEndCursorsAvailable(d *editor) bool {
+	return a.multiOK(d) && !d.locked() && d.paged == nil
+}
+
+// addCursorsToLineEnds replaces the selections with a caret at the end
+// of every physical line they cover. The caret on the primary's line
+// stays primary, or the nearest surviving one if that line is hidden.
+func (a *app) addCursorsToLineEnds(d *editor) {
+	if !a.lineEndCursorsAvailable(d) {
+		return
+	}
+	snap := d.buf.Snapshot()
+	all, p := d.spans()
+	first, last := lineSpan(snap, d.sel)
+	primaryLine := min(max(first, snap.LineAt(all[p].caret)), last)
+	hidden := a.multiHiddenRuns(d, snap)
+	var ends []cursor
+	primary, distance := 0, snap.LineCount()
+	next := 0
+	for _, span := range all {
+		first, last := lineSpan(snap, [2]int{span.anchor, span.caret})
+		for line := max(first, next); line <= last; {
+			if run, ok := runAt(hidden, line); ok {
+				line = run.to + 1
+				continue
+			}
+			if len(ends) == maxSpans {
+				a.tell(note{message: locales.Wave2A(locales.LineEndCursorsLimit, maxSpans)})
+				return
+			}
+			if gap := max(line-primaryLine, primaryLine-line); gap < distance {
+				primary, distance = len(ends), gap
+			}
+			_, end := snap.LineRange(line)
+			ends = append(ends, caretSel(end))
+			line++
+		}
+		next = max(next, last+1)
+	}
+	if len(ends) != 0 {
+		d.column, d.added = nil, nil
+		d.endSnippet()
+		d.selectSpans(ends, primary, false)
 	}
 }
 

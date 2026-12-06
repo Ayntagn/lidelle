@@ -506,6 +506,9 @@ func (a *app) pagedKey(d *editor, ev ui.InputEvent) bool {
 			a.rest.hushed = false
 		}
 	case ui.InputKeyDown:
+		if ev.Key == ui.KeyO && a.wave2aEditorKey(d, ev) {
+			return true
+		}
 		if a.hoverKey(d, ev) {
 			return true
 		}

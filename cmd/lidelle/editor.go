@@ -270,6 +270,7 @@ func (a *app) editorView(c *ui.Context, d *editor) {
 	}
 	d.lateLine = -1
 	// What was typed since the last frame, for undo.
+	beforeTyping, beforeSelection, wasComposing := d.hist.snap, d.sel, d.composing
 	d.observe()
 	if d.typedSel && keepLine < 0 {
 		// A bracket typed closed: an edit of the app's, which keeps the
@@ -559,6 +560,9 @@ func (a *app) editorView(c *ui.Context, d *editor) {
 			d.lateLine, d.lateY = a.runCmds(d)
 		}
 		a.snippetFollow(d)
+		if d.completionTyped || wasComposing && !d.composing {
+			a.signatureHelpInput(c, d, beforeTyping, beforeSelection, wasComposing)
+		}
 		caretLine := snap.LineAt(min(caret, snap.Len()))
 		if vimKeys && d.vim.mode.visual() {
 			// The line of vim's cursor, not of the end of the selection.

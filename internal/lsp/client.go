@@ -126,8 +126,11 @@ type Client struct {
 		// Sync is the text document sync kind: 1 full, 2 incremental.
 		Sync               int
 		CodeActions        bool
+		CodeActionResolve  bool
 		CodeActionKinds    []string
 		CompletionTriggers []string
+		Signature          bool
+		SignatureTriggers  signatureTriggers
 	}
 
 	wonce   sync.Once
@@ -245,19 +248,30 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 		"capabilities": map[string]any{
 			"general": map[string]any{"positionEncodings": []string{"utf-16"}},
 			"textDocument": map[string]any{
-				"synchronization":    map[string]any{"didSave": true},
-				"hover":              map[string]any{"contentFormat": []string{"markdown", "plaintext"}},
-				"definition":         map[string]any{"linkSupport": false},
-				"typeDefinition":     map[string]any{"linkSupport": true},
-				"implementation":     map[string]any{"linkSupport": true},
-				"references":         map[string]any{},
-				"documentSymbol":     map[string]bool{"hierarchicalDocumentSymbolSupport": true},
-				"completion":         map[string]any{"contextSupport": true, "completionItem": map[string]any{"snippetSupport": true}},
+				"synchronization": map[string]any{"didSave": true},
+				"hover":           map[string]any{"contentFormat": []string{"markdown", "plaintext"}},
+				"definition":      map[string]any{"linkSupport": false},
+				"typeDefinition":  map[string]any{"linkSupport": true},
+				"implementation":  map[string]any{"linkSupport": true},
+				"references":      map[string]any{},
+				"documentSymbol":  map[string]bool{"hierarchicalDocumentSymbolSupport": true},
+				"completion":      map[string]any{"contextSupport": true, "completionItem": map[string]any{"snippetSupport": true}},
+				"signatureHelp": map[string]any{
+					"contextSupport": true,
+					"signatureInformation": map[string]any{
+						"activeParameterSupport": true,
+						"parameterInformation":   map[string]bool{"labelOffsetSupport": true},
+					},
+				},
 				"formatting":         map[string]any{},
 				"publishDiagnostics": map[string]any{"relatedInformation": false, "versionSupport": true, "dataSupport": true},
-				"codeAction": map[string]any{"codeActionLiteralSupport": map[string]any{
-					"codeActionKind": map[string]any{"valueSet": []string{OrganizeImports, FixAll}},
-				}},
+				"codeAction": map[string]any{
+					"codeActionLiteralSupport": map[string]any{
+						"codeActionKind": map[string]any{"valueSet": []string{OrganizeImports, FixAll, QuickFix}},
+					},
+					"isPreferredSupport": true, "disabledSupport": true, "dataSupport": true,
+					"resolveSupport": map[string]any{"properties": []string{"edit"}},
+				},
 			},
 			"workspace": workspaceCaps,
 		},
@@ -289,6 +303,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 				Commands []string `json:"commands"`
 			} `json:"executeCommandProvider"`
 			CompletionProvider         json.RawMessage `json:"completionProvider"`
+			SignatureHelpProvider      json.RawMessage `json:"signatureHelpProvider"`
 			DocumentFormattingProvider json.RawMessage `json:"documentFormattingProvider"`
 			CodeActionProvider         json.RawMessage `json:"codeActionProvider"`
 			TextDocumentSync           json.RawMessage `json:"textDocumentSync"`
@@ -305,6 +320,8 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	}
 	_ = json.Unmarshal(cp.CompletionProvider, &completion)
 	c.caps.CompletionTriggers = completion.TriggerCharacters
+	c.caps.Signature = on(cp.SignatureHelpProvider)
+	_ = json.Unmarshal(cp.SignatureHelpProvider, &c.caps.SignatureTriggers)
 	c.caps.TypeDefinition = on(cp.TypeDefinitionProvider)
 	c.caps.Implementation = on(cp.ImplementationProvider)
 	c.caps.References = on(cp.ReferencesProvider)
@@ -312,10 +329,11 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	c.caps.WorkspaceSymbols = on(cp.WorkspaceSymbolProvider)
 	c.caps.CodeActions = on(cp.CodeActionProvider)
 	var actions struct {
-		Kinds []string `json:"codeActionKinds"`
+		Kinds   []string `json:"codeActionKinds"`
+		Resolve bool     `json:"resolveProvider"`
 	}
 	_ = json.Unmarshal(cp.CodeActionProvider, &actions)
-	c.caps.CodeActionKinds = actions.Kinds
+	c.caps.CodeActionKinds, c.caps.CodeActionResolve = actions.Kinds, actions.Resolve
 	c.caps.Commands = cp.ExecuteCommandProvider.Commands
 	_ = json.Unmarshal(cp.Experimental, &c.caps.Experimental)
 	c.caps.Sync = 1

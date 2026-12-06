@@ -90,7 +90,8 @@ func parameterURIs(method string) uriFields {
 		return uriFields{"rootUri": nil, "workspaceFolders": folderURIs}
 	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didSave", "textDocument/didClose",
 		"textDocument/hover", "textDocument/definition", "textDocument/typeDefinition", "textDocument/implementation",
-		"textDocument/references", "textDocument/completion", "textDocument/formatting", "textDocument/documentSymbol":
+		"textDocument/references", "textDocument/completion", "textDocument/formatting", "textDocument/documentSymbol",
+		"textDocument/signatureHelp":
 		return documentURI
 	case "textDocument/codeAction":
 		return uriFields{"textDocument": {"uri": nil}, "context": {"diagnostics": {"*": {
@@ -103,6 +104,8 @@ func parameterURIs(method string) uriFields {
 	case "workspace/configuration":
 		return uriFields{"items": {"*": {"scopeUri": nil}}}
 	case "workspace/applyEdit":
+		return uriFields{"edit": editURIs}
+	case "codeAction/resolve":
 		return uriFields{"edit": editURIs}
 	case "workspace/didChangeWorkspaceFolders":
 		return uriFields{"event": {"added": folderURIs, "removed": folderURIs}}
@@ -212,6 +215,8 @@ func mapResult(method string, data json.RawMessage, mappings []PathMapping, toSe
 		return mapURIFields(data, folderURIs, mappings, toServer)
 	case "textDocument/codeAction":
 		return mapURIFields(data, uriFields{"*": {"edit": editURIs}}, mappings, toServer)
+	case "codeAction/resolve":
+		return mapURIFields(data, uriFields{"edit": editURIs}, mappings, toServer)
 	default:
 		return data
 	}

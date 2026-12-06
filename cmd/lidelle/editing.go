@@ -991,6 +991,9 @@ func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
 	if a.completionKey(d, ev) {
 		return true
 	}
+	if a.signatureHelpKey(d, ev) || a.wave2aEditorKey(d, ev) {
+		return true
+	}
 	// The mouse's back and forward buttons go through the history of the
 	// jumps, as a browser's do.
 	if (ev.Key == ui.KeyBack || ev.Key == ui.KeyForward) && ev.Mods == 0 {

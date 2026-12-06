@@ -862,6 +862,7 @@ func (a *app) shutdown() {
 	if a.loadsClosed {
 		return
 	}
+	a.closeWave2AResources()
 	a.closeCompletion()
 	a.cancelWorkspaceSymbols()
 	if a.inspector != nil {

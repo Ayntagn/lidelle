@@ -79,6 +79,39 @@ func (a *app) formatOffline(d *editor, limit time.Duration, quiet bool, then fun
 	return true
 }
 
+// minifyJSON compacts a bounded full buffer, retaining JSON tokens as
+// written and recording the change as one undoable edit.
+func (a *app) minifyJSON(d *editor) {
+	if d == nil || d.preview != nil || d.locked() || offlineLanguage(d.document) != text.JSON {
+		a.wave2aNotice(locales.MinifyJSONUnavailable)
+		return
+	}
+	if d.paged != nil {
+		a.wave2aNotice(locales.MinifyJSONTooLarge, offlineSyntaxLimit/1024)
+		return
+	}
+	a.queueEdit(d, func(d *editor) {
+		if d.locked() || d.preview != nil || d.paged != nil || offlineLanguage(d.document) != text.JSON {
+			return
+		}
+		snap := d.buf.Snapshot()
+		if snap.ByteLen() > offlineSyntaxLimit {
+			a.wave2aNotice(locales.MinifyJSONTooLarge, offlineSyntaxLimit/1024)
+			return
+		}
+		old := snap.String()
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(old)); err != nil {
+			a.wave2aNotice(locales.MinifyJSONInvalid)
+			return
+		}
+		if next := compact.String(); next != old {
+			d.endSnippet()
+			applyOfflineFormat(d, old, next)
+		}
+	})
+}
+
 func applyOfflineFormat(d *editor, old, next string) {
 	if old == next {
 		return

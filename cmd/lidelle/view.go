@@ -159,6 +159,11 @@ func (a *app) view(c *ui.Context) {
 	if s := &a.completion; s.ed != nil && (a.activeEditor() != s.ed || !s.ed.vscroll.Focused(c) || a.blurred) {
 		a.closeCompletion()
 	}
+	var quickFixReturningFocus *quickFixRequest
+	if q := quickFixes[a]; q != nil && q.target.ed.focusNext {
+		quickFixReturningFocus = q
+	}
+	a.followRelatedFile(c)
 
 	a.syncSidebarVibrancy()
 	vibrant := a.showsSidebarVibrancy(c)
@@ -248,8 +253,11 @@ func (a *app) view(c *ui.Context) {
 	a.repositoryPickerView(c)
 	a.recentPickerView(c)
 	a.tabSwitcherView(c)
+	// The editor has observed any native selection changes this frame.
+	a.followQuickFix(c, quickFixReturningFocus)
 	a.pluginPickerView(c)
 	a.hoverView(c)
+	a.signatureHelpView(c)
 	a.themePickerView(c)
 	a.remotePickerView(c)
 	a.conflictsView(c)

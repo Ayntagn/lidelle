@@ -305,6 +305,7 @@ func (a *app) completionKey(d *editor, ev ui.InputEvent) bool {
 	}
 	if ev.Key == ui.KeyEscape && ev.Mods == 0 {
 		a.closeCompletion()
+		a.closeWave2ALSP()
 		return true
 	}
 	if len(s.items) == 0 {
@@ -385,16 +386,24 @@ func (a *app) completionBox(c *ui.Context, d *editor) *ui.Element {
 		return nil
 	}
 	w := min(float32(480), max(view.W-16, 160))
-	h := float32(min(len(s.items), completionRows))*completionRowH + 8
+	h := completionHeight(len(s.items))
 	x = max(8, min(x, view.W-w-8))
 	box := ui.Column(c.Key("completion")).Absolute().Left(x).Width(w).Radius(8).Clip()
-	if bottom+4+h > view.H && top-4-h >= 0 {
+	if completionAbove(top, bottom, h, view.H) {
 		box.Top(top - 4 - h)
 	} else {
 		box.Top(bottom + 4)
 	}
 	box = a.floating(c, box, false).KeepFocus().Role(ui.RoleList).Label(locales.CompletionPlaceholder())
 	return &box
+}
+
+func completionHeight(items int) float32 {
+	return float32(min(items, completionRows))*completionRowH + 8
+}
+
+func completionAbove(top, bottom, height, viewHeight float32) bool {
+	return bottom+4+height > viewHeight && top-4-height >= 0
 }
 
 func (a *app) completionRow(c *ui.Context, i int) {

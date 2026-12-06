@@ -16,9 +16,11 @@ import (
 // navPlace is a place the caret was: an offset of a file, which the edits
 // of its document move while it is open, and the column it was in.
 type navPlace struct {
-	path string
-	at   int
-	col  int // the column's id
+	path   string
+	at     int
+	col    int // the column's id
+	byteAt int64
+	paged  bool
 }
 
 // navHistory are the places jumps left, the oldest first; at is the one
@@ -42,7 +44,17 @@ func (a *app) navHere() *navPlace {
 	if col == nil {
 		return nil
 	}
-	return &navPlace{path: d.path, at: min(d.sel[1], d.buf.Snapshot().Len()), col: col.id}
+	p := &navPlace{path: d.path, col: col.id}
+	if d.paged != nil {
+		p.paged, p.at = true, d.sel[1]
+		p.byteAt = d.paged.TextStart()
+		if view := d.pageView; view != nil {
+			p.byteAt = view.sel[1]
+		}
+	} else {
+		p.at = min(d.sel[1], d.buf.Snapshot().Len())
+	}
+	return p
 }
 
 // navDoc is the document open at a place's file, nil for none.
@@ -56,6 +68,9 @@ func (a *app) navDoc(p *navPlace) *document {
 // navTrack has the edits of the document open at p's file move it, or
 // stop moving it.
 func (a *app) navTrack(p *navPlace, on bool) {
+	if p.paged {
+		return // the full buffer's marks track rune offsets
+	}
 	doc := a.navDoc(p)
 	if doc == nil {
 		return
@@ -70,6 +85,9 @@ func (a *app) navTrack(p *navPlace, on bool) {
 func (a *app) navSameLine(x, y *navPlace) bool {
 	if x.path != y.path {
 		return false
+	}
+	if x.paged || y.paged {
+		return x.paged && y.paged && x.byteAt == y.byteAt
 	}
 	doc := a.navDoc(x)
 	if doc == nil {
@@ -159,6 +177,12 @@ func (a *app) navOpen(p *navPlace) bool {
 	// A file opened again is a new document, whose edits move it now.
 	a.navTrack(p, true)
 	d.whenRead(func(ed *editor) {
+		if p.paged && ed.paged != nil {
+			if err := ed.placePagedSelection([2]int64{p.byteAt, p.byteAt}); err != nil {
+				a.fail("%s", err.Error())
+			}
+			return
+		}
 		at := min(p.at, ed.buf.Snapshot().Len())
 		ed.selectRange(at, at, true)
 		ed.lightLanding()

@@ -534,6 +534,7 @@ func (a *app) setServices(sv ui.Services) {
 // sight behind another of the window, which it gets back as it shows
 // again, as a tab does: their text areas are built anew then.
 func (a *app) park() {
+	a.closeWave2AResources()
 	a.onProjectSwitchWave2B()
 	a.clearWavePalette()
 	a.restoreZoomPane()
@@ -627,6 +628,7 @@ func (a *app) openFolder(dir string) {
 		a.tree.Close()
 	}
 	if a.root != dir {
+		a.closeWave2AResources()
 		a.onProjectSwitchWave2B()
 		a.clearWavePalette()
 		a.closed = nil
@@ -692,6 +694,7 @@ func (a *app) blank() bool {
 func (a *app) closeFolder() {
 	ses, root := a.session(), a.root
 	a.closeAll(func() {
+		a.closeWave2AResources()
 		a.onProjectSwitchWave2B()
 		a.clearWavePalette()
 		a.stash(ses)

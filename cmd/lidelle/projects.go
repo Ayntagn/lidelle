@@ -293,6 +293,7 @@ func (f *frame) activate(h *desktop) {
 		return
 	}
 	if old := f.active; old != nil {
+		old.a.closeWave2AResources()
 		old.a.autoSaveAll()
 		old.a.blurred = true
 		// Its frames stop: its tree learns it is idle from here.

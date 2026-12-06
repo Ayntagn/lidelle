@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // Serve answers as a language server of a language whose every word
@@ -30,6 +31,7 @@ func Serve(in io.Reader, out io.Writer) {
 	var initialize, document, navigation, completion json.RawMessage
 	var codeActions []json.RawMessage
 	var completionRequests []json.RawMessage
+	var signatureRequests, resolvedActions []json.RawMessage
 	var events []string
 	versions := map[string]int{}
 	savedTexts := map[string]string{}
@@ -42,6 +44,10 @@ func Serve(in io.Reader, out io.Writer) {
 		SourceActions  bool            `json:"sourceActions"`
 		ActionMode     string          `json:"actionMode"`
 		Completion     json.RawMessage `json:"completion"`
+		SignatureHelp  bool            `json:"signatureHelp"`
+		SignatureMode  string          `json:"signatureMode"`
+		QuickFixes     bool            `json:"quickFixes"`
+		QuickFixMode   string          `json:"quickFixMode"`
 	}
 	for {
 		n := -1
@@ -113,6 +119,16 @@ func Serve(in io.Reader, out io.Writer) {
 					caps["codeActionProvider"] = true
 				}
 			}
+			if options.SignatureHelp {
+				caps["signatureHelpProvider"] = map[string]any{"triggerCharacters": []string{"("}, "retriggerCharacters": []string{","}}
+			}
+			if options.QuickFixes {
+				kinds := []string{"quickfix"}
+				if options.SourceActions {
+					kinds = append(kinds, "source.organizeImports", "source.fixAll")
+				}
+				caps["codeActionProvider"] = map[string]any{"codeActionKinds": kinds, "resolveProvider": true}
+			}
 			reply(map[string]any{"capabilities": caps})
 		case "textDocument/didOpen", "textDocument/didChange":
 			document = append(json.RawMessage(nil), m.Params...)
@@ -141,6 +157,7 @@ func Serve(in io.Reader, out io.Writer) {
 			var diags []any
 			for i, line := range strings.Split(text, "\n") {
 				if at := strings.Index(line, "bad"); at >= 0 {
+					at = len(utf16.Encode([]rune(line[:at])))
 					diags = append(diags, map[string]any{"range": map[string]any{
 						"start": map[string]any{"line": i, "character": at}, "end": map[string]any{"line": i, "character": at + 3},
 					}, "severity": 1, "message": "bad word", "source": "fake", "data": map[string]any{"opaque": "kept"}})
@@ -180,7 +197,18 @@ func Serve(in io.Reader, out io.Writer) {
 			}
 		case "test/snapshot":
 			reply(map[string]any{"initialize": initialize, "document": document, "navigation": navigation, "completion": completion, "languages": languages,
-				"completionRequests": completionRequests, "codeActions": codeActions, "events": events, "savedTexts": savedTexts})
+				"completionRequests": completionRequests, "codeActions": codeActions, "events": events, "savedTexts": savedTexts,
+				"signatureRequests": signatureRequests, "resolvedActions": resolvedActions})
+		case "textDocument/signatureHelp":
+			signatureRequests = append(signatureRequests, m.Params)
+			events = append(events, m.Method)
+			help := json.RawMessage(`{"signatures":[{"label":"call(value)","parameters":[{"label":"value"}]},
+				{"label":"call(中文, 🙂)","parameters":[{"label":"中文"},{"label":[9,11]}],"activeParameter":1}],"activeSignature":1,"activeParameter":0}`)
+			if options.SignatureMode == "late" && len(signatureRequests) == 1 {
+				late = func() { reply(help) }
+			} else {
+				reply(help)
+			}
 		case "textDocument/codeAction":
 			codeActions = append(codeActions, append(json.RawMessage(nil), m.Params...))
 			var p struct {
@@ -191,8 +219,22 @@ func Serve(in io.Reader, out io.Writer) {
 				}
 			}
 			json.Unmarshal(m.Params, &p)
+			if len(p.Context.Only) == 0 {
+				reply(nil)
+				break
+			}
 			kind := p.Context.Only[0]
 			events = append(events, kind)
+			if kind == "quickfix" {
+				uri := p.TextDocument.URI
+				actions := fakeQuickFixes(uri, texts[uri], versions[uri])
+				if options.QuickFixMode == "late" && len(codeActions) == 1 {
+					late = func() { reply(actions) }
+				} else {
+					reply(actions)
+				}
+				break
+			}
 			if options.ActionMode == "noReply" {
 				break
 			}
@@ -205,6 +247,14 @@ func Serve(in io.Reader, out io.Writer) {
 				late = func() { reply(actions) }
 			} else {
 				reply(actions)
+			}
+		case "codeAction/resolve":
+			resolvedActions = append(resolvedActions, m.Params)
+			action := resolveFakeQuickFix(m.Params, texts, options.QuickFixMode)
+			if options.QuickFixMode == "lateResolve" && len(resolvedActions) == 1 {
+				late = func() { reply(action) }
+			} else {
+				reply(action)
 			}
 		case "test/noReply":
 			// A response timeout must not disconnect an otherwise healthy client.
