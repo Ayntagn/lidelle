@@ -520,6 +520,13 @@ func (s *surface) send(ev platform.SurfaceEvent) bool {
 	return s.w.h.SurfaceEvent(ev)
 }
 
+func (s *surface) sendKeyDown(ev id, mods platform.Modifiers) bool {
+	return s.send(platform.SurfaceEvent{
+		Kind: platform.KeyPressed, Key: eventKey(ev), PhysicalKey: physicalKey(ev),
+		Mods: mods, Repeat: sendBool(ev, "isARepeat"),
+	})
+}
+
 func eventMods(ev id) platform.Modifiers {
 	flags := uint(send(ev, "modifierFlags"))
 	var m platform.Modifiers
@@ -939,6 +946,16 @@ func registerSurfaceClass() {
 				s.sideButton(platform.PointerUp, back, mods)
 			}
 		}),
+		method("performKeyEquivalent:", func(self id, _ objc.SEL, ev id) bool {
+			// AppKit turns Command-period into Escape if no key equivalent
+			// takes it. Offer the original shortcut to the focused control.
+			if eventMods(ev) == platform.ModSuper && eventKey(ev) == platform.KeyPeriod {
+				if s := b().surfaceOf(self); s != nil {
+					return s.sendKeyDown(ev, platform.ModSuper)
+				}
+			}
+			return false
+		}),
 		method("keyDown:", func(self id, _ objc.SEL, ev id) {
 			s := b().surfaceOf(self)
 			if s == nil {
@@ -952,7 +969,9 @@ func registerSurfaceClass() {
 			// giving the composition up, as GTK's and IMM32's filtering
 			// keeps them on Linux and Windows.
 			if !ime || !s.hasMarkedText() {
-				s.send(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: eventKey(ev), PhysicalKey: physicalKey(ev), Mods: mods, Repeat: sendBool(ev, "isARepeat")})
+				if s.sendKeyDown(ev, mods) && mods&platform.ModAlt != 0 {
+					return // An Option shortcut took the key before it could type.
+				}
 			}
 			// Input methods see the key while a text input has the focus;
 			// they answer with insertText: or setMarkedText:.

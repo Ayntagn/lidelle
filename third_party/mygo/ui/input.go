@@ -741,7 +741,8 @@ func (rt *engine) keyDownPhysical(mods Modifiers, key, physical Key, repeat bool
 		rt.requestFrame()
 		// Taken: the menu item of the key, as Edit › Paste's Ctrl+V on
 		// Windows, leaves it rather than pasting a second time.
-		return true
+		// Printable Option keys still go to the macOS input method.
+		return runtime.GOOS != "darwin" || mods&Alt == 0 || !typesText(k)
 	}
 	if s := rt.states[rt.focused]; s != nil && s.flags&flagTypeSelect != 0 && !rt.claimed(k) {
 		// The first letters of a row of a list: they add up while typed
