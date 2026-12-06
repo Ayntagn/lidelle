@@ -96,6 +96,8 @@ func (a *app) pluginPickerView(c *ui.Context) {
 		return
 	}
 	p := a.pal
+	surface := c.Theme().Surface
+	secondary := legible(p.muted, p.dark, surface, p.active.Over(surface), p.hover.Over(surface)).Mix(p.text, 0.12)
 	if pk.stale || pk.shown != pk.query {
 		q := strings.TrimSpace(pk.query)
 		if q == "" {
@@ -157,12 +159,12 @@ func (a *app) pluginPickerView(c *ui.Context) {
 						pk.list.ScrollIntoView(pk.sel)
 					}
 					ui.List(c.Key("plugin-pick-large-results"), &pk.list, len(pk.results), func(i int) {
-						a.pluginPickRow(c, i, pk.results[i])
+						a.pluginPickRow(c, i, pk.results[i], secondary)
 					}).Height(380).Padding(6)
 				} else {
 					ui.Scroll(c.Key("plugin-pick-results")).MaxHeight(380).Padding(6).Children(func() {
 						for i, m := range pk.results {
-							a.pluginPickRow(c, i, m)
+							a.pluginPickRow(c, i, m, secondary)
 						}
 					})
 				}
@@ -180,7 +182,7 @@ func (a *app) pluginPickerView(c *ui.Context) {
 // command of the palette is: its icon, its label with the characters the
 // query matched in the accent color, what it says beside it, and its
 // detail below.
-func (a *app) pluginPickRow(c *ui.Context, i int, m workspace.Match) {
+func (a *app) pluginPickRow(c *ui.Context, i int, m workspace.Match, secondary ui.Color) {
 	p := a.pal
 	pk := &a.pluginPick
 	it := &pk.items[m.Index]
@@ -204,17 +206,17 @@ func (a *app) pluginPickRow(c *ui.Context, i int, m workspace.Match) {
 	row.Children(func() {
 		a.pickMark(c, i == pk.sel)
 		if it.icon != nil {
-			ui.Icon(c, it.icon).FontSize(14).TextColor(p.muted).Shrink(0)
+			ui.Icon(c, it.icon).FontSize(14).TextColor(secondary).Shrink(0)
 		}
 		ui.Column(c).Gap(1).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Baseline).Children(func() {
 				ui.RichText(c, a.matchSpans(it.Label, 0, m.Positions, p.text)...).FontSize(13).SingleLine().Shrink(0)
 				if it.Description != "" {
-					ui.Text(c, it.Description).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, it.Description).FontSize(12).TextColor(secondary).SingleLine().Shrink(1).MinWidth(0)
 				}
 			})
 			if it.Detail != "" {
-				ui.Text(c, it.Detail).FontSize(11.5).TextColor(p.muted).SingleLine()
+				ui.Text(c, it.Detail).FontSize(11.5).TextColor(secondary).SingleLine()
 			}
 		})
 		if it.current {

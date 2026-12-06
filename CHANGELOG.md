@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Quick Fix, task, and snippet picker labels are easier to read, including on the selected row.
 - Restoring a zoomed split keeps the active tab visible in its tab strip.
 - Quick Look comes to the foreground on macOS, and Escape in the Explorer closes the preview.
 - On macOS, Command-period opens Quick Fix and Shift-Option-I adds line-end carets without inserting an accent.
