@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 
-	"lidelle/internal/pagedtext"
 	"lidelle/internal/remote"
 	"lidelle/locales"
 )
@@ -21,7 +20,7 @@ const (
 	syncLoadFailed
 	// syncFormatting: a save waits for code actions or a formatter.
 	syncFormatting
-	// syncSaving: a remote file is written in the background.
+	// syncSaving: a paged or remote file is written in the background.
 	syncSaving
 	// syncConflict: a remote file changed on its host since it was read,
 	// and the save waits to be told whether to write over it.
@@ -104,16 +103,11 @@ func (a *app) nextSave(d *document) {
 		a.nextSave(d)
 		return
 	}
-	err := d.save()
-	if d.paged != nil && errors.Is(err, pagedtext.ErrDiskConflict) {
-		d.sync = syncConflict
-		auto := !slices.ContainsFunc(d.waiters, func(w saveWaiter) bool { return !w.auto })
-		if auto {
-			a.answerSaves(d, errNotSaved)
-		}
+	if d.paged != nil {
+		a.writePaged(d)
 		return
 	}
-	a.answerSaves(d, err)
+	a.answerSaves(d, d.save())
 	a.nextSave(d)
 }
 

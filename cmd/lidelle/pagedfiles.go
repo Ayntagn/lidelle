@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/text/transform"
 
+	"lidelle/internal/bg"
 	"lidelle/internal/fileio"
 	"lidelle/internal/highlight"
 	"lidelle/internal/kernel/text"
@@ -155,6 +156,19 @@ func (d *document) savePaged() error {
 }
 
 func (d *document) savePagedTo(path string, force bool) error {
+	if err := d.preparePagedSave(); err != nil {
+		return err
+	}
+	info, err := d.paged.Save(context.Background(), path, force)
+	if err != nil {
+		return err
+	}
+	d.stamp = stampOf(info)
+	d.diskCRLF, d.diskTold = d.crlf, false
+	return nil
+}
+
+func (d *document) preparePagedSave() error {
 	if err := d.flushPagedViews(); err != nil {
 		return err
 	}
@@ -167,13 +181,54 @@ func (d *document) savePagedTo(path string, force bool) error {
 			return err
 		}
 	}
-	info, err := d.paged.Save(context.Background(), path, force)
-	if err != nil {
-		return err
-	}
-	d.stamp = stampOf(info)
-	d.diskCRLF, d.diskTold = d.crlf, false
 	return nil
+}
+
+func (a *app) writePaged(d *document) {
+	force := d.pagedForce
+	d.pagedForce = false
+	if err := d.preparePagedSave(); err != nil {
+		a.answerSaves(d, err)
+		a.nextSave(d)
+		return
+	}
+	model, path, crlf := d.paged, d.path, d.crlf
+	d.sync = syncSaving
+	bg.Go(func() {
+		info, err := model.Save(context.Background(), path, force)
+		a.post(func() {
+			if d.sync != syncSaving {
+				return
+			}
+			d.sync = syncIdle
+			switch {
+			case d.paged != model || d.path != path:
+				a.answerSaves(d, errNotSaved)
+			case errors.Is(err, pagedtext.ErrStale):
+				// An edit raced staging. Try the new revision under the same
+				// disk checks, together with any newer save requests.
+				d.pagedForce = force
+				d.queued = append(d.waiters, d.queued...)
+				d.waiters = nil
+			case errors.Is(err, pagedtext.ErrDiskConflict):
+				d.sync = syncConflict
+				d.waiters = append(d.waiters, d.queued...)
+				d.queued = nil
+				if slices.ContainsFunc(d.waiters, func(w saveWaiter) bool { return !w.auto }) {
+					a.savePagedConflict(d)
+				} else {
+					a.answerSaves(d, errNotSaved)
+				}
+			case err != nil:
+				a.answerSaves(d, err)
+			default:
+				d.stamp = stampOf(info)
+				d.diskCRLF, d.diskTold = crlf, false
+				a.answerSaves(d, nil)
+			}
+			a.nextSave(d)
+		})
+	})
 }
 
 func (d *document) flushPagedViews() error {
