@@ -52,6 +52,19 @@ func streamSearchFile(ctx context.Context, root, rel string, sources searchSourc
 }
 
 func scanSearchFile(ctx context.Context, f *searchFile, sources searchSources, literal search.Literal, limit int) error {
+	visit := func(m search.Match) bool {
+		hitEnd := min(len(m.Hit), previewBytes)
+		for hitEnd < len(m.Hit) && !utf8.RuneStart(m.Hit[hitEnd]) {
+			hitEnd--
+		}
+		match := searchMatch{
+			start: m.Start, end: m.End, line: m.Line, col: m.Column,
+			pre: string(m.Before), hit: string(m.Hit[:hitEnd]), post: string(m.After),
+		}
+		match.captureText(m.Text)
+		f.matches = append(f.matches, match)
+		return len(f.matches) < limit
+	}
 	var reader io.Reader
 	opts := search.ScanOptions{Preview: true}
 	if paged := sources.pages[f.rel]; paged != nil {
@@ -77,23 +90,11 @@ func scanSearchFile(ctx context.Context, f *searchFile, sources searchSources, l
 		if !info.Mode().IsRegular() || info.Size() > maxStreamSearchBytes {
 			return errors.New("file is outside the search size budget")
 		}
-		reader = io.LimitReader(r, info.Size())
 		opts.StripBOM, opts.NormalizeCRLF = true, true
 		opts.NormalizeCR = info.Size() >= pagedtext.Threshold
+		return literal.ScanFile(ctx, r, info.Size(), opts, visit)
 	}
-	return literal.Scan(ctx, reader, opts, func(m search.Match) bool {
-		hitEnd := min(len(m.Hit), previewBytes)
-		for hitEnd < len(m.Hit) && !utf8.RuneStart(m.Hit[hitEnd]) {
-			hitEnd--
-		}
-		match := searchMatch{
-			start: m.Start, end: m.End, line: m.Line, col: m.Column,
-			pre: string(m.Before), hit: string(m.Hit[:hitEnd]), post: string(m.After),
-		}
-		match.captureText(m.Text)
-		f.matches = append(f.matches, match)
-		return len(f.matches) < limit
-	})
+	return literal.Scan(ctx, reader, opts, visit)
 }
 
 type pagedReplacement struct {
