@@ -750,7 +750,9 @@ func (a *app) closeTab(t *colTab, then, cancelled func()) {
 	if t.term != nil {
 		s := t.term
 		a.confirmKillTerminal(s, func() {
-			a.rememberClosed(t)
+			if s.task == nil {
+				a.rememberClosed(t)
+			}
 			a.killTerminal(s)
 			done()
 		}, stop)
@@ -1278,6 +1280,8 @@ func (a *app) rememberTabs() {
 		for i, t := range col.tabs {
 			var ts settings.Tab
 			switch {
+			case t.term != nil && t.term.task != nil:
+				continue
 			case t.term != nil && t.term.attach != "":
 				// One attached to a terminal of herdr-core shows it again
 				// when asked, not as a tab of its own.
@@ -1370,7 +1374,13 @@ func (a *app) rememberTabs() {
 	}
 	a.window.Review = a.keptReview()
 	a.window.PanelTerms, a.window.PanelTerm = nil, 0
+	var panelTask, panelShell bool
 	for _, s := range a.panelTerms() {
+		if s.task != nil {
+			panelTask = true
+			continue
+		}
+		panelShell = true
 		if s.hc == "" {
 			continue
 		}
@@ -1378,6 +1388,9 @@ func (a *app) rememberTabs() {
 			a.window.PanelTerm = len(a.window.PanelTerms)
 		}
 		a.window.PanelTerms = append(a.window.PanelTerms, s.hc)
+	}
+	if panelTask && !panelShell {
+		a.window.TerminalOpen = false
 	}
 	a.settings.Changed()
 }

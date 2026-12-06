@@ -202,9 +202,15 @@ func (f *frame) beforeClose() bool {
 	m := f.m
 	switch {
 	case f.life == lifeClosing || m.life == lifeClosing:
+		if !flushWave2BDrafts(f.tabs) {
+			f.life = lifeOpen
+			return false
+		}
 		return true
 	case m.settling():
 		m.frontAsking()
+		return false
+	case !flushWave2BDrafts(f.tabs):
 		return false
 	case !slices.ContainsFunc(f.tabs, func(d *desktop) bool { return d.a.anyDirty() }):
 		f.life = lifeClosing
@@ -372,6 +378,9 @@ func (h *desktop) closeProjectThen(done func()) {
 		return
 	}
 	drop := func() {
+		if !flushWave2BDrafts([]*desktop{h}) {
+			return
+		}
 		m.dropProject(h)
 		if done != nil {
 			done()

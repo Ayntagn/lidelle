@@ -479,6 +479,9 @@ func (a *app) fileTree(c *ui.Context) {
 			if a.conn == nil && m.Item(revealLabel()).Chosen() {
 				action = func() { a.host.reveal(path) }
 			}
+			if quickLookAvailable() && !isDir && m.Item(wave2bText().QuickLook).Disabled(multi).Chosen() {
+				action = func() { a.quickLookSelection(path) }
+			}
 			if !isDir && m.Item(locales.OpenInTerminal()).Chosen() {
 				action = func() { a.openTerminal(dir) }
 			}
@@ -664,7 +667,9 @@ func (a *app) fileTree(c *ui.Context) {
 			}, 0)
 		})
 	}
-	a.takeKeys(out, placeExplorer, a.explorerInput)
+	a.takeKeys(out, placeExplorer, func(ev ui.InputEvent) bool {
+		return a.quickLookSpace(ev) || a.explorerInput(ev)
+	})
 	out.Bind(&a.filesView)
 	if a.focusFiles {
 		a.focusFiles = false

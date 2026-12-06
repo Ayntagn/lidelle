@@ -97,6 +97,12 @@ type session struct {
 	// called until the agent names it, "" once it did, and program the
 	// program of the command that resumed it.
 	sessionTitle, program string
+	// task marks a terminal started by the project task picker.
+	task *taskTerminal
+}
+
+type taskTerminal struct {
+	argv []string // only needed until the terminal takes its launch options
 }
 
 // label is what the terminal is called: the name the user gave it, or
@@ -228,7 +234,9 @@ func (a *app) addTerminal(s *session) *session {
 	s.id = a.nextTerm
 	term, err := a.spawnTerminal(s, s.dir)
 	if err != nil {
-		if se := (*shellStartError)(nil); errors.As(err, &se) {
+		if s.task != nil {
+			a.fail(wave2bText().TaskStartFailed, firstLine(err.Error()))
+		} else if se := (*shellStartError)(nil); errors.As(err, &se) {
 			a.fail("%s", locales.FailStartShell(se.err.Error()))
 		} else {
 			a.fail("%s", locales.FailStartTerminal(err.Error()))
@@ -238,6 +246,22 @@ func (a *app) addTerminal(s *session) *session {
 	s.term, s.started = term, time.Now()
 	a.terms = append(a.terms, s)
 	return s
+}
+
+func (a *app) openTaskTerminal(dir, title string, argv []string) {
+	s := &session{dir: dir, title: title, task: &taskTerminal{argv: argv}}
+	if a.addTerminal(s) == nil {
+		return
+	}
+	s.task.argv = nil
+	if a.settings.TerminalLocation == "editor" {
+		col := a.fileColumn()
+		a.terminalTab(col, col.active+1, s, true)
+		return
+	}
+	a.panelTerm, a.window.PanelOpen = s, true
+	a.rememberTabs()
+	a.focusTerminal()
 }
 
 // launch is what a terminal runs: its program and arguments, nil for
@@ -253,6 +277,9 @@ type launch struct {
 // terminalShell, or the user's shell; hc attach on a terminal of
 // herdr-core; and the shell of the host in a remote folder.
 func (a *app) terminalLaunch(s *session, dir string) launch {
+	if s.task != nil {
+		return launch{command: s.task.argv, dir: dir}
+	}
 	shell := localShell(a.settings.Prefs)
 	l := launch{command: shell, dir: dir, own: shell != nil}
 	// Attached to a terminal of herdr-core: hc attach here, which closing
@@ -278,6 +305,8 @@ func (a *app) terminalLaunch(s *session, dir string) launch {
 
 // spawnTerminal starts the program of a terminal in dir: the shell, of
 // the host in a remote folder.
+var newTaskTerminal = terminal.New
+
 func (a *app) spawnTerminal(s *session, dir string) (*terminal.Terminal, error) {
 	light, dark := a.termThemes()
 	l := a.terminalLaunch(s, dir)
@@ -295,7 +324,11 @@ func (a *app) spawnTerminal(s *session, dir string) (*terminal.Terminal, error) 
 	// app.
 	var term *terminal.Terminal
 	var in statusIn
-	term, err := terminal.New(terminal.Options{
+	newTerminal := terminal.New
+	if s.task != nil {
+		newTerminal = newTaskTerminal
+	}
+	term, err := newTerminal(terminal.Options{
 		Command:   l.command,
 		Env:       l.env,
 		Conn:      conn,
@@ -307,7 +340,9 @@ func (a *app) spawnTerminal(s *session, dir string) (*terminal.Terminal, error) 
 		// Selecting copies, as in Ghostty and iTerm2.
 		CopyOnSelect: copyOnSelect(a.prefs().TerminalCopyOnSelect),
 		OnTitle: func(title string) {
-			a.post(func() { s.retitle(title) })
+			if s.task == nil {
+				a.post(func() { s.retitle(title) })
+			}
 		},
 		// A terminal of a host gets files and images pasted as copies
 		// uploaded to it.
@@ -547,21 +582,34 @@ func (a *app) removeTerminal(s *session) {
 	if i < 0 {
 		return
 	}
+	focus := s.task == nil
+	if s.task != nil {
+		if c := a.review.ctx; c != nil {
+			focus = s.view.FocusWithin(c) || s.findInput.Focused(c)
+		}
+		if a.keyTerm == s {
+			a.keyTerm = nil
+		}
+	}
 	s.term.Close()
 	if t := s.tab; t != nil {
 		a.terms = slices.Delete(a.terms, i, i+1)
 		a.dropTab(t)
-		a.focusColumn()
+		if focus {
+			a.focusColumn()
+		}
 		a.rememberTabs()
 		return
 	}
 	a.leavePanel(s)
 	a.terms = slices.Delete(a.terms, i, i+1)
 	a.rememberTabs()
-	if a.panelTerm == nil {
-		a.focusColumn()
-	} else {
-		a.focusTerminal()
+	if focus {
+		if a.panelTerm == nil {
+			a.focusColumn()
+		} else {
+			a.focusTerminal()
+		}
 	}
 }
 
