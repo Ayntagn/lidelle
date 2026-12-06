@@ -241,7 +241,7 @@ func (a *area) paraLayout(ed *editor, p int) *text.Layout {
 
 func (a *area) sameParagraphWidth(l *text.Layout) bool {
 	return l.Params.Width == a.params.Width || a.params.NoWrap &&
-		(a.params.Align == text.Left || a.params.Align == text.Start && !l.Lines[0].RTL)
+		(a.params.Align == text.Left || a.params.Align == text.Start && len(l.Lines) == 1 && !l.Lines[0].RTL)
 }
 
 // sampleWords is a line of words whose letters average how wide a column
