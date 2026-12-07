@@ -90,8 +90,8 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 	}
 }
 
-// TrackScroll keeps where the element, a scroll container (ScrollView, a
-// List, a GridView), shows its content in s: s reads where the user
+// TrackScroll keeps where the element (ScrollView, List, GridView, or
+// TextArea) shows its content in s: s reads where the user
 // scrolled it, and its ScrollTo scrolls it. Bound to a state already
 // scrolled, the container starts where the state is, as a page shown
 // again does where it was left.
@@ -166,6 +166,13 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 		off, total, view := v.bar()
 		return 0, float32(off), 0, float32(max(total-view, 0)), false
 	}
+	if ed, ok := xe.widget.(*textEdit); ok && ed.multi {
+		if ed.noWrap {
+			lo, hi := ed.extentX(ed.viewW)
+			x, maxX = ed.scrollX-lo, max(0, hi-lo-ed.viewW)
+		}
+		return x, ed.scrollY, maxX, max(0, ed.height()-ed.viewH), false
+	}
 	n := e.n(id)
 	return xe.scrollX, xe.scrollY, max(xe.contentW-n.w, 0), max(xe.contentH-n.h, 0), xe.scrollRTL
 }
@@ -183,6 +190,10 @@ func (s *ScrollState) apply(e *engine, id nodeID) {
 	x, y := max(0, min(s.wantAt[0], maxX)), max(0, min(s.wantAt[1], maxY))
 	if rtl {
 		x = maxX - x
+	}
+	if ed, ok := e.x(id).widget.(*textEdit); ok && ed.multi && ed.noWrap {
+		lo, _ := ed.extentX(ed.viewW)
+		x += lo
 	}
 	a := s.wantA
 	s.want, s.wantA = false, nil

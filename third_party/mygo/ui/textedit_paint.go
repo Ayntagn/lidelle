@@ -37,14 +37,18 @@ func (ed *textEdit) layVisible(h float32) {
 // scrollBy scrolls a text area's text, a NoWrap one's sideways too, as
 // Shift turns a mouse's wheel.
 func (ed *textEdit) scrollBy(dx, dy float32) bool {
+	if ed.noWrap && ed.e.mods&Shift != 0 && dx == 0 {
+		dx, dy = dy, 0
+	}
+	return ed.scrollText(dx, dy)
+}
+
+func (ed *textEdit) scrollText(dx, dy float32) bool {
 	if !ed.multi {
 		return false
 	}
 	moved := false
 	if ed.noWrap {
-		if ed.e.mods&Shift != 0 && dx == 0 {
-			dx, dy = dy, 0
-		}
 		lo, hi := ed.extentX(ed.viewW)
 		if x := max(lo, min(ed.scrollX+dx, hi-ed.viewW)); x != ed.scrollX {
 			ed.scrollX, moved = x, true

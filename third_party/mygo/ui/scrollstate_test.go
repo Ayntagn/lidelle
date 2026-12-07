@@ -2,11 +2,35 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/style"
 )
+
+func TestTrackScrollTextArea(t *testing.T) {
+	s := NewScrollState()
+	var lines Reader[TextLines]
+	tt := NewTester(func() {
+		area := TextAreaBufferBase(NewTextBuffer(strings.Repeat("one line\n", 100)))
+		area.Style(style.Width(style.Fill), style.Height(100)).TrackScroll(s)
+		lines = area.TrackLines()
+	}, 200, 120)
+	tt.Frame()
+	if got := s.MaxY(); got <= 200 {
+		t.Fatalf("text only scrolls %v DIPs", got)
+	}
+	s.ScrollTo(0, 200)
+	tt.Frame()
+	if got := lines.Get().ScrollY; got != 200 || s.Y() != got {
+		t.Fatalf("after ScrollTo, text is at %v and state is at %v, want 200", got, s.Y())
+	}
+	tt.Scroll(Point{50, 50}, 0, -60)
+	if got := lines.Get().ScrollY; got >= 200 || s.Y() != got {
+		t.Fatalf("after wheel scroll, text is at %v and state is at %v", got, s.Y())
+	}
+}
 
 // trackTester shows a scroll container 100 high of 20 rows 50 high,
 // whose scrolling s keeps.

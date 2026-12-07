@@ -232,6 +232,9 @@ func (e *engine) scrollOffset(xe *nodeExt) (x, y float32) {
 		off, _, _ := v.bar()
 		return 0, float32(off)
 	}
+	if ed, ok := xe.widget.(*textEdit); ok && ed.multi {
+		return ed.scrollX, ed.scrollY
+	}
 	return xe.scrollX, xe.scrollY
 }
 
@@ -242,6 +245,10 @@ func (e *engine) scrollStep(id nodeID, xe *nodeExt, dx, dy float32) {
 		if g, ok := xe.virt.(interface{ scrollFor(dy float32) }); ok && dy != 0 {
 			g.scrollFor(dy)
 		}
+		return
+	}
+	if ed, ok := xe.widget.(*textEdit); ok && ed.multi {
+		ed.scrollText(dx, dy)
 		return
 	}
 	e.scrollBy(id, dx, dy)
