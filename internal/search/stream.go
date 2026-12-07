@@ -118,7 +118,7 @@ func (p Literal) Scan(ctx context.Context, input io.Reader, opts ScanOptions, vi
 			if trailingCR {
 				raw = raw[:len(raw)-1]
 			}
-			raw = normalizeEOL(raw, opts.NormalizeCR)
+			raw = NormalizeEOL(raw, opts.NormalizeCR)
 		}
 		end := rawStart + copy(block[rawStart:], raw)
 		available := end
@@ -147,8 +147,7 @@ func (p Literal) Scan(ctx context.Context, input io.Reader, opts ScanOptions, vi
 			}
 		}
 
-		unicodeFold := p.anchor < 0 || !ascii && (p.foldK && bytes.Contains(data[:valid], []byte("K")) ||
-			p.foldS && bytes.Contains(data[:valid], []byte("ſ")))
+		unicodeFold := p.needsUnicodeFold(data[:valid], ascii)
 		walk, at, lineStart := max(0, next-offset), 0, 0
 		for walk < cut {
 			start, end := p.index(data[walk:valid], unicodeFold)
@@ -230,9 +229,9 @@ func wordBoundaries(data []byte, start, end int, previous bool) bool {
 	return previous != wordByte(data[start]) && next != wordByte(data[end-1])
 }
 
-// normalizeEOL removes the second CRLF byte. A lone CR becomes LF only
-// when that is the source's line convention.
-func normalizeEOL(data []byte, loneCR bool) []byte {
+// NormalizeEOL turns CRLF into LF in place. It also turns lone CR into LF
+// when loneCR is set.
+func NormalizeEOL(data []byte, loneCR bool) []byte {
 	first := bytes.IndexByte(data, '\r')
 	if first < 0 {
 		return data
@@ -291,6 +290,11 @@ func foldRune(r rune) rune {
 		}
 		r = next
 	}
+}
+
+func (p Literal) needsUnicodeFold(data []byte, ascii bool) bool {
+	return p.anchor < 0 || !ascii && (p.foldK && bytes.Contains(data, []byte("K")) ||
+		p.foldS && bytes.Contains(data, []byte("ſ")))
 }
 
 func prefixSkips[T comparable](pattern []T) []int {

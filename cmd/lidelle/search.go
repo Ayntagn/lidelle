@@ -399,6 +399,10 @@ func (a *app) runSearch(ctx context.Context, gen int, re *regexp.Regexp, fold fo
 	}
 	literal, stream := search.CompileLiteral(s.query, s.matchCase, s.word)
 	stream = stream && !s.regex
+	textQuery := searchTextQuery{re: re, fold: fold}
+	if s.regex && !partial {
+		textQuery.required = search.RequiredLiteral(re)
+	}
 	bg.Go(func() {
 		defer recoverCrash()
 		var (
@@ -435,7 +439,7 @@ func (a *app) runSearch(ctx context.Context, gen int, re *regexp.Regexp, fold fo
 					if stream {
 						f = streamSearchFile(ctx, root, rel, sources, literal, max(limit, 1), partial)
 					} else if sources.pages[rel] == nil {
-						f = searchFileText(root, rel, sources.texts, re, fold, max(limit, 1), partial)
+						f = textQuery.file(root, rel, sources.texts, max(limit, 1), partial)
 					} else if partial {
 						f = &searchFile{path: remote.Join(root, rel), rel: rel}
 					}
@@ -472,53 +476,78 @@ func (a *app) runSearch(ctx context.Context, gen int, re *regexp.Regexp, fold fo
 // one too large or binary. fold, when it is of a query, finds its
 // matches as re does, quicker. It may run on any goroutine.
 func searchFileText(root, rel string, texts map[string]string, re *regexp.Regexp, fold foldQuery, limit int, partial bool) *searchFile {
+	return (searchTextQuery{re: re, fold: fold}).file(root, rel, texts, limit, partial)
+}
+
+type searchTextQuery struct {
+	re       *regexp.Regexp
+	fold     foldQuery
+	required search.Literal
+}
+
+func (q searchTextQuery) file(root, rel string, texts map[string]string, limit int, partial bool) *searchFile {
 	path := remote.Join(root, rel)
-	f := &searchFile{path: path, rel: rel}
-	text, ok := texts[rel]
-	if !ok && !remote.Is(path) {
-		text, ok = readSearchText(path)
-	}
-	if ok {
-		locs, folded := fold.matches(text, limit)
+	var matches []searchMatch
+	if text, ok := texts[rel]; ok {
+		locs, folded := foldMatches(q.fold, text, limit)
 		if !folded {
-			locs = re.FindAllStringIndex(text, limit)
+			locs = q.re.FindAllStringIndex(text, limit)
 		}
-		f.matches = matchesAt(text, locs)
+		matches = matchesAt(text, locs, stringMatchText)
+	} else if !remote.Is(path) {
+		buf := searchTextBuffers.Get().(*[]byte)
+		defer searchTextBuffers.Put(buf)
+		if data, ok := readSearchText(path, buf); ok && q.required.MayMatch(data) {
+			locs, folded := foldMatches(q.fold, data, limit)
+			if !folded {
+				locs = q.re.FindAllIndex(data, limit)
+			}
+			matches = matchesAt(data, locs, byteMatchText)
+		}
 	}
-	if len(f.matches) == 0 && !partial {
+	if len(matches) == 0 && !partial {
 		return nil
 	}
-	return f
+	return &searchFile{path: path, rel: rel, matches: matches}
 }
+
+var searchTextBuffers = sync.Pool{New: func() any { return new([]byte) }}
 
 // readSearchText reads a file's text, its lines ended by "\n", false for
 // a file too large, binary, or not to be read. It opens the file once and
 // asks the open file for its size, which costs half the system calls of
 // a stat by path then a read: most of a search's time.
-func readSearchText(path string) (string, bool) {
+func readSearchText(path string, buf *[]byte) ([]byte, bool) {
 	// Not to wait on a FIFO, which the index may list through a link.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSearchBytes {
-		return "", false
+		return nil, false
 	}
-	data := make([]byte, info.Size())
+	const maxPooledBytes = 512 << 10
+	size := int(info.Size())
+	var data []byte
+	if size <= maxPooledBytes {
+		if cap(*buf) < size {
+			*buf = make([]byte, min(maxPooledBytes, max(size, 2*cap(*buf))))
+		}
+		data = (*buf)[:size]
+	} else {
+		data = make([]byte, size)
+	}
 	n, err := io.ReadFull(f, data)
 	if err != nil && err != io.ErrUnexpectedEOF {
-		return "", false
+		return nil, false
 	}
 	data = bytes.TrimPrefix(data[:n], []byte("\xef\xbb\xbf"))
 	if isBinary(data) {
-		return "", false
+		return nil, false
 	}
-	if bytes.Contains(data, []byte("\r\n")) {
-		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-	}
-	return string(data), true
+	return search.NormalizeEOL(data, false), true
 }
 
 // foldQuery is a query ignoring case, which finds its matches without
@@ -546,17 +575,19 @@ func foldQueryOf(query string, matchCase, word, regex bool) foldQuery {
 // foldBufs are buffers for texts in lower case, one a goroutine at a time.
 var foldBufs = sync.Pool{New: func() any { return new([]byte) }}
 
-// matches finds up to limit matches of q in text, as its expression
+type searchText interface{ string | []byte }
+
+// foldMatches finds up to limit matches of q in text, as its expression
 // does: true when it found them, false when the expression must, as for
 // whole words, or for a text with the runes beyond ASCII that fold to
 // ASCII letters. A text without q's needle has no matches.
-func (q foldQuery) matches(text string, limit int) ([][]int, bool) {
+func foldMatches[T searchText](q foldQuery, text T, limit int) ([][]int, bool) {
 	fold := q.needle
 	if fold == "" {
 		return nil, false
 	}
 	// The Kelvin sign and the long s fold to k and s, as (?i) folds them.
-	if strings.ContainsAny(fold, "ks") && strings.ContainsAny(text, "\u212a\u017f") {
+	if strings.ContainsAny(fold, "ks") && hasExtraFoldRunes(text) {
 		return nil, false
 	}
 	bp := foldBufs.Get().(*[]byte)
@@ -589,22 +620,51 @@ func (q foldQuery) matches(text string, limit int) ([][]int, bool) {
 	return locs, true
 }
 
+func hasExtraFoldRunes[T searchText](text T) bool {
+	const extra = "Kſ"
+	if s, ok := any(text).(string); ok {
+		return strings.ContainsAny(s, extra)
+	}
+	return bytes.ContainsAny([]byte(text), extra)
+}
+
+type matchText[T searchText] struct {
+	countLines, lastLF, nextLF, runeCount func(T) int
+	preview                               func(T) string
+}
+
+var stringMatchText = matchText[string]{
+	countLines: func(s string) int { return strings.Count(s, "\n") },
+	lastLF:     func(s string) int { return strings.LastIndexByte(s, '\n') },
+	nextLF:     func(s string) int { return strings.IndexByte(s, '\n') },
+	runeCount:  utf8.RuneCountInString,
+	preview:    strings.Clone,
+}
+
+var byteMatchText = matchText[[]byte]{
+	countLines: func(b []byte) int { return bytes.Count(b, []byte{'\n'}) },
+	lastLF:     func(b []byte) int { return bytes.LastIndexByte(b, '\n') },
+	nextLF:     func(b []byte) int { return bytes.IndexByte(b, '\n') },
+	runeCount:  utf8.RuneCount,
+	preview:    func(b []byte) string { return string(b) },
+}
+
 // matchesAt are the matches of text at locs, the byte offsets of their
 // starts and ends, in order, with what shows of their lines.
-func matchesAt(text string, locs [][]int) []searchMatch {
+func matchesAt[T searchText](text T, locs [][]int, scan matchText[T]) []searchMatch {
 	var out []searchMatch
 	line, lineStart, at := 0, 0, 0 // the line of byte at, and where it starts
 	for _, m := range locs {
 		if m[0] == m[1] {
 			continue // empty matches, as of ^ or a*
 		}
-		if n := strings.Count(text[at:m[0]], "\n"); n > 0 {
+		if n := scan.countLines(text[at:m[0]]); n > 0 {
 			line += n
-			lineStart = at + strings.LastIndexByte(text[at:m[0]], '\n') + 1
+			lineStart = at + scan.lastLF(text[at:m[0]]) + 1
 		}
 		at = m[0]
 		lineEnd := len(text)
-		if i := strings.IndexByte(text[m[0]:], '\n'); i >= 0 {
+		if i := scan.nextLF(text[m[0]:]); i >= 0 {
 			lineEnd = m[0] + i
 		}
 		hitEnd := min(m[1], lineEnd)
@@ -612,8 +672,10 @@ func matchesAt(text string, locs [][]int) []searchMatch {
 		to := runeStart(text, min(lineEnd, hitEnd+previewBytes))
 		match := searchMatch{
 			start: m[0], end: m[1],
-			line: line, col: utf8.RuneCountInString(text[lineStart:m[0]]),
-			pre: strings.Clone(text[from:m[0]]), hit: strings.Clone(text[m[0]:runeStart(text, min(hitEnd, m[0]+previewBytes))]), post: strings.Clone(text[hitEnd:to]),
+			line: line, col: scan.runeCount(text[lineStart:m[0]]),
+			pre:  scan.preview(text[from:m[0]]),
+			hit:  scan.preview(text[m[0]:runeStart(text, min(hitEnd, m[0]+previewBytes))]),
+			post: scan.preview(text[hitEnd:to]),
 		}
 		match.captureText([]byte(text[m[0]:m[1]]))
 		out = append(out, match)
@@ -622,7 +684,7 @@ func matchesAt(text string, locs [][]int) []searchMatch {
 }
 
 // runeStart moves i back to the start of the rune it is in.
-func runeStart(s string, i int) int {
+func runeStart[T searchText](s T, i int) int {
 	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
 		i--
 	}

@@ -600,7 +600,11 @@ func TestFoldQueryMatchesAsRegexp(t *testing.T) {
 			fq := foldQueryOf(q, false, word, false)
 			for _, text := range texts {
 				want := re.FindAllStringIndex(text, -1)
-				got, ok := fq.matches(text, -1)
+				got, ok := foldMatches(fq, text, -1)
+				fromBytes, bytesOK := foldMatches(fq, []byte(text), -1)
+				if ok != bytesOK || !slices.EqualFunc(got, fromBytes, slices.Equal) {
+					t.Errorf("%q in %q, word %v: string %v, %v; bytes %v, %v", q, text, word, got, ok, fromBytes, bytesOK)
+				}
 				if !ok {
 					continue
 				}
@@ -613,6 +617,72 @@ func TestFoldQueryMatchesAsRegexp(t *testing.T) {
 	if q := foldQueryOf("é", false, false, false); q.needle != "" {
 		t.Error("folds a query beyond ASCII")
 	}
+}
+
+func TestSearchRegexFileCoordinatesAndReplace(t *testing.T) {
+	root := t.TempDir()
+	const rel = "text.txt"
+	path := filepath.Join(root, rel)
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const original = "\ufeff中 Élan\r\naba\r\nKey\n"
+	write(original)
+	re := regexp.MustCompile(`(?i)élan\n[ab]+|key`)
+	got := searchFileText(root, rel, nil, re, foldQuery{}, -1, false)
+	want := []searchMatch{
+		{start: 4, end: 13, text: "Élan\naba", line: 0, col: 2, pre: "中 ", hit: "Élan"},
+		{start: 14, end: 19, text: "Key", line: 2, col: 0, hit: "Key"},
+	}
+	if got == nil || !slices.Equal(got.matches, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	const edited = "中 élan\naba\nkey"
+	open := searchFileText(root, rel, map[string]string{rel: edited}, re, foldQuery{}, 1, false)
+	if open == nil || len(open.matches) != 1 || open.matches[0].text != "élan\naba" {
+		t.Fatalf("wrong limited result from the edited buffer: %+v", open)
+	}
+	write(strings.Replace(original, "Élan", "élan", 1))
+	searchFileText(root, rel, nil, re, foldQuery{}, -1, false)
+	if !slices.Equal(got.matches, want) {
+		t.Fatalf("earlier results changed: %+v", got.matches)
+	}
+	if n, err := replaceInFile(path, re, "changed", &got.matches[0]); n != 0 || err != nil {
+		t.Fatalf("stale result replaced %d matches: %v", n, err)
+	}
+	write(original)
+	if n, err := replaceInFile(path, re, "changed", &got.matches[0]); n != 1 || err != nil {
+		t.Fatalf("replaced %d matches: %v", n, err)
+	}
+	if text := mustRead(t, path); text != "\ufeff中 changed\r\nKey\r\n" {
+		t.Fatalf("replaced text %q", text)
+	}
+}
+
+func TestSearchRegexFileSkipsBinaryAndOversize(t *testing.T) {
+	root := t.TempDir()
+	const rel = "text.txt"
+	path := filepath.Join(root, rel)
+	check := func() {
+		t.Helper()
+		if got := searchFileText(root, rel, nil, regexp.MustCompile("needle"), foldQuery{}, -1, false); got != nil {
+			t.Fatalf("searched excluded contents: %+v", got)
+		}
+	}
+	if err := os.WriteFile(path, []byte("\ufeffneedle\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := os.WriteFile(path, []byte("needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxSearchBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 // The files searched at once find no more than maxSearchMatches in all.
