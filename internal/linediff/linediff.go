@@ -39,6 +39,10 @@ func Hunks(a, b []string) []Hunk {
 // HunksWithin limits the edit trace. If the changes exceed the budget,
 // the differing middle is returned as a single hunk.
 func HunksWithin(a, b []string, budget int) []Hunk {
+	return hunksWithin(a, b, budget, nil)
+}
+
+func hunksWithin(a, b []string, budget int, dense func(a, b []string, prefix int) ([]Hunk, bool)) []Hunk {
 	// The lines the texts start and end with in common are the same; the
 	// diff runs on the rest, which an edit mostly makes small.
 	pre := 0
@@ -53,7 +57,25 @@ func HunksWithin(a, b []string, budget int) []Hunk {
 	if len(a) == 0 && len(b) == 0 {
 		return nil
 	}
-	ops, ok := myers(a, b, budget)
+	if len(a) == 0 || len(b) == 0 {
+		return []Hunk{{pre, len(a), pre, len(b)}}
+	}
+	tryNative := dense != nil && len(a)+len(b) > budget
+	goBudget := budget
+	if tryNative && likelyDense(a, b, budget) {
+		// A small insertion can shift a long run of unchanged lines out of
+		// alignment in the sample. Let cheap edit scripts finish on Go.
+		goBudget = min(budget, 64)
+	}
+	ops, ok := myers(a, b, goBudget)
+	if !ok && tryNative {
+		if hs, ok := dense(a, b, pre); ok {
+			return hs
+		}
+		if goBudget < budget {
+			ops, ok = myers(a, b, budget)
+		}
+	}
 	if !ok {
 		return []Hunk{{pre, len(a), pre, len(b)}}
 	}
@@ -77,6 +99,27 @@ func HunksWithin(a, b []string, budget int) []Hunk {
 		i, j = i+del, j+ins
 	}
 	return hunks
+}
+
+// likelyDense estimates whether the line count difference and sampled
+// substitutions are enough to exhaust the Go edit budget.
+func likelyDense(a, b []string, budget int) bool {
+	short, long := min(len(a), len(b)), max(len(a), len(b))
+	if long-short >= budget {
+		return true
+	}
+	const samples = 64
+	n := min(samples, short)
+	stepA, stepB := len(a)/n, len(b)/n
+	misses := 0
+	for i := range n {
+		// Vary the position within each block to sample periodic changes.
+		offset := (37*i + 11) % samples
+		if a[i*stepA+stepA*offset/samples] != b[i*stepB+stepB*offset/samples] {
+			misses++
+		}
+	}
+	return long-short+2*misses*min(stepA, stepB) >= budget
 }
 
 // maxSplitCells is how many pairs of lines, a hunk's lines of a times its

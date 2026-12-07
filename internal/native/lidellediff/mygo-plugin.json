@@ -1,0 +1,12 @@
+{
+  "libraries": [
+    {
+      "name": "lidelle-diff",
+      "build": {
+        "cargo": "./rust",
+        "args": ["--locked"],
+        "macOS": "13.0"
+      }
+    }
+  ]
+}

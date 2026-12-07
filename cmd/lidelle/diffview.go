@@ -1500,7 +1500,7 @@ func (a *app) refreshDiffFile(v *diffView, f *diffFile) bool {
 		compareOld, compareNew := compareDiffLines(oldLines, whitespace), compareDiffLines(newLines, whitespace)
 		var hunks []linediff.Hunk
 		if !binary {
-			hunks = linediff.Split(compareOld, compareNew, linediff.Hunks(compareOld, compareNew))
+			hunks = linediff.Split(compareOld, compareNew, linediff.CompareHunks(compareOld, compareNew))
 			if whitespace == whitespaceBlank {
 				hunks = withoutBlankHunks(hunks, oldLines, newLines)
 			}
