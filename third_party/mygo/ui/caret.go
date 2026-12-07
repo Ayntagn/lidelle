@@ -16,10 +16,17 @@ const blinkFor = 30 * time.Second
 // it), and only while the window has the keyboard: a window in the
 // background, or hidden, asks for no frames to blink it.
 type caretBlink struct {
-	id     nodeID
-	on     bool
-	cancel func()
-	since  time.Time // when it started blinking, for blinkFor
+	id       nodeID
+	on       bool
+	cancel   func()
+	duration time.Duration
+	until    time.Time
+}
+
+// SetCaretBlinkDuration sets how long this window's carets blink after
+// focus or input. A nonpositive duration uses the default.
+func (c *Context) SetCaretBlinkDuration(duration time.Duration) {
+	c.e.blink.duration = duration
 }
 
 // restartBlink shows the caret of id, the input with the focus, for a
@@ -37,9 +44,13 @@ func (e *engine) restartBlink(id nodeID) {
 		b.id, b.on = id, true
 		e.mark(id, dirtyPaint)
 	}
-	b.since = e.clock()
+	duration := b.duration
+	if duration <= 0 {
+		duration = blinkFor
+	}
+	b.until = e.clock().Add(duration)
 	if !e.unfocused {
-		b.cancel = e.schedule(blinkInterval, e.blinkTurn)
+		b.cancel = e.schedule(min(blinkInterval, duration), e.blinkTurn)
 	}
 }
 
@@ -66,7 +77,8 @@ func (e *engine) blinkTurn() {
 		b.id, b.on = 0, false
 		return
 	}
-	if e.clock().Sub(b.since) >= blinkFor {
+	remaining := b.until.Sub(e.clock())
+	if remaining <= 0 {
 		// It has blinked long enough: it stays shown, asking for no
 		// frames until a key or a move starts it again.
 		if !b.on {
@@ -77,7 +89,7 @@ func (e *engine) blinkTurn() {
 	}
 	b.on = !b.on
 	e.mark(b.id, dirtyPaint)
-	b.cancel = e.schedule(blinkInterval, e.blinkTurn)
+	b.cancel = e.schedule(min(blinkInterval, remaining), e.blinkTurn)
 }
 
 // caretShown reports whether the caret of the input id shows now.

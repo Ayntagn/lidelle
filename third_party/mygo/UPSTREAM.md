@@ -8,3 +8,4 @@ This tree comes from [MyGo v1.0.0-beta.2](https://github.com/egoist/mygo/tree/5a
 - `ui/scrollstate.go`, `ui/scrollto.go` and `ui/textedit_paint.go` route `TextArea` scroll tracking and programmatic requests to its text viewport. Beta.2 reads the surrounding box, whose scroll extent and offset stay at zero when the text moves. This broke synchronized merge panes and made a paged editor cross into another window on each wheel turn.
 - `ui/engine.go` and `ui/hooks.go` preserve native text-area painting and wheel scrolling when a caller installs a custom background painter or scroll handler. Lidelle uses those hooks in paged files and merge panes.
 - `i18n/catalog.go` reads the source messages once and parses each only when requested. Missing and invalid messages still fall back to the next catalog.
+- `ui/caret.go` lets a window choose its native caret blink duration. Lidelle's workbench uses its existing editor idle interval.

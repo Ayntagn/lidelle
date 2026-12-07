@@ -40,6 +40,7 @@ const (
 // view mounts the workbench. Each pane owns its bindings and its overlays.
 func (a *app) view() {
 	c := ui.Current()
+	c.SetCaretBlinkDuration(caretIdle)
 	a.setServices(c)
 	a.review.ctx = c
 	if !a.font.is(a.settings.Prefs) {

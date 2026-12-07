@@ -33,6 +33,37 @@ func TestNativeCaretSettlesAndResumesEditing(t *testing.T) {
 	}
 }
 
+func TestPagedCaretSettlesAndRestarts(t *testing.T) {
+	hs := newHarness(t, true)
+	hs.a.settings.AutoSave = false
+	path := hs.path("events.log")
+	if err := os.WriteFile(path, []byte(strings.Repeat("event with content\n", 40_000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hs.a.openFile(path, true)
+	hs.settle()
+	d := hs.a.activeEditor()
+	if d == nil || d.paged == nil || !d.area.Focused() {
+		t.Fatal("the paged text area did not take keyboard focus")
+	}
+
+	hs.tt.Type("x")
+	hs.tt.Advance(2 * caretIdle)
+	before := hs.tt.Stats()
+	hs.tt.Advance(5 * time.Second)
+	if frames := hs.tt.Stats().Frames - before.Frames; frames != 0 {
+		t.Fatalf("the idle caret drew %d frames", frames)
+	}
+
+	hs.tt.Type("y")
+	hs.tt.Advance(100 * time.Millisecond)
+	before = hs.tt.Stats()
+	hs.tt.Advance(caretPhase)
+	if hs.tt.Stats().Frames == before.Frames {
+		t.Fatal("the caret did not resume blinking after input")
+	}
+}
+
 func TestLastDocumentViewReleasesEditorMemory(t *testing.T) {
 	hs := newHarness(t, true)
 	a := hs.a
