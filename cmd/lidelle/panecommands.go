@@ -12,6 +12,7 @@ func (a *app) focusPane(col *column) {
 		a.restoreZoomPane()
 	}
 	if col.tab() == nil {
+		a.cancelEditorFocus()
 		col.holds = holdAsked
 	}
 	a.usedTab(col.tab())

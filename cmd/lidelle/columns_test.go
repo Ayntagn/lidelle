@@ -83,12 +83,9 @@ func TestSplitRightSharesTheDocument(t *testing.T) {
 }
 
 // scrollEditor scrolls an editor to y, as the wheel leaves it, and lets
-// the frames show it there. A file just opened keeps its scroll for the
-// frame after it took its caret (pinFrame), which would take y back: when
-// it is read late, that frame is still to come.
+// the frames show it there.
 func (hs *harness) scrollEditor(d *editor, y float32) {
 	hs.t.Helper()
-	hs.until("the editor lets its scroll go", func() bool { return d.pinFrame == 0 })
 	d.vscroll.ScrollTo(d.vscroll.X(), y)
 	hs.settle()
 }
@@ -884,14 +881,14 @@ func TestHiddenTabsKeptAreTheLastShown(t *testing.T) {
 	col := a.column()
 	kept := 0
 	for _, t := range col.tabs {
-		if t != col.tab() && t.ed != nil && t.ed.areaBuild == a.builds {
+		if t != col.tab() && t.ed != nil && t.ed.area.Valid() {
 			kept++
 		}
 	}
 	if kept != keepTabs {
 		t.Errorf("%d tabs out of sight keep their areas, want %d", kept, keepTabs)
 	}
-	if d.areaBuild == a.builds {
+	if d.area.Valid() {
 		t.Error("the tab shown first keeps its area")
 	}
 	// Built anew, it is covered until it is back where it was.

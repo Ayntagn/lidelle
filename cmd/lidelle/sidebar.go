@@ -457,9 +457,13 @@ func (a *app) fileTree(f *explorerFiles) {
 	a.takeKeys(out, placeExplorer, func(ev ui.InputEvent) bool {
 		return a.quickLookSpace(ev) || a.explorerInput(ev)
 	})
+	ui.Show(out.FocusWithin, func() {
+		ui.Shortcut(ui.Cmd, ui.KeyC, func() { a.explorerInput(ui.InputEvent{Kind: ui.InputCommand, Text: "copy"}) })
+		ui.Shortcut(ui.Cmd, ui.KeyV, func() { a.explorerInput(ui.InputEvent{Kind: ui.InputCommand, Text: "paste"}) })
+	})
 	out.OnKey(a.explorerTreeKey)
 	ui.Watch(f.choice.Get, func(path, _ string) {
-		if f != a.files || path == a.explorerChoice() {
+		if f != a.files || f.pressing || path == a.explorerChoice() {
 			return
 		}
 		a.selectExplorerRow(a.explorerRowOf(path), 0)
@@ -598,7 +602,16 @@ func (a *app) fileTreeRow(f *explorerFiles, path string, treeRow ui.TreeRow) {
 		}
 		return style.Transparent
 	}))
-	sidebarRowClick(row, func(clicks int, mods ui.Modifiers) {
+	target := treeRow.Element()
+	target.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			f.pressing = ev.Button == 0
+		case ui.PointerRelease, ui.PointerCancel:
+			f.pressing = false
+		}
+	})
+	sidebarRowClick(target, func(clicks int, mods ui.Modifiers) {
 		if a.treeRename != nil && a.treeRename.path == path {
 			return
 		}
@@ -622,8 +635,8 @@ func (a *app) fileTreeRow(f *explorerFiles, path string, treeRow ui.TreeRow) {
 	if !isDir {
 		value = dragItem{file: &fileDrag{path: path}, tree: src}
 	}
-	a.dragValue(row, value, func() []string { return []string{path} })
-	row.OnDragging(func(in bool) {
+	a.dragValue(target, value, func() []string { return []string{path} })
+	target.OnDragging(func(in bool) {
 		a.dragging = in
 		if in && a.explorerSel.Len() > 0 {
 			a.selectExplorerRow(a.explorerRowOf(path), 0)

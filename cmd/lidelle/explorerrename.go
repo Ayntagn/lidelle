@@ -160,6 +160,7 @@ func (a *app) treeRenameField(r *treeRename, lead string) {
 		a.uiChanges()
 		return r.err
 	})
+	a.textKeys(el)
 	el.OnKey(func(k ui.KeyEvent) bool {
 		if k.Mods == 0 && k.Key == ui.KeyEscape {
 			end(false, false)
@@ -169,11 +170,15 @@ func (a *app) treeRenameField(r *treeRename, lead string) {
 	}).OnFocus(func(focused bool) {
 		if focused {
 			r.focused = true
+			a.keyFocus = placeInput
 		} else if r.focused {
+			if a.keyFocus == placeInput {
+				a.keyFocus = placeNone
+			}
 			end(true, true)
 		}
+		a.invalidate()
 	})
-	a.textKeys(el)
 	if r.fresh {
 		r.fresh = false
 		el.AutoFocus()

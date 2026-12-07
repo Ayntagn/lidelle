@@ -76,6 +76,9 @@ func (a *app) rememberClosed(t *colTab) {
 		c.preview = ed.preview != nil
 		c.sel, c.caret = ed.sel, ed.caret
 		c.x, c.y = ed.hscroll.X(), ed.vscroll.Y()
+		if ed.preview != nil && ed.preview.markdown != nil {
+			c.y = a.savedReadingScroll(ed.preview.markdown)
+		}
 		c.wrap, c.wrapGen = ed.wrap, ed.wrapGen
 	}
 	a.closed = append(a.closed, c)
@@ -179,13 +182,10 @@ func (a *app) reopenClosed() {
 		if ed := col.tab().ed; ed != nil {
 			restore := func(ed *editor) {
 				ed.sel, ed.caret = c.sel, c.caret
-				ed.vscroll.ScrollTo(0, c.y)
-				ed.hscroll.ScrollTo(c.x, 0)
-				if ed.hidden {
-					ed.hiddenY, ed.hiddenPlaced = c.y, false
-				}
+				ed.restoreScroll(c.x, c.y)
 				ed.wrap, ed.wrapGen = c.wrap, c.wrapGen
 				a.setPreview(ed, c.preview)
+				a.restoreReadingScroll(ed, c.y)
 			}
 			if ed.unread() && ed.sync != syncDeferred {
 				ed.loadedTarget = restore

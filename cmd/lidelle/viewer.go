@@ -996,11 +996,15 @@ func (a *app) setPreview(d *editor, on bool) {
 		return
 	}
 	if on {
+		place := float32(0)
+		if isMarkdown(d.document) {
+			place = a.readingPlace(d)
+		}
 		d.preview = newPreviewViewer(d.document)
 		if isMarkdown(d.document) {
 			// It opens where the text is.
 			m := &markdownPreview{}
-			m.sync.want, m.sync.placing = a.readingPlace(d), true
+			m.sync.want, m.sync.placing = place, true
 			d.preview.markdown = m
 		}
 		if t := d.preview.jsonl; t != nil {

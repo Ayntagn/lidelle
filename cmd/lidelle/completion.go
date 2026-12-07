@@ -350,7 +350,6 @@ const (
 
 func (a *app) completionView(d *editor) {
 	s := &a.completion
-	ui.Watch(a.uiChanges, func(_, _ uint64) { a.completionFollow(d) })
 	ui.Show(func() bool { a.uiChanges(); return s.ed == d && len(s.items) > 0 }, func() {
 		box := a.completionBox(d)
 		if box == nil {

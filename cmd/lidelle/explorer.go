@@ -12,14 +12,15 @@ import (
 )
 
 type explorerFiles struct {
-	Open    *ui.Set[string]
-	List    *ui.TreeElement[string, string]
-	model   *ui.Signal[explorerTree]
-	choice  *ui.Signal[string]
-	scroll  *ui.ScrollState
-	reveal  *ui.Signal[string]
-	paths   []string
-	indices map[string]int
+	pressing bool
+	Open     *ui.Set[string]
+	List     *ui.TreeElement[string, string]
+	model    *ui.Signal[explorerTree]
+	choice   *ui.Signal[string]
+	scroll   *ui.ScrollState
+	reveal   *ui.Signal[string]
+	paths    []string
+	indices  map[string]int
 }
 
 func newExplorerFiles() *explorerFiles {

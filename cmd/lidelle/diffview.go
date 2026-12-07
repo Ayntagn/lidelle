@@ -422,6 +422,7 @@ type diffView struct {
 
 	scroll      *ui.ScrollState
 	pane        ui.Element
+	focusNext   bool
 	pointer     ui.Point
 	pointerOver bool
 	// sideY is how far the right side of a split diff whose sides do not
@@ -1335,7 +1336,7 @@ func (a *app) refreshDiff(v *diffView) {
 		} else if v.shown == nil && len(order) == 0 && len(v.files) > 0 {
 			order = append(order, v.files[0])
 		}
-	case lo < hi:
+	case len(order) == 0 && lo < hi:
 		order = append(order, v.files[lo:hi]...)
 	}
 	// Find looks in every file, which it reads after those in view.
@@ -2047,17 +2048,17 @@ func (v *diffView) focusRowAt(i int) int {
 // when it scrolled above it, and where it shows instead, in the content:
 // at the top of the view, or pushed up by the end of its file. It
 // returns -1 when no header shows so.
-func (v *diffView) stickyHeader(lineH float32) (int, float32) {
+func (v *diffView) stickyHeader(lineH, scrollY float32) (int, float32) {
 	if len(v.rows) == 0 || len(v.tops) <= len(v.rows) {
 		return -1, 0
 	}
-	top := v.rowAt(v.scroll.Y(), lineH)
+	top := v.rowAt(scrollY, lineH)
 	r := v.rows[top]
 	if r.between() || r.file >= len(v.heads) {
 		return -1, 0
 	}
 	h := v.heads[r.file]
-	if editorPadY+float32(v.tops[h])*lineH >= v.scroll.Y() {
+	if editorPadY+float32(v.tops[h])*lineH >= scrollY {
 		return -1, 0
 	}
 	// The file ends before the room or the header that comes next.
@@ -2068,7 +2069,7 @@ func (v *diffView) stickyHeader(lineH float32) (int, float32) {
 			end--
 		}
 	}
-	return h, min(v.scroll.Y(), editorPadY+float32(v.tops[end])*lineH-lineH)
+	return h, min(scrollY, editorPadY+float32(v.tops[end])*lineH-lineH)
 }
 
 // line returns the line a row of the unified layout shows, and whether it
@@ -2919,7 +2920,7 @@ func (a *app) diffButtons(t *colTab) {
 	p := a.pal
 	v := t.diff
 	button := func(icon *ui.SVG, label string, on bool) ui.Element {
-		b := ui.ButtonBase().Key(label).Style(style.Height(crumbsH-4), style.Padding(0, 6), style.Radius(4), style.NoShrink(true), style.Align(style.Center)).Label(label).Tooltip(label)
+		b := ui.ButtonBase().Key(label).Style(style.Height(crumbsH-4), style.Padding(0, 6), style.Radius(4), style.NoShrink(true), style.Align(style.Center)).Label(label).Tooltip(label).KeepFocus()
 		if on {
 			b.Style(style.Background(p.active))
 		} else {

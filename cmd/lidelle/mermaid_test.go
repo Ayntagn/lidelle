@@ -387,5 +387,6 @@ func TestMermaidOverlay(t *testing.T) {
 		t.Fatal("a double click did not open the diagram")
 	}
 	a.settings.PreviewMermaid = false
+	a.changed()
 	hs.until("closed", func() bool { return a.diagram == nil })
 }

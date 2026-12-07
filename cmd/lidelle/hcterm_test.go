@@ -754,6 +754,7 @@ func TestTermWaitPill(t *testing.T) {
 	s.hcStarting = true
 	a.window.PanelOpen, a.window.TerminalOpen = true, true
 	shows := func(text string) bool {
+		a.changed()
 		step(hs.tt)
 		return slices.ContainsFunc(hs.tt.Texts(), func(s string) bool { return strings.Contains(s, text) })
 	}

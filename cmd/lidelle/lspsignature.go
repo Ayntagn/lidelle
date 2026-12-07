@@ -332,7 +332,7 @@ func (a *app) signatureHelpContent() {
 		return
 	}
 	d := s.target.ed
-	if !s.target.current(a) || len(d.cursors) > 0 || !d.area.Focused() {
+	if !s.target.active(a) || !d.areaInput && !s.target.current(a) || len(d.cursors) > 0 || !d.area.Focused() {
 		a.closeSignatureHelp()
 		return
 	}

@@ -22,7 +22,16 @@ func (a *app) editorGutterWidth(lines int) float32 {
 // agentContextView offers the review gutter action on the hovered line or
 // selected lines, without taking the pointer while text is being selected.
 func (a *app) agentContextView(d *editor) {
-	ui.Dynamic(func() { a.uiChanges(); a.agentContextContent(d) })
+	size := d.scrollEl.Size()
+	ui.Dynamic(func() {
+		a.uiChanges()
+		if d.vscroll == nil {
+			return
+		}
+		d.vscroll.Y()
+		size.Get()
+		a.agentContextContent(d)
+	})
 }
 
 func (a *app) agentContextContent(d *editor) {
@@ -32,16 +41,21 @@ func (a *app) agentContextContent(d *editor) {
 	snap := d.buf.Snapshot()
 	g := a.geometry(d, snap.LineCount())
 	view := d.scrollEl.Bounds()
-	line := snap.LineAt(min(d.sel[1], snap.Len()))
-	if d.sel[1] > d.sel[0] {
-		if at, _ := snap.LineRange(line); at == d.sel[1] && line > 0 {
-			line--
-		}
-	}
+	first, last := lineSpan(snap, d.sel)
+	line := last
 	if d.reviewHover >= 0 {
 		line = d.reviewHover
 	} else if d.sel[0] == d.sel[1] || a.activeEditor() != d || a.focus != paneEditor {
 		return
+	} else {
+		top, bottom := a.linesInView(g, d.vscroll.Y(), max(0, view.H-a.font.lineH))
+		if first > bottom || last < top {
+			return
+		}
+		line = min(last, bottom)
+		if editorPadY+g.top(line) < d.vscroll.Y() && line < last {
+			line++
+		}
 	}
 	y := editorPadY + g.top(line) - d.vscroll.Y()
 	if y < 0 || y+a.font.lineH > view.H {
@@ -56,6 +70,8 @@ func (a *app) agentContextContent(d *editor) {
 			if n == nil || line < n.from || line >= n.to || d.sel[0] == d.sel[1] {
 				at, _ := d.buf.Snapshot().LineRange(line)
 				d.sel = [2]int{at, at}
+				d.selectRange(at, at, false)
+				d.quiet = true
 			}
 			for i, col := range a.cols {
 				if t := col.tab(); t != nil && t.ed == d {

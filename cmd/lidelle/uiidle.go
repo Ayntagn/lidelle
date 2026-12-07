@@ -35,8 +35,7 @@ func (a *app) caretVisible(p *ui.Painter) bool {
 		return true
 	}
 	phase := elapsed / caretPhase
-	if next := (phase + 1) * caretPhase; next < caretIdle {
-		p.RepaintAfter(next - elapsed)
-	}
+	next := min((phase+1)*caretPhase, caretIdle)
+	p.RepaintAfter(next - elapsed)
 	return phase%2 == 0
 }

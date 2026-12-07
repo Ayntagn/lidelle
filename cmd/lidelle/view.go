@@ -146,10 +146,7 @@ func (a *app) refreshWorkbench(c *ui.Context) {
 	a.themeTerminals()
 	a.fontTerminals()
 	a.copyTerminals()
-	if now := c.Now(); now != a.frameAt {
-		a.frameAt = now
-		a.frame++
-	}
+	a.noteFrame(c.Now())
 	c.SetZoom(float32(math.Pow(1.2, float64(a.settings.ZoomLevel))))
 	keys := -1
 	for i, col := range a.cols {
@@ -654,10 +651,16 @@ func (a *app) columnView(col *column) {
 		}
 	})
 	body := ui.Box().Key("body").Ref(&col.body).Style(style.Grow(1), style.MinHeight(0)).
-		TabStop(false).FocusRing(false)
+		TabStop(false).FocusRing(false).Label(func() string {
+		a.uiChanges()
+		if col.tab() == nil {
+			return locales.EmptyColumn()
+		}
+		return ""
+	})
 	ui.Watch(func() bool { a.uiChanges(); return col.holds == holdAsked }, func(focus, _ bool) {
 		if focus && a.carried == nil {
-			body.Focus()
+			col.takeFocus()
 		}
 	})
 	body.OnFocus(func(focused bool) {
@@ -671,7 +674,7 @@ func (a *app) columnView(col *column) {
 	a.takeFiles(body, col)
 	body.Children(func() {
 		ui.Show(func() bool { a.uiChanges(); return len(col.tabs) == 0 }, func() {
-			ui.Column().Label(locales.EmptyColumn()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 				ui.Show(func() bool { a.uiChanges(); return col.locked }, func() {
 					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
 						ui.Text(locales.LockedColumn()).Style(style.FontSize(14), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }))
@@ -765,6 +768,8 @@ type editorPage struct {
 	unread  bool
 	loading bool
 	long    bool
+	path    string
+	error   string
 }
 
 // tabContent follows replacements that happen in place, such as a file
@@ -799,9 +804,6 @@ func (a *app) tabPage(col *column, tab *colTab) {
 			if d := tab.ed; d != nil {
 				a.builds++
 				d.seenBuild = a.builds
-				if d.area.Valid() {
-					d.areaCol, d.areaKept = col, true
-				}
 			}
 			return
 		}
@@ -820,6 +822,13 @@ func (a *app) editorIsShown(d *editor) bool {
 		}
 	}
 	return false
+}
+
+func (a *app) noteFrame(now time.Time) {
+	if now != a.frameAt {
+		a.frameAt = now
+		a.frame++
+	}
 }
 
 func (a *app) tabBody(col *column, tab *colTab, content any) {
@@ -845,10 +854,17 @@ func (a *app) tabBody(col *column, tab *colTab, content any) {
 		d := page
 		ui.DynamicOn(func() editorPage {
 			a.uiChanges()
-			return editorPage{
+			page := editorPage{
 				preview: d.preview, unread: d.unread() && (d.preview == nil || d.preview.csv == nil),
 				loading: d.sync == syncLoading, long: d.longLine > 0,
 			}
+			if page.unread {
+				page.path = d.path
+				if d.loadErr != nil {
+					page.error = d.loadErr.Error()
+				}
+			}
+			return page
 		}, func(page editorPage) {
 			switch {
 			case page.unread:
@@ -870,8 +886,7 @@ func (a *app) tabBody(col *column, tab *colTab, content any) {
 			default:
 				reviewing := func() bool { a.uiChanges(); return a.editorReviewActive(d) }
 				ui.Column().Style(style.Grow(1), style.MinHeight(0)).Hidden(reviewing).Children(func() {
-					d.areaKept = d.area.Valid()
-					d.areaCol, d.areaBuild = col, a.builds
+					d.areaCol = col
 					a.editorView(d)
 					a.hunkPeekView(d)
 					a.reviewBoxView(d)
@@ -908,7 +923,7 @@ func (a *app) hideTab(t *colTab) {
 
 func (a *app) releaseInactiveLivePreviews() {
 	for _, d := range a.docs {
-		if d.live != nil && !slices.ContainsFunc(d.views, func(ed *editor) bool { return ed.live && !ed.hidden && ed.seenBuild == a.builds }) {
+		if d.live != nil && !slices.ContainsFunc(d.views, func(ed *editor) bool { return ed.live && a.editorIsShown(ed) }) {
 			d.releaseLivePreview()
 		}
 	}
@@ -917,6 +932,7 @@ func (a *app) releaseInactiveLivePreviews() {
 func (a *app) hideEditor(d *editor) {
 	if !d.hidden {
 		d.hidden, d.hiddenY = true, d.vscroll.Y()
+		d.areaKept = d.area.Valid()
 		if d.paged != nil {
 			if err := d.flushPagedEdit(); err != nil {
 				a.fail("%s", err.Error())
@@ -930,7 +946,7 @@ func (a *app) hideEditor(d *editor) {
 		g := a.geometry(d, snap.LineCount())
 		top := g.at(d.vscroll.Y() - editorPadY)
 		d.hiddenAt, _ = snap.LineRange(top)
-		d.hiddenOff, d.hiddenPlaced = editorPadY+g.top(top)-d.vscroll.Y(), true
+		d.hiddenOff, d.hiddenFraction, d.hiddenPlaced = editorPadY+g.top(top)-d.vscroll.Y(), 0, true
 	}
 }
 
@@ -1253,7 +1269,7 @@ func (a *app) breadcrumbs(col *column, t *colTab) {
 		}
 		if t.diff != nil {
 			ui.Spacer()
-			a.diffButtons(t)
+			ui.Dynamic(func() { a.uiChanges(); a.diffButtons(t) })
 		}
 	})
 }

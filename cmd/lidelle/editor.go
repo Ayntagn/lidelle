@@ -13,6 +13,7 @@ import (
 	"lidelle/internal/highlight"
 	"lidelle/internal/linediff"
 	"lidelle/internal/settings"
+	"lidelle/locales"
 )
 
 const (
@@ -158,7 +159,7 @@ func (f codeFont) widthFrom(x float32, s string) float32 {
 			if j := strings.IndexByte(s[i:], '\t'); j >= 0 {
 				end = i + j
 			}
-			w, _ := editorTextSize(s[last:end], editorFontStyle(f.font()), 0)
+			w := ui.ShapeRichText([]ui.Span{{Text: s[last:end]}}, editorFontStyle(f.font()), 0).Width
 			x, i = from+w, end-1
 		}
 	}
@@ -212,11 +213,24 @@ func (a *app) editorView(d *editor) {
 	}
 	c := ui.Current()
 	horizontal := ui.ScrollView().Key("editor-horizontal").Ref(&d.scrollEl).TrackScroll(d.hscroll).
+		Label(func() string { a.uiChanges(); return locales.EditorLabel(d.name()) }).
 		Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(func() style.Color { a.uiChanges(); return a.pal.editor }))
 	size := horizontal.Size()
 	horizontal.Children(func() {
 		area := a.mountEditorSurface(d)
+		// Buffer signals fire while an edit is being applied. Refresh on
+		// the frame clock, after the edit has also updated history and selection.
+		update := ui.OnFrame(func(frame ui.Frame) bool {
+			if area.Valid() && a.editorIsShown(d) && (size.Peek().Height > 0 || d.lastView.H > 0) {
+				a.noteFrame(frame.Now)
+				area.animating = false
+				area.update()
+				return area.animating
+			}
+			return false
+		})
+		d.requestFrame = update.Start
 		ui.Watch(func() editorUpdate {
 			if !area.Valid() {
 				return editorUpdate{}
@@ -224,15 +238,14 @@ func (a *app) editorView(d *editor) {
 			return editorUpdate{a.uiChanges(), d.buf.Edits(), size.Get(), d.hscroll.X(), d.vscroll.Y(),
 				d.vscroll.MaxY(), d.area.Focused(), c.Modifiers()}
 		}, func(_, _ editorUpdate) {
-			if area.Valid() && a.editorIsShown(d) {
-				area.update()
+			update.Start()
+		})
+		ui.DynamicOn(area.overlayFrame.Get, func(uint64) {
+			if area.overlay.build != nil {
+				area.overlay.build()
 			}
 		})
-		ui.DynamicOn(area.frame.Get, func(uint64) {
-			for _, build := range area.overlays {
-				build()
-			}
-		})
+		a.codeLensesView(d, area)
 		a.mountLiveCellInput(d, area)
 	})
 }
@@ -247,6 +260,10 @@ type editorUpdate struct {
 
 func (a *app) refreshEditor(d *editor, area *editorSurface) {
 	c := ui.Current()
+	if d.focusNext {
+		d.focusNext = false
+		d.area.Focus(ui.FocusOptions{PreventScroll: true})
+	}
 	p, f := a.pal, a.editorFont(d)
 	kept, placed := false, false
 	switch {
@@ -258,14 +275,8 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 		// lines may have moved.
 		kept = d.areaKept && d.buf.Snapshot().Version() == d.version
 		d.hiddenPlaced = !kept && d.hiddenPlaced
-		d.hidden, d.pinFrame, d.resync, d.shownFrame = false, 0, d.resync || !kept, a.frame
+		d.hidden, d.resync, d.shownFrame = false, d.resync || !kept, a.frame
 		area.scrollY = d.hiddenY
-	case d.pinFrame != 0 && a.frame > d.pinFrame+1:
-		d.pinFrame = 0
-	case d.pinFrame != 0 && a.frame > d.pinFrame:
-		// Every build of the frame after: a frame that animates builds the
-		// view again, after the area laid out where it was put back.
-		area.scrollY = d.pinY
 	}
 	if d.hiddenPlaced {
 		// The new area has no rows until it is laid out, which makes the
@@ -368,6 +379,15 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 		width = max(1, view.W-textX-padR)
 	}
 	area.left = textX
+	if keepLine < 0 && wrap && edited && area.layout.font.size > 0 {
+		old := &area.layout
+		keepLine = old.At(area.scrollY - editorPadY)
+		keepY = editorPadY + old.Top(keepLine) - area.scrollY
+		if start, end, ok := changedRunes(old.snap, snap, beforeSelection[1]); ok {
+			at, _ := old.snap.LineRange(keepLine)
+			keepLine = snap.LineAt(movedBy(at, start, end, snap.Len()-old.snap.Len()+end-start))
+		}
+	}
 	area.layout.configure(snap, paintFont, width)
 	g := a.geometry(d, lines)
 	if wrap && d.hscroll.X() != 0 {
@@ -403,7 +423,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 		if keepLine >= 0 {
 			g := a.geometry(d, lines)
 			top := min(keepLine, lines-1)
-			if at, ok := d.editedAt(snap); ok && !reloaded && at >= top && float32(at-top)*f.lineH < view.H-keepY {
+			if at, ok := d.editedAt(snap); placed || ok && !reloaded && at >= top && float32(at-top)*f.lineH < view.H-keepY {
 				// The edit's caret is near: measured, the lines in view
 				// find it where it shows, not where the estimates put it.
 				// Keep the same line as those measurements shift the offsets.
@@ -450,16 +470,12 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 			d.resync = true
 		}
 	} else if r != nil {
-		// A jump asked for goes where it goes: no pin puts it back.
 		area.setSelection(r[0], r[1])
-		d.pending, d.typedSel, d.resync, d.parked, d.pinFrame = nil, false, false, -1, 0
+		d.pending, d.typedSel, d.resync, d.parked = nil, false, false, -1
 		if d.landing {
 			d.landing, d.landLine, d.landAt = false, snap.LineAt(min(r[0], snap.Len())), c.Now()
 		}
 	}
-	// The frame a hidden tab comes back in builds it a new text area,
-	// which scrolls to a caret it is given out of view: it is covered
-	// for that frame, until the pin puts it back.
 	shown := d.shownFrame == a.frame
 	if d.resync {
 		// The area scrolls to its caret when it is given one, and when
@@ -474,7 +490,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 			}
 			area.setSelection(d.parked, d.parked)
 		} else {
-			a.setSelection(d, area)
+			area.setSelection(d.sel[0], d.sel[1])
 			if shown && (wrap || view.H <= 0 || !a.inView(d, g, snap, d.sel[1], view.H)) {
 				d.coverFrame = a.frame
 			}
@@ -508,7 +524,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 		case focused:
 			// The keyboard is back: so is the caret.
 			d.parked = -1
-			a.setSelection(d, area)
+			area.setSelection(d.sel[0], d.sel[1])
 			if shown {
 				d.coverFrame = a.frame
 			}
@@ -530,7 +546,6 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 			}
 		}
 		d.sel = sel
-		a.invalidate()
 	}
 	if !early && len(d.cmds) > 0 {
 		// The next frame shows them.
@@ -563,6 +578,9 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 		}
 		d.caret, d.caretSeen = caret, true
 	}
+	if d.sel != beforeSelection {
+		a.changed()
+	}
 	if d.liveScroll != 0 {
 		// Live Preview's last frame asked, for a table's cell edited
 		// to show.
@@ -572,6 +590,9 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 	// Show the caret's line before the area takes the offset, so that
 	// it finds the caret in view and leaves the offset be.
 	d.sticky = append(d.sticky[:0], a.scrollToCaret(area, g, snap, caret, view.H, a.findCovers(d, view), center, jump || caretMoved || edited && follows && !quiet)...)
+	if placed && keepLine >= 0 && !jump && !caretMoved {
+		area.restoreLine = min(keepLine, lines-1)
+	}
 	var sticky []stickyRow
 	if len(d.sticky) > 0 {
 		sticky = d.stuck.rows(a, d, snap, d.sticky)
@@ -595,7 +616,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 	}
 
 	// The lines in view.
-	first, last := a.linesInView(g, d.vscroll.Y(), view.H)
+	first, last := a.linesInView(g, area.scrollY, view.H)
 	contentW := view.W
 	if !wrap && edited && d.widestVersion != snap.Version() && snap.ByteLen() <= widestWhole {
 		// The longest line may be gone, and the area as wide as it with
@@ -617,10 +638,6 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 	}
 	area.contentW = contentW
 	area.ScrollbarInsets(style.Edges{Top: barInset, Right: max(0, d.hscroll.MaxX()-d.hscroll.X()) + barInset, Bottom: barInset})
-	if d.focusNext {
-		d.focusNext = false
-		d.area.Focus(ui.FocusOptions{PreventScroll: true})
-	}
 
 	if live {
 		area.selectionColor = p.selected
@@ -631,9 +648,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 			width: max(1, contentW-textX-padR), viewH: view.H, anchor: anchor, caret: caret, vimKeys: vimKeys, focused: focused})
 		return
 	}
-	if len(g.gaps) > 0 {
-		area.drawOverlay(func() { a.drawCodeLenses(d, g, textX, view.H) })
-	}
+	area.lensGeometry = g
 	// The ==highlighted== and ~~struck~~ runs of Markdown in view.
 	var highlights, strikes []lineRun
 	if d.hl != nil && d.hl.Lexer() != nil {
@@ -703,9 +718,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 				y := editorPadY + g.top(caretLine) - d.vscroll.Y() + float32(blameRow)*lineH
 				visible := max(blameX, blameLeft)
 				if px, py, over := area.PointerPosition(); over && px >= visible && px <= blameRight && py >= y && py <= y+lineH {
-					area.drawOverlay(func() {
-						a.blameTip(area.Element, blame)
-					})
+					area.blameText = blame
 					tipped = true
 				}
 			}
@@ -807,14 +820,14 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 		if wrap {
 			// The lines in view now, with those the decorations were
 			// found for, unless the view went far.
-			from, to := a.linesInView(g, d.vscroll.Y(), r.H)
+			from, to := a.linesInView(g, area.paintScrollY, r.H)
 			if first >= from-rowSlack && last <= to+rowSlack {
 				from, to = min(from, first), max(to, last)
 			}
 			wr = a.rowsOf(d, snap, from, to, r.W-textX-textPadR)
 		}
 	}
-	lineY := func(r ui.Rect, i int) float32 { return r.Y + editorPadY + g.top(i) - d.vscroll.Y() }
+	lineY := func(r ui.Rect, i int) float32 { return r.Y + editorPadY + g.top(i) - area.paintScrollY }
 	// lineHeight is the height of line i, all its rows.
 	lineHeight := func(i int) float32 {
 		if g.hidden(i) {
@@ -998,7 +1011,7 @@ func (a *app) refreshEditor(d *editor, area *editorSurface) {
 			place(r, dg.line, x0, x1, func(y, x0, x1 float32) { paintSquiggle(pt, x0, max(x1, x0+4), y+lineH-2, col) })
 		}
 		x := r.X + d.hscroll.X()
-		top := d.vscroll.Y()
+		top := area.paintScrollY
 		from, to := a.linesInView(g, top, r.H)
 		// A mark after each line folded, which a click opens.
 		a.paintFoldPills(pt, d, snap, g, from, to, r, place)
@@ -1256,10 +1269,14 @@ func (a *app) scrollToCaret(area *editorSurface, g geometry, snap ui.TextSnapsho
 	caret = min(caret, snap.Len())
 	line := snap.LineAt(caret)
 	s, _ := snap.LineRange(line)
-	g.measureUp(line, viewH+float32(rowSlack)*lineH)
+	anchor := g.at(area.scrollY - editorPadY)
+	anchorTop := g.top(anchor)
+	if guessed := editorPadY + g.top(line); guessed < area.scrollY || guessed >= area.scrollY+viewH {
+		g.measureUp(line, viewH+float32(rowSlack)*lineH)
+	}
 	top := editorPadY + g.top(line) + float32(g.row(line, caret-s))*lineH // in the content
 	end := max(0, 2*editorPadY+g.height()-viewH)
-	y1 := area.scrollY
+	y1 := area.scrollY + g.top(anchor) - anchorTop
 	if jump {
 		stuck := float32(len(sticky)) * lineH
 		if top < y1+max(stuck, covered) || top+lineH > y1+viewH-lineH {
@@ -1311,14 +1328,6 @@ func (a *app) stickyAt(d *editor, g geometry, snap ui.TextSnapshot, viewH, scrol
 		topLine++ // a pixel of it may be under the top
 	}
 	return stickyLines(snap, topLine, min(maxSticky, int(viewH/lineH/3)), d.scopesOf)
-}
-
-// setSelection gives an editor's text area its selection without the
-// view following it: the area scrolls to its caret, for a frame, and the
-// next puts the editor back where it is.
-func (a *app) setSelection(d *editor, area *editorSurface) {
-	area.setSelection(d.sel[0], d.sel[1])
-	d.pinFrame, d.pinY = a.frame, area.scrollY
 }
 
 // inView reports whether the first row of the line of offset at shows

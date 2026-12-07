@@ -830,8 +830,17 @@ func (w *prefsWindow) row(f settings.Field, scope *prefFolder) {
 						ui.Text(msg).Key("claude-theme-status").Style(style.FontSize(12), style.LineHeight(1.4), style.TextColor(col)).Style(revealFade)
 					}
 				}
-				if f.Key == "appIcon" && m.appIconErr != nil {
-					ui.Text(locales.FailAppIcon(m.appIconErr.Error())).Key("app-icon-status").Style(style.FontSize(12), style.LineHeight(1.4), style.TextColor(p.dangerFg)).Style(revealFade)
+				if f.Key == "appIcon" {
+					message := ui.NewMemo(func() string {
+						w.changes()
+						if m.appIconErr != nil {
+							return locales.FailAppIcon(m.appIconErr.Error())
+						}
+						return ""
+					})
+					ui.Show(func() bool { return message.Get() != "" }, func() {
+						ui.Text(message).Key("app-icon-status").Style(style.FontSize(12), style.LineHeight(1.4), style.TextColor(p.dangerFg)).Style(revealFade)
+					})
 				}
 				ui.Text(f.Key).Style(style.Font(w.monoFont()), style.FontSize(10.5), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1))
 			})

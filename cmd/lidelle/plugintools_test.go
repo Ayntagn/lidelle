@@ -193,6 +193,7 @@ func TestRunningPluginsTab(t *testing.T) {
 		t.Errorf("by name the other way: desc %v, first %q", r.desc, r.rows[0].pl.Name)
 	}
 	at := r.at
+	hs.tt.Advance(runningEvery)
 	hs.settle()
 	if !r.at.After(at) {
 		t.Error("not read again a second later")

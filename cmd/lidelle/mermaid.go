@@ -907,7 +907,7 @@ func cssHex(s string) (mygostyle.Color, bool) {
 	if len(h) == 6 {
 		n = n<<8 | 0xff
 	}
-	return mygostyle.Color{R: uint8(n >> 24), G: uint8(n >> 16), B: uint8(n >> 8), A: uint8(n)}, true
+	return mygostyle.RGBA(uint8(n>>24), uint8(n>>16), uint8(n>>8), float32(uint8(n))/255), true
 }
 
 // cssParseColor is the color of a fill, def when it is none it reads.

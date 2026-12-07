@@ -559,7 +559,7 @@ func TestBlameTipShowsCutText(t *testing.T) {
 	hs.tt.Advance(200 * time.Millisecond)
 	hs.tt.Frame()
 	if !hs.tt.HasText(d.blame.text) {
-		t.Fatalf("DEBUG blame=%+v line=%q; no tip over the cut blame; texts %q", d.blame, d.buf.Snapshot().String(), hs.tt.Texts())
+		t.Fatalf("no tip over the cut blame; texts %q", hs.tt.Texts())
 	}
 	hs.shot("blame-tip")
 	// The tip takes no pointer: the text area keeps the I-beam, and a
@@ -1453,14 +1453,14 @@ func TestDiffStickyHeader(t *testing.T) {
 	// Scrolled into its lines, its header stays at the top.
 	v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[head]+10)*lineH)
 	hs.settle()
-	if h, y := v.stickyHeader(lineH); h != head || y != v.scroll.Y() {
+	if h, y := v.stickyHeader(lineH, v.scroll.Y()); h != head || y != v.scroll.Y() {
 		t.Fatalf("sticky %d at %v, want %d at %v", h, y, head, v.scroll.Y())
 	}
 	hs.shot("diff-sticky")
 	// At its own header, none shows.
 	v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[head])*lineH)
 	hs.settle()
-	if h, _ := v.stickyHeader(lineH); h != -1 {
+	if h, _ := v.stickyHeader(lineH, v.scroll.Y()); h != -1 {
 		t.Errorf("sticky %d over the header itself", h)
 	}
 	// A click on it folds the file, and shows its header.

@@ -13,7 +13,10 @@ import (
 // geometry assertions while driving MyGo's retained test window.
 type appTester struct {
 	*ui.Tester
-	ctx *ui.Context
+	ctx       *ui.Context
+	clicked   ui.Point
+	clickedAt time.Time
+	clicks    int
 }
 
 type testDimension interface {
@@ -39,7 +42,16 @@ func (t *appTester) FramePending() bool { return t.FrameRequested() || t.Timers(
 
 func (t *appTester) SetSize(w, h int) { t.Resize(float32(w), float32(h)) }
 
-func (t *appTester) ClickAt(x, y float32) { t.Tester.ClickAt(ui.Point{X: x, Y: y}) }
+func (t *appTester) ClickAt(x, y float32) {
+	p, now := (ui.Point{X: x, Y: y}), t.Now()
+	// These clicks stand in for the native pointer, which supplies the count.
+	if p != t.clicked || now.Sub(t.clickedAt) > 500*time.Millisecond {
+		t.clicks = 0
+	}
+	t.clicked, t.clickedAt = p, now
+	t.clicks++
+	t.Tester.ClickCount(p, t.clicks)
+}
 
 func (t *appTester) ClickWith(mods ui.Modifiers, label string) error {
 	r, ok := t.Find(label)
@@ -88,6 +100,8 @@ func (t *appTester) TypeKey(mods ui.Modifiers, key ui.Key, text string) {
 // spanHasStyle compares the span's rendering with the rendering produced
 // by applying the expected attributes explicitly.
 func spanHasStyle(span ui.Span, attrs ...style.Attr) bool {
+	// A space can paint no ink even when its attributes differ.
+	span.Text = "M"
 	image := func(span ui.Span) []byte {
 		return ui.Render(func() { ui.Spans([]ui.Span{span}) }, 260, 80, 2).Pix
 	}

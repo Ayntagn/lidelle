@@ -1416,6 +1416,12 @@ func (a *app) searchHeader(f *searchFile) {
 				s.unfolded = map[string]time.Time{}
 			}
 			s.unfolded[f.rel] = c.Now()
+			at := s.unfolded[f.rel]
+			c.After(motionShow, func() {
+				if s.unfolded[f.rel] == at {
+					delete(s.unfolded, f.rel)
+				}
+			})
 		}
 		s.changed()
 		a.changed()
@@ -1432,8 +1438,9 @@ func (a *app) searchMatchRow(listRow ui.ListRow, choice *ui.Signal[searchResultK
 	if at := s.unfolded[r.file.rel]; !at.IsZero() && c.Now().Sub(at) < motionShow {
 		row.Style(style.Enter(style.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: motionShow, Ease: ui.EaseOut}}))
 	}
-	a.dragFile(row, &fileDrag{path: r.file.path, match: &m})
-	sidebarRowClick(row, func(clicks int, _ ui.Modifiers) {
+	surface := listRow.Element()
+	a.dragFile(surface, &fileDrag{path: r.file.path, match: &m})
+	sidebarRowClick(surface, func(clicks int, _ ui.Modifiers) {
 		if clicks >= 2 {
 			a.openMatch(r.file, m, true)
 		} else {

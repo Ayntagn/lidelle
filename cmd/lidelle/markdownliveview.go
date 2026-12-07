@@ -81,7 +81,7 @@ func (l *liveState) width(text string, font ui.Font) float32 {
 	if l.widths == nil || len(l.widths) >= 512 {
 		l.widths = map[liveWidthKey]float32{}
 	}
-	w, _ := editorTextSize(text, editorFontStyle(font), 0)
+	w := ui.ShapeRichText([]ui.Span{{Text: text}}, editorFontStyle(font), 0).Width
 	l.widths[k] = w
 	return w
 }
@@ -237,8 +237,8 @@ func (a *app) setMarkdownMode(mode string) {
 	}
 	switch mode {
 	case "reading":
-		d.live = true
 		a.setPreview(d, true)
+		d.live = true
 	case "live":
 		a.setLive(d, true)
 	default:
@@ -389,6 +389,30 @@ type liveFrame struct {
 	anchor, caret int
 	vimKeys       bool
 	focused       bool
+}
+
+type liveOverlayBlock struct {
+	embed                  *liveBlock
+	lv                     *liveView
+	v                      *viewer
+	first, start, end      int
+	clip, fade, pad, inset float32
+	y                      float32
+	source, table          bool
+}
+
+type liveOverlayKey struct {
+	version            uint64
+	left, width, viewH float32
+	size, lineHeight   float32
+	palette            *palette
+	cellFrame          int
+}
+
+type liveOverlay struct {
+	key    liveOverlayKey
+	blocks []liveOverlayBlock
+	build  func()
 }
 
 // liveArea styles the text area of an editor as Live Preview: it gives
@@ -559,7 +583,7 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 					// A picture of the web that arrived fades in over its
 					// card, its room gliding from the card's.
 					w, h, drawn.fade = l.pictureRoom(s.drawn, w, h, now, glide)
-					if drawn.fade < 1 {
+					if l.pics[s.drawn.dest] != nil && !s.drawn.loading {
 						area.animate()
 					}
 				}
@@ -618,18 +642,7 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 	d.liveRanges = ranges
 
 	// The blocks shown rendered, where the caret is not.
-	type shown struct {
-		b     *liveBlock
-		lv    *liveView
-		first int
-		// clip is how high it shows while its room grows, 0 for all of it,
-		// fade how far it faded in, and pad how much higher its source is
-		// than its drawing, whose room keeps it.
-		clip, fade, pad float32
-		// inset is how far it stands in, in a list or a quote.
-		inset float32
-	}
-	var blocks []shown
+	var blocks []liveOverlayBlock
 	// The callouts folded, but one the caret is in, which shows its
 	// source: their lines below their titles take no room, which glides
 	// away as one folds and back as it opens.
@@ -791,7 +804,11 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 			inset := a.liveInset(l, snap, b, size, textFont)
 			lv.v.markdown.measure = max(1, f.width-inset)
 			height := room(lv, first, last)
-			sh := shown{b: b, lv: lv, first: first, fade: 1, pad: height - lv.height - size, inset: inset}
+			sh := liveOverlayBlock{lv: lv, v: lv.v, first: first, start: b.start, end: b.end,
+				fade: 1, pad: height - lv.height - size, inset: inset, source: lv.v.markdown.sources[b.blocks[0].line], table: liveTable(b)}
+			if b.bullet {
+				sh.embed = b
+			}
 			// One shown first fades in once measured, until then not there.
 			if !lv.measured {
 				sh.fade = 0
@@ -974,8 +991,8 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 		// The markers of the items whose text is a note embedded, by its
 		// title, as a bullet stands by its item's text.
 		for _, sb := range blocks {
-			if sb.b.bullet {
-				a.liveEmbedMarker(pt, snap, sb.b, ui.Rect{X: x, Y: lineY(r, sb.first) + size/2}, size, family, sb.fade)
+			if sb.embed != nil {
+				a.liveEmbedMarker(pt, snap, sb.embed, ui.Rect{X: x, Y: lineY(r, sb.first) + size/2}, size, family, sb.fade)
 			}
 		}
 	})
@@ -1141,14 +1158,19 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 	if len(blocks) == 0 {
 		return
 	}
-	area.drawOverlay(func() {
+	key := liveOverlayKey{version: snap.Version(), left: f.left, width: f.width, viewH: f.viewH,
+		size: size, lineHeight: a.settings.LineHeight, palette: p}
+	if d.liveCell.on {
+		key.cellFrame = a.frame
+	}
+	area.nextOverlay = liveOverlay{key: key, blocks: blocks, build: func() {
 		// How far the next frame scrolls, for a cell edited to show.
 		var shift float32
 		ui.Box().Key("live-blocks").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.Overflow(style.Clip)).PassThrough(true).Children(func() {
 			for _, s := range blocks {
 				s := s
 				lv := s.lv
-				y := editorPadY + f.g.top(s.first) - d.vscroll.Y() + size/2 + s.pad/2
+				y := s.y
 				// Clipped to the room it has while that grows, its drawing
 				// measured whole.
 				room := ui.Box().Key("live-room:"+strconv.Itoa(lv.id)).Style(style.Position(style.Absolute), style.Top(y), style.Left(f.left+s.inset), style.Width(max(1, f.width-s.inset)))
@@ -1164,7 +1186,7 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 						if ev.Kind != ui.InputPointerDown || ev.Button != 0 || ev.Clicks != 1 {
 							return false
 						}
-						at := s.b.start
+						at := s.start
 						d.cmds = append(d.cmds, func(d *editor) { d.selectRange(at, at, false) })
 						d.focusNext = true
 						a.invalidate()
@@ -1197,13 +1219,13 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 					})
 					box.OnPointer(func(ev ui.PointerEvent) { input(pointerInput(ev)) }).OnScroll(scroll)
 					lv.v.markdown.passInput, lv.v.markdown.passWheel = input, scroll
-					if liveTable(s.b) {
-						a.liveCellHooks(d, area, lv.v.markdown, s.first, snap.LineAt(s.b.end))
+					if s.table {
+						a.liveCellHooks(d, area, lv.v.markdown, s.first, snap.LineAt(s.end))
 					}
 					box.Children(func() {
 						font := ui.Font{Family: c.Theme().Font, Size: size}
 						w := max(1, f.width-s.inset)
-						if liveTable(s.b) {
+						if s.table {
 							// A long table builds the rows in view only.
 							lc := &d.liveCell
 							if !lc.on || lc.first != s.first {
@@ -1238,7 +1260,7 @@ func (a *app) liveArea(d *editor, area *editorSurface, f liveFrame) {
 			d.liveScroll += shift
 			a.invalidate()
 		}
-	})
+	}}
 }
 
 // liveGaps is the room above the headings of the lines from up to to, as

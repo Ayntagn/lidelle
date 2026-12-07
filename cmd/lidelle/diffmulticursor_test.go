@@ -110,7 +110,10 @@ func TestDiffMultiComposition(t *testing.T) {
 				expectText(t, e.ed, "你\n你\n")
 				hs.key(ui.Cmd, ui.KeyZ)
 			} else {
-				hs.key(0, ui.KeyEscape)
+				// Deliver Escape to the editor that was given the compose event.
+				hs.tt.KeyPress(0, ui.KeyEscape)
+				hs.tt.KeyRelease(0, ui.KeyEscape)
+				hs.settle()
 				if e.doc.dirty() || len(e.doc.hist.undo) != 0 {
 					t.Fatal("cancelled composition left an edit or undo step")
 				}
@@ -448,7 +451,8 @@ func TestDiffMultiPassivePointerKeepsComposition(t *testing.T) {
 			if !e.ed.composing || len(e.doc.hist.undo) != 0 {
 				t.Fatal("a passive pointer event ended or recorded the pending composition")
 			}
-			hs.key(0, ui.KeyEscape)
+			hs.tt.Compose("", 0)
+			hs.settle()
 			expectText(t, e.ed, "foo\nfoo\n")
 			expectSpans(t, e.ed, [2]int{0, 3}, [2]int{4, 7})
 			if e.doc.dirty() || len(e.doc.hist.undo) != 0 {

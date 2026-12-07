@@ -721,7 +721,7 @@ func (a *app) finishDraft() {
 		d.releaseReview = nil
 		if d.reviewSource != nil {
 			d.reviewSource = nil
-			d.resync = true
+			d.resync, d.focusNext = true, true
 		}
 	}
 	r.draft, r.text, r.ed = nil, "", nil
@@ -1379,7 +1379,7 @@ func (a *app) reviewLineButton(x, y float32, label string, action func()) {
 	p := a.pal
 	ui.Box().Key("line-comment").Style(style.Position(style.Absolute), style.Left(x), style.Top(y)).Children(func() {
 		b := ui.ButtonBase().Style(style.Width(lineCommentSize), style.Height(lineCommentSize)).Style(style.Radius(4), style.Justify(style.Center), style.Align(style.Center)).
-			Label(label).Tooltip(label)
+			Label(label).Tooltip(label).KeepFocus()
 		b.Style(style.Background(p.fill), style.Hover(style.Background(p.fillHover)), style.Pressed(style.Background(p.fillPressed)), hoverFade)
 		pressPose(b)
 		b.Children(func() {

@@ -93,6 +93,7 @@ func TestCSVViewerHeaderSortCopyAndSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	hs.until("CSV source loaded", func() bool { return ed.preview == nil && !ed.unread() })
+	hs.settle()
 	if ed.buf.Snapshot().LineAt(ed.sel[1]) != 1 || table.index != nil || len(table.pages) != 0 || ctx.Err() == nil {
 		t.Fatalf("Source did not keep the selected line and release resources: line %d", ed.buf.Snapshot().LineAt(ed.sel[1]))
 	}

@@ -177,14 +177,15 @@ func TestExplorerWholeRowPreviewsFile(t *testing.T) {
 			a.openFile(hs.path("main.go"), true)
 			hs.settle()
 			for _, name := range []string{"README.md", "main.go"} {
-				// Find the Explorer label before the tab with the same name.
-				r, ok := tt.Find(name)
+				// The accessible tree item covers the entire Explorer row.
+				item, ok := tt.AccessByRole(ui.RoleTreeItem, name)
 				if !ok {
 					t.Fatalf("no row %s", name)
 				}
-				x := r.X - 24
+				r := item.Bounds
+				x := r.X + 2
 				if side == "trailing" {
-					x = a.window.SidebarWidth - 12
+					x = r.X + r.W - 2
 				}
 				tt.ClickAt(x, r.Y+r.H/2)
 				hs.settle()

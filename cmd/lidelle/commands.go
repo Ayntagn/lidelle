@@ -639,6 +639,7 @@ func (a *app) zoom(by float32) {
 	}
 	s.Changed()
 	a.host.redrawWindows()
+	a.invalidate()
 }
 
 // imageZoom changes only the picture shown, or fits it for 0: the

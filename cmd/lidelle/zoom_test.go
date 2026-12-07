@@ -32,8 +32,9 @@ func TestWindowZoomScalesRailAndSidebar(t *testing.T) {
 		}
 	}
 	p := a.settings.Prefs
-	p.ZoomLevel, p.TerminalFontSize = 1.5, 11
+	p.TerminalFontSize = 11
 	a.settings.SetPrefs(p)
+	a.zoom(1.5)
 	step(tt)
 	factor := float32(math.Pow(1.2, 1.5))
 	for i, label := range labels {
@@ -59,9 +60,7 @@ func TestWindowZoomScalesRailAndSidebar(t *testing.T) {
 		t.Fatal("the zoomed rail did not open the project's menu")
 	}
 	tt.CloseMenu()
-	// The headless frame has no native window; select the next project
-	// directly, as the other rail tests do.
-	f.active = hs[1]
+	f.activate(hs[1])
 	for range 30 {
 		step(tt)
 	}

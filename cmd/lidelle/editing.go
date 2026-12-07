@@ -873,6 +873,10 @@ func (a *app) swipeSideways(s *ui.ScrollState, ev ui.ScrollEvent) bool {
 // editorKey takes the keys of the editor that the app handles itself,
 // before its text area: they queue an edit for the next frame.
 func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
+	if ev.Kind == ui.InputKeyDown && ev.Mods == 0 && ev.Key == ui.KeyEscape && a.find.open && a.findCol == d.areaCol {
+		a.closeFind()
+		return true
+	}
 	if ev.Kind == ui.InputPointerDown {
 		a.closeCompletion()
 	}
@@ -912,8 +916,6 @@ func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
 	switch {
 	case ev.Kind == ui.InputPointerDown:
 		a.hushRest()
-	case ev.Kind == editorPointerMove && ev.Button < 0:
-		a.rest.hushed = false
 	}
 	// The pointer over a link or a task's box in Live Preview shows so.
 	if ev.Kind == editorPointerMove && a.livePreview(d) {

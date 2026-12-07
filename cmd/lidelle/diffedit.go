@@ -141,7 +141,7 @@ func (a *app) beginDiffEditSide(v *diffView, i, side int) bool {
 		f.editMode = &enabled
 	}
 	v.editing, v.edited, v.boundary = e, doc, nil
-	v.pane.Focus()
+	v.pane.Focus(ui.FocusOptions{PreventScroll: true})
 	a.invalidate()
 	return true
 }

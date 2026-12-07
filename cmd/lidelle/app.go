@@ -620,7 +620,10 @@ type note struct {
 }
 
 // tell shows a toast of what a command did.
-func (a *app) tell(n note) { a.notes = append(a.notes, n) }
+func (a *app) tell(n note) {
+	a.notes = append(a.notes, n)
+	a.invalidate()
+}
 
 // start restores the window's last session: its folder and the files it
 // had open.

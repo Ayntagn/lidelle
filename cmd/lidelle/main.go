@@ -883,8 +883,7 @@ func (m *lidelle) reloadKeys(km *keymap.Map, err error) {
 	if err == nil {
 		m.keys = km
 		for _, w := range m.wins {
-			w.a.keys, w.a.chord, w.a.palette, w.a.hints = km, nil, nil, nil
-			w.a.invalidate()
+			w.a.setKeys(km)
 		}
 		m.refreshMenu()
 	}

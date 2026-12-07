@@ -214,7 +214,7 @@ func TestRepositoryChangesResizeAndRemember(t *testing.T) {
 func TestRepositoryHeaderUsesActualWidth(t *testing.T) {
 	hs, sub, _ := submoduleHarness(t)
 	hs.a.window.SidebarWidth = 420
-	width := float32(240)
+	width := ui.NewSignal(float32(240))
 	tt := newUITester(func() {
 		ui.Column().Style(s.Width(width)).Children(func() { sub.repositoryHeader() })
 	}, 600, 100)
@@ -224,7 +224,7 @@ func TestRepositoryHeaderUsesActualWidth(t *testing.T) {
 	if tt.HasText("packages") || tt.HasText(locales.CmdGitFetch()) {
 		t.Fatal("narrow header used the saved sidebar width to show extra controls")
 	}
-	width = 420
+	width.Set(420)
 	for range 3 {
 		step(tt)
 	}

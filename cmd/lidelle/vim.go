@@ -1857,10 +1857,11 @@ func (a *app) vimScroll(d *editor, snap ui.TextSnapshot, cur int, key string, co
 	case "\x19":
 		by = -max(count, 1)
 	}
-	d.vscroll.ScrollTo(d.vscroll.X(), max(0, d.vscroll.Y()+float32(by)*lineH))
+	y := max(0, d.vscroll.Y()+float32(by)*lineH)
 	if d.vscroll.MaxY() > 0 {
-		d.vscroll.ScrollTo(d.vscroll.X(), min(d.vscroll.Y(), d.vscroll.MaxY()))
+		y = min(y, d.vscroll.MaxY())
 	}
+	d.vscroll.ScrollTo(d.vscroll.X(), y)
 	if key == "\x05" || key == "\x19" {
 		return
 	}

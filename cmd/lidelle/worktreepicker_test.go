@@ -549,9 +549,10 @@ func TestSourceControlRowFitsNarrowSidebar(t *testing.T) {
 	// Draw the sidebar alone so polling cannot replace the test's status,
 	// and labels cannot resolve to the status bar's matching buttons.
 	tt := newUITester(func() {
-		ui.Column().Style(s.Width(a.window.SidebarWidth), s.Height(760)).Children(func() { a.sidebar() })
+		ui.Column().Style(s.Width(func() float32 { a.uiChanges(); return a.window.SidebarWidth }), s.Height(760)).Children(func() { a.sidebar() })
 	}, 600, 760)
 	draw := func() {
+		a.changed()
 		for range 3 {
 			step(tt)
 		}
@@ -813,7 +814,7 @@ func TestSourceControlBadgeWholeWhenRoomAllows(t *testing.T) {
 	a.switchFolder(dir)
 	hs.settleGit()
 	ctx := a.repository()
-	width := float32(400)
+	width := ui.NewSignal(float32(400))
 	tt := newUITester(func() {
 		ui.Column().Style(s.Width(width)).Children(func() { ctx.scmBranchRow() })
 	}, 600, 60)
@@ -826,6 +827,7 @@ func TestSourceControlBadgeWholeWhenRoomAllows(t *testing.T) {
 	// the number alone is about 34 DIP, the whole badge about 124.
 	whole := func(where string, w float32) {
 		t.Helper()
+		a.changed()
 		for range 3 {
 			step(tt)
 		}
@@ -838,13 +840,13 @@ func TestSourceControlBadgeWholeWhenRoomAllows(t *testing.T) {
 		}
 	}
 	whole("wide, long name", 400)
-	width = 160
+	width.Set(160)
 	for range 3 {
 		step(tt)
 	}
-	width = 400
+	width.Set(400)
 	whole("wide again after a narrow row", 400)
-	width = 200
+	width.Set(200)
 	for range 3 {
 		step(tt)
 	}
@@ -879,9 +881,10 @@ func TestPullRequestBadgeAppearsInAFrame(t *testing.T) {
 	// Draw the sidebar alone so polling cannot replace the test's status,
 	// and labels cannot resolve to the status bar's matching buttons.
 	tt := newUITester(func() {
-		ui.Column().Style(s.Width(a.window.SidebarWidth), s.Height(760)).Children(func() { a.sidebar() })
+		ui.Column().Style(s.Width(func() float32 { a.uiChanges(); return a.window.SidebarWidth }), s.Height(760)).Children(func() { a.sidebar() })
 	}, 600, 760)
 	draw := func() {
+		a.changed()
 		for range 3 {
 			step(tt)
 		}
@@ -892,6 +895,7 @@ func TestPullRequestBadgeAppearsInAFrame(t *testing.T) {
 		a.window.SidebarWidth = w
 		draw()
 		a.git.pr, a.git.prRepo, a.git.prBranch = reviewed, a.git.repo, branch
+		a.changed()
 		// Two redraw requests: the first draws the badge, the second lays out the
 		// row by the badge's width as it was drawn.
 		tt.Frame()
@@ -902,6 +906,7 @@ func TestPullRequestBadgeAppearsInAFrame(t *testing.T) {
 		}
 		fitsSidebar(t, tt, w, controls)
 		a.git.pr, a.git.prRepo, a.git.prBranch = nil, nil, ""
+		a.changed()
 		tt.Frame()
 		tt.Frame()
 	}

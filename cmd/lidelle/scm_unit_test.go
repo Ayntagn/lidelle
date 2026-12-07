@@ -159,18 +159,15 @@ func TestStickyHeaderPushedUp(t *testing.T) {
 	const lineH = 10
 	at := func(row float32) float32 { return editorPadY + row*lineH }
 	// At the first line of a, its header (row 1) sticks at the top.
-	v.scroll.ScrollTo(v.scroll.X(), at(3))
-	if h, y := v.stickyHeader(lineH); h != 1 || y != v.scroll.Y() {
+	if h, y := v.stickyHeader(lineH, at(3)); h != 1 || y != at(3) {
 		t.Errorf("at a's lines: %d at %v", h, y)
 	}
 	// At a's last line, the header goes up with it: a ends at row 7.
-	v.scroll.ScrollTo(v.scroll.X(), at(6.5))
-	if h, y := v.stickyHeader(lineH); h != 1 || y != at(6) {
+	if h, y := v.stickyHeader(lineH, at(6.5)); h != 1 || y != at(6) {
 		t.Errorf("at a's end: %d at %v, want %v", h, y, at(6))
 	}
 	// Over the room between them, none.
-	v.scroll.ScrollTo(v.scroll.X(), at(7))
-	if h, _ := v.stickyHeader(lineH); h != -1 {
+	if h, _ := v.stickyHeader(lineH, at(7)); h != -1 {
 		t.Errorf("over the room: %d", h)
 	}
 }

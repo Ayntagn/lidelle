@@ -47,7 +47,7 @@ func (o *diagramOverlay) show(d *mermaidDiagram, st mermaidStyle) {
 // once the preview or the block is gone or the block draws no diagram.
 func (a *app) diagramBlock(o *diagramOverlay) *markdownBlock {
 	m := o.from.markdown
-	if m == nil || !a.viewerShown(o.from) {
+	if m == nil || !a.prefs().PreviewMermaid || !a.viewerShown(o.from) {
 		return nil
 	}
 	for i := range m.blocks {
@@ -84,7 +84,21 @@ func (a *app) viewerShown(v *viewer) bool {
 }
 
 func (a *app) diagramOverlayView() {
-	ui.DynamicOn(func() *diagramOverlay { a.uiChanges(); return a.diagram }, a.diagramOverlayContent)
+	ui.DynamicOn(func() *diagramOverlay { a.uiChanges(); return a.diagram }, func(o *diagramOverlay) {
+		if o == nil {
+			return
+		}
+		ui.Watch(a.uiChanges, func(_, _ uint64) {
+			b := a.diagramBlock(o)
+			if b == nil {
+				a.diagram = nil
+				a.invalidate()
+			} else if b.diagram != o.shown {
+				o.show(b.diagram, a.mermaidStyle())
+			}
+		})
+		a.diagramOverlayContent(o)
+	})
 }
 
 func (a *app) diagramOverlayContent(o *diagramOverlay) {
@@ -134,6 +148,7 @@ func (a *app) diagramOverlayContent(o *diagramOverlay) {
 					a.diagramButtons(b.diagram, o.from.doc, a.diagramNumber(o.from, b.line))
 					a.smallButton(iconX(), locales.CloseDiagram()).OnClick(func() {
 						a.diagram = nil
+						a.changed()
 					})
 				})
 				ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() {

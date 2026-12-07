@@ -120,9 +120,6 @@ type sessionsState struct {
 	looks    map[string]*sessionLook
 	words    []string
 	looksKey lookKey
-	// goneLooks are the looks of the reading before, for the rows it
-	// dropped as they go.
-	goneLooks map[string]*sessionLook
 
 	// running are the sessions that run, by liveKey: those hc says run in
 	// herdr-core, hcRunning, those hc only says an agent of runs, hcLoose,
@@ -1012,7 +1009,6 @@ func (st *sessionsState) noteChoice(lines []sessionLine) {
 func (a *app) sessionsView() {
 	c := ui.Current()
 	p, st := a.pal, &a.sessions
-	a.readSessions()
 	items := ui.NewSignalFunc([]sessionLine(nil), func(a, b []sessionLine) bool {
 		return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 	})
@@ -1024,6 +1020,7 @@ func (a *app) sessionsView() {
 	})
 	query := st.query
 	ui.Watch(a.uiChanges, func(_, _ uint64) {
+		a.readSessions()
 		now := c.Now()
 		if st.query != query {
 			query = st.query
@@ -1569,16 +1566,14 @@ func (a *app) sessionLooks() {
 	if st.looks != nil && k == st.looksKey {
 		return
 	}
-	// A row a reading dropped keeps its look as it goes, though its agent
-	// may have gone with it.
-	st.goneLooks = nil
-	if was := st.looksKey; st.looks != nil && was.rows.query == k.rows.query && k.rows.version != was.rows.version {
-		was.rows.version = k.rows.version
-		if was == k {
-			st.goneLooks = st.looks
+	// Keep the appearance of a leaving row even when its agent disappeared.
+	looks := make(map[string]*sessionLook)
+	for _, l := range st.shown {
+		if lk := st.looks[l.key()]; lk != nil && !l.gone.IsZero() {
+			looks[l.key()] = lk
 		}
 	}
-	st.looks, st.looksKey = map[string]*sessionLook{}, k
+	st.looks, st.looksKey = looks, k
 	st.words = strings.Fields(strings.ToLower(st.query))
 }
 
@@ -1586,10 +1581,6 @@ func (a *app) sessionLooks() {
 func (a *app) sessionLook(l sessionLine) *sessionLook {
 	st, p, s := &a.sessions, a.pal, l.s
 	if lk, ok := st.looks[l.key()]; ok {
-		return lk
-	}
-	if lk, ok := st.goneLooks[l.key()]; ok && !l.gone.IsZero() {
-		st.looks[l.key()] = lk
 		return lk
 	}
 	words := st.words

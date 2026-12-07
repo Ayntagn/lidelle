@@ -164,12 +164,12 @@ func TestDraggingFilesFromTheSidebar(t *testing.T) {
 	// A match of the search results, onto the middle of a column: after the
 	// tab shown, with the match selected.
 	hs.searchFor("Answer")
-	head, ok := tt.Find("internal/a")
+	match, ok := tt.Find("const Answer = 42")
 	body, ok2 = tt.Find("Editor style.css")
 	if !ok || !ok2 {
 		t.Fatalf("no result or no editor: %q", tt.Texts())
 	}
-	hs.drag(head.X+head.W/2, head.Y+head.H/2+22, body.X+body.W/2, body.Y+body.H/2)
+	hs.drag(match.X+match.W/2, match.Y+match.H/2, body.X+body.W/2, body.Y+body.H/2)
 	d := a.activeEditor()
 	if tabNames(a.cols[1]) != "style.css a.go" || d == nil || d.buf.Slice(d.sel[0], d.sel[1]) != "Answer" {
 		t.Fatalf("tabs %q", tabNames(a.cols[1]))

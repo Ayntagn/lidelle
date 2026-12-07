@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -37,9 +38,11 @@ func (c editorComposition) active() bool { return c.text != "" }
 
 type editorSurface struct {
 	ui.Element
+	content          ui.Element
 	a                *app
 	d                *editor
 	layout           editorLayout
+	lensGeometry     geometry
 	composition      editorComposition
 	anchor, caret    int
 	dragging         bool
@@ -51,32 +54,35 @@ type editorSurface struct {
 	pointer          ui.Point
 	left, contentW   float32
 	scrollY          float32
+	restoreLine      int
+	paintScrollY     float32
 	selectionColor   style.Color
 	cursor           style.CursorShape
 	width            *ui.Signal[style.Length]
 	height           *ui.Signal[style.Length]
 	frame            *ui.Signal[uint64]
+	overlayFrame     *ui.Signal[uint64]
+	overlay          liveOverlay
+	nextOverlay      liveOverlay
+	blameTip         *ui.Signal[string]
+	blameText        string
 	cellLayout       *ui.Signal[liveCellLayout]
 	animateFrame     *ui.FrameLoop
+	animating        bool
 	behind, front    func(*ui.Painter, ui.Rect)
 	drawObject       func(*ui.Painter, int, ui.Rect)
-	overlays         []func()
 }
 
 var _ ui.TextInputClient = (*editorSurface)(nil)
 
 func (a *app) mountEditorSurface(d *editor) *editorSurface {
 	c := ui.Current()
+	d.areaKept = false
 	s := &editorSurface{a: a, d: d, anchor: d.sel[0], caret: d.sel[1], width: ui.NewSignal(style.Fill),
-		height: ui.NewSignal(style.Px(0)), frame: ui.NewSignal(uint64(0)), cellLayout: ui.NewSignal(liveCellLayout{}), cursor: style.CursorText}
+		height: ui.NewSignal(style.Px(0)), frame: ui.NewSignal(uint64(0)), overlayFrame: ui.NewSignal(uint64(0)), blameTip: ui.NewSignal(""),
+		cellLayout: ui.NewSignal(liveCellLayout{}), cursor: style.CursorText}
 	d.lines.source = &s.layout
-	s.animateFrame = ui.OnFrame(func(frame ui.Frame) bool {
-		if s.scrollDrag(frame) {
-			return true
-		}
-		a.invalidate()
-		return false
-	})
+	s.animateFrame = ui.OnFrame(s.scrollDrag)
 	s.animateFrame.Stop()
 	s.Element = ui.ScrollView().Key("editor-text").Ref(&d.area).TrackScroll(d.vscroll).
 		Style(style.Overflow(style.Scroll), style.Width(s.width), style.Height(style.Fill),
@@ -87,7 +93,11 @@ func (a *app) mountEditorSurface(d *editor) *editorSurface {
 		Draw(s.paintBehind).DrawOver(s.paintFront).
 		OnHover(func(on bool) { s.over, d.pointerOver = on, on; a.invalidate() }).
 		OnPointerMove(func(x, y float32) {
-			s.pointer = ui.Point{X: x, Y: y}
+			at := ui.Point{X: x, Y: y}
+			if at != s.pointer {
+				a.rest.hushed = false
+			}
+			s.pointer = at
 			d.pointer = s.pointer
 			a.editorKey(d, ui.InputEvent{Kind: editorPointerMove, X: x, Y: y, Button: -1, Mods: c.Modifiers()})
 			a.invalidate()
@@ -106,7 +116,7 @@ func (a *app) mountEditorSurface(d *editor) *editorSurface {
 			a.blameMenu(m, d)
 		})
 	if d.focusNext {
-		s.AutoFocus()
+		s.AutoFocus(ui.FocusOptions{PreventScroll: true})
 	}
 	a.takeKeys(s.Element, placeEditor, func(ev ui.InputEvent) bool {
 		if a.editorKey(d, ev) {
@@ -120,11 +130,13 @@ func (a *app) mountEditorSurface(d *editor) *editorSurface {
 		return false
 	})
 	s.Children(func() {
-		ui.Box().Style(style.Width(1), style.Height(s.height), style.NoShrink(true)).PassThrough(true)
+		s.content = ui.Box().Style(style.Width(1), style.Height(s.height), style.NoShrink(true)).PassThrough(true)
 	})
+	a.blameTipView(s)
 	ui.OnCleanup(func() {
 		if d.lines.source == &s.layout {
 			d.lines.source = nil
+			d.requestFrame = nil
 		}
 	})
 	return s
@@ -135,10 +147,13 @@ func (s *editorSurface) update() {
 		s.composition = editorComposition{}
 	}
 	s.behind, s.front, s.drawObject = nil, nil, nil
-	s.overlays = s.overlays[:0]
+	s.nextOverlay = liveOverlay{}
+	s.lensGeometry = geometry{}
 	s.cursor = style.CursorText
+	s.blameText = ""
 	s.selectionColor = style.Transparent
 	l := &s.layout
+	s.restoreLine = -1
 	top := s.d.vscroll.Y()
 	s.scrollY = top
 	width, font, version := l.width, l.font, l.snap.Version()
@@ -161,9 +176,17 @@ func (s *editorSurface) update() {
 	}
 	// Measurements of the lines just above the view move its content
 	// offsets. Keep the row at the top instead of keeping its old offset.
-	line = l.At(s.scrollY - editorPadY)
-	lineY = l.Top(line)
-	inside := s.scrollY - lineY
+	inside := float32(0)
+	if line = s.restoreLine; line >= 0 {
+		inside = editorPadY - s.d.hiddenOff
+		if fraction := s.d.hiddenFraction; fraction > 0 {
+			l.paragraph(line)
+			inside += fraction * (l.Top(line+1) - l.Top(line))
+		}
+	} else {
+		line = l.At(s.scrollY - editorPadY)
+		inside = s.scrollY - l.Top(line)
+	}
 	view := s.d.scrollEl.Bounds()
 	limit := inside + view.H + float32(rowSlack)*l.font.lineH
 	for i := max(0, line-rowSlack); i < l.Count() && l.Top(i)-l.Top(line) < limit; i++ {
@@ -173,18 +196,44 @@ func (s *editorSurface) update() {
 	}
 	s.height.Set(style.Px(2*editorPadY + l.Top(l.Count())))
 	y := max(0, l.Top(line)+inside)
-	if s.d.pinFrame == s.a.frame {
-		s.d.pinY = y
-	}
 	if y != top {
 		s.d.vscroll.ScrollTo(0, y)
 	}
 	s.frame.Set(s.frame.Peek() + 1)
+	for i := range s.nextOverlay.blocks {
+		block := &s.nextOverlay.blocks[i]
+		block.y = editorPadY + l.Top(block.first) - top + s.nextOverlay.key.size/2 + block.pad/2
+	}
+	if s.overlay.key != s.nextOverlay.key || !slices.EqualFunc(s.overlay.blocks, s.nextOverlay.blocks, func(a, b liveOverlayBlock) bool {
+		a.embed, b.embed = nil, nil
+		return a == b
+	}) {
+		s.overlay = s.nextOverlay
+		s.overlayFrame.Set(s.overlayFrame.Peek() + 1)
+	}
+	s.blameTip.Set(s.blameText)
+	if s.Focused() && isMarkdown(s.d.document) {
+		old, open := s.a.wikiSug.q, s.a.wikiSug.open
+		s.a.wikiFollow(s.d)
+		if s.a.wikiSug.q != old || s.a.wikiSug.open != open {
+			s.a.invalidate()
+		}
+	}
+	if s.d.completionTyped || s.a.completion.ed == s.d {
+		s.a.completionFollow(s.d)
+	}
+	if q := quickFixes[s.a]; q != nil && q.target.ed == s.d {
+		s.a.followQuickFix(q)
+	}
 	s.Repaint()
 }
 
-func (s *editorSurface) drawOverlay(fn func()) { s.overlays = append(s.overlays, fn) }
-func (s *editorSurface) animate()              { s.animateFrame.Start() }
+func (s *editorSurface) animate() {
+	s.animating = true
+	if s.d.requestFrame != nil {
+		s.d.requestFrame()
+	}
+}
 func (s *editorSurface) PointerPosition() (float32, float32, bool) {
 	return s.pointer.X, s.pointer.Y, s.over
 }
@@ -213,10 +262,11 @@ func (s *editorSurface) setSelection(anchor, caret int) {
 }
 
 func (s *editorSurface) paintBehind(p *ui.Painter, r ui.Rect) {
+	s.paintScrollY = s.Bounds().Y - s.content.Bounds().Y
 	if s.behind != nil {
 		s.behind(p, r)
 	}
-	top := s.d.vscroll.Y()
+	top := s.paintScrollY
 	lo, hi := min(s.anchor, s.caret), max(s.anchor, s.caret)
 	for i := s.layout.At(top - editorPadY); i < s.layout.Count(); i++ {
 		y := r.Y + editorPadY + s.layout.Top(i) + s.layout.gap(i) - top
@@ -250,14 +300,23 @@ func (s *editorSurface) paintFront(p *ui.Painter, r ui.Rect) {
 	if !s.Focused() || s.NoInputMethod() || s.anchor != s.caret && !s.Composing() {
 		return
 	}
+	m, marked := s.marked(s.d.buf.Snapshot())
+	at := s.caret
+	if marked {
+		at = m.from
+	}
+	if !s.lineInView(at, s.paintScrollY, r.H) {
+		return
+	}
 	if !s.Composing() && !s.a.caretVisible(p) {
 		return
 	}
 	x, y, h, ok := s.caretPosition(s.caret)
-	if m, marked := s.marked(s.d.buf.Snapshot()); marked {
+	if marked {
 		x, y, h, ok = s.markedCaret(m, m.selection.End)
 	}
 	if ok {
+		y += s.d.vscroll.Y() - s.paintScrollY
 		p.Fill(ui.Rect{X: r.X + x, Y: r.Y + y, W: 1.5, H: h}, s.a.pal.cursor, 0)
 	}
 }
@@ -310,7 +369,7 @@ func (s *editorSurface) pointerEvent(ev ui.PointerEvent) {
 		s.setSelection(s.dragFrom, s.dragTo)
 	} else {
 		s.extendSelection(at)
-		s.animate()
+		s.animateFrame.Start()
 	}
 	s.goal, d.areaInput = false, true
 }
@@ -412,6 +471,9 @@ func (s *editorSurface) key(ev ui.InputEvent) bool {
 			} else {
 				to = snap.Len()
 			}
+		} else if ev.Key == ui.KeyUp || ev.Key == ui.KeyDown {
+			to = s.layout.verticalIndex(at, s.goalX, dy > 0)
+			holdX = true
 		} else {
 			to = s.layout.indexAt(s.goalX, y+h/2+dy)
 			holdX = true
@@ -652,9 +714,18 @@ func (s *editorSurface) SetMarkedText(r *ui.TextInputRange, text string, sel ui.
 		return
 	}
 	if text == "" {
+		m, marked := s.marked(s.d.buf.Snapshot())
 		s.composition = editorComposition{}
+		if marked && s.d.snippet != nil && m.from != m.to {
+			s.replace(m.from, m.to, "")
+		} else {
+			s.d.held = false
+		}
 	} else {
 		start, end := s.replacement(r)
+		if s.d.snippet != nil && !s.d.held {
+			s.d.held, s.d.heldSel = true, s.d.sel
+		}
 		n := ui.UTF16Len(text)
 		sel.Start, sel.End = min(max(sel.Start, 0), n), min(max(sel.End, 0), n)
 		s.composition = editorComposition{from: start, to: end, text: text, selection: sel, version: s.d.buf.Version()}
@@ -685,17 +756,35 @@ func (s *editorSurface) markedCaret(m editorComposition, units int) (x, y, h flo
 	return x + s.left, y + s.layout.Top(line) + s.layout.gap(line) + editorPadY - s.d.vscroll.Y(), h, true
 }
 
+func (s *editorSurface) lineInView(at int, top, height float32) bool {
+	// Shaping a paragraph for an offscreen caret can move the viewport
+	// after its scroll position has been restored.
+	line := s.layout.snap.LineAt(at)
+	return editorPadY+s.layout.Top(line+1) > top && editorPadY+s.layout.Top(line) < top+height
+}
+
 func (s *editorSurface) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
 	snap := s.d.buf.Snapshot()
 	at := snap.RuneOffset(r.Start)
-	x, y, h, ok := s.caretPosition(at)
-	if m, marked := s.marked(snap); marked {
+	m, marked := s.marked(snap)
+	mark := -1
+	if marked {
 		markStart := snap.UTF16Offset(m.from)
 		if off := r.Start - markStart; off >= 0 && off <= ui.UTF16Len(m.text) {
-			x, y, h, ok = s.markedCaret(m, off)
+			at, mark = m.from, off
 		} else {
-			x, y, h, ok = s.caretPosition(editorVirtualRune(snap, m, r.Start, false))
+			at = editorVirtualRune(snap, m, r.Start, false)
 		}
+	}
+	if !s.lineInView(at, s.d.vscroll.Y(), s.d.lastView.H) {
+		return ui.Rect{}, ui.TextInputRange{}, false
+	}
+	var x, y, h float32
+	var ok bool
+	if mark >= 0 {
+		x, y, h, ok = s.markedCaret(m, mark)
+	} else {
+		x, y, h, ok = s.caretPosition(at)
 	}
 	if !ok || y+h < 0 || y > s.d.lastView.H {
 		return ui.Rect{}, ui.TextInputRange{}, false

@@ -2279,21 +2279,19 @@ func (a *app) markdownText(m *markdownPreview, path string, runs []markdownInlin
 				spans = append(spans, markdownExternalSpan(size))
 			}
 			if r.link != "" {
-				if e := a.markdownLink(m, path, r.link, false); e.Valid() {
+				if open := a.markdownLinkAction(m, path, r.link); open != nil {
 					over := ui.NewSignal(false)
-					e.OnHover(func(in bool) { over.Set(in) })
-					e.Children(func() {
-						ui.Spans(func() []ui.Span {
-							if !over.Get() || r.strike || strings.HasPrefix(r.link, "#user-content-fn") {
-								return spans
-							}
-							full := slices.Clone(spans)
-							for j := range full {
-								full[j].Style = mygostyle.Of(full[j].Style, mygostyle.DecorationColor(p.accent))
-							}
-							return full
-						})
-					})
+					ui.Spans(func() []ui.Span {
+						if !over.Get() || strings.HasPrefix(r.link, "#user-content-fn") {
+							return spans
+						}
+						full := slices.Clone(spans)
+						for j := range full {
+							full[j].Style = mygostyle.Of(full[j].Style, mygostyle.Underline(true), mygostyle.DecorationColor(p.accent))
+						}
+						return full
+					}).Style(mygostyle.Cursor(mygostyle.CursorPointer)).Focusable().KeepFocus().Role(ui.RoleLink).
+						Label(locales.OpenLink(r.link)).OnClick(open).OnHover(over.Set)
 					continue
 				}
 			}
@@ -2407,10 +2405,9 @@ func (a *app) markdownMathBlock(b markdownBlock, size, width float32) {
 	})
 }
 
-// markdownLink is the element a link opens its destination from: a page
-// in the browser, a file in Lidelle, or a heading of the document, which
-// the preview scrolls to. Invalid for a destination that is none of them.
-func (a *app) markdownLink(m *markdownPreview, path, dest string, image bool) ui.Element {
+// markdownLinkAction opens a page in the browser, a file in Lidelle, or
+// a heading in the preview. Unsupported destinations have no action.
+func (a *app) markdownLinkAction(m *markdownPreview, path, dest string) func() {
 	c := ui.Current()
 	u, err := url.Parse(dest)
 	remote := err == nil && (u.Scheme == "http" || u.Scheme == "https")
@@ -2429,24 +2426,28 @@ func (a *app) markdownLink(m *markdownPreview, path, dest string, image bool) ui
 		local = markdownPath("", path, dest)
 	}
 	if !remote && local == "" && heading < 0 {
-		return ui.Element{}
+		return nil
 	}
-	e := ui.Element{}
-	if image {
-		e = ui.Box().Style(mygostyle.Cursor(mygostyle.CursorPointer)).Focusable()
-	} else {
-		e = ui.Link("", "")
-	}
-	e = e.Label(locales.OpenLink(dest))
 	switch {
 	case remote:
-		return e.OnClick(func() { c.OpenURL(dest) })
+		return func() { c.OpenURL(dest) }
 	case heading >= 0:
-		return e.OnClick(func() { m.list.ScrollTo(heading, mygostyle.Start) })
+		return func() {
+			if m.list != nil {
+				m.list.ScrollTo(heading, mygostyle.Start)
+			}
+		}
 	case err == nil && u.Fragment != "" && isMarkdownPath(local):
-		return e.OnClick(func() { a.openMarkdownAt(local, u.Fragment) })
+		return func() { a.openMarkdownAt(local, u.Fragment) }
 	}
-	return e.OnClick(func() { a.openFile(local, true) })
+	return func() { a.openFile(local, true) }
+}
+
+func (a *app) markdownImageLink(m *markdownPreview, path, dest string) ui.Element {
+	if open := a.markdownLinkAction(m, path, dest); open != nil {
+		return ui.Box().Style(mygostyle.Cursor(mygostyle.CursorPointer)).Focusable().Role(ui.RoleLink).Label(locales.OpenLink(dest)).OnClick(open)
+	}
+	return ui.Element{}
 }
 
 // openMarkdownAt shows a note at a heading, as a link to note#heading
@@ -2654,7 +2655,7 @@ func (a *app) markdownImage(m *markdownPreview, path string, r markdownInline, w
 		ui.Image(func() ui.ImageSource { return r.bitmap }).Fit(ui.Contain).Style(mygostyle.Width(w), mygostyle.Height(w*r.h/r.w))
 	}
 
-	if e := a.markdownLink(m, path, r.link, true); e.Valid() {
+	if e := a.markdownImageLink(m, path, r.link); e.Valid() {
 		e.Children(draw)
 	} else {
 		draw()
@@ -2680,7 +2681,7 @@ func (a *app) markdownNoImage(m *markdownPreview, path string, r markdownInline,
 	if u, err := url.Parse(r.image); link == "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		link = r.image
 	}
-	if e := a.markdownLink(m, path, link, true); link != "" && e.Valid() {
+	if e := a.markdownImageLink(m, path, link); link != "" && e.Valid() {
 		e.Style(mygostyle.AlignSelf(align), mygostyle.MaxWidth(mygostyle.Percent(100))).Children(card)
 		return
 	}
@@ -2743,7 +2744,7 @@ func (a *app) markdownDiagram(v *viewer, b markdownBlock, size, width float32) {
 			}
 		}).OnScroll(m.passScroll)
 		ui.Show(over, func() {
-			ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(size*0.4), mygostyle.Right(size*0.4), mygostyle.Gap(2), mygostyle.Background(p.editor), mygostyle.Radius(4)).OnScroll(m.passScroll).Children(func() {
+			ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(size*0.4), mygostyle.Right(size*0.4), mygostyle.Gap(2), mygostyle.Background(p.editor), mygostyle.Radius(4)).KeepFocus().OnScroll(m.passScroll).Children(func() {
 				a.smallButton(iconMaximize(), locales.OpenDiagram()).OnClick(func() {
 					a.openDiagram(v, b)
 				})
@@ -2752,6 +2753,7 @@ func (a *app) markdownDiagram(v *viewer, b markdownBlock, size, width float32) {
 						m.sources = map[int]bool{}
 					}
 					m.sources[b.line] = true
+					a.changed()
 				})
 				a.smallButton(iconCopy(), locales.CopyCode()).OnClick(func() {
 					a.services.Clipboard().SetText(markdownRunsText(b.runs))
@@ -2860,7 +2862,7 @@ func (a *app) markdownTableRow(m *markdownPreview, path string, i int, size, wid
 					base := 0
 					for len(cell) > 0 {
 						n := 0
-						for n < len(cell) && cell[n].bitmap == nil {
+						for n < len(cell) && cell[n].image == "" {
 							n++
 						}
 						if n > 0 {
@@ -2868,7 +2870,11 @@ func (a *app) markdownTableRow(m *markdownPreview, path string, i int, size, wid
 							base += len(markdownFindText(cell[:n]))
 						}
 						if n < len(cell) {
-							a.markdownImage(m, path, cell[n], imageWidth*share-size*1.5)
+							if cell[n].bitmap != nil {
+								a.markdownImage(m, path, cell[n], imageWidth*share-size*1.5)
+							} else {
+								a.markdownNoImage(m, path, cell[n], size, align)
+							}
 							base += len(markdownFindRun(cell[n]))
 							n++
 						}
@@ -2909,99 +2915,104 @@ func (a *app) markdownView(v *viewer, name string) {
 			ui.Text(locales.PreviewEmpty()).Style(mygostyle.FontSize(13), mygostyle.TextColor(p.muted), mygostyle.Margin(10, 0, 0, 0))
 		})
 	}, func() {
-		type rowLook struct {
-			block  *markdownBlock
-			width  float32
-			font   ui.Font
-			pal    *palette
-			found  string
-			cur    int
-			folded bool
-			source bool
-		}
-		items := ui.NewMemoFunc(func() []int {
-			a.uiChanges()
-			indices := make([]int, len(m.blocks))
-			for i := range indices {
-				indices[i] = i
+		doc := ui.Column().Key("markdown-document").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).
+			Label(locales.PreviewLabel(name))
+		v.retainPane(doc)
+		doc.Children(func() {
+			type rowLook struct {
+				block  *markdownBlock
+				width  float32
+				font   ui.Font
+				pal    *palette
+				found  string
+				cur    int
+				folded bool
+				source bool
 			}
-			return indices
-		}, slices.Equal)
-		list := ui.List(items, func(i int) int { return i }, func(i int, _ ui.ListRow) {
-			ui.DynamicOn(func() rowLook {
+			items := ui.NewMemoFunc(func() []int {
 				a.uiChanges()
-				if i >= len(m.blocks) {
-					return rowLook{}
+				indices := make([]int, len(m.blocks))
+				for i := range indices {
+					indices[i] = i
 				}
-				b := &m.blocks[i]
-				return rowLook{b, width.Get(), font.Get(), a.pal, m.findPattern, m.findCur, calloutHidden(v.doc, b.folds) || calloutFolded(v.doc, b.foldKey, b.fold), m.sources[b.line]}
-			}, func(look rowLook) {
-				if look.block == nil {
-					return
-				}
-				if len(m.sync.rows) != len(m.blocks) {
-					m.sync.rows = slices.Grow(m.sync.rows, max(0, len(m.blocks)-len(m.sync.rows)))[:len(m.blocks)]
-				}
-				a.markdownRow(v, i, look.width, look.font, &m.sync.rows[i])
-			})
-		})
-		m.list = list
-		list.Key("markdown").Ref(&v.pane).TrackScroll(m.scroll).Style(mygostyle.Width(mygostyle.Fill),
-			mygostyle.Height(mygostyle.Fill), mygostyle.Background(func() mygostyle.Color { a.uiChanges(); return a.pal.editor }),
-			mygostyle.Padding(editorPadY*2, textPadR, editorPadY*4, textPadR)).
-			Label(locales.PreviewLabel(name)).Selectable().
-			ObserveInput(m.markdownTouched).OnScroll(func(ev ui.ScrollEvent) bool {
-			m.sync.userAt = time.Now()
-			return list.ScrollBy(ev.DY)
-		})
-		ui.Watch(list.Size().Get, func(dim, _ ui.Size) { size.Set(dim) })
-		a.takeKeys(list.Element, placeViewer, func(ev ui.InputEvent) bool {
-			if ev.Kind != ui.InputKeyDown {
-				return false
-			}
-			redo := false
-			switch {
-			case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd:
-			case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd|ui.Shift, ev.Key == ui.KeyY && ev.Mods == ui.Ctrl && ui.Cmd == ui.Ctrl:
-				redo = true
-			default:
-				return false
-			}
-			a.post(func() {
-				if d := v.previewEditor(); d != nil && !m.suspended {
-					if redo {
-						d.redo()
-					} else {
-						d.undo()
+				return indices
+			}, slices.Equal)
+			list := ui.List(items, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+				ui.DynamicOn(func() rowLook {
+					a.uiChanges()
+					if i >= len(m.blocks) {
+						return rowLook{}
 					}
+					b := &m.blocks[i]
+					return rowLook{b, width.Get(), font.Get(), a.pal, m.findPattern, m.findCur, calloutHidden(v.doc, b.folds) || calloutFolded(v.doc, b.foldKey, b.fold), m.sources[b.line]}
+				}, func(look rowLook) {
+					if look.block == nil {
+						return
+					}
+					if len(m.sync.rows) != len(m.blocks) {
+						m.sync.rows = slices.Grow(m.sync.rows, max(0, len(m.blocks)-len(m.sync.rows)))[:len(m.blocks)]
+					}
+					a.markdownRow(v, i, look.width, look.font, &m.sync.rows[i])
+				})
+			})
+			m.list = list
+			list.Key("markdown").TrackScroll(m.scroll).Style(mygostyle.Width(mygostyle.Fill),
+				mygostyle.Height(mygostyle.Fill), mygostyle.Background(func() mygostyle.Color { a.uiChanges(); return a.pal.editor }),
+				mygostyle.Padding(editorPadY*2, textPadR, editorPadY*4, textPadR)).
+				ObserveInput(m.markdownTouched).OnScroll(func(ev ui.ScrollEvent) bool {
+				m.sync.userAt = time.Now()
+				return list.ScrollBy(ev.DY)
+			})
+			ui.Watch(list.Size().Get, func(dim, _ ui.Size) { size.Set(dim) })
+			a.takeKeys(doc, placeViewer, func(ev ui.InputEvent) bool {
+				if ev.Kind != ui.InputKeyDown {
+					return false
+				}
+				redo := false
+				switch {
+				case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd:
+				case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd|ui.Shift, ev.Key == ui.KeyY && ev.Mods == ui.Ctrl && ui.Cmd == ui.Ctrl:
+					redo = true
+				default:
+					return false
+				}
+				a.post(func() {
+					if d := v.previewEditor(); d != nil && !m.suspended {
+						if redo {
+							d.redo()
+						} else {
+							d.undo()
+						}
+					}
+				})
+				return true
+			})
+			type scrollPlaces struct {
+				revision        uint64
+				preview, source float32
+				width           float32
+			}
+			syncFrame := ui.OnFrame(func(ui.Frame) bool {
+				if !list.Valid() {
+					return false
+				}
+				a.syncMarkdown(v)
+				return m.sync.placing || m.sync.again
+			})
+			ui.Watch(func() scrollPlaces {
+				p := scrollPlaces{revision: a.uiChanges(), preview: m.scroll.Y(), width: width.Get()}
+				if d := a.markdownSource(v); d != nil {
+					p.source = d.vscroll.Y()
+				}
+				return p
+			}, func(_, _ scrollPlaces) { syncFrame.Start() })
+			ui.OnCleanup(func() {
+				if m.list == list {
+					m.list = nil
 				}
 			})
-			return true
 		})
-		type scrollPlaces struct {
-			revision        uint64
-			preview, source float32
-			width           float32
-		}
-		syncFrame := ui.OnFrame(func(ui.Frame) bool {
-			if !list.Valid() {
-				return false
-			}
-			a.syncMarkdown(v)
-			return m.sync.placing || m.sync.again
-		})
-		ui.Watch(func() scrollPlaces {
-			p := scrollPlaces{revision: a.uiChanges(), preview: m.scroll.Y(), width: width.Get()}
-			if d := a.markdownSource(v); d != nil {
-				p.source = d.vscroll.Y()
-			}
-			return p
-		}, func(_, _ scrollPlaces) { syncFrame.Start() })
-		ui.OnCleanup(func() {
-			if m.list == list {
-				m.list = nil
-			}
-		})
+		doc.Selectable()
 	})
 }
 
@@ -3009,6 +3020,9 @@ func (a *app) markdownView(v *viewer, name string) {
 // bind, or as a block Live Preview shows rendered, with no bind.
 func (a *app) markdownRow(v *viewer, i int, width float32, font ui.Font, bind *ui.Element) {
 	m, p := v.markdown, a.pal
+	if width <= 1 {
+		width = ui.Current().Size().Peek().Width - 2*textPadR
+	}
 	size, lh := a.settings.FontSize, a.settings.LineHeight
 	path := v.doc.path
 	b := m.blocks[i]

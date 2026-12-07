@@ -65,7 +65,7 @@ func TestSwitchFolderSwapsSessions(t *testing.T) {
 	a.openFile(filepath.Join(root, "main.go"), true)
 	a.openFile(filepath.Join(root, "README.md"), true)
 	stepUntilRead(t, a, tt)
-	a.activeEditor().pending = &[2]int{2, 6}
+	a.activeEditor().selectRange(2, 6, false)
 	a.files.Open.Add(filepath.Join(root, "internal"))
 	step(tt)
 	step(tt)

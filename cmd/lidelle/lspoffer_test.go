@@ -14,6 +14,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"lidelle/internal/plugin"
 )
 
@@ -88,8 +90,10 @@ func (oh *offerHarness) checked() bool {
 // offers counts the offers of zigEntry's plugin shown.
 func (oh *offerHarness) offers() int {
 	n := 0
-	for _, s := range oh.tt.Texts() {
-		n += strings.Count(s, "Install the Zig plugin")
+	for _, toast := range oh.tt.AccessAll() {
+		if toast.Role == ui.RoleStatus && strings.Contains(toast.Name, "Install the Zig plugin") {
+			n++
+		}
 	}
 	return n
 }

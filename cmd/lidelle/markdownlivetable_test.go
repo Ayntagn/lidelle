@@ -249,6 +249,7 @@ func TestLiveTableLong(t *testing.T) {
 	// The columns' view as the window is now, both as high.
 	view, _ = hs.tt.Find("Editor long.md")
 	y = view.Y + view.H/2
+	leftScrollFrame := a.frame
 	wheelTo(hs, d, d.liveAt.X+60, y, false, nil)
 	wheelTo(hs, right, right.liveAt.X+60, y, true, nil)
 	wheelToShow(t, hs, right.liveAt.X+60, view, tableView(right), "item 399")
@@ -259,8 +260,8 @@ func TestLiveTableLong(t *testing.T) {
 	if !right.liveCell.on || right.liveCell.row != rows || d.liveCell.on {
 		t.Fatalf("the click in the right column edits %+v there, %+v in the left", right.liveCell, d.liveCell)
 	}
-	if left := tableView(d); left.frame != a.frame || slices.Contains(left.built, rows) || d.vscroll.Y() != 0 {
-		t.Fatalf("the left column at %v built %d rows, the last among them", d.vscroll.Y(), len(left.built))
+	if left := tableView(d); left.frame <= leftScrollFrame || !slices.Contains(left.built, 1) || slices.Contains(left.built, rows) || d.vscroll.Y() != 0 {
+		t.Fatalf("left column scroll %v, rows %v, frame %d of %d", d.vscroll.Y(), left.built, left.frame, a.frame)
 	}
 }
 

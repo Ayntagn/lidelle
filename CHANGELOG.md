@@ -5,6 +5,8 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Moving or reopening a wrapped tab, or switching Markdown views, keeps the same passage in view.
+- Diff, merge, and sidebar controls respond to updated content without losing the active selection.
 - Split panes and their tabs keep their controls mounted while the workbench changes around them.
 - Quick Fix, task, and snippet picker labels are easier to read, including on the selected row.
 - Restoring a zoomed split keeps the active tab visible in its tab strip.

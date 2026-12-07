@@ -114,6 +114,10 @@ func TestPanesComeInQuietly(t *testing.T) {
 		hs.settle()
 	}
 	hs.a.run("view.terminal")
+	hs.until("the new terminal's first output", func() bool {
+		s := hs.a.panelTerm
+		return s != nil && strings.TrimSpace(s.term.Text()) != ""
+	})
 	hs.settle()
 	if !quiet(hs) {
 		t.Error("frames are drawn after the sidebar and the panel came in")
@@ -199,8 +203,10 @@ func TestScmGroupOpensQuietly(t *testing.T) {
 		}
 	}
 	g.scm.collapsed[group] = true
+	hs.a.changed()
 	step(hs.tt)
 	g.scm.collapsed[group] = false
+	hs.a.changed()
 	step(hs.tt)
 	if k := g.scm.appear.shown(key, hs.tt.Now()); k >= 1 {
 		t.Fatalf("the rows of the group opened show at %v", k)
@@ -274,7 +280,9 @@ func TestMotionUsesTokens(t *testing.T) {
 func TestKeyedOpenShowsAtOnce(t *testing.T) {
 	a := &app{}
 	var keyed bool
-	tt := newUITester(func() { keyed = a.keyedOpen() }, 10, 10)
+	tt := newUITester(func() {
+		ui.OnFrame(func(ui.Frame) bool { keyed = a.keyedOpen(); return true })
+	}, 10, 10)
 	tt.Frame()
 	if keyed {
 		t.Fatal("with no key pressed, a dialog counts as keyed")

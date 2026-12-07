@@ -274,6 +274,7 @@ func TestColumnGuidesNoWrapEdge(t *testing.T) {
 	// of the view: in the text's right padding, left of the scroll bar.
 	w := columnGuideTextWidth(t, hs.a.font, 200)
 	d.hscroll.ScrollTo(d.textX+w-(v.W-20), d.hscroll.Y())
+	step(hs.tt)
 	cw := hs.a.font.charW
 	if d.hscroll.X() <= 0 || d.hscroll.X() > d.hscroll.MaxX() || cw >= 10 || 2*cw <= 10 {
 		t.Fatalf("the layout does not reach the edge: scroll %v of %v, cell %v", d.hscroll.X(), d.hscroll.MaxX(), cw)

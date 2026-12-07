@@ -44,7 +44,10 @@ func TestPluginDiagnosticsFormatViewsAndPreviews(t *testing.T) {
 	a := hs.a
 	readme := hs.path("README.md")
 	a.openFile(readme, true)
-	hs.until("the diagnostics", func() bool { return len(h.diagnosticsOf(readme)) == 1 })
+	hs.until("the document and its diagnostics", func() bool {
+		d := a.activeEditor()
+		return d != nil && !d.unread() && len(h.diagnosticsOf(readme)) == 1
+	})
 	d := a.activeEditor()
 	runs := diagRuns(d.document, d.buf.Snapshot(), 0, 10)
 	if len(runs) != 1 || runs[0].line != 2 || runs[0].start != 2 || runs[0].end != 7 || runs[0].severity != "warning" {

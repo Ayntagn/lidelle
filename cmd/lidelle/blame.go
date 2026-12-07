@@ -148,27 +148,53 @@ func (a *app) blameMenu(m *ui.Menu, d *editor) {
 	})
 }
 
-// blameTip shows all of a blame the view cuts short, over the part it
-// shows, as the pointer rests there. It hangs from marker, which takes no
-// pointer; area, which takes it, keeps the I-beam, the clicks and the
-// drags the tip is for.
-func (a *app) blameTip(area ui.Element, text string) {
+// blameTipView shows the full blame after the pointer rests over its
+// truncated text. The editor continues to handle the pointer there.
+func (a *app) blameTipView(area *editorSurface) {
 	c := ui.Current()
-	t := c.Theme()
-	fill, fg := style.Palette.Inverse, style.Palette.InverseText
-	if fill == style.Transparent {
-		fill = style.Palette.Text
-	}
-	if fg == style.Transparent {
-		fg = style.Palette.Background
-	}
-	ui.TooltipBase(area, text, func(tip ui.Element) {
-		tip.Style(style.MaxWidth(t.Space(80)), style.Padding(t.Space(1.25), t.Space(2)),
-			style.Radius(t.Space(1.25)), style.Background(fill), style.TextColor(fg), style.FontSize(t.FontSize-1),
-			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}),
-			style.Attach(style.AnchorTop, style.AnchorBottom),
-			style.Margin(0, 0, t.Space(1.5), 0))
-		tip.Children(func() { ui.Text(text) })
+	visible := ui.NewSignal("")
+	var cancel func()
+	ui.Watch(area.blameTip.Get, func(text, _ string) {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		visible.Set("")
+		if text == "" {
+			return
+		}
+		delay := c.Theme().TooltipDelay
+		if delay == 0 {
+			delay = 600 * time.Millisecond
+		}
+		cancel = c.After(max(delay, 0), func() { visible.Set(text) })
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.DynamicOn(visible.Get, func(text string) {
+		if text == "" {
+			return
+		}
+		ui.Overlay(func() {
+			t := c.Theme()
+			fill, fg := style.Palette.Inverse, style.Palette.InverseText
+			if fill == style.Transparent {
+				fill = style.Palette.Text
+			}
+			if fg == style.Transparent {
+				fg = style.Palette.Background
+			}
+			x, y := area.LocalToWindow(area.pointer.X, area.pointer.Y)
+			width := min(c.Size().Peek().Width-16, t.Space(80))
+			tip := ui.Box().PassThrough(true).Role(ui.RoleTooltip).Style(style.Position(style.Absolute),
+				style.Top(y+12), style.Right(max(8, c.Size().Peek().Width-x)), style.MaxWidth(width), style.Padding(t.Space(1.25), t.Space(2)),
+				style.Radius(t.Space(1.25)), style.Background(fill), style.TextColor(fg), style.FontSize(t.FontSize-1),
+				style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}))
+			tip.Children(func() { ui.Text(text).PassThrough(true) })
+		})
 	})
 }
 

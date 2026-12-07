@@ -366,6 +366,7 @@ func (a *app) pickerTextField(value *ui.Signal[string], key string, title, place
 			ui.Icon(mark).Style(style.FontSize(15), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }))
 		})
 		in := ui.TextInputBase(value).Placeholder(placeholder).OnChange(change).OnTextKey(onKey)
+		in.ReadOnly(func() bool { a.uiChanges(); return a.chording() })
 		a.textKeys(in.Element).Key(key).Style(style.Grow(1), style.FontSize(14)).AutoFocus().Label(title)
 		for _, extra := range after {
 			extra()
@@ -526,7 +527,7 @@ func (d *editor) goToLine(line, col int) {
 		return
 	}
 	d.selectLine(line, col)
-	d.area.Focus()
+	d.area.Focus(ui.FocusOptions{PreventScroll: true})
 }
 
 // whenRead runs fn on the editor now, or once its file is read, in place
@@ -543,6 +544,9 @@ func (d *editor) selectLine(line, col int) {
 	if d.paged != nil {
 		if err := d.selectPagedLine(line, col); err != nil {
 			d.pagedView().err = err
+		}
+		if d.requestFrame != nil {
+			d.requestFrame()
 		}
 		return
 	}

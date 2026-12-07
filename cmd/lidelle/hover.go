@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ type hoverCard struct {
 	x      float32
 	xKnown bool
 	rect   ui.Rect // where the card laid out last, empty before
+	over   bool
 	// focused has the arrows and the page keys scroll the card, as Show
 	// Hover asked again while it shows does, until another key.
 	focused bool
@@ -111,9 +113,6 @@ type pointerHover struct {
 	// ctx is the question asked, and cancel stops it.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// seen is the build that last found the pointer on the name or its
-	// card: one that did not drops them, as an editor no longer shown.
-	seen int
 	restKept
 }
 
@@ -172,10 +171,16 @@ func (a *app) restHover(d *editor, g geometry, snap ui.TextSnapshot, live bool) 
 	r := &a.rest
 	px, py := d.pointer.X, d.pointer.Y
 	view := d.lastView
+	if d.pressing || d.selecting || c.Modifiers() != 0 {
+		a.hushRest()
+		return
+	}
 	if h := a.hover; h != nil && h.auto && h.ed == d && r.ed == d {
+		if h.over {
+			return
+		}
 		// Into the card, to read or scroll it, over the gap to it.
 		if at, ok := a.hoverAnchor(h); ok && h.holds(view.X+px-d.hscroll.X(), view.Y+py, at) {
-			r.seen = a.builds
 			return
 		}
 	}
@@ -183,10 +188,6 @@ func (a *app) restHover(d *editor, g geometry, snap ui.TextSnapshot, live bool) 
 		if r.ed == d {
 			a.dropRest()
 		}
-		return
-	}
-	if d.pressing || d.selecting || c.Modifiers() != 0 {
-		a.hushRest()
 		return
 	}
 	scroll := [2]float32{d.hscroll.X(), d.vscroll.Y()}
@@ -221,7 +222,6 @@ func (a *app) restHover(d *editor, g geometry, snap ui.TextSnapshot, live bool) 
 		return
 	}
 	if r.ed == d && r.word == found.word {
-		r.seen = a.builds
 		if h := a.hover; h != nil && h.auto && h.ed == d {
 			h.diagAt = found.at
 		}
@@ -236,7 +236,7 @@ func (a *app) restHover(d *editor, g geometry, snap ui.TextSnapshot, live bool) 
 		return
 	}
 	a.dropRest()
-	r.ed, r.word, r.at, r.version, r.scroll, r.since, r.seen = d, found.word, found.at, snap.Version(), scroll, c.Now(), a.builds
+	r.ed, r.word, r.at, r.version, r.scroll, r.since = d, found.word, found.at, snap.Version(), scroll, c.Now()
 	c.After(hoverDwell, a.invalidate)
 }
 
@@ -495,61 +495,94 @@ func hoverPlace(at, view ui.Rect, winW, cardW float32) (x, w, edge, maxH float32
 
 // hoverView draws the hover card while it goes, by what it is of.
 func (a *app) hoverView() {
-	ui.Dynamic(func() { a.uiChanges(); a.hoverContent() })
+	c := ui.Current()
+	ui.DynamicOn(func() *hoverCard { return a.shownHover(c) }, func(h *hoverCard) {
+		if h != nil {
+			a.hoverContent(h)
+		}
+	})
 }
 
-func (a *app) hoverContent() {
-	c := ui.Current()
-	if a.rest.ed != nil && a.rest.seen != a.builds {
-		// Its editor no longer shows, or looked at the pointer no more.
+func (a *app) shownHover(c *ui.Context) *hoverCard {
+	a.uiChanges()
+	if a.rest.ed != nil && !a.editorIsShown(a.rest.ed) {
 		a.dropRest()
 	}
 	h := a.hover
 	if h == nil {
-		return
+		return nil
 	}
 	if a.staleHover(h) {
 		a.hover = nil
-		return
+		return nil
 	}
-	diags := diagnosticsAt(h.ed, h.diagAt)
-	if len(diags) == 0 && len(h.sig) == 0 && len(h.docs) == 0 {
+	if len(h.sig) == 0 && len(h.docs) == 0 && len(diagnosticsAt(h.ed, h.diagAt)) == 0 {
 		a.hover = nil
-		return
+		return nil
 	}
 	if h.waiting {
 		if h.waitFrom.IsZero() {
 			h.waitFrom = c.Now()
+			c.After(readingShows, a.invalidate)
 		}
-		if wait := readingShows - c.Now().Sub(h.waitFrom); wait > 0 {
-			c.After(wait, a.invalidate)
-			return
+		if c.Now().Sub(h.waitFrom) < readingShows {
+			return nil
 		}
 		h.waiting = false
 	}
-	at, shows := a.hoverAnchor(h)
-	if !shows {
-		return // back as the line scrolls into view
-	}
+	return h
+}
+
+func (a *app) hoverContent(h *hoverCard) {
+	c := ui.Current()
 	p, f := a.pal, a.font
-	win := c.Size().Get()
-	winW, winH := win.Width, win.Height
-	x, w, edge, maxH, above := hoverPlace(at, h.ed.lastView, winW, h.rect.W)
 	ui.Overlay(func() {
-		box := a.floating(ui.Column().Key("hover-card").Style(style.Position(style.Absolute), style.Left(x), style.MaxWidth(w), style.MaxHeight(maxH), style.Radius(8), style.Overflow(style.Clip)), false).
+		box := a.floating(ui.Column().Key("hover-card").Style(style.Position(style.Absolute), style.Radius(8), style.Overflow(style.Clip)), false).
 			Style(popIn).Role(ui.RoleTooltip).Label(locales.CmdGoHover())
-		if h.focused {
-			// Its keys scroll it: the accent says so, its border as wide.
-			box.Style(style.BorderColor(p.accent))
+		size := box.Size()
+		type placement struct {
+			x, w, edge, maxH float32
+			winH             float32
+			above, shown     bool
 		}
-		if above {
-			box.Style(style.Bottom(winH - edge))
-		} else {
-			box.Style(style.Top(edge))
-		}
+		place := ui.NewMemo(func() placement {
+			a.uiChanges()
+			h.ed.hscroll.X()
+			h.ed.vscroll.Y()
+			win := c.Size().Get()
+			at, shown := a.hoverAnchor(h)
+			x, w, edge, maxH, above := hoverPlace(at, h.ed.lastView, win.Width, size.Get().Width)
+			return placement{x, w, edge, maxH, win.Height, above, shown}
+		})
+		box.OnHover(func(over bool) { h.over = over; a.invalidate() }).Hidden(func() bool { return !place.Get().shown }).Style(style.Dynamic(func() style.Attr {
+			at := place.Get()
+			vertical := style.Top(at.edge)
+			if at.above {
+				vertical = style.Bottom(at.winH - at.edge)
+			}
+			return style.Of(style.Left(at.x), vertical, style.MaxWidth(at.w), style.MaxHeight(at.maxH))
+		}), style.BorderColor(func() style.Color {
+			a.uiChanges()
+			if h.focused {
+				return a.pal.accent
+			}
+			return a.pal.border
+		}))
+		ui.Watch(func() ui.Rect {
+			at, measured := place.Get(), size.Get()
+			if !at.shown {
+				return ui.Rect{}
+			}
+			y := at.edge
+			if at.above {
+				y -= measured.Height
+			}
+			return ui.Rect{X: at.x, Y: y, W: measured.Width, H: measured.Height}
+		}, func(r, _ ui.Rect) { h.rect = r })
 		box.Children(func() {
 			ui.ScrollView().Key("hover-scroll").TrackScroll(h.scroll).Children(func() {
-				a.hoverDiagnosticsView(diags, len(h.sig)+len(h.docs) > 0)
+				diags := ui.NewMemoFunc(func() []diagnostic { a.uiChanges(); return diagnosticsAt(h.ed, h.diagAt) }, slices.Equal)
+				ui.Dynamic(func() { a.hoverDiagnosticsView(diags.Get(), len(h.sig)+len(h.docs) > 0) })
 				if len(h.sig) > 0 {
 					col := ui.Column().Key("hover-sig").Style(style.Gap(4), style.Padding(8, 12), style.Background(p.editor))
 					if len(h.docs) > 0 {
@@ -571,18 +604,6 @@ func (a *app) hoverContent() {
 					})
 				}
 			})
-		})
-		if h.rect.W == 0 && x < at.X {
-			// Kept from the edge by a width it may not have: shown the
-			// frame after, where its own puts it.
-			box.Style(style.Opacity(0))
-			a.invalidate()
-		}
-		ui.Watch(box.Size().Get, func(size, _ ui.Size) {
-			if size.Width > 0 && h.rect != box.Bounds() {
-				h.rect = box.Bounds()
-				a.invalidate()
-			}
 		})
 		closeCard := func() {
 			if h.auto {
@@ -616,7 +637,7 @@ func (a *app) hoverDiagnosticsView(diags []diagnostic, separated bool) {
 						ui.Text(source).Style(style.FontSize(11), style.TextColor(a.pal.muted)).Selectable()
 					}
 				})
-				a.smallButton(iconCopy(), locales.CopyDiagnostic()).OnClick(func() {
+				a.smallButton(iconCopy(), locales.CopyDiagnostic()).KeepFocus().OnClick(func() {
 					text := dg.Message
 					if source != "" {
 						text += "\n" + source

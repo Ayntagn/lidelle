@@ -124,7 +124,7 @@ func (a *app) overDiffControl(v *diffView, x, y float32) bool {
 		return true
 	}
 	lineH := a.font.lineH
-	sticky, stickyY := v.stickyHeader(lineH)
+	sticky, stickyY := v.stickyHeader(lineH, v.scroll.Y())
 	return sticky >= 0 && cy >= stickyY && cy < stickyY+lineH
 }
 

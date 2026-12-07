@@ -833,21 +833,10 @@ func (a *app) wikiGiveID(file string, line int, text, id string) {
 // editor types, or over it near the bottom of the view.
 func (a *app) wikiSuggestView(d *editor) {
 	s := &a.wikiSug
-	type editorState struct {
-		revision uint64
-		focused  bool
-	}
-	ui.Watch(func() editorState {
-		return editorState{a.uiChanges(), d.area.Focused()}
-	}, func(in, _ editorState) {
-		wasOpen, before := s.open, s.q
-		if in.focused {
-			a.wikiFollow(d)
-		} else if s.d == d {
+	ui.Watch(d.area.Focused, func(focused, _ bool) {
+		if !focused && s.d == d && s.open {
 			s.open = false
-		}
-		if s.open != wasOpen || s.q != before {
-			a.changed()
+			a.invalidate()
 		}
 	})
 	type layout struct {

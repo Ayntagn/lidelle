@@ -107,7 +107,7 @@ func TestProjectKeepsItsPlace(t *testing.T) {
 		t.Fatal("no editor")
 	}
 	at := strings.Index(ed.buf.String(), "line 200")
-	ed.pending = &[2]int{at, at}
+	ed.selectRange(at, at, false)
 	a.changed()
 	step(tt)
 	step(tt)

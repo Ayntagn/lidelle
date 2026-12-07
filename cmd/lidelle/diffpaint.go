@@ -104,6 +104,7 @@ func (a *app) rowUnder(v *diffView, x, y float32, l diffGeometry) int {
 type diffPaneState struct {
 	width, height    *ui.Signal[style.Length]
 	frame            *ui.Signal[uint64]
+	draft            *ui.Signal[diffDraftLayout]
 	pointer          ui.Point
 	over             bool
 	hit              func(ui.PointerEvent)
@@ -113,6 +114,12 @@ type diffPaneState struct {
 	layout           diffGeometry
 	hot, previousHot int
 	hotAt            time.Time
+	editTarget       *diffFile
+}
+
+type diffDraftLayout struct {
+	note *reviewNote
+	box  ui.Rect
 }
 
 func (a *app) diffPaneUI(v *diffView) {
@@ -120,12 +127,36 @@ func (a *app) diffPaneUI(v *diffView) {
 		v.scroll = ui.NewScrollState()
 	}
 	c := ui.Current()
-	s := &diffPaneState{width: ui.NewSignal(style.Fill), height: ui.NewSignal(style.Fill), frame: ui.NewSignal(uint64(0)), hot: -1, previousHot: -1}
+	s := &diffPaneState{width: ui.NewSignal(style.Fill), height: ui.NewSignal(style.Fill), frame: ui.NewSignal(uint64(0)),
+		draft: ui.NewSignal(diffDraftLayout{}), hot: -1, previousHot: -1}
+	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		a.mountDiffPane(c, v, s)
+		ui.Show(func() bool { s.frame.Get(); return v.split && len(v.rows) > 0 }, func() {
+			a.splitter(edgeLeft, func(dx float32) {
+				l := s.layout
+				w := max(l.viewW-l.mid, 1)
+				least := min(l.textX+14+8*a.font.charW, w/2)
+				ratio := v.splitRatio
+				if ratio == 0 {
+					ratio = 0.5
+				}
+				v.splitRatio = clamp(w*ratio+dx, least, w-least) / w
+				a.invalidate()
+			}).Style(style.Left(func() float32 { s.frame.Get(); return s.layout.half - 2 })).Label(locales.DiffResizeSides())
+		})
+	})
+}
+
+func (a *app) mountDiffPane(c *ui.Context, v *diffView, s *diffPaneState) {
 	pane := ui.ScrollView().Key("diff").Ref(&v.pane).TrackScroll(v.scroll).
 		Style(style.Overflow(style.ScrollBoth), style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(func() style.Color { a.uiChanges(); return a.pal.editor })).
 		Focusable().FocusRing(false).Label(locales.DiffPaneLabel()).
 		TextInputClient(&diffTextClient{a: a, v: v})
+	if v.focusNext {
+		v.focusNext = false
+		pane.AutoFocus(ui.FocusOptions{PreventScroll: true})
+	}
 	a.takeKeys(pane, placeDiff, func(ev ui.InputEvent) bool {
 		taken := a.diffInput(v, ev)
 		if taken {
@@ -158,18 +189,16 @@ func (a *app) diffPaneUI(v *diffView) {
 					s.overlay()
 				}
 			})
-			ui.Show(func() bool { s.frame.Get(); return v.split && len(v.rows) > 0 }, func() {
-				a.splitter(edgeLeft, func(dx float32) {
-					l := s.layout
-					w := max(l.viewW-l.mid, 1)
-					least := min(l.textX+14+8*a.font.charW, w/2)
-					ratio := v.splitRatio
-					if ratio == 0 {
-						ratio = 0.5
-					}
-					v.splitRatio = clamp(w*ratio+dx, least, w-least) / w
-					a.invalidate()
-				}).Style(style.Left(func() float32 { s.frame.Get(); return s.layout.half - 2 })).Label(locales.DiffResizeSides())
+			ui.DynamicOn(func() *reviewNote { return s.draft.Get().note }, func(n *reviewNote) {
+				if n == nil {
+					return
+				}
+				b := s.draft.Peek().box
+				card := a.noteCardBox("diff-draft", b.X, b.Y, b.W, b.H).Style(style.Dynamic(func() style.Attr {
+					b := s.draft.Get().box
+					return style.Of(style.Left(b.X), style.Top(b.Y), style.Width(b.W), style.Height(b.H))
+				}))
+				card.Children(func() { a.noteCard(n, nil, noteTextW(b.W)) })
 			})
 		})
 		type paneUpdate struct {
@@ -180,16 +209,21 @@ func (a *app) diffPaneUI(v *diffView) {
 			mods            ui.Modifiers
 		}
 		size := pane.Size()
-		ui.Watch(func() paneUpdate {
-			return paneUpdate{a.uiChanges(), size.Get(), v.scroll.X(), v.scroll.Y(), v.scroll.Scrolling(), pane.FocusWithin(), c.Modifiers()}
-		}, func(_, _ paneUpdate) {
+		update := ui.OnFrame(func(frame ui.Frame) bool {
 			if v.stopped {
-				return
+				return false
 			}
+			a.noteFrame(frame.Now)
 			s.overlay, s.draw, s.hit, s.scroll = nil, nil, nil, nil
 			a.refreshDiffPane(v, s)
 			s.frame.Set(s.frame.Peek() + 1)
 			box.Repaint()
+			return false
+		})
+		ui.Watch(func() paneUpdate {
+			return paneUpdate{a.uiChanges(), size.Get(), v.scroll.X(), v.scroll.Y(), v.scroll.Scrolling(), pane.FocusWithin(), c.Modifiers()}
+		}, func(_, _ paneUpdate) {
+			update.Start()
 		})
 	})
 }
@@ -262,7 +296,11 @@ func (c *diffTextClient) SetMarkedText(r *ui.TextInputRange, text string, sel ui
 
 func (c *diffTextClient) UnmarkText() {
 	if e := c.v.editing; e != nil && e.compose != "" {
-		e.commitCompose(e.compose)
+		if e.ed.composing && !c.v.pane.Focused() {
+			e.endCompose()
+		} else {
+			e.commitCompose(e.compose)
+		}
 		c.a.invalidate()
 	}
 }
@@ -328,6 +366,9 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 	p, f := a.pal, a.font
 	a.refreshDiff(v)
 	a.runDiffEdits(v, v.pane.FocusWithin())
+	if len(v.files) == 0 {
+		s.draft.Set(diffDraftLayout{})
+	}
 	message := func(msg string) {
 		s.overlay = func() {
 			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
@@ -375,6 +416,9 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 	}
 	lineH, charW := f.lineH, f.charW
 	view := v.pane.Bounds()
+	if view.H <= 0 {
+		return
+	}
 	if view.W > 0 {
 		v.viewW, v.viewH = view.W, view.H
 	}
@@ -387,6 +431,10 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 	}
 	a.layoutRows(v, l)
 	a.endHiddenDiffEdit(v)
+	if target := a.diffEditTarget(v); target != s.editTarget {
+		s.editTarget = target
+		a.invalidate()
+	}
 	rows := v.rows
 	wrap := v.built.wrap
 	widest := 0
@@ -411,7 +459,8 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 	case v.split && !a.settings.DiffSyncScroll:
 		v.sideY = clamp(v.sideY, 0, max(0, contentH-v.viewH))
 	}
-	if j := v.jump; j >= 0 && view.H > 0 {
+	thisViewY := v.scroll.Y()
+	if j := v.jump; j >= 0 {
 		v.jump = -1
 		if j < len(rows) {
 			y := editorPadY + float32(v.tops[j])*lineH
@@ -440,12 +489,13 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 				v.glideY = top
 			} else {
 				v.scroll.ScrollTo(v.scroll.X(), top)
+				thisViewY = top
 			}
 		}
 	}
 	// While the view glides, the rows painted are those of the way it
 	// goes, as it is drawn on the way.
-	lo, hi := v.scroll.Y(), v.scroll.Y()
+	lo, hi := thisViewY, thisViewY
 	if v.scroll.Scrolling() {
 		lo, hi = min(lo, v.glideY), max(hi, v.glideY)
 	}
@@ -469,7 +519,11 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 	// source control view chooses the file chosen, or at its top.
 	if len(rows) > 0 {
 		pad := int(view.H/lineH) + 1
-		v.near = [2]int{rows[max(0, first-pad)].file, rows[min(len(rows)-1, last+pad)].file + 1}
+		near := [2]int{rows[max(0, first-pad)].file, rows[min(len(rows)-1, last+pad)].file + 1}
+		if near != v.near {
+			v.near = near
+			a.invalidate()
+		}
 		at := v.focusRowAt(v.topRow(lineH))
 		if v.cursor >= first && v.cursor <= last {
 			at = v.cursor
@@ -508,7 +562,19 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 			}
 		}
 	}
-	sticky, stickyY := v.stickyHeader(lineH)
+	sticky, stickyY := v.stickyHeader(lineH, v.scroll.Y())
+	var draft diffDraftLayout
+	if n := a.review.draft; n != nil && a.review.ed == nil {
+		for _, i := range v.cards {
+			if a.review.noteAt(rows[i].n) == n {
+				x, w := noteGeometry(l, v.split, n.oldSide)
+				y := editorPadY + float32(v.tops[i])*lineH
+				draft = diffDraftLayout{note: n, box: ui.Rect{X: v.scroll.X() + x, Y: y + noteInset, W: w, H: float32(rows[i].h)*lineH - 2*noteInset}}
+				break
+			}
+		}
+	}
+	s.draft.Set(draft)
 	focused := v.pane.FocusWithin()
 	s.width.Set(style.Px(max(1, contentW)))
 	s.height.Set(style.Px(max(view.H, contentH)))
@@ -565,6 +631,9 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 				continue
 			}
 			if n := a.review.noteAt(rows[i].n); n != nil {
+				if n == draft.note {
+					continue
+				}
 				y := editorPadY + float32(v.tops[i])*lineH
 				noteX, noteW := noteGeometry(l, v.split, n.oldSide)
 				card := a.noteCardBox(fmt.Sprintf("note:%p", n), v.scroll.X()+noteX, y+noteInset, noteW, float32(rows[i].h)*lineH-2*noteInset)
@@ -703,7 +772,11 @@ func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
 		}
 	}
 
+	build := v.built
 	s.draw = func(pt *ui.Painter, r ui.Rect) {
+		if v.built != build || len(v.rows) != len(rows) || v.gen != build.gen {
+			return
+		}
 		clear(glow)
 		k := clamp(float32(pt.Now().Sub(s.hotAt))/float32(motionHover), 0, 1)
 		if s.hot >= 0 {
@@ -1575,7 +1648,7 @@ func (a *app) commitCardUI(v *diffView, k *commitCard, x, y, w, h float32) {
 		if cm.unfolded {
 			label = locales.ShowLess()
 		}
-		b := ui.ButtonBase().Key("card-more").Style(style.Height(cardMoreH), style.Align(style.Center), style.NoShrink(true)).Label(label)
+		b := ui.ButtonBase().Key("card-more").Style(style.Height(cardMoreH), style.Align(style.Center), style.NoShrink(true)).Label(label).KeepFocus()
 
 		b.OnClick(func() {
 			a.post(func() {
@@ -1808,6 +1881,9 @@ func (a *app) paintDiffGlow(pt *ui.Painter, v *diffView, l diffGeometry, r ui.Re
 	p := a.pal
 	vx := r.X + v.scroll.X()
 	for k, g := range glow {
+		if k >= len(v.starts) {
+			continue
+		}
 		from, to := v.hunkRows(k)
 		for i := max(from, first); i < to && i <= last; i++ {
 			row := v.rows[i]

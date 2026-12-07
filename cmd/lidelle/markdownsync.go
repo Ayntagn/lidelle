@@ -109,25 +109,36 @@ func (a *app) textGeometry(d *editor, n int) geometry {
 	return g
 }
 
-// readingPlace is the place at the top of an editor's text as its Reading
-// view opens in its place. The text keeps it as its offset, that many lines
-// down, which a tab restored before its text area laid a line out reads
-// back the same: Live Preview's rows are not known then.
+// readingPlace finds the source line at the top as the Reading view opens.
 func (a *app) readingPlace(d *editor) float32 {
 	y := d.vscroll.Y()
 	if d.hidden {
 		y = d.hiddenY
 	}
-	place := a.textPlace(d, y)
-	if place != markdownEnd {
-		y = editorPadY + place*a.font.lineH
-		if d.hidden {
-			d.hiddenY = y
-		} else {
-			d.vscroll.ScrollTo(d.vscroll.X(), y)
-		}
+	return a.textPlace(d, y)
+}
+
+func (a *app) savedReadingScroll(m *markdownPreview) float32 {
+	place := m.sync.top
+	if m.sync.placing {
+		place = m.sync.want
 	}
-	return place
+	if place == markdownEnd {
+		return markdownEnd
+	}
+	return editorPadY + place*a.font.lineH
+}
+
+func (a *app) restoreReadingScroll(d *editor, y float32) {
+	if d.preview == nil || d.preview.markdown == nil {
+		return
+	}
+	place := float32(markdownEnd)
+	if y != markdownEnd {
+		place = max(0, y-editorPadY) / a.font.lineH
+	}
+	m := d.preview.markdown
+	m.sync.want, m.sync.placing, m.sync.tries = place, true, 0
 }
 
 // textFromReading puts an editor's text back where its Reading view was,
@@ -145,9 +156,8 @@ func (a *app) textFromReading(d *editor, place float32) {
 	snap := d.buf.Snapshot()
 	lines := snap.LineCount()
 	at := min(int(place), lines-1)
-	g := a.geometry(d, lines)
 	d.hiddenAt, _ = snap.LineRange(at)
-	d.hiddenOff = editorPadY + g.top(at) - y
+	d.hiddenOff, d.hiddenFraction = 0, place-float32(at)
 	d.hiddenPlaced = true
 }
 
@@ -183,7 +193,7 @@ func (a *app) markdownRowY(v *viewer, i int) (float32, bool) {
 	if r.W == 0 && r.H == 0 {
 		return 0, false
 	}
-	return r.Y - v.pane.Bounds().Y, true
+	return r.Y - (m.list.Bounds().Y + 2*editorPadY), true
 }
 
 // markdownExtent is where the blocks from first to last start below the
@@ -212,13 +222,13 @@ func (a *app) previewPlace(v *viewer) (float32, bool) {
 		return markdownEnd, true
 	}
 	first, last := m.list.Visible()
-	i := -1
+	i := first
 	for k := max(first, 0); k < last; k++ {
 		if top, ok := a.markdownRowY(v, k); ok && top <= 0 {
 			i = k
 		}
 	}
-	if i < 0 {
+	if i < 0 || i >= last {
 		return 0, false
 	}
 	first, last, next := m.markdownGroup(i)
@@ -257,6 +267,18 @@ func (a *app) placePreview(v *viewer, place float32) {
 		i++
 	}
 	first, last, next := m.markdownGroup(i)
+	if float32(m.blocks[first].line) == place {
+		visible, _ := m.list.Visible()
+		if top, ok := a.markdownRowY(v, first); visible == first && ok && top > -0.5 && top < 0.5 {
+			m.sync.placing = false
+			return
+		}
+		// The list can receive this request before its new rows are laid
+		// out. Keep it pending until the target row reaches the top.
+		m.list.ScrollTo(first, s.Start)
+		m.sync.tries++
+		return
+	}
 	top, height, ok := a.markdownExtent(v, first, last)
 	if !ok {
 		m.list.ScrollTo(first, s.Start)
@@ -269,7 +291,7 @@ func (a *app) placePreview(v *viewer, place float32) {
 		m.sync.placing = false
 		return
 	}
-	m.scroll.ScrollTo(m.scroll.X(), max(0, m.scroll.Y()+by))
+	m.list.ScrollBy(by)
 	m.sync.tries++
 }
 

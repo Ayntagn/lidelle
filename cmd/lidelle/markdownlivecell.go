@@ -470,7 +470,6 @@ func (a *app) mountLiveCellInput(d *editor, area *editorSurface) {
 			return
 		}
 		cell := &d.liveCell
-		label := locales.LiveCellLabel(strconv.Itoa(cell.row+1), strconv.Itoa(cell.col+1))
 		value := ui.NewSignal(cell.text)
 		layer := ui.Box().Key("live-cell-layer").Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Overflow(style.Clip)).PassThrough(true)
 		layer.Children(func() {
@@ -479,7 +478,10 @@ func (a *app) mountLiveCellInput(d *editor, area *editorSurface) {
 				k := area.cellLayout.Get()
 				return style.Of(style.Left(k.rect.X), style.Top(k.rect.Y), style.Width(k.rect.W), style.Height(k.rect.H),
 					style.FontSize(k.size), style.LineHeight(a.settings.LineHeight), style.TextAlign(k.align), style.TextColor(a.pal.text))
-			})).Label(label).OnScroll(func(ev ui.ScrollEvent) bool {
+			})).Label(func() string {
+				area.frame.Get()
+				return locales.LiveCellLabel(strconv.Itoa(cell.row+1), strconv.Itoa(cell.col+1))
+			}).OnScroll(func(ev ui.ScrollEvent) bool {
 				return area.cellLayout.Peek().markdown.passScroll(ev)
 			})
 			in.ContextMenu(func(menu *ui.Menu) {
@@ -666,13 +668,6 @@ func (cell *liveCell) settle() { cell.settling, cell.maxY = liveSettle, -1 }
 // after each frame it scrolls further or less far.
 const liveSettle = 4
 
-// liveTableTarget is the table and the cell a menu of a table's cell
-// opened on: by its header's line, its row and its column, and how many
-// rows and columns it had then.
-type liveTableTarget struct {
-	first, r, k, rows, cols int
-}
-
 // liveTableShape is the table whose header is line first, as its last
 // line, its rows and its columns: 0 rows for one that is not a table.
 func liveTableShape(snap ui.TextSnapshot, first, last int) (end, rows, cols int) {
@@ -693,7 +688,7 @@ func liveTableShape(snap ui.TextSnapshot, first, last int) (end, rows, cols int)
 // from another view, is another table now.
 func (a *app) liveTableMenu(m *ui.Menu, d *editor, first, last, r, k int) {
 	end, rows, cols := liveTableShape(d.buf.Snapshot(), first, last)
-	chosen := tableOp(-1)
+	version := d.buf.Version()
 	for i, it := range []struct {
 		op    tableOp
 		label string
@@ -709,23 +704,11 @@ func (a *app) liveTableMenu(m *ui.Menu, d *editor, first, last, r, k int) {
 			m.Separator()
 		}
 		m.Item(it.label).Disabled(!tableCanDo(it.op, rows, cols, r, k)).OnClick(func() {
-			chosen = it.op
+			a.queueEdit(d, func(d *editor) {
+				if d.buf.Version() == version {
+					a.liveTableEdit(d, first, end, it.op, r, k)
+				}
+			})
 		})
 	}
-	now := liveTableTarget{first, r, k, rows, cols}
-	if chosen < 0 {
-		d.liveMenu = now // the menu opening
-		return
-	}
-	if d.liveMenu != now {
-		return
-	}
-	d.liveMenu = liveTableTarget{}
-	d.cmds = append(d.cmds, func(d *editor) {
-		if _, nr, nc := liveTableShape(d.buf.Snapshot(), first, end); nr != rows || nc != cols {
-			return
-		}
-		a.liveTableEdit(d, first, end, chosen, r, k)
-	})
-	a.invalidate()
 }

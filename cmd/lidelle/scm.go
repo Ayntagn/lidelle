@@ -614,6 +614,11 @@ func (a *gitContext) scmList() {
 			a.refreshScmPanels()
 		}
 		items := a.scmRows()
+		if s.appearGen != s.rowsGen {
+			scope := [2]int{int(s.rowsSection), btoi(s.rowsTree)}
+			s.appear.note(len(items), func(i int) string { return items[i].key }, c.Now(), scope != s.appearScope)
+			s.appearGen, s.appearScope = s.rowsGen, scope
+		}
 		rows.Set(items)
 		if s.revealScope {
 			s.revealScope = false
@@ -1090,19 +1095,7 @@ func (a *gitContext) scmHeader(r scmRow) ui.Element {
 // just opened, or for a file just changed. The rows shown at first, or
 // once the section or the layout changes, show at once.
 func (a *gitContext) scmFade(row ui.Element, key string) {
-	c := ui.Current()
-	s := a.scm
-	now := c.Now()
-	if s.appearGen != s.rowsGen {
-		scope := [2]int{int(s.rowsSection), 0}
-		if s.rowsTree {
-			scope[1] = 1
-		}
-		rows := s.rows
-		s.appear.note(len(rows), func(i int) string { return rows[i].key }, now, scope != s.appearScope)
-		s.appearGen, s.appearScope = s.rowsGen, scope
-	}
-	if k := s.appear.shown(key, now); k < 1 {
+	if k := a.scm.appear.shown(key, ui.Current().Now()); k < 1 {
 		row.Style(style.Enter(style.Opacity(k)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: motionShow, Ease: ui.EaseOut}}))
 	}
 }

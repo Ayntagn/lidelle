@@ -604,6 +604,9 @@ func (a *app) activate(col *column, i int, focus bool) {
 		old.endSnippet()
 	}
 	if old := col.tab(); old != nil && old != col.tabs[i] {
+		if v := old.diff; v != nil && v.editing != nil {
+			v.editing.endCompose()
+		}
 		old.releaseMedia()
 	}
 	col.active = i
@@ -638,6 +641,11 @@ func (a *app) addRecent(p string) {
 }
 
 func (a *app) cancelEditorFocus() {
+	for _, col := range a.cols {
+		if col.holds == holdAsked {
+			col.holds = holdNone
+		}
+	}
 	for _, doc := range a.docs {
 		for _, ed := range doc.views {
 			ed.focusNext = false
@@ -652,13 +660,15 @@ func (a *app) focusTab(t *colTab) {
 	if a.pluginPick.open {
 		return
 	}
+	waiting := false
 	switch {
 	case t.term != nil:
 		t.term.focusView()
 	case t.view != nil:
 		t.view.focus()
 	case t.diff != nil:
-		t.diff.pane.Focus()
+		t.diff.focusNext = !t.diff.pane.Valid()
+		t.diff.pane.Focus(ui.FocusOptions{PreventScroll: true})
 	case t.tool != nil:
 		if t.tool.pane.Valid() {
 			t.tool.pane.Focus()
@@ -670,23 +680,22 @@ func (a *app) focusTab(t *colTab) {
 	case t.merge != nil:
 		if t.merge.ed != nil {
 			t.merge.ed.focusNext = true
-			t.merge.ed.area.Focus()
+			t.merge.ed.area.Focus(ui.FocusOptions{PreventScroll: true})
 		}
 	case t.ed.preview != nil:
-		t.ed.preview.focus()
+		v := t.ed.preview
+		v.focus()
+		waiting = v.focusNext
 	default:
 		t.ed.focusNext = true
-		t.ed.area.Focus()
-		// The column can hold the keyboard while its new editor loads.
-		// This keeps a closing picker from restoring focus to its old pane.
-		if !t.ed.area.Focused() {
-			if col, _ := a.locate(t); col != nil {
-				if col.body.Valid() {
-					col.body.Focus(ui.FocusOptions{PreventScroll: true})
-				} else {
-					col.holds = holdAsked
-				}
-			}
+		t.ed.area.Focus(ui.FocusOptions{PreventScroll: true})
+		waiting = !t.ed.area.Focused()
+	}
+	if waiting {
+		// The column stays active while its editor or preview mounts.
+		if col, _ := a.locate(t); col != nil {
+			col.holds = holdAsked
+			col.takeFocus()
 		}
 	}
 	a.focus = paneEditor
@@ -722,9 +731,16 @@ func (a *app) focusColumn() {
 	// focus asks for would come before the pointer is over this project,
 	// and let the tab go.
 	if col := a.column(); col.holds != holdNone && a.carried == nil {
-		col.holds = holdAsked
-		col.body.Focus()
+		col.takeFocus()
 		a.focus = paneEditor
+		a.invalidate()
+	}
+}
+
+func (col *column) takeFocus() {
+	col.body.Focus(ui.FocusOptions{PreventScroll: true})
+	if col.body.Focused() {
+		col.holds = holdHeld
 	}
 }
 
@@ -1173,8 +1189,7 @@ func (a *app) split(down bool) {
 func cloneEditor(d *editor) *editor {
 	ed := newEditor(d.document)
 	ed.sel, ed.caret = d.sel, d.caret
-	ed.vscroll.ScrollTo(0, d.vscroll.Y())
-	ed.hscroll.ScrollTo(d.hscroll.X(), 0)
+	ed.restoreScroll(d.hscroll.X(), d.vscroll.Y())
 	ed.wrap, ed.wrapGen = d.wrap, d.wrapGen
 	ed.live = d.live
 	if d.paged != nil && d.pageView != nil {
@@ -1247,6 +1262,10 @@ func (a *app) placeTab(t *colTab, to *column, at int, keepEmpty bool) {
 			}
 			return
 		}
+	}
+	if from != to && t.ed != nil {
+		a.hideEditor(t.ed)
+		t.ed.areaKept = false
 	}
 	from.take(i)
 	if from == to && at > i {
@@ -1369,6 +1388,9 @@ func (a *app) rememberTabs() {
 					ts.Sel, ts.ScrollX, ts.ScrollY, ts.Folds = ed.sel, ed.hscroll.X(), ed.vscroll.Y(), ed.foldLines()
 					if ed.hidden {
 						ts.ScrollY = ed.hiddenY
+					}
+					if ed.preview != nil && ed.preview.markdown != nil {
+						ts.ScrollY = a.savedReadingScroll(ed.preview.markdown)
 					}
 					ts.Wrap = a.ownWrap(ed.wrap, ed.wrapGen)
 					if s := ed.pageView; s != nil {
@@ -1496,8 +1518,7 @@ func (a *app) restoreEditor(ed *editor, ts settings.Tab) {
 	n := ed.buf.Len()
 	ed.sel = [2]int{min(max(ts.Sel[0], 0), n), min(max(ts.Sel[1], 0), n)}
 	ed.caret = ed.sel[1]
-	ed.vscroll.ScrollTo(0, ts.ScrollY)
-	ed.hscroll.ScrollTo(ts.ScrollX, 0)
+	ed.restoreScroll(ts.ScrollX, ts.ScrollY)
 	if ed.paged != nil && ts.Paged != nil {
 		s := ed.pagedView()
 		start, end := ed.paged.TextStart(), ed.paged.Size()
@@ -1511,15 +1532,13 @@ func (a *app) restoreEditor(ed *editor, ts settings.Tab) {
 	if len(ts.Folds) > 0 {
 		ed.folding.restore = slices.Clone(ts.Folds)
 	}
-	if ed.hidden {
-		ed.hiddenY, ed.hiddenPlaced = ts.ScrollY, false
-	}
 	if ts.Wrap != nil {
 		w := *ts.Wrap
 		ed.wrap, ed.wrapGen = &w, a.settings.WrapGen
 	}
 	ed.live = ts.Live
 	a.setPreview(ed, ts.Preview)
+	a.restoreReadingScroll(ed, ts.ScrollY)
 	if ts.Language != "" && ed.document.language == "" {
 		a.restoreDocumentLanguage(ed.document, ts.Language, ts.LanguagePlugin)
 	}

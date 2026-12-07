@@ -37,7 +37,7 @@ func withKeys(t *testing.T, a *app, src string) {
 	if len(km.Errors) > 0 {
 		t.Fatalf("%q", km.Errors)
 	}
-	a.keys, a.palette = km, nil
+	a.setKeys(km)
 }
 
 func TestKeymapChordInEditor(t *testing.T) {

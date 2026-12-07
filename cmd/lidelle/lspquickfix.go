@@ -109,6 +109,9 @@ func (a *app) followQuickFix(returningFocus *quickFixRequest) {
 	if q == nil {
 		return
 	}
+	if q.target.ed.areaInput || q.target.ed.pending != nil {
+		return
+	}
 	if !q.current(a) || q.picker == 0 && q != returningFocus && !q.target.ed.focusNext && !q.target.ed.area.Focused() {
 		a.closeQuickFix()
 		return

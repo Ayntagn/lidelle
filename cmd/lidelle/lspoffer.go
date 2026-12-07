@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"lidelle/internal/bg"
 	"lidelle/internal/plugin"
 	"lidelle/internal/remote"
 	"lidelle/internal/vfs"
@@ -225,7 +226,7 @@ func (a *app) offerServer(d *document) {
 		if program == "" {
 			return
 		}
-		go func() {
+		bg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			found, known := serverInstalled(ctx, root, program)
@@ -250,10 +251,10 @@ func (a *app) offerServer(d *document) {
 					a.tell(note{message: locales.LspMissing(p.Title(), name, sc.Install)})
 				}
 			})
-		}()
+		})
 		return
 	}
-	go func() {
+	bg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		entries, ok := indexForServers(ctx)
@@ -286,7 +287,7 @@ func (a *app) offerServer(d *document) {
 				a.tell(note{message: locales.LspMissing(serverName(e), e.Detect, e.Install)})
 			}
 		})
-	}()
+	})
 }
 
 // offServer is the server for lang of a bundled plugin that is off, as it

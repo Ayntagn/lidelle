@@ -410,13 +410,7 @@ func (a *app) pagedEditorView(d *editor) {
 			mods         ui.Modifiers
 		}
 		mounted := func() bool { return area.Valid() && d.paged != nil && d.pageView == s }
-		ui.Watch(func() paneUpdate {
-			if !mounted() {
-				return paneUpdate{}
-			}
-			return paneUpdate{a.uiChanges(), s.buf.Edits(), size.Get(), wrapped.Get(),
-				d.hscroll.X(), d.vscroll.Y(), d.hscroll.MaxX(), area.Focused(), c.Modifiers()}
-		}, func(v, _ paneUpdate) {
+		apply := func(v paneUpdate) {
 			if !mounted() || !a.editorIsShown(d) {
 				return
 			}
@@ -573,6 +567,28 @@ func (a *app) pagedEditorView(d *editor) {
 				a.fail("%s", s.err.Error())
 				s.err = nil
 			}
+		}
+		var current paneUpdate
+		update := ui.OnFrame(func(frame ui.Frame) bool {
+			a.noteFrame(frame.Now)
+			apply(current)
+			return false
+		})
+		d.requestFrame = update.Start
+		ui.OnCleanup(func() {
+			if d.area == area.Element {
+				d.requestFrame = nil
+			}
+		})
+		ui.Watch(func() paneUpdate {
+			if !mounted() {
+				return paneUpdate{}
+			}
+			return paneUpdate{a.uiChanges(), s.buf.Edits(), size.Get(), wrapped.Get(),
+				d.hscroll.X(), d.vscroll.Y(), d.hscroll.MaxX(), area.Focused(), c.Modifiers()}
+		}, func(next, _ paneUpdate) {
+			current = next
+			update.Start()
 		})
 	})
 }

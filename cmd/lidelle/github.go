@@ -332,6 +332,9 @@ func (a *gitContext) githubOverview() *git.GHOverview {
 
 // refreshGitHubNow asks GitHub again, at once.
 func (a *gitContext) refreshGitHubNow() {
+	if a.git.gh.refreshing() {
+		return
+	}
 	a.git.gh.gen++
 	a.app.invalidate()
 }
@@ -2467,7 +2470,7 @@ func (a *app) githubProblem(ctx *gitContext) {
 // with a ring that turns at its start, so that the click shows at once
 // however long GitHub takes; its words keep their place.
 func (a *app) ghRetryButton(ctx *gitContext, primary bool) {
-	busy := ctx.git.gh.refreshing() && a.online()
+	busy := func() bool { a.uiChanges(); return ctx.git.gh.refreshing() && a.online() }
 	ui.Box().Key("gh-retry").Style(style.Width(style.Fill)).Children(func() {
 		var b ui.Element
 		if primary {
@@ -2478,14 +2481,14 @@ func (a *app) ghRetryButton(ctx *gitContext, primary bool) {
 		b.Style(style.Width(style.Fill)).Disabled(busy)
 		pressPose(b)
 		b.OnClick(func() { ctx.refreshGitHubNow(); a.changed() })
-		if busy {
+		ui.Show(busy, func() {
 			col := a.pal.muted
 			if primary {
 				col = style.Palette.AccentText
 			}
 			ui.Row().Key("busy").Style(style.Position(style.Absolute), style.Left(10), style.Top(0), style.Bottom(0), style.Align(style.Center)).PassThrough(true).Style(revealFade).
 				Children(func() { a.ghBusyMark(12, col) })
-		}
+		})
 	})
 }
 

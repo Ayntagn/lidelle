@@ -76,19 +76,18 @@ func (a *app) diffViewUI(v *diffView) {
 // diffBodyUI is a diff with the panel of its files beside it when it is a
 // commit's.
 func (a *app) diffBodyUI(v *diffView) {
-	if !a.showsCommitFiles(v) {
+	if v.commit == nil {
 		a.diffPaneUI(v)
 		return
 	}
 	row := ui.Row().Key("diff-files").Style(style.Width(style.Fill), style.Height(style.Fill))
-	width := row.Bounds().W
-	if width > 0 && width < commitFilesLeast+diffLeast {
-		row.Children(func() { a.diffPaneUI(v) })
-		return
-	}
+	size := row.Size()
 	row.Children(func() {
 		ui.Box().Key("diff-main").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() { a.diffPaneUI(v) })
-		a.commitFilesUI(v, width)
+		ui.Show(func() bool {
+			a.uiChanges()
+			return a.showsCommitFiles(v) && size.Get().Width >= commitFilesLeast+diffLeast
+		}, func() { a.commitFilesUI(v, size) })
 	})
 }
 
@@ -145,12 +144,12 @@ func (v *diffView) revealFile(f *diffFile) {
 }
 
 // commitFilesUI is the virtual list of files changed by the commit.
-func (a *app) commitFilesUI(v *diffView, width float32) {
+func (a *app) commitFilesUI(v *diffView, size ui.Reader[ui.Size]) {
 	p, t := a.pal, &v.tree
 	paneWidth := func() float32 {
 		a.uiChanges()
 		w := a.window.CommitFilesWidth
-		if width > 0 {
+		if width := size.Get().Width; width > 0 {
 			w = clamp(w, commitFilesLeast, max(width-diffLeast, commitFilesLeast))
 		}
 		return w
@@ -239,6 +238,7 @@ func (a *app) commitFilesUI(v *diffView, width float32) {
 			}
 		})
 		a.splitter(edgeLeft, func(d float32) {
+			width := size.Peek().Width
 			a.window.CommitFilesWidth = clamp(paneWidth()-d, commitFilesLeast, max(width-diffLeast, commitFilesLeast))
 			a.changed()
 		})

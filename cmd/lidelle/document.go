@@ -240,8 +240,9 @@ type editor struct {
 	// pending is a selection the app asked for, which the next frame
 	// makes, scrolling the editor to it, nearer its top when center is
 	// set (selectRange).
-	pending *[2]int
-	center  bool
+	pending      *[2]int
+	center       bool
+	requestFrame func()
 	// quiet has the next frame make the pending selection without
 	// scrolling to it, as selecting all does.
 	quiet bool
@@ -269,11 +270,13 @@ type editor struct {
 	// hiddenOff where that line showed, which a new text area, whose
 	// rows' heights are estimates, puts it back at; hiddenPlaced tells
 	// they are known, unlike for a tab restored out of sight.
-	hidden       bool
-	hiddenY      float32
-	hiddenAt     int
-	hiddenOff    float32
-	hiddenPlaced bool
+	// hiddenFraction restores a position within the line after Reading view.
+	hidden         bool
+	hiddenY        float32
+	hiddenAt       int
+	hiddenOff      float32
+	hiddenFraction float32
+	hiddenPlaced   bool
 	// focusNext repeats a focus request after a hidden editor is built again.
 	focusNext bool
 	// pressing is set while a pointer button pressed on the text is down.
@@ -282,13 +285,12 @@ type editor struct {
 	// to show the edits made after this one's text was read, -1 for none.
 	lateLine int
 	lateY    float32
-	// areaCol is the column whose last build, areaBuild, made the editor's
-	// text area, shown or kept out of sight, and areaKept tells that the
-	// area showing is the one that build made, not a new one. seenBuild
-	// is the last build that showed it.
-	areaCol              *column
-	areaBuild, seenBuild int
-	areaKept             bool
+	// areaCol owns the text area, which can stay mounted out of sight.
+	// areaKept reports whether it stayed mounted since the editor was hidden.
+	// seenBuild is the last time it was shown, for evicting hidden tabs.
+	areaCol   *column
+	areaKept  bool
+	seenBuild int
 	// shownFrame is the frame the editor came back in sight, and
 	// coverFrame one that covers it as its new text area scrolls to its
 	// selection, not knowing where it is.
@@ -298,11 +300,6 @@ type editor struct {
 	// reloaded is where the file read again last changed the text, which
 	// the next frame keeps the line at the top of the view on.
 	reloaded *reloadShift
-	// pinFrame is the frame that gave the text area a selection the view
-	// is not to follow, 0 for none, and pinY where the editor was scrolled
-	// then, which the frame after puts back.
-	pinFrame int
-	pinY     float32
 	// preview shows a rendered document in the editor's place,
 	// nil while it shows the text.
 	preview *viewer
@@ -323,8 +320,6 @@ type editor struct {
 	// liveScroll is how far the next frame scrolls, as Live Preview's
 	// last asked.
 	liveScroll float32
-	// liveMenu is the table and its cell the menu of a cell opened on.
-	liveMenu liveTableTarget
 	// liveRanges and liveObjects are the ranges and the objects of Live
 	// Preview's last frame, kept for the next to fill again.
 	liveRanges  []editorRange
@@ -654,6 +649,14 @@ func (d *editor) editedAt(snap ui.TextSnapshot) (int, bool) {
 // center is set or they are out of view.
 func (d *editor) selectRange(start, end int, center bool) {
 	d.pending, d.center, d.typedSel = &[2]int{start, end}, center, false
+	if d.requestFrame != nil {
+		d.requestFrame()
+	}
+}
+
+func (d *editor) restoreScroll(x, y float32) {
+	d.hidden, d.hiddenY, d.hiddenPlaced = true, y, false
+	d.hscroll.ScrollTo(x, 0)
 }
 
 // landFor is how long the line a jump lands on stays lit.

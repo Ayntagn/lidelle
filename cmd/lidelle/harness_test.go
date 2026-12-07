@@ -24,20 +24,18 @@ func TestGitPollingUsesFrameClock(t *testing.T) {
 
 func TestSettleWaitsForBackgroundWork(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		after      time.Duration
-		idleFrames int
-		work       time.Duration
+		name  string
+		after time.Duration
+		work  time.Duration
 	}{
 		{name: "slow job", work: 11 * time.Second},
-		{name: "idle frame", idleFrames: 3, work: time.Second},
+		{name: "idle frame", after: 530 * time.Millisecond, work: time.Second},
 		{name: "last timed frame", after: 490 * time.Millisecond, work: time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a := &app{}
-				start, last := time.Now(), time.Time{}
-				frames := 0
+				start := time.Now()
 				started, applied := false, false
 				done := make(chan struct{})
 				defer func() {
@@ -47,21 +45,19 @@ func TestSettleWaitsForBackgroundWork(t *testing.T) {
 					}
 				}()
 				tt := newUITester(func() {
-					c := ui.Current()
-					a.setServices(c)
-					a.drain()
-					if c.Now() != last {
-						last, frames = c.Now(), 0
-					}
-					frames++
-					if !started && c.Now().Sub(start) >= tc.after && frames >= tc.idleFrames {
+					a.setServices(ui.Current())
+					ui.OnFrame(func(f ui.Frame) bool {
+						if f.Now.Sub(start) < tc.after {
+							return true
+						}
 						started = true
 						bg.Go(func() {
 							defer close(done)
 							time.Sleep(tc.work)
 							a.post(func() { applied = true })
 						})
-					}
+						return false
+					})
 				}, 100, 100)
 				hs := &harness{t: t, a: a, tt: tt}
 				hs.settle()
@@ -86,25 +82,26 @@ func TestSettleWaitsForSlowPolls(t *testing.T) {
 		var jobs sync.WaitGroup
 		defer func() { jobs.Wait(); synctest.Wait() }()
 		tt := newUITester(func() {
-			c := ui.Current()
-			a.setServices(c)
-			a.drain()
-			for i := range polls {
-				p := &polls[i]
-				if p.running || a.gitNow().Sub(p.read) < statusEvery {
-					continue
-				}
-				p.running = true
-				jobs.Add(1)
-				bg.Go(func() {
-					defer jobs.Done()
-					time.Sleep(p.work)
-					a.post(func() {
-						p.read, p.running = a.gitNow(), false
-						p.results++
+			a.setServices(ui.Current())
+			ui.OnFrame(func(ui.Frame) bool {
+				for i := range polls {
+					p := &polls[i]
+					if p.running || a.gitNow().Sub(p.read) < statusEvery {
+						continue
+					}
+					p.running = true
+					jobs.Add(1)
+					bg.Go(func() {
+						defer jobs.Done()
+						time.Sleep(p.work)
+						a.post(func() {
+							p.read, p.running = a.gitNow(), false
+							p.results++
+						})
 					})
-				})
-			}
+				}
+				return true
+			})
 		}, 100, 100)
 		hs := &harness{t: t, a: a, tt: tt}
 		hs.settle()

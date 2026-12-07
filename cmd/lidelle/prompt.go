@@ -285,6 +285,7 @@ func (a *app) confirmSheet(cf *confirm) {
 			}
 			if cf.check != "" {
 				ui.Checkbox(checked, cf.check).Key("confirm-check").OnShortcut(0, ui.KeyEnter, func() { run(cf.run) })
+				ui.Watch(checked.Get, func(on, _ bool) { cf.checked = on })
 			}
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 				padding := s.Dynamic(func() s.Attr {

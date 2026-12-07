@@ -80,6 +80,11 @@ func (a *app) textKeys(in ui.Element) ui.Element {
 	return a.takeKeys(in, placeInput, nil)
 }
 
+func (a *app) setKeys(keys *keymap.Map) {
+	a.keys, a.chord, a.palette, a.hints = keys, nil, nil, nil
+	a.changed()
+}
+
 // chording reports whether a chord waits for its next key, or a key the
 // keymap took is still down. The editor and the text fields take no text
 // meanwhile: the system types the text of a key into them, on macOS,
@@ -118,7 +123,9 @@ func (a *app) keyStroke(s keymap.Stroke, where keyPlace) bool {
 		a.chord = seq
 	case b != nil:
 		a.chord = nil
-		a.keyedAt = a.frameAt
+		if a.services != nil {
+			a.keyedAt = a.services.Now()
+		}
 		bd := *b
 		a.post(func() { a.runBinding(bd.Command, bd.Args, where) })
 	case len(a.chord) > 0:
@@ -494,8 +501,10 @@ func (a *app) pumpChain() {
 			return
 		}
 		if d := a.activeEditor(); d != nil && len(d.cmds) > 0 {
-			// Made as the editor is built: the next frame goes on.
-			a.invalidate()
+			// The editor publishes its edits after the frame runs them.
+			if d.requestFrame != nil {
+				d.requestFrame()
+			}
 			return
 		}
 		step := a.chain[0]

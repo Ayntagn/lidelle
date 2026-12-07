@@ -218,6 +218,7 @@ func TestGitHubRowsComeIn(t *testing.T) {
 	gp.collapsed["issues"] = true
 	hs.settle()
 	gp.collapsed["issues"] = false
+	hs.a.changed()
 	step(hs.tt)
 	if k := gp.appear.shown("issues:4", hs.tt.Now()); k >= 1 {
 		t.Errorf("a row of a section opened shows at once (%v)", k)
@@ -659,11 +660,12 @@ func TestGitHubChecksCrossfade(t *testing.T) {
 	next.PRs[1].Checks = git.ChecksPass
 	o = next
 	hs.a.repository().refreshGitHubNow()
-	for range 30 {
+	for deadline := time.Now().Add(settleTimeout); time.Now().Before(deadline); {
 		step(hs.tt)
 		if _, ok := gp.checks[8]; ok {
 			break
 		}
+		time.Sleep(time.Millisecond)
 	}
 	w, ok := gp.checks[8]
 	if !ok || w.from != git.ChecksPending {

@@ -787,6 +787,7 @@ func TestSessionsNewRowOpensItsPlace(t *testing.T) {
 	s.ID, s.Title, s.Updated = "new", "fix new", time.Now().Add(time.Minute)
 	st.sessions = append([]agents.Session{s}, st.sessions...)
 	st.version++
+	a.changed()
 	hs.tt.Frame()
 	hs.tt.Advance(motionShow / 2)
 	hs.tt.Frame()
@@ -837,6 +838,7 @@ func TestSessionsStateWordSlidesIn(t *testing.T) {
 	runs = true
 	mu.Unlock()
 	a.sessions.running = map[string]hcAgent{liveKey(agents.Claude, "here"): {addr: "t1", harness: agents.Claude, state: termstatus.StatusWorking}}
+	a.changed()
 	hs.tt.Frame()
 	hs.tt.Advance(motionShow / 2)
 	hs.tt.Frame()
@@ -884,8 +886,9 @@ func TestSessionsDroppedRowClosesItsPlace(t *testing.T) {
 		before, _ := hs.tt.Find(under.Label())
 		st.sessions = []agents.Session{under}
 		st.version++
+		a.changed()
 		hs.tt.Frame()
-		hs.tt.Advance(motionShow / 2)
+		hs.tt.Advance(motionLeave / 2)
 		hs.tt.Frame()
 		mid, _ := hs.tt.Find(under.Label())
 		if !hs.tt.HasText(top.Label()) {
@@ -1079,6 +1082,7 @@ func TestSessionsUpSkipsALeavingRow(t *testing.T) {
 	}
 	st.sessions = []agents.Session{st.sessions[0], st.sessions[2]}
 	st.version++
+	hs.a.changed()
 	hs.tt.Frame()
 	hs.tt.Key(0, ui.KeyUp)
 	for range 3 {

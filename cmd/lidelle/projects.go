@@ -298,6 +298,7 @@ func (f *frame) activate(h *desktop) {
 		return
 	}
 	if old := f.active; old != nil {
+		f.m.shareSidebar(old.a)
 		old.a.closeWave2AResources()
 		old.a.autoSaveAll()
 		old.a.blurred = true

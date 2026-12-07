@@ -29,9 +29,12 @@ type codeLensBatch struct {
 }
 
 func (d *document) currentLenses() []codeLensBatch {
-	d.lenses = slices.DeleteFunc(d.lenses, func(b codeLensBatch) bool {
+	expired := func(b codeLensBatch) bool {
 		return b.version != d.buf.Version() || b.generation != b.owner.Generation()
-	})
+	}
+	if slices.ContainsFunc(d.lenses, expired) {
+		return slices.DeleteFunc(slices.Clone(d.lenses), expired)
+	}
 	return d.lenses
 }
 
@@ -127,38 +130,61 @@ func (a *app) codeLensGaps(d *editor, g geometry) {
 	}
 }
 
-func (a *app) drawCodeLenses(d *editor, g geometry, textX, height float32) {
-	if len(g.gaps) == 0 {
-		return
+func (a *app) codeLensesView(d *editor, area *editorSurface) {
+	yAt := func(line int) float32 {
+		g := area.lensGeometry
+		return editorPadY + g.top(line) - g.gaps[line] - d.vscroll.Y()
 	}
 	ui.Box().Key("code-lenses").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0), s.Overflow(s.Clip)).PassThrough(true).Children(func() {
-		for line := range g.gaps {
-			y := editorPadY + g.top(line) - g.gaps[line] - d.vscroll.Y()
-			if y < float32(len(d.sticky))*a.font.lineH || y >= height {
-				continue
+		ui.For(func() []int {
+			area.frame.Get()
+			var lines []int
+			for line := range area.lensGeometry.gaps {
+				y := yAt(line)
+				if y >= float32(len(d.sticky))*a.font.lineH && y < d.lastView.H {
+					lines = append(lines, line)
+				}
 			}
-			ui.Row().Key(fmt.Sprint("lens-line:", line)).Style(s.Position(s.Absolute), s.Left(textX), s.Top(y), s.Height(a.font.lineH), s.Gap(8)).Children(func() {
-				a.codeLensButtons(d, line)
+			slices.Sort(lines)
+			return lines
+		}, func(line int) int { return line }, func(line int) {
+			ui.Row().Style(s.Position(s.Absolute),
+				s.Left(func() float32 { area.frame.Get(); return d.textX }),
+				s.Top(func() float32 { area.frame.Get(); return yAt(line) }),
+				s.Height(func() float32 { area.frame.Get(); return a.font.lineH }), s.Gap(8)).Children(func() {
+				a.codeLensButtons(d, area, line)
 			})
-		}
+		})
 	})
 }
 
-func (a *app) codeLensButtons(d *editor, line int) {
-	for _, batch := range d.currentLenses() {
-		for _, item := range batch.items {
-			if item.Line != line {
-				continue
-			}
-			// A press must expire when its document, runtime, or command changes.
-			key := fmt.Sprintf("%p:%d:%d:%s:%s:%s", batch.owner, batch.generation, batch.version, item.ID, item.Command, item.Arg)
-			button := ui.ButtonBase().Key(key).Style(s.Height(a.font.lineH), s.Cursor(s.CursorPointer)).Label(item.Title)
-			button.Children(func() {
-				ui.Text(item.Title).Style(s.FontSize(a.font.size*0.85), s.TextColor(a.pal.muted))
-			})
-			button.OnClick(func() {
-				a.runCodeLens(d.document, batch, item)
-			})
-		}
+func (a *app) codeLensButtons(d *editor, area *editorSurface, line int) {
+	// A press expires when its document, runtime or command changes.
+	type action struct {
+		owner               *plugin.Plugin
+		generation, version uint64
+		item                codeLens
 	}
+	ui.For(func() []action {
+		area.frame.Get()
+		var actions []action
+		for _, batch := range d.currentLenses() {
+			for _, item := range batch.items {
+				if item.Line == line {
+					actions = append(actions, action{batch.owner, batch.generation, batch.version, item})
+				}
+			}
+		}
+		return actions
+	}, func(lens action) action { return lens }, func(lens action) {
+		button := ui.ButtonBase().Style(s.Height(s.Fill), s.Cursor(s.CursorPointer)).Label(lens.item.Title).KeepFocus()
+		button.Children(func() {
+			ui.Text(lens.item.Title).Style(s.FontSize(func() float32 { area.frame.Get(); return a.font.size * 0.85 }),
+				s.TextColor(func() s.Color { a.uiChanges(); return a.pal.muted }))
+		})
+		button.OnClick(func() {
+			batch := codeLensBatch{owner: lens.owner, generation: lens.generation, version: lens.version}
+			a.runCodeLens(d.document, batch, lens.item)
+		})
+	})
 }

@@ -310,15 +310,15 @@ func (k *crumbsPicker) filterHeadings(o *headingOutline) *headingFilter {
 // headingsTree keeps the filter and keyed rows mounted while typing.
 func (a *app) headingsTree(d *editor) {
 	k := &a.crumbs
-	o, chain := a.headingCrumbs(d)
-	if o == nil {
+	o := a.headingsOf(d.document)
+	if len(o.heads) == 0 {
 		crumbNote(locales.CrumbsNoHeadings())
 		return
 	}
-	here := -1
-	if len(chain) != 0 {
-		here = chain[len(chain)-1]
-	}
+	// The file's caret determines the initial tree selection, even when
+	// the breadcrumb shows where its Reading view is scrolled.
+	snap := d.buf.Snapshot()
+	here := o.headingAt(snap.LineAt(min(d.sel[1], snap.Len())))
 	query := ui.NewSignal(k.query)
 	selected := ui.NewSignal(here)
 	k.selectedHeading = selected

@@ -108,12 +108,7 @@ func TestWorkbenchShortcutsShowAndRebindAcrossSurfaces(t *testing.T) {
 	if got := barItem(t, m, "View", cmd.label).Accelerator; got != cmd.accel || got == "" {
 		t.Fatalf("menu accelerator %q for %s", got, cmd.id)
 	}
-	var err error
-	a.keys, err = keymap.Parse([]byte(`[{"key":"alt+cmd+i","command":"-view.inspector"},{"key":"ctrl+cmd+i","command":"view.inspector"}]`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.hints, a.palette = nil, nil
+	withKeys(t, a, `[{"key":"alt+cmd+i","command":"-view.inspector"},{"key":"ctrl+cmd+i","command":"view.inspector"}]`)
 	m = a.menu(false, func(id string, _ *mygo.Window) { a.run(id) })
 	st := keymap.Stroke{Mods: ui.Ctrl | ui.Super, Key: ui.KeyI}
 	if got := barItem(t, m, "View", cmd.label).Accelerator; got != st.Accel() {

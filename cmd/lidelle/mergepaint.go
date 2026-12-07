@@ -51,9 +51,7 @@ func (a *app) mergeViewUI(v *mergeView) {
 			y0, y1, y2 float32
 			focused    bool
 		}
-		ui.Watch(func() mergeUpdate {
-			return mergeUpdate{a.uiChanges(), page.doc.buf.Edits(), v.panes[0].scroll.Y(), v.panes[1].scroll.Y(), v.panes[2].scroll.Y(), v.panes[1].area.Focused()}
-		}, func(st, _ mergeUpdate) {
+		update := ui.OnFrame(func(ui.Frame) bool {
 			if page.doc.buf.Version() != v.gen {
 				v.syncRegions()
 			}
@@ -61,7 +59,7 @@ func (a *app) mergeViewUI(v *mergeView) {
 				if !a.prefs().Vim {
 					vimReset(d)
 				}
-				if st.focused {
+				if v.panes[1].area.Focused() {
 					v.doc.typist = d
 				}
 				d.observe()
@@ -79,17 +77,24 @@ func (a *app) mergeViewUI(v *mergeView) {
 				}
 			}
 			a.syncMergePanes(v)
+			return false
 		})
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill),
-			style.Background(func() style.Color { a.uiChanges(); return a.pal.editor })).Children(func() {
-			ui.Dynamic(func() { a.uiChanges(); a.mergeHead(v) })
-			ui.Dynamic(func() { a.uiChanges(); a.mergeActions(v) })
+		ui.Watch(func() mergeUpdate {
+			return mergeUpdate{a.uiChanges(), page.doc.buf.Edits(), v.panes[0].scroll.Y(), v.panes[1].scroll.Y(), v.panes[2].scroll.Y(), v.panes[1].area.Focused()}
+		}, func(_, _ mergeUpdate) { update.Start() })
+		body := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill),
+			style.Background(func() style.Color { a.uiChanges(); return a.pal.editor }))
+		size := body.Size()
+		body.Children(func() {
+			ui.Dynamic(func() { a.uiChanges(); a.mergeHead(v, size.Get().Width) })
+			ui.Dynamic(func() { a.uiChanges(); a.mergeActions(v, size.Get().Width) })
 			ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
-				a.mergePane(v, 0, v.oursLabel(), v.oursTip())
-				ui.Dynamic(func() { a.uiChanges(); a.mergeGutter(v, 0) })
-				a.mergePane(v, 1, v.resultLabel(), v.resultTip())
-				ui.Dynamic(func() { a.uiChanges(); a.mergeGutter(v, 1) })
-				a.mergePane(v, 2, v.theirsLabel(), v.theirsTip())
+				layout := ui.NewSignal(uint64(0))
+				a.mergePane(v, 0, v.oursLabel(), v.oursTip(), layout)
+				ui.Dynamic(func() { a.uiChanges(); layout.Get(); a.mergeGutter(v, 0) })
+				a.mergePane(v, 1, v.resultLabel(), v.resultTip(), layout)
+				ui.Dynamic(func() { a.uiChanges(); layout.Get(); a.mergeGutter(v, 1) })
+				a.mergePane(v, 2, v.theirsLabel(), v.theirsTip(), layout)
 			})
 		})
 	})
@@ -101,7 +106,7 @@ func (a *app) mergeViewUI(v *mergeView) {
 // As the window narrows, the file actions go one by one into the
 // overflow menu, the least needed first, each only once the row would
 // not hold it, as the status bar's parts go.
-func (a *app) mergeHead(v *mergeView) {
+func (a *app) mergeHead(v *mergeView, width float32) {
 	c := ui.Current()
 	p := a.pal
 	resolved := a.mergeResolved(v)
@@ -150,12 +155,6 @@ func (a *app) mergeHead(v *mergeView) {
 	head := ui.Column().Key("merge-head").Style(style.Background(p.chrome))
 	head.Children(func() {
 		row := ui.Row().Key("merge-head-row").Style(style.Height(34), style.Padding(0, 10, 0, 10), style.Gap(8), style.Align(style.Center))
-		// The row's room, as the last frame laid it out — a frame behind,
-		// as the panel's title and the commit message have it.
-		width := row.Bounds().W
-		if width <= 0 {
-			width = c.Size().Get().Width
-		}
 		// What the row holds besides them: its padding, the icon, the
 		// name, and the divider between Apply and the rest. The tip's
 		// gaps and the name's weight the measures miss go in too.
@@ -300,16 +299,10 @@ func (a *app) mergeHead(v *mergeView) {
 // mergeActions is the bar of the conflict chosen, or of the file once it
 // stands resolved. Its actions go into its overflow menu one by one as
 // the window narrows, as the head's do.
-func (a *app) mergeActions(v *mergeView) {
-	c := ui.Current()
+func (a *app) mergeActions(v *mergeView, width float32) {
 	p := a.pal
 	resolved := a.mergeResolved(v)
 	row := ui.Row().Key("merge-actions-row").Style(style.Height(30), style.Padding(0, 10, 0, 6), style.Gap(6), style.Align(style.Center), style.Background(p.chrome))
-	// The row's room, as the last frame laid it out — a frame behind.
-	width := row.Bounds().W
-	if width <= 0 {
-		width = c.Size().Get().Width
-	}
 	button := func(label string) float32 { return mergeTextButtonW(label) }
 	var acts []*mergeAction
 	add := func(rank int, label, tip string, act func()) {
@@ -580,13 +573,13 @@ func (a *app) mergeIconButton(key string, icon *ui.SVG, label, tip string) ui.El
 // mergePane is one of the three panes of a merge: its label over a pane
 // that scrolls its text both ways, the conflicts marked in it. Pane 1,
 // the result, is the one edited.
-func (a *app) mergePane(v *mergeView, k int, label, tip string) {
+func (a *app) mergePane(v *mergeView, k int, label, tip string, layout *ui.Signal[uint64]) {
 	buf := v.paneBuf(k)
 	if buf == nil {
 		return
 	}
 	pane := &v.panes[k]
-	ui.Column().Key(fmt.Sprintf("merge-pane-%d", k)).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+	ui.Column().Key(fmt.Sprintf("merge-pane-%d", k)).Style(style.Grow(1), style.Width(0), style.MinWidth(0)).Children(func() {
 		ui.Row().Key(fmt.Sprintf("merge-head-%d", k)).Style(style.Height(20), style.Padding(0, 8, 0, diffRailW+8),
 			style.Align(style.Center), style.Background(func() style.Color { a.uiChanges(); return a.pal.chrome })).Label(label).Tooltip(tip).Children(func() {
 			ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(600), style.LetterSpacing(0.4),
@@ -617,6 +610,31 @@ func (a *app) mergePane(v *mergeView, k int, label, tip string) {
 				return true
 			}).Draw(func(pt *ui.Painter, r ui.Rect) { a.paintMergeRegions(pt, v, k, r) })
 			wrapped := area.TrackLines()
+			type measureKey struct {
+				version uint64
+				font    codeFont
+				width   float32
+				wrap    bool
+			}
+			var measuring measureKey
+			var waitLayout bool
+			measure := ui.OnFrame(func(ui.Frame) bool {
+				if !measuring.wrap || !area.Valid() || measuring.width <= 0 {
+					return false
+				}
+				if waitLayout {
+					waitLayout = false
+					return true
+				}
+				pane.lines = wrapped.Peek()
+				a.layOutMergeLines(v, k, measuring.version, measuring.width)
+				area.Repaint()
+				if !pane.sweeping {
+					a.invalidate()
+				}
+				return pane.sweeping
+			})
+			measure.Stop()
 			if k == 1 {
 				d := v.ed
 				d.area, d.scrollEl = area.Element, horizontal
@@ -664,11 +682,11 @@ func (a *app) mergePane(v *mergeView, k int, label, tip string) {
 				pane.viewH = now.size.Height
 				v.viewW, v.viewH = now.size.Width, now.size.Height
 				contentW := now.size.Width
-				if a.wrapsMerge(v) {
+				wrap := a.wrapsMerge(v)
+				if wrap {
 					if pane.hscroll.X() != 0 {
 						pane.hscroll.ScrollTo(0, 0)
 					}
-					a.layOutMergeLines(v, k, buf.Version(), contentW)
 				} else {
 					if pane.wideVer != buf.Version()+1 {
 						pane.wideVer = buf.Version() + 1
@@ -690,6 +708,13 @@ func (a *app) mergePane(v *mergeView, k int, label, tip string) {
 						area.Focus(ui.FocusOptions{PreventScroll: true})
 					}
 				}
+				next := measureKey{now.ver, a.font, contentW, wrap}
+				if next != measuring {
+					measuring, waitLayout = next, true
+					pane.laidW, pane.sweeping = -1, wrap && contentW > 0
+					measure.Start()
+				}
+				layout.Set(layout.Peek() + 1)
 				area.ScrollbarInsets(style.Pad(2, max(0, now.maxX-now.x)+2, 2, 0))
 				area.Repaint()
 			})

@@ -256,6 +256,41 @@ func (l *editorLayout) indexAt(x, y float32) int {
 	return start + p.indexAt(x, y-l.Top(i)-l.gap(i))
 }
 
+func (l *editorLayout) verticalIndex(at int, x float32, down bool) int {
+	line := l.snap.LineAt(at)
+	start, _ := l.snap.LineRange(line)
+	p := l.paragraph(line)
+	if len(p.rows) == 0 {
+		return at
+	}
+	row := sort.Search(len(p.rows), func(i int) bool { return p.rows[i] > at-start }) - 1
+	if down {
+		row++
+		if row >= len(p.rows) {
+			line++
+			row = 0
+		}
+	} else {
+		row--
+		if row < 0 {
+			line--
+		}
+	}
+	if line < 0 || line >= l.Count() {
+		return at
+	}
+	start, _ = l.snap.LineRange(line)
+	p = l.paragraph(line)
+	if len(p.rows) == 0 {
+		return start
+	}
+	if row < 0 {
+		row = len(p.rows) - 1
+	}
+	_, y, h := p.caret(p.rows[row])
+	return start + p.indexAt(x, y+h/2)
+}
+
 func (l *editorLayout) paragraph(i int) editorParagraph {
 	if i < 0 || i >= l.Count() || l.font.size <= 0 {
 		return editorParagraph{}
