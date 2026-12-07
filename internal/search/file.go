@@ -18,6 +18,7 @@ var parallelFile = make(chan struct{}, 1)
 type fileScanBlockResult struct {
 	data     []byte
 	matches  []Match
+	size     int
 	lines    int
 	column   int
 	fallback bool
@@ -26,7 +27,7 @@ type fileScanBlockResult struct {
 
 // ScanFile visits matches in a regular file of the given size, from byte
 // zero. Large ASCII files can scan in parallel. A chunk that needs the
-// streaming scanner hands off at its first match position.
+// streaming scanner hands off at its first normalized byte offset.
 func (p Literal) ScanFile(ctx context.Context, file *os.File, size int64, opts ScanOptions, visit func(Match) bool) error {
 	stream := func() error {
 		return p.Scan(ctx, io.NewSectionReader(file, 0, size), opts, visit)
@@ -46,8 +47,8 @@ func (p Literal) ScanFile(ctx context.Context, file *os.File, size int64, opts S
 	if err != nil || processed < 0 {
 		return err
 	}
-	// Chunks accepted before the handoff contained neither a stripped BOM
-	// nor normalized line endings, so their offsets still agree.
+	// The streaming scan has to see the preceding text for word boundaries,
+	// line positions and non-overlapping matches.
 	return p.Scan(ctx, io.NewSectionReader(file, 0, size), opts, func(m Match) bool {
 		return m.Start < processed || visit(m)
 	})
@@ -71,7 +72,7 @@ func (p Literal) scanFileBlocks(ctx context.Context, file *os.File, size int, op
 	for i := range results {
 		results[i].data = make([]byte, fileScanBlock+2*margin)
 	}
-	line, column := 0, 0
+	position, line, column := 0, 0, 0
 	for offset := 0; offset < size; offset += min(size-offset, workers*fileScanBlock) {
 		if err := ctx.Err(); err != nil {
 			return -1, err
@@ -88,7 +89,7 @@ func (p Literal) scanFileBlocks(ctx context.Context, file *os.File, size int, op
 				data := result.data[:right-left]
 				_, result.err = file.ReadAt(data, int64(left))
 				if result.err == nil {
-					p.scanASCIIBlock(result, data, begin-left, end-left, left, opts)
+					p.scanASCIIBlock(result, data, begin-left, end-left, opts)
 				}
 			})
 		}
@@ -96,7 +97,7 @@ func (p Literal) scanFileBlocks(ctx context.Context, file *os.File, size int, op
 		for i := range results[:count] {
 			result := &results[i]
 			if result.err == io.EOF || result.fallback {
-				return offset + i*fileScanBlock, nil
+				return position, nil
 			}
 			if result.err != nil {
 				return -1, result.err
@@ -111,10 +112,13 @@ func (p Literal) scanFileBlocks(ctx context.Context, file *os.File, size int, op
 					}
 					match.Line += line
 				}
+				match.Start += position
+				match.End += position
 				if !visit(match) {
 					return -1, ctx.Err()
 				}
 			}
+			position += result.size
 			line += result.lines
 			if result.lines == 0 {
 				column += result.column
@@ -126,15 +130,18 @@ func (p Literal) scanFileBlocks(ctx context.Context, file *os.File, size int, op
 	return -1, ctx.Err()
 }
 
-func (p Literal) scanASCIIBlock(result *fileScanBlockResult, data []byte, begin, end, offset int, opts ScanOptions) {
+func (p Literal) scanASCIIBlock(result *fileScanBlockResult, data []byte, begin, end int, opts ScanOptions) {
 	clear(result.matches)
 	result.matches = result.matches[:0]
 	result.lines, result.column = 0, 0
-	result.fallback = !isASCIIText(data) ||
-		(opts.NormalizeCR || opts.NormalizeCRLF) && bytes.IndexByte(data, '\r') >= 0
+	result.fallback = !isASCIIText(data)
 	if result.fallback {
 		return
 	}
+	if (opts.NormalizeCR || opts.NormalizeCRLF) && bytes.IndexByte(data, '\r') >= 0 {
+		data, begin, end = normalizeFileBlock(data, begin, end, opts.NormalizeCR)
+	}
+	result.size = end - begin
 	line, col, at := 0, 0, begin
 	for walk := begin; walk < end; {
 		start, stop := p.index(data[walk:], false)
@@ -153,7 +160,7 @@ func (p Literal) scanASCIIBlock(result *fileScanBlockResult, data []byte, begin,
 			result.fallback = true
 			return
 		}
-		match := Match{Start: offset + start, End: offset + stop, Text: data[start:stop]}
+		match := Match{Start: start - begin, End: stop - begin, Text: data[start:stop]}
 		if opts.Preview {
 			line, col = advanceASCII(data[at:start], line, col)
 			at = start
@@ -170,6 +177,21 @@ func (p Literal) scanASCIIBlock(result *fileScanBlockResult, data []byte, begin,
 	if opts.Preview {
 		result.lines, result.column = advanceASCII(data[at:end], line, col)
 	}
+}
+
+// Normalize the margins separately so each block can report its length in
+// normalized bytes. Both neighbors assign a split CRLF to the later block.
+func normalizeFileBlock(data []byte, begin, end int, loneCR bool) ([]byte, int, int) {
+	if begin > 0 && data[begin-1] == '\r' && data[begin] == '\n' {
+		begin--
+	}
+	if end < len(data) && data[end-1] == '\r' && data[end] == '\n' {
+		end--
+	}
+	left := len(NormalizeEOL(data[:begin], loneCR))
+	middle := left + copy(data[left:], NormalizeEOL(data[begin:end], loneCR))
+	right := middle + copy(data[middle:], NormalizeEOL(data[end:], loneCR))
+	return data[:right], left, middle
 }
 
 func advanceASCII(data []byte, line, col int) (int, int) {
