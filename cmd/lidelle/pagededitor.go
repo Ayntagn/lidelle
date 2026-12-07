@@ -524,7 +524,8 @@ func (a *app) pagedEditorView(d *editor) {
 			front = func(pt *ui.Painter, r ui.Rect) {
 				x := r.X + d.hscroll.X()
 				pt.Fill(ui.Rect{X: x, Y: r.Y, W: d.textX - 2, H: r.H}, p.editor, 0)
-				_, nh := measureEditorText(pt.Theme(), 0, f.span("0", p.text))
+				font := editorFontStyle(f.font())
+				nh := pt.ShapeText("0", font, 0).Height
 				first, last := a.linesInView(g, d.vscroll.Y(), r.H)
 				for line := first; line <= last; line++ {
 					global := s.line + line
@@ -546,7 +547,7 @@ func (a *app) pagedEditorView(d *editor) {
 							pt.Fill(bar, p.removed, 2.5)
 						}
 					}
-					pt.RichText(x+gutter-14-foldColW-float32(len(label))*f.charW, y+(f.lineH-nh)/2, 0, f.span(label, col))
+					pt.Text(pt.ShapeText(label, font, 0), x+gutter-14-foldColW-float32(len(label))*f.charW, y+(f.lineH-nh)/2, col)
 				}
 				rows := (*wrapRows)(nil)
 				if wrap {
