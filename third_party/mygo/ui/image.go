@@ -825,7 +825,9 @@ func (p *Painter) Icon(s *SVG, r Rect, c style.Color) {
 	sys := p.e.text
 	gi := sys.Mask(maphash.Bytes(svgSeed, buf[:]), func() (int, int, []byte) {
 		img := image.NewRGBA(image.Rect(0, 0, w, h))
-		s.doc.Draw(img, s.options(color.NRGBA{A: 255}, dark, sys))
+		// The icon mask draws shapes. SVG text belongs to Image, where
+		// shaping does not reenter the text system's locked mask atlas.
+		s.doc.Draw(img, svg.Options{Current: color.NRGBA{A: 255}, Dark: dark})
 		mask := make([]byte, w*h)
 		for i := range mask {
 			mask[i] = img.Pix[i*4+3]

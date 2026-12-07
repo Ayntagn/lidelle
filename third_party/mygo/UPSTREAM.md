@@ -4,3 +4,4 @@ This tree comes from [MyGo v1.0.0-beta.2](https://github.com/egoist/mygo/tree/5a
 
 - `internal/darwin/surface.go` offers Command-period to the focused native content through `performKeyEquivalent:` before AppKit's Escape fallback.
 - `cmd/mygo/build.go` runs `xcrun strip -S` on the staged Ghostty dylib in production arm64 and universal macOS bundles before signing.
+- `ui/image.go` keeps SVG text out of `Painter.Icon`'s shape mask. Beta.2 calls the window's text shaper from inside `System.Mask`, which holds the same mutex as `System.Shape` and deadlocks on an SVG with text. `Painter.Image` still shapes and renders SVG text. Lidelle's `TestMarkdownMathDrawsItsText` exercises both paths.
