@@ -55,3 +55,21 @@ func TestUse(t *testing.T) {
 		}()
 	}
 }
+
+func TestUseNative(t *testing.T) {
+	p := Plugin{Name: "test-native"}
+	t.Cleanup(func() {
+		plugins.Lock()
+		delete(plugins.used, p.Name)
+		plugins.Unlock()
+	})
+	setups := 0
+	p.Setup = func() error { setups++; return nil }
+	if err := use(Plugin{Name: p.Name, Service: pluginService{}}, nil); err == nil {
+		t.Fatal("native plugin accepted a JavaScript service")
+	}
+	UseNative(p)
+	if err := use(p, nil); err == nil || setups != 1 {
+		t.Fatalf("duplicate registration returned %v and ran setup %d times", err, setups)
+	}
+}

@@ -37,19 +37,33 @@ var plugins struct {
 // Use adds plugins to the app. Call it before App.Run, like Bind. Use
 // panics when a plugin is invalid, already used, or its Setup fails.
 func Use(ps ...Plugin) {
+	usePlugins(ps, bind)
+}
+
+// UseNative adds Go-only plugins without linking the reflective JavaScript
+// service binder. Call it before App.Run. A plugin with a Service must use
+// Use instead.
+func UseNative(ps ...Plugin) {
+	usePlugins(ps, nil)
+}
+
+func usePlugins(ps []Plugin, bindService func(string, any, bool) error) {
 	for _, p := range ps {
-		if err := use(p); err != nil {
+		if err := use(p, bindService); err != nil {
 			panic(err)
 		}
 	}
 }
 
-func use(p Plugin) error {
+func use(p Plugin, bindService func(string, any, bool) error) error {
 	if !isPluginName(p.Name) {
 		return fmt.Errorf("mygo: plugin name %q must be lowercase letters, digits and hyphens, starting with a letter", p.Name)
 	}
 	if p.Name == "mygo" {
 		return fmt.Errorf("mygo: plugin name %q is reserved", p.Name)
+	}
+	if p.Service != nil && bindService == nil {
+		return fmt.Errorf("mygo: plugin %s has a service: call Use instead of UseNative", p.Name)
 	}
 	plugins.Lock()
 	if plugins.used[p.Name] {
@@ -57,7 +71,7 @@ func use(p Plugin) error {
 		return fmt.Errorf("mygo: plugin %s is already used", p.Name)
 	}
 	if p.Service != nil {
-		if err := bind(pluginPrefix+p.Name, p.Service, true); err != nil {
+		if err := bindService(pluginPrefix+p.Name, p.Service, true); err != nil {
 			plugins.Unlock()
 			return fmt.Errorf("mygo: plugin %s: %s", p.Name, strings.TrimPrefix(err.Error(), "mygo: "))
 		}

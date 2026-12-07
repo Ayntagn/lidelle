@@ -479,7 +479,7 @@ func main() {
 	// Release builds check for updates every hour (startUpdates) and show
 	// them in the window, whose click opens MyGo's update window; the
 	// updater never checks by itself. Development builds never check.
-	mygo.Use(updater.New(updater.Options{DisableAutomaticChecks: true}))
+	mygo.UseNative(updater.New(updater.Options{DisableAutomaticChecks: true}))
 	memtune.Configure()
 	m := &lidelle{reclaim: memtune.NewIdle()}
 	mygo.App.OnSecondInstance(m.secondInstance)
