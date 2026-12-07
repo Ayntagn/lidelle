@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/settings"
@@ -256,19 +257,19 @@ func TestJSONLDetailsFollowField(t *testing.T) {
 	hs.settle()
 	j.list.Cells.Cursor = pathID([]jsonlStep{{key: "k70"}})
 	hs.settle()
-	far := j.prettyScroll.Y
+	far := j.prettyScroll.Y()
 	if far <= 0 || j.markAt < 0 {
 		t.Fatalf("the details didn't scroll to k70: at %v, mark %d", far, j.markAt)
 	}
 	// Another field of the row glides there.
 	j.list.Cells.Cursor = pathID([]jsonlStep{{key: "k05"}})
 	hs.settle()
-	if !j.prettyScroll.Scrolling() && j.prettyScroll.Y == far {
+	if !j.prettyScroll.Scrolling() && j.prettyScroll.Y() == far {
 		t.Error("the details stayed at k70")
 	}
 	tt.Advance(motionMove)
 	hs.settle()
-	near := j.prettyScroll.Y
+	near := j.prettyScroll.Y()
 	if near >= far {
 		t.Errorf("the details are at %v for k05, %v for k70", near, far)
 	}
@@ -279,16 +280,16 @@ func TestJSONLDetailsFollowField(t *testing.T) {
 	hs.settle()
 	tt.Key(0, ui.KeyDown)
 	hs.settle()
-	if j.row != 1 || j.prettyScroll.Scrolling() || j.prettyScroll.Y <= near {
-		t.Errorf("row %d, details at %v gliding %v", j.row, j.prettyScroll.Y, j.prettyScroll.Scrolling())
+	if j.row != 1 || j.prettyScroll.Scrolling() || j.prettyScroll.Y() <= near {
+		t.Errorf("row %d, details at %v gliding %v", j.row, j.prettyScroll.Y(), j.prettyScroll.Scrolling())
 	}
 	// With no field, another row shows from its top.
 	j.list.Cells.Cursor = "#"
 	hs.settle()
 	tt.Key(0, ui.KeyDown)
 	hs.settle()
-	if j.row != 2 || j.prettyScroll.Y != 0 {
-		t.Errorf("row %d, details at %v", j.row, j.prettyScroll.Y)
+	if j.row != 2 || j.prettyScroll.Y() != 0 {
+		t.Errorf("row %d, details at %v", j.row, j.prettyScroll.Y())
 	}
 }
 
@@ -403,7 +404,7 @@ func TestJSONLLongRecordOpens(t *testing.T) {
 	j.row = 1121
 	j.chosen.Clear()
 	j.chosen.Add(1121)
-	j.list.ScrollTo(1121, ui.Start)
+	j.list.ScrollTo(1121, style.Start)
 	hs.settle()
 	if !tt.HasText("Line 1,122") || len(j.prettyText) > jsonlPrettyMax+64 {
 		t.Fatalf("the long row's details: %d bytes, texts %q", len(j.prettyText), tt.Texts())
@@ -467,7 +468,7 @@ func TestRestoreJSONLLongRecord(t *testing.T) {
 		w.Folder = root
 		w.Columns = []settings.Column{{Tabs: []settings.Tab{{File: long, Preview: preview}}, Active: 0, Weight: 1}}
 		a := newApp(&fakeHost{folder: root}, s, w)
-		tt := ui.NewTester(a.view, 1200, 760)
+		tt := newUITester(a.view, 1200, 760)
 		hs := &harness{t: t, a: a, tt: tt}
 		hs.until("the read", func() bool { return a.cols[0].tabs[0].ed.sync != syncLoading })
 		hs.settle()

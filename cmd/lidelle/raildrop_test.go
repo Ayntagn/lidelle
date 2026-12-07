@@ -6,12 +6,10 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // railSettle draws frames until done says the drop has landed.
-func railSettle(t *testing.T, tt *ui.Tester, done func() bool) {
+func railSettle(t *testing.T, tt *appTester, done func() bool) {
 	t.Helper()
 	for range 400 {
 		step(tt)

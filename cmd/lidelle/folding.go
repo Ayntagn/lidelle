@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/fold"
@@ -456,7 +457,7 @@ func (d *editor) foldLines() []int {
 // settleFolds has the text area measure, for a little while each frame,
 // the lines whose height it may not know since they were folded or
 // opened: those out of view, which it does not lay out itself.
-func (a *app) settleFolds(c *ui.Context, d *editor, runs []hiddenRun) {
+func (a *app) settleFolds(d *editor, runs []hiddenRun) {
 	fv := &d.folding
 	if !fv.settle || a.livePreview(d) {
 		return
@@ -464,7 +465,7 @@ func (a *app) settleFolds(c *ui.Context, d *editor, runs []hiddenRun) {
 	l := &d.lines
 	if _, _, _, ok := l.Caret(0); !ok {
 		// Not laid out yet: the frame after.
-		c.AnimationFrame()
+		a.invalidate()
 		return
 	}
 	n := l.Count()
@@ -472,7 +473,7 @@ func (a *app) settleFolds(c *ui.Context, d *editor, runs []hiddenRun) {
 	for k := 0; fv.settleAt < n; fv.settleAt++ {
 		i := fv.settleAt
 		if k++; k%64 == 0 && time.Since(start) > time.Millisecond {
-			c.AnimationFrame()
+			a.invalidate()
 			return
 		}
 		_, hidden := runAt(runs, i)
@@ -621,12 +622,12 @@ func (a *app) foldClick(d *editor, x, y float32) bool {
 			return true
 		}
 	}
-	gx := x - d.hscroll.X
+	gx := x - d.hscroll.X()
 	if gx < d.gutterW-14-foldColW || gx >= d.gutterW-14 || y < float32(len(d.sticky))*a.font.lineH {
 		return false
 	}
 	snap := d.buf.Snapshot()
-	line := a.geometry(d, snap.LineCount()).at(y + d.vscroll.Y - editorPadY)
+	line := a.geometry(d, snap.LineCount()).at(y + d.vscroll.Y() - editorPadY)
 	if _, ok := rangeAt(a.foldRanges(d.document), line); !ok && !d.folded(snap, line) {
 		return false
 	}
@@ -647,7 +648,7 @@ func (a *app) paintFoldChevrons(pt *ui.Painter, d *editor, snap ui.TextSnapshot,
 		}
 		turn, turning := foldChevron(d, line, folded, pt.Now(), d.folding.reduce)
 		if turning {
-			pt.AnimationFrame()
+			pt.RepaintNext()
 		}
 		col := p.gutter
 		if folded {
@@ -695,8 +696,8 @@ func (a *app) paintFoldPills(pt *ui.Painter, d *editor, snap ui.TextSnapshot, g 
 	}
 	p, f := a.pal, a.font
 	n := snap.Len()
-	span := ui.Span{Text: foldPillText, Font: f.family, Size: f.size, Color: p.muted}
-	tw, th := pt.MeasureText(0, span)
+	span := ui.Span{Text: foldPillText, Style: style.Of(style.Font(f.family), style.FontSize(f.size), style.TextColor(p.muted))}
+	tw, th := measureEditorText(pt.Theme(), 0, span)
 	w := tw + f.charW
 	for _, m := range fv.marks {
 		line := snap.LineAt(min(m.head, n))

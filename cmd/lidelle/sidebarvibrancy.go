@@ -4,7 +4,6 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 func (a *app) wantsSidebarVibrancy() bool {
@@ -34,6 +33,6 @@ func (a *app) syncSidebarVibrancy() {
 	h.f.win.SetVibrancy(material)
 }
 
-func (a *app) showsSidebarVibrancy(c *ui.Context) bool {
-	return a.wantsSidebarVibrancy() && c.Vibrancy()
+func (a *app) showsSidebarVibrancy() bool {
+	return a.services != nil && a.wantsSidebarVibrancy() && a.services.Vibrancy().Get()
 }

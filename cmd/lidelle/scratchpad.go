@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/fileio"
@@ -95,44 +96,41 @@ func (a *app) releaseScratchpad() {
 	a.invalidate()
 }
 
-func (a *app) scratchpadView(c *ui.Context, s *scratchpadOverlay) {
+func (a *app) scratchpadView(s *scratchpadOverlay) {
 	text, p := wave2bText(), a.pal
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c.Key("scratchpad"))
-		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Width(640).MaxWidthPercent(92).MaxHeightPercent(82).
-				Margin(titleBarH+8, 0, 0, 0).Padding(14, 16).Gap(10).Radius(10), true).
-				Role(ui.RoleDialog).Label(text.Scratchpad)
-			box.Children(func() {
-				ui.Text(c, text.Scratchpad).FontSize(14).FontWeight(600).TextColor(p.text)
-				a.textKeys(ui.TextArea(c.Key("scratchpad-text"), &s.text)).AutoFocus().
-					Height(320).MinHeight(70).Shrink(1).FontSize(14).Label(text.Scratchpad)
-				if s.failure != "" {
-					ui.Text(c, s.failure).FontSize(12).TextColor(p.dangerFg)
-				}
-				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-					if s.failure != "" && ui.Button(c, locales.ButtonDiscard()).Clicked() {
+	value := ui.NewSignal(s.text)
+	ui.Watch(value.Get, func(value, _ string) { s.text = value })
+	save := func() { a.flushScratchpad(); a.changed() }
+	close := func() bool {
+		a.closeScratchpad()
+		return a.scratchpad() != s
+	}
+	a.modalSheet(close, func(box ui.Element) {
+		box.Style(style.Width(640), style.MaxHeight(style.Percent(82)), style.Padding(14, 16), style.Gap(10)).Label(text.Scratchpad)
+		box.OnShortcut(ui.Cmd, ui.KeyS, save)
+		box.Children(func() {
+			ui.Text(text.Scratchpad).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(p.text))
+			draft := ui.TextArea(value)
+			a.textKeys(draft.Element).Key("scratchpad-text").AutoFocus().
+				Style(style.Height(320), style.MinHeight(70), style.Shrink(1), style.FontSize(14)).Label(text.Scratchpad)
+			failed := func() bool { a.uiChanges(); return s.failure != "" }
+			ui.Show(failed, func() {
+				ui.Text(func() string { a.uiChanges(); return s.failure }).Style(style.FontSize(12), style.TextColor(p.dangerFg))
+			})
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Show(failed, func() {
+					ui.Button(locales.ButtonDiscard()).OnClick(func() {
 						a.present(&confirm{title: text.ScratchpadDiscard, ok: locales.ButtonDiscard(), danger: true,
 							run: func() {
 								if a.scratchpad() == s {
 									a.releaseScratchpad()
 								}
 							}})
-					}
-					if ui.Button(c, text.ScratchpadClose).Clicked() {
-						a.closeScratchpad()
-					}
-					if ui.PrimaryButton(c, locales.ButtonSave()).Disabled(s.text == s.saved).Clicked() {
-						a.flushScratchpad()
-					}
+					})
 				})
+				ui.Button(text.ScratchpadClose).OnClick(func() { close(); a.changed() })
+				ui.PrimaryButton(locales.ButtonSave()).Disabled(func() bool { a.uiChanges(); return value.Get() == s.saved }).OnClick(save)
 			})
-			if back.OverlayShortcut(ui.Cmd, ui.KeyS) {
-				a.flushScratchpad()
-			}
-			if back.OverlayShortcut(0, ui.KeyEscape) || box.PressedOutside() {
-				a.closeScratchpad()
-			}
 		})
 	})
 }

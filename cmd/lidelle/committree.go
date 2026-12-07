@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"lidelle/internal/bg"
 	"lidelle/internal/git"
 	"lidelle/locales"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,7 +18,7 @@ import (
 // shows the changes. A file chosen scrolls the diff to it, and the file
 // at the top of the diff is the one chosen as it scrolls.
 type commitTree struct {
-	list ui.ListState
+	list *ui.ListElement[commitTreeRow, string]
 	row  int
 	// closed are the folders closed, by path; gen counts the changes of
 	// the files and of the folders closed, and rowsOf and rowsTree are
@@ -63,30 +65,30 @@ func (a *app) toggleCommitFiles() {
 
 // diffViewUI shows a diff, with the panel of its files beside it when it
 // is a commit's.
-func (a *app) diffViewUI(c *ui.Context, v *diffView) {
+func (a *app) diffViewUI(v *diffView) {
 	if cm := v.commit; cm != nil && cm.pr != nil {
-		a.prViewUI(c, v)
+		a.prViewUI(v)
 		return
 	}
-	a.diffBodyUI(c, v)
+	a.diffBodyUI(v)
 }
 
 // diffBodyUI is a diff with the panel of its files beside it when it is a
 // commit's.
-func (a *app) diffBodyUI(c *ui.Context, v *diffView) {
+func (a *app) diffBodyUI(v *diffView) {
 	if !a.showsCommitFiles(v) {
-		a.diffPaneUI(c, v)
+		a.diffPaneUI(v)
 		return
 	}
-	row := ui.Row(c.Key("diff-files")).Fill()
+	row := ui.Row().Key("diff-files").Style(style.Width(style.Fill), style.Height(style.Fill))
 	width := row.Bounds().W
 	if width > 0 && width < commitFilesLeast+diffLeast {
-		row.Children(func() { a.diffPaneUI(c, v) })
+		row.Children(func() { a.diffPaneUI(v) })
 		return
 	}
 	row.Children(func() {
-		ui.Box(c.Key("diff-main")).Grow(1).Shrink(1).MinWidth(0).FillHeight().Children(func() { a.diffPaneUI(c, v) })
-		a.commitFilesUI(c, v, width)
+		ui.Box().Key("diff-main").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() { a.diffPaneUI(v) })
+		a.commitFilesUI(v, width)
 	})
 }
 
@@ -142,74 +144,27 @@ func (v *diffView) revealFile(f *diffFile) {
 	v.changed()
 }
 
-// commitFilesUI is the panel of the files of a commit's diff, at its
-// right, as wide as the layout keeps it within a tab width wide.
-func (a *app) commitFilesUI(c *ui.Context, v *diffView, width float32) {
-	p := a.pal
-	t := &v.tree
-	rows := a.commitTreeRows(v)
-	w := a.window.CommitFilesWidth
-	if width > 0 {
-		w = clamp(w, commitFilesLeast, max(width-diffLeast, commitFilesLeast))
-	}
-	// The file at the top of the diff is the one chosen, while the list
-	// does not have the keyboard.
-	if t.top != t.shown {
-		t.shown = t.top
-		if k := t.rowOf(t.top); k >= 0 && !t.list.FocusWithin(c) {
-			t.row = k
-			t.list.ScrollIntoView(k)
+// commitFilesUI is the virtual list of files changed by the commit.
+func (a *app) commitFilesUI(v *diffView, width float32) {
+	p, t := a.pal, &v.tree
+	paneWidth := func() float32 {
+		a.uiChanges()
+		w := a.window.CommitFilesWidth
+		if width > 0 {
+			w = clamp(w, commitFilesLeast, max(width-diffLeast, commitFilesLeast))
 		}
+		return w
 	}
-	t.row = min(t.row, len(rows)-1)
-	ui.Column(c.Key("commit-files")).Width(w).Shrink(0).FillHeight().Background(p.chrome).
-		BorderWidth(0, 0, 0, 1).BorderColor(p.border).Children(func() {
-		ui.Row(c).Height(26).Shrink(0).AlignItems(ui.Center).Gap(6).Padding(0, 6, 0, 12).Children(func() {
-			ui.Text(c, locales.DiffCommitFiles()).FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine().Shrink(1)
-			ui.Text(c, fmt.Sprint(len(v.files))).FontSize(10.5).TextColor(p.muted).Padding(0, 5).Radius(8).Background(p.hover)
-			ui.Spacer(c)
-			if a.smallButton(c, iconX, locales.DiffHideCommitFiles()) {
-				a.post(a.toggleCommitFiles)
-			}
+	ui.Column().Key("commit-files").Style(style.Width(paneWidth), style.NoShrink(true), style.Height(style.Fill), style.Background(p.chrome), style.BorderColor(p.border), style.BorderWidth(0, 0, 0, 1)).Children(func() {
+		ui.Row().Style(style.Height(26), style.NoShrink(true), style.Align(style.Center), style.Gap(6), style.Padding(0, 6, 0, 12)).Children(func() {
+			ui.Text(locales.DiffCommitFiles()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.muted), style.SingleLine(true), style.Shrink(1))
+			ui.Text(func() string { a.uiChanges(); return fmt.Sprint(len(v.files)) }).Style(style.FontSize(10.5), style.TextColor(p.muted), style.Padding(0, 5), style.Radius(8), style.Background(p.hover))
+			ui.Spacer()
+			a.smallButton(iconX(), locales.DiffHideCommitFiles()).OnClick(func() { a.post(a.toggleCommitFiles) })
 		})
-		base := c.Theme()
-		quiet := *base
-		quiet.Accent, quiet.AccentText, quiet.SurfaceHover = p.active, p.text, p.hover
-		c.SetTheme(&quiet)
-		var action func()
-		t.list.Selected = &t.row
-		t.list.Key = func(i int) any {
-			if i >= len(rows) {
-				return i
-			}
-			if r := rows[i]; r.dir != "" {
-				return "dir:" + r.dir
-			}
-			return rows[i].e.Path
-		}
-		t.list.Label = func(i int) string {
-			if r := rows[i]; r.dir != "" {
-				return r.name
-			}
-			return filepath.Base(rows[i].e.Path)
-		}
-		out := ui.List(c.Key("commit-files-list"), &t.list, len(rows), func(i int) {
-			a.commitTreeRowUI(c, v, i, rows[i], &action)
-		}).Grow(1).Padding(0, 6, 8, 6).Label(locales.DiffCommitFiles())
-		c.SetTheme(base)
-		if action != nil {
-			action()
-		}
-		chosen := func() (commitTreeRow, bool) {
-			if t.row >= 0 && t.row < len(rows) {
-				return rows[t.row], true
-			}
-			return commitTreeRow{}, false
-		}
-		if r, ok := chosen(); ok && out.Changed() && r.file != nil {
-			v.revealFile(r.file)
-		}
-		if r, ok := chosen(); ok && out.Submitted() {
+		items := ui.NewSignalFunc([]commitTreeRow(nil), slices.Equal)
+		choice := ui.NewSignal("")
+		activate := func(r commitTreeRow) {
 			switch {
 			case r.dir != "":
 				t.toggleFolder(r.dir)
@@ -217,16 +172,84 @@ func (a *app) commitFilesUI(c *ui.Context, v *diffView, width float32) {
 				v.revealFile(r.file)
 				v.pane.Focus()
 			}
+			a.changed()
 		}
-		if r, ok := chosen(); ok && r.dir != "" {
-			if out.Shortcut(0, ui.KeyRight) && t.closed[r.dir] || out.Shortcut(0, ui.KeyLeft) && !t.closed[r.dir] {
-				t.toggleFolder(r.dir)
+		list := ui.List(items, commitTreeRow.key, func(r commitTreeRow, lr ui.ListRow) {
+			a.commitTreeRowUI(v, r, func() {
+				t.row = lr.Index()
+				choice.Set(r.key())
+				if r.dir != "" {
+					t.toggleFolder(r.dir)
+				} else if r.file != nil {
+					v.revealFile(r.file)
+				}
+				a.changed()
+			})
+		}).Select(choice).RowHeight(22).RowLabel(func(r commitTreeRow) string {
+			if r.dir != "" {
+				return r.name
 			}
-		}
-		a.splitter(c, edgeLeft, func(d float32) {
-			a.window.CommitFilesWidth = clamp(w-d, commitFilesLeast, max(width-diffLeast, commitFilesLeast))
+			return filepath.Base(r.e.Path)
+		}).OnActivate(activate).Label(locales.DiffCommitFiles()).
+			Style(style.Grow(1), style.Padding(0, 6, 8, 6))
+		list.SelectionColor(p.active).SelectionTextColor(p.text)
+		t.list = list
+		list.Element.Key("commit-files-list").OnKey(func(k ui.KeyEvent) bool {
+			rows := items.Peek()
+			if k.Mods == 0 && t.row >= 0 && t.row < len(rows) {
+				r := rows[t.row]
+				if r.dir != "" && (k.Key == ui.KeyRight && t.closed[r.dir] || k.Key == ui.KeyLeft && !t.closed[r.dir]) {
+					activate(r)
+					return true
+				}
+			}
+			return false
+		})
+		ui.Watch(a.uiChanges, func(_, _ uint64) {
+			rows := a.commitTreeRows(v)
+			items.Set(rows)
+			if t.top != t.shown {
+				t.shown = t.top
+				if i := t.rowOf(t.top); i >= 0 && !list.FocusWithin() {
+					t.row = i
+					list.ScrollTo(i, 0)
+				}
+			}
+			t.row = min(t.row, len(rows)-1)
+			key := ""
+			if t.row >= 0 {
+				key = rows[t.row].key()
+			}
+			choice.Set(key)
+		})
+		ui.Watch(choice.Get, func(key, _ string) {
+			rows := items.Peek()
+			i := slices.IndexFunc(rows, func(r commitTreeRow) bool { return r.key() == key })
+			if t.row != i {
+				t.row = i
+				if i >= 0 && rows[i].file != nil {
+					v.revealFile(rows[i].file)
+				}
+				a.changed()
+			}
+		})
+		ui.OnCleanup(func() {
+			if t.list == list {
+				t.list = nil
+			}
+		})
+		a.splitter(edgeLeft, func(d float32) {
+			a.window.CommitFilesWidth = clamp(paneWidth()-d, commitFilesLeast, max(width-diffLeast, commitFilesLeast))
+			a.changed()
 		})
 	})
+}
+
+func (r commitTreeRow) key() string {
+	if r.dir != "" {
+		return "dir:" + r.dir
+	}
+	return r.e.Path
 }
 
 // rowOf returns the row of a file in the panel, -1 when it shows none,
@@ -246,7 +269,7 @@ func (t *commitTree) rowOf(f *diffFile) int {
 // commitTreeRowUI is a row of the panel of a commit's files: a folder,
 // which a click opens or closes, or a file, which a click scrolls the
 // diff to.
-func (a *app) commitTreeRowUI(c *ui.Context, v *diffView, i int, r commitTreeRow, action *func()) {
+func (a *app) commitTreeRowUI(v *diffView, r commitTreeRow, pick func()) {
 	p := a.pal
 	t := &v.tree
 	tree := a.settings.ScmTree
@@ -257,50 +280,37 @@ func (a *app) commitTreeRowUI(c *ui.Context, v *diffView, i int, r commitTreeRow
 			indent += 16
 		}
 	}
-	row := ui.Row(c).Grow(1).Gap(6).AlignItems(ui.Center).Height(22).Padding(0, 4, 0, indent)
+	row := ui.Row().Style(style.Grow(1), style.Gap(6), style.Align(style.Center), style.Height(22), style.Padding(0, 4, 0, indent))
 	if tree {
 		a.scmGuides(row, r.depth)
 	}
-	clicked := row.Clicked()
 	if r.dir != "" {
 		closed := t.closed[r.dir]
-		row.Gap(4).Children(func() {
+		row.Style(style.Gap(4)).Children(func() {
 			folder, tint := folderIcon(p, r.name, !closed)
-			chevron(c, !closed).FontSize(12).TextColor(p.muted)
-			iconElement(c, folder, 14, tint).Margin(0, 2, 0, 0)
-			ui.Text(c, r.name).FontSize(13).TextColor(p.text).SingleLine().Shrink(1)
+			chevron(!closed).Style(style.FontSize(12), style.TextColor(p.muted))
+			iconElement(folder, 14, tint).Style(style.Margin(0, 2, 0, 0))
+			ui.Text(r.name).Style(style.FontSize(13), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1))
 		})
-		if clicked && *action == nil {
-			*action = func() {
-				t.row = i
-				t.toggleFolder(r.dir)
-			}
-		}
+		row.OnClick(pick)
 		return
 	}
 	e, f := r.e, r.file
 	row.Tooltip(a.diffRelPath(v, e.Path))
 	if f != nil {
 		row.ContextMenu(func(m *ui.Menu) {
-			if m.Item(locales.DiffGoToFile()).Chosen() {
-				*action = func() { v.revealFile(f) }
-			}
-			if m.Item(openLabel(e)).Disabled(e.X == 'D').Chosen() {
-				*action = func() { a.openPath(e.Path, true) }
-			}
+			m.Item(locales.DiffGoToFile()).OnClick(func() { v.revealFile(f) })
+			m.Item(openLabel(e)).Disabled(e.X == 'D').OnClick(func() { a.openPath(e.Path, true) })
 		})
 	}
 	row.Children(func() {
-		a.commitFileLabel(c, e, tree, a.diffRelPath(v, e.Path))
+		a.commitFileLabel(e, tree, a.diffRelPath(v, e.Path))
 		if f != nil && v.fileViewed(f) {
-			ui.Icon(c, iconCheck).FontSize(12).TextColor(p.muted).Shrink(0).Tooltip(locales.PrViewed())
+			ui.Icon(iconCheck()).Style(style.FontSize(12), style.TextColor(p.muted), style.NoShrink(true)).Tooltip(locales.PrViewed())
 		}
 	})
-	if clicked && *action == nil && f != nil {
-		*action = func() {
-			t.row = i
-			v.revealFile(f)
-		}
+	if f != nil {
+		row.OnClick(pick)
 	}
 }
 
@@ -315,21 +325,20 @@ func (a *app) diffRelPath(v *diffView, path string) string {
 // commitFileLabel shows a file a commit changed: its icon, its name in
 // the color of its change, and in a list by path its folder; then the
 // letter of its change.
-func (a *app) commitFileLabel(c *ui.Context, e git.Entry, tree bool, rel string) {
+func (a *app) commitFileLabel(e git.Entry, tree bool, rel string) {
 	p := a.pal
 	name := filepath.Base(e.Path)
 	icon, col := entryIcon(p, e, name)
-	iconElement(c, icon, 14, col).Shrink(0)
-	label := ui.Text(c, name).FontSize(13).SingleLine().Shrink(0).TextColor(gitColor(p, e.X))
+	iconElement(icon, 14, col).Style(style.NoShrink(true))
+	label := ui.Text(name).Style(style.FontSize(13), style.SingleLine(true), style.NoShrink(true), style.TextColor(gitColor(p, e.X)))
 	if e.X == 'D' {
-		label.Strikethrough()
+		label.Style(style.Strikethrough(true))
 	}
 	if dir := filepath.Dir(rel); dir != "." && !tree {
-		ui.Text(c, dir).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(1)
+		ui.Text(dir).Style(style.FontSize(11.5), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1))
 	}
-	ui.Spacer(c)
-	ui.Text(c, string(e.X)).FontSize(11).FontWeight(600).Font(a.font.family).Padding(0, 4, 0, 2).
-		TextColor(gitColor(p, e.X)).Shrink(0)
+	ui.Spacer()
+	ui.Text(string(e.X)).Style(style.FontSize(11), style.FontWeight(600), style.Font(a.font.family), style.Padding(0, 4, 0, 2), style.TextColor(gitColor(p, e.X)), style.NoShrink(true))
 }
 
 // commitFilesRead is what was read of the files a commit of the history
@@ -465,7 +474,7 @@ func (a *gitContext) showCommitPaths(cm git.Commit, paths []string, at string, k
 // scmCommitFile is a row under a commit of the history whose files show:
 // the lanes of the graph running past it, then a folder of the files, a
 // file, which a click shows in the commit's changes, or a note.
-func (a *gitContext) scmCommitFile(c *ui.Context, i int, r scmRow, action *func()) {
+func (a *gitContext) scmCommitFile(i int, r scmRow, action *func()) {
 	p := a.app.pal
 	cm := r.under
 	graph := a.historyGraph()
@@ -475,23 +484,18 @@ func (a *gitContext) scmCommitFile(c *ui.Context, i int, r scmRow, action *func(
 	}
 	lanes := min(graphLanes(graph), graphMaxLanes)
 	tree := a.app.settings.ScmTree && r.note == ""
-	row := ui.Row(c).Grow(1).Gap(6).AlignItems(ui.Center).Height(22).Padding(0, 4, 0, 6)
-	a.scmFade(c, row, r.key)
-	clicked := row.Clicked()
+	row := ui.Row().Style(style.Grow(1), style.Gap(6), style.Align(style.Center), style.Height(22), style.Padding(0, 4, 0, 6))
+	a.scmFade(row, r.key)
 	if r.dir == "" && r.note == "" {
 		row.Tooltip(a.git.repo.Rel(r.e.Path))
 		row.ContextMenu(func(m *ui.Menu) {
-			if m.Item(locales.CmdGitOpenChanges()).Chosen() {
-				*action = func() { a.showCommitFile(*cm, r.e.Path, true) }
-			}
-			if m.Item(openLabel(r.e)).Disabled(r.e.X == 'D').Chosen() {
-				*action = func() { a.app.openPath(r.e.Path, true) }
-			}
+			m.Item(locales.CmdGitOpenChanges()).OnClick(func() { a.showCommitFile(*cm, r.e.Path, true) })
+			m.Item(openLabel(r.e)).Disabled(r.e.X == 'D').OnClick(func() { a.app.openPath(r.e.Path, true) })
 		})
 	}
 	row.Children(func() {
-		ui.Box(c).Size(12, 22).Shrink(0) // under the commit's arrow
-		ui.Box(c).Size(graphLaneW*float32(lanes-1)+12, 22).Shrink(0).Draw(func(pt *ui.Painter, b ui.Rect) {
+		ui.Box().Style(style.Width(12), style.Height(22)).Style(style.NoShrink(true)) // under the commit's arrow
+		ui.Box().Style(style.Width(graphLaneW*float32(lanes-1)+12), style.Height(22)).Style(style.NoShrink(true)).Draw(func(pt *ui.Painter, b ui.Rect) {
 			if gr != nil {
 				a.app.paintGraphThrough(pt, b, gr)
 			}
@@ -503,7 +507,7 @@ func (a *gitContext) scmCommitFile(c *ui.Context, i int, r scmRow, action *func(
 				indent += 16
 			}
 		}
-		inner := ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Height(22).Padding(0, 0, 0, indent)
+		inner := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Height(22), style.Padding(0, 0, 0, indent))
 		if tree && r.depth > 0 {
 			inner.Draw(func(pt *ui.Painter, b ui.Rect) {
 				for k := range r.depth {
@@ -514,31 +518,32 @@ func (a *gitContext) scmCommitFile(c *ui.Context, i int, r scmRow, action *func(
 		inner.Children(func() {
 			switch {
 			case r.note != "":
-				ui.Text(c, r.note).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1)
+				ui.Text(r.note).Style(style.FontSize(12), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1))
 			case r.dir != "":
 				closed := a.scm.closedDirs[r.key]
 				folder, tint := folderIcon(p, r.name, !closed)
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-					chevron(c, !closed).FontSize(12).TextColor(p.muted)
-					iconElement(c, folder, 14, tint).Margin(0, 2, 0, 0)
-					ui.Text(c, r.name).FontSize(13).TextColor(p.text).SingleLine().Shrink(1)
+				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					chevron(!closed).Style(style.FontSize(12), style.TextColor(p.muted))
+					iconElement(folder, 14, tint).Style(style.Margin(0, 2, 0, 0))
+					ui.Text(r.name).Style(style.FontSize(13), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1))
 				})
 			default:
-				a.app.commitFileLabel(c, r.e, tree, a.git.repo.Rel(r.e.Path))
+				a.app.commitFileLabel(r.e, tree, a.git.repo.Rel(r.e.Path))
 			}
 		})
 	})
-	if clicked && *action == nil && r.note == "" {
-		*action = func() {
-			a.scm.selection.Clear()
+	if r.note == "" {
+		row.OnClick(func() {
+			a.scm.selectedRows().Clear()
 			a.scm.anchor = ""
-			a.scm.row = i
+			a.scm.row = slices.IndexFunc(a.scmRows(), func(item scmRow) bool { return item.key == r.key })
 			if r.dir != "" {
 				a.toggleDir(r)
-				return
+			} else {
+				a.showCommitFile(*cm, r.e.Path, false)
 			}
-			a.showCommitFile(*cm, r.e.Path, false)
-		}
+			a.app.changed()
+		})
 	}
 }
 

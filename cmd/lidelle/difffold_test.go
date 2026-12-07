@@ -93,7 +93,7 @@ func TestDiffFoldAllCommands(t *testing.T) {
 	if v.cursor < 0 || v.rows[v.cursor].kind != rowFile || v.rows[v.cursor].file != 1 {
 		t.Fatalf("collapse lost the current file: cursor %d", v.cursor)
 	}
-	if y := editorPadY + float32(v.tops[v.cursor])*a.font.lineH - v.scroll.Y; y < 0 || y >= v.viewH {
+	if y := editorPadY + float32(v.tops[v.cursor])*a.font.lineH - v.scroll.Y(); y < 0 || y >= v.viewH {
 		t.Fatalf("collapsed file header is outside the view at %v", y)
 	}
 	a.setDiffLayout(v, layoutSplit)

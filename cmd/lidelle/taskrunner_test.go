@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"lidelle/internal/termstatus"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,7 +44,7 @@ func TestProjectTaskShortcutLaunchesSelectedArgvOnce(t *testing.T) {
 		return originalLookup(name)
 	}
 	var options []terminal.Options
-	newTaskTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	newTaskTerminal = func(opts terminal.Options, _ *termstatus.Observer) (*terminal.Terminal, error) {
 		options = append(options, opts)
 		return nil, errors.New("test launcher")
 	}
@@ -132,7 +133,7 @@ func TestProjectTaskReportsMissingToolsAndWindowsWrappers(t *testing.T) {
 	a := hs.a
 	oldOS, originalLookup, originalNew := hostOS, lookPath, newTaskTerminal
 	t.Cleanup(func() { hostOS, lookPath, newTaskTerminal = oldOS, originalLookup, originalNew })
-	newTaskTerminal = func(terminal.Options) (*terminal.Terminal, error) {
+	newTaskTerminal = func(terminal.Options, *termstatus.Observer) (*terminal.Terminal, error) {
 		t.Fatal("started without a direct executable")
 		return nil, nil
 	}
@@ -180,7 +181,7 @@ func TestProjectTaskExitKeepsOutputAndSCMFocus(t *testing.T) {
 				return strings.Contains(s.term.Text(), wave2bText().TaskExited[:strings.Index(wave2bText().TaskExited, "%")])
 			})
 			output := s.term.Text()
-			if !slices.Contains(a.terms, s) || s.term.ExitCode() != 7 || !strings.Contains(output, "task output") ||
+			if !slices.Contains(a.terms, s) || s.exitCode != 7 || !strings.Contains(output, "task output") ||
 				!strings.Contains(output, fmt.Sprintf(wave2bText().TaskExited, 7)) {
 				t.Fatalf("task exit did not retain output and status: %q", output)
 			}
@@ -252,7 +253,7 @@ func TestWave2BColdFileOpenAndSessionRestore(t *testing.T) {
 	w := *hs.a.window
 	restored := newApp(&fakeHost{}, settings.Default(), &w)
 	t.Cleanup(restored.shutdown)
-	tt := ui.NewTester(restored.view, 1200, 760)
+	tt := newUITester(restored.view, 1200, 760)
 	for range 3 {
 		step(tt)
 	}

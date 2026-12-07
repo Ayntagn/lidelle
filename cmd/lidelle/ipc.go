@@ -509,7 +509,9 @@ func (a *app) releaseDocument(d *document) {
 	d.savedSnap = ui.TextSnapshot{}
 	d.lenses, d.navs, d.folds = nil, nil, nil
 	d.headings = headingOutline{}
-	d.buf.Set("")
+	// All views are closed. Drop the buffer without publishing an edit
+	// to bindings that the workbench has yet to unmount.
+	d.buf = ui.NewTextBuffer("")
 	d.closePaged()
 	d.releaseAnalysis()
 	if a.quick.syms.doc == d.id {

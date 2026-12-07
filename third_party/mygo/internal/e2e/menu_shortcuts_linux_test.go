@@ -1,11 +1,13 @@
-//go:build linux
+//go:build linux && !android
 
 package e2e
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,10 +25,10 @@ func TestNativeMenuShortcutsLinux(t *testing.T) {
 		}},
 		{Role: mygo.RoleEditMenu},
 	}))
-	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func(c *ui.Context) {
-		c.OnShortcut(ui.Ctrl, ui.KeyC, func() { copied++ })
-		c.OnShortcut(ui.Ctrl, ui.KeyComma, func() { typed++ })
-		ui.Text(c, "shortcuts")
+	w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func() {
+		ui.Shortcut(ui.Ctrl, ui.KeyC, func() { copied++ })
+		ui.Shortcut(ui.Ctrl, ui.KeyComma, func() { typed++ })
+		ui.Text("shortcuts")
 	})})
 	// A click gives the window the keyboard, which needs no window manager.
 	if !click(w, 50, 50) {
@@ -47,4 +49,52 @@ func TestNativeMenuShortcutsLinux(t *testing.T) {
 	if _, _, _, ty := counts(); ty != 0 {
 		t.Errorf("Ctrl+, reached the content %d times", ty)
 	}
+}
+
+// An edit role's item, made insensitive when its menu opened with nothing
+// of the native UI to act on, takes its shortcut again in a page of the
+// window: GTK drops the shortcut of an insensitive item.
+func TestWebViewEditShortcutLinux(t *testing.T) {
+	prev := mygo.App.Menu()
+	defer mygo.App.SetMenu(prev)
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Label: "Edit", Submenu: []*mygo.MenuItem{
+		{Role: mygo.RoleSelectAll, Accelerator: "Ctrl+Shift+Y"},
+	}}}))
+	view := ui.NewSignal[*mygo.WebView](nil)
+	var frames atomic.Int32
+	w := newWindow(t, mygo.WindowOptions{Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+			ui.Text("native")
+			webViewSlot(view, style.Grow(1))
+		})
+	})})
+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	v, err := w.NewWebView(mygo.WebViewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mygo.RunOnMain(func() { view.Set(v) })
+	v.Page().LoadHTML(`<textarea id=t>MyGo</textarea><script>window.ready = true</script>`, "")
+	waitForPage(t, v.Page(), "window.ready")
+	if !click(w, 20, 8) {
+		t.Skip("click automation unavailable")
+	}
+	if on, err := menuItemEnabled(w, "Edit", "Select All"); err != nil || on {
+		t.Fatalf("nothing focused: Edit > Select All enabled = %v (%v), want false", on, err)
+	}
+	if !pressKeys("Tab") {
+		t.Skip("no X server to press keys with")
+	}
+	eventually(t, "Tab into the page", func() bool {
+		id, _ := mygo.EvalAs[string](v.Page(), "document.hasFocus() && document.activeElement ? document.activeElement.id : ''")
+		return id == "t"
+	})
+	if _, err := v.Page().Eval("document.getElementById('t').setSelectionRange(0, 0)"); err != nil {
+		t.Fatal(err)
+	}
+	pressKeys("Control_L", "Shift_L", "y")
+	eventually(t, "Ctrl+Shift+Y to select the page's text", func() bool {
+		n, _ := mygo.EvalAs[int](v.Page(), "document.getElementById('t').selectionEnd - document.getElementById('t').selectionStart")
+		return n == 4
+	})
 }

@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package darwin
 
@@ -44,7 +44,6 @@ func (w *window) SetContentRules(lists []any) {
 // The handle is the list, retained for good: a page may apply it at any
 // time.
 func compileContentRules(b *Backend, contentID, identifier, rules string, done func(any, error)) {
-	loadWebKit()
 	if class("WKContentRuleListStore") == 0 {
 		done(nil, fmt.Errorf("content rules need macOS 10.13 or newer: %w", platform.ErrUnsupported))
 		return

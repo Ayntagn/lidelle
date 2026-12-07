@@ -10,7 +10,6 @@ import (
 	"lidelle/internal/settings"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -222,7 +221,7 @@ type harness struct {
 	t    testing.TB
 	a    *app
 	h    *fakeHost
-	tt   *ui.Tester
+	tt   *appTester
 	root string
 	dark bool
 	// held counts the background work a test holds on purpose, which
@@ -240,8 +239,7 @@ func newHarness(t testing.TB, dark bool) *harness {
 	w.Folder = root
 	h := &fakeHost{folder: root}
 	a := newApp(h, s, w)
-	tt := ui.NewTester(a.view, 1200, 760)
-	tt.SetDark(dark)
+	tt := newUITesterWith(a.view, 1200, 760, ui.TesterOptions{Now: time.Now(), Dark: dark})
 	hs := &harness{t: t, a: a, h: h, tt: tt, root: root, dark: dark}
 	t.Cleanup(hs.close)
 	hs.settle()
@@ -301,8 +299,7 @@ func exited(s *session) bool {
 // step draws a frame of a test a frame's time, 16 ms, after the last:
 // the tester's clock stands still otherwise, and the app counts its frames
 // by the time they are drawn at.
-func step(tt *ui.Tester) {
-	tt.Advance(16 * time.Millisecond)
+func step(tt *appTester) {
 	tt.Frame()
 }
 
@@ -322,6 +319,7 @@ const settleTimeout = 30 * time.Second
 func (hs *harness) settle() {
 	hs.t.Helper()
 	hs.a.gitClock = hs.tt.Now
+	hs.a.invalidate()
 	deadline := time.Now().Add(settleTimeout)
 	// A poll that posts on every pass would keep it going: past a few,
 	// the frames have had their time.
@@ -349,8 +347,7 @@ func (hs *harness) settleRound(deadline time.Time, first bool) (late bool) {
 		step(hs.tt)
 	}
 	if first {
-		hs.tt.Advance((31 - seen) * 16 * time.Millisecond)
-		hs.tt.Frame()
+		hs.tt.Advance((30 - seen) * 16 * time.Millisecond)
 	}
 	for idle := 0; idle < 2; {
 		running, queued := hs.busy()
@@ -418,44 +415,15 @@ func (hs *harness) idle() bool {
 
 // findIn is tt.Find within box in: the box of the first element showing
 // text s, or labeled s, that lies in it, as a heading of a preview whose
-// name the breadcrumbs above it show too. The Tester finds only the
-// first in the window, so its labels are read by reflection.
-func findIn(t testing.TB, tt *ui.Tester, s string, in ui.Rect) (ui.Rect, bool) {
+// name the breadcrumbs above it show too.
+func findIn(t testing.TB, tt *appTester, s string, in ui.Rect) (ui.Rect, bool) {
 	t.Helper()
-	first, ok := tt.Find(s)
-	if !ok {
-		return ui.Rect{}, false
-	}
-	rt := reflect.ValueOf(tt).Elem().FieldByName("rt")
-	if !rt.IsValid() || rt.Kind() != reflect.Pointer {
-		t.Fatal("findIn: the Tester has no engine to read its labels from")
-	}
-	labels := rt.Elem().FieldByName("labels")
-	if !labels.IsValid() || labels.Kind() != reflect.Slice {
-		t.Fatal("findIn: the Tester's engine has no labels")
-	}
-	box := func(l reflect.Value) ui.Rect {
-		r := l.FieldByName("r")
-		return ui.Rect{X: float32(r.FieldByName("X").Float()), Y: float32(r.FieldByName("Y").Float()),
-			W: float32(r.FieldByName("W").Float()), H: float32(r.FieldByName("H").Float())}
-	}
-	// The labels' boxes are the content's; Find's, zoomed. The first
-	// match gives the zoom.
-	z := float32(0)
-	for i := range labels.Len() {
-		l := labels.Index(i)
-		if l.FieldByName("text").String() != s {
+	for _, element := range tt.AccessAll() {
+		if element.Name != s {
 			continue
 		}
-		r := box(l)
-		if z == 0 {
-			z = 1
-			if r.W > 0 {
-				z = first.W / r.W
-			}
-		}
-		r = ui.Rect{X: r.X * z, Y: r.Y * z, W: r.W * z, H: r.H * z}
-		if r.X < in.X+in.W && r.X+r.W > in.X && r.Y < in.Y+in.H && r.Y+r.H > in.Y {
+		r := element.Bounds
+		if r.W > 0 && r.H > 0 && r.X < in.X+in.W && r.X+r.W > in.X && r.Y < in.Y+in.H && r.Y+r.H > in.Y {
 			return r, true
 		}
 	}
@@ -653,10 +621,10 @@ func TestReloadKeepsTheViewAndTheCaret(t *testing.T) {
 		d := a.activeEditor()
 		s, _ := d.buf.Snapshot().LineRange(39) // "\treturn 9"
 		hs.place(d, s+2, s+2)
-		d.vscroll.Y = editorPadY + 300*a.font.lineH
+		d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+300*a.font.lineH)
 		hs.settle()
 		topLine := func() int {
-			return a.geometry(d, d.buf.Snapshot().LineCount()).at(d.vscroll.Y - editorPadY)
+			return a.geometry(d, d.buf.Snapshot().LineCount()).at(d.vscroll.Y() - editorPadY)
 		}
 		if got := topLine(); got != 300 {
 			t.Fatalf("wrap %v: line %d at the top", wrap, got)
@@ -1126,7 +1094,7 @@ func TestLayoutChangesKeepEditorState(t *testing.T) {
 	if d.caret != caret {
 		t.Errorf("caret %d after layout changes, was %d", d.caret, caret)
 	}
-	d.vscroll.Focus()
+	d.area.Focus()
 	hs.settle()
 	tt.Key(ui.Cmd, ui.KeyZ)
 	hs.settle()
@@ -1314,7 +1282,7 @@ func TestRestoresTheActiveTab(t *testing.T) {
 	s := settings.Load(path)
 	a := newApp(&fakeHost{folder: root}, s, s.Windows[0])
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	step(tt)
 	if d := a.activeEditor(); d == nil || d.path != files[1] {
@@ -1338,7 +1306,7 @@ func TestReopenClosedTab(t *testing.T) {
 	a.activeEditor().selectRange(3000, 3000, true)
 	hs.settle()
 	d := a.activeEditor()
-	y, caret := d.vscroll.Y, d.caret
+	y, caret := d.vscroll.Y(), d.caret
 	if y == 0 || caret != 3000 {
 		t.Fatalf("scrolled to %v, caret %d before closing", y, caret)
 	}
@@ -1353,8 +1321,8 @@ func TestReopenClosedTab(t *testing.T) {
 	if len(tabs) != 3 || tabs[1].path() != hs.path("README.md") || a.column().active != 1 {
 		t.Fatalf("reopened at %d of %d tabs", a.column().active, len(tabs))
 	}
-	if d := a.activeEditor(); d.vscroll.Y != y || d.caret != caret {
-		t.Errorf("reopened scrolled to %v, caret %d; want %v, %d", d.vscroll.Y, d.caret, y, caret)
+	if d := a.activeEditor(); d.vscroll.Y() != y || d.caret != caret {
+		t.Errorf("reopened scrolled to %v, caret %d; want %v, %d", d.vscroll.Y(), d.caret, y, caret)
 	}
 
 	// Close All, then each comes back, the last closed first.

@@ -16,6 +16,9 @@ const (
 	specColor
 	specCurrent
 	specURL
+	// The fill and the stroke of the element a marker is drawn on.
+	specContextFill
+	specContextStroke
 )
 
 // paintSpec is a fill or stroke as written: none, a color, currentColor,
@@ -46,16 +49,17 @@ type style struct {
 	colorSet    bool
 	visible     bool
 	strokeFirst bool
-	// The font and how text sits: fontSize is in user units, anchor and
-	// baseline are the text-anchor and dominant-baseline.
-	fontFamily string
-	fontSize   float64
-	fontWeight int
-	italic     bool
-	anchor     uint8
-	baseline   uint8
-	// preserve keeps the spaces of text, as xml:space="preserve" asks.
-	preserve bool
+	// The font and the layout of text.
+	fontFamily    string
+	fontSize      float64
+	fontWeight    int
+	italic        bool
+	letterSpacing float64
+	anchor        uint8 // text-anchor
+	baseline      uint8 // dominant-baseline
+	preserve      bool  // white-space that keeps spaces
+	// The markers of paths, lines, polylines and polygons.
+	markerStart, markerMid, markerEnd string
 
 	// Not inherited.
 	opacity     float64
@@ -65,37 +69,40 @@ type style struct {
 	maskAlpha   bool
 	stopColor   paintSpec
 	stopOpacity float64
-	// align is the alignment-baseline, which overrides baseline for the
-	// element's own text when set.
-	align uint8
+	align       uint8 // alignment-baseline, which overrides baseline
+	overflow    bool  // overflow is visible
 }
 
-// Text anchors.
+// Values of text-anchor.
 const (
 	anchorStart uint8 = iota
 	anchorMiddle
 	anchorEnd
 )
 
-// Baselines text aligns to.
+// Baselines of dominant-baseline and alignment-baseline.
 const (
-	baselineAuto uint8 = iota // alphabetic
+	baselineAuto uint8 = iota // the alphabetic baseline
+	baselineMiddle
 	baselineCentral
 	baselineHanging
-	baselineMathematical
 	baselineTop
 	baselineBottom
+	baselineMath
 )
 
 func initialStyle() style {
 	return style{
 		fill:        paintSpec{kind: specColor, color: black},
 		fillOpacity: 1, strokeOpacity: 1, strokeWidth: 1, miterLimit: 4,
-		fontSize: 16, fontWeight: 400,
 		visible: true, opacity: 1, display: true,
 		stopColor: paintSpec{kind: specColor, color: black}, stopOpacity: 1,
+		fontSize: 16, fontWeight: 400,
 	}
 }
+
+// initial is the initial value of every property.
+var initial = initialStyle()
 
 // properties are the properties that attributes, style sheets and style
 // attributes set.
@@ -107,7 +114,18 @@ var properties = map[string]bool{
 	"clip-path": true, "clip-rule": true, "mask": true, "mask-type": true,
 	"stop-color": true, "stop-opacity": true,
 	"font": true, "font-family": true, "font-size": true, "font-weight": true, "font-style": true,
-	"text-anchor": true, "dominant-baseline": true, "alignment-baseline": true, "white-space": true,
+	"letter-spacing": true, "text-anchor": true, "dominant-baseline": true, "alignment-baseline": true,
+	"white-space": true, "marker": true, "marker-start": true, "marker-mid": true, "marker-end": true,
+	"overflow": true,
+}
+
+// inherited reports whether a property is inherited.
+func inherited(name string) bool {
+	switch name {
+	case "opacity", "display", "clip-path", "mask", "mask-type", "stop-color", "stop-opacity", "alignment-baseline", "overflow":
+		return false
+	}
+	return true
 }
 
 // computeStyle computes the style of e, a child of an element of style
@@ -116,18 +134,24 @@ func computeStyle(e *elem, parent *style, vw, vh float64) style {
 	s := *parent
 	s.opacity, s.display, s.clipPath, s.mask, s.maskAlpha = 1, true, "", "", false
 	s.stopColor, s.stopOpacity = paintSpec{kind: specColor, color: black}, 1
-	s.align = baselineAuto
-	switch e.attrs["space"] {
-	case "preserve":
-		s.preserve = true
-	case "default":
-		s.preserve = false
-	}
+	s.align, s.overflow = baselineAuto, false
 	diag := math.Sqrt((vw*vw + vh*vh) / 2)
+	spacing := ""
 	for _, d := range e.props {
 		v := d.value
-		if v == "inherit" {
+		if d.name == "letter-spacing" && (v == "inherit" || v == "initial" || v == "unset") {
+			spacing = ""
+		}
+		switch v {
+		case "inherit":
 			s.inherit(d.name, parent)
+			continue
+		case "initial", "unset":
+			if v == "unset" && inherited(d.name) {
+				s.inherit(d.name, parent)
+			} else {
+				s.inherit(d.name, &initial)
+			}
 			continue
 		}
 		switch d.name {
@@ -219,16 +243,21 @@ func computeStyle(e *elem, parent *style, vw, vh float64) style {
 		case "font-family":
 			s.fontFamily = v
 		case "font-size":
-			if l, ok := parseFontSize(v, parent.fontSize); ok {
-				s.fontSize = l
+			if n, ok := parseFontSize(v, parent.fontSize); ok {
+				s.fontSize = n
 			}
 		case "font-weight":
-			if w, ok := parseFontWeight(v, parent.fontWeight); ok {
+			if w, ok := parseWeight(v, parent.fontWeight); ok {
 				s.fontWeight = w
 			}
 		case "font-style":
-			if v == "normal" || v == "italic" || strings.HasPrefix(v, "oblique") {
-				s.italic = v != "normal"
+			s.italic = v == "italic" || strings.HasPrefix(v, "oblique")
+		case "letter-spacing":
+			if v == "normal" {
+				v = "0"
+			}
+			if _, ok := parseEm(v, 0); ok {
+				spacing = v
 			}
 		case "text-anchor":
 			switch v {
@@ -248,78 +277,94 @@ func computeStyle(e *elem, parent *style, vw, vh float64) style {
 				s.align = b
 			}
 		case "white-space":
-			switch v {
-			case "pre", "pre-wrap", "break-spaces":
-				s.preserve = true
-			case "normal", "nowrap", "pre-line":
-				s.preserve = false
-			}
+			s.preserve = strings.HasPrefix(v, "pre") || v == "break-spaces"
+		case "marker":
+			id := urlID(v)
+			s.markerStart, s.markerMid, s.markerEnd = id, id, id
+		case "marker-start":
+			s.markerStart = urlID(v)
+		case "marker-mid":
+			s.markerMid = urlID(v)
+		case "marker-end":
+			s.markerEnd = urlID(v)
+		case "overflow":
+			s.overflow = v == "visible" || v == "auto"
 		}
+	}
+	// In ems of the font size, which may come after it.
+	if l, ok := parseEm(spacing, s.fontSize); ok {
+		s.letterSpacing = l
 	}
 	return s
 }
 
-// font sets the font of the font shorthand: its style, variant, weight
-// and stretch, then its size, with a line height after a slash, then its
-// families. One in error sets nothing.
+// font sets the properties the font shorthand does: a style and a weight,
+// a size with an optional line height, and the families.
 func (s *style) font(v string, parent *style) {
-	italic, weight := false, 400
 	f := strings.Fields(v)
-	for i, w := range f {
-		switch {
-		case w == "normal" || w == "small-caps" || strings.HasSuffix(w, "condensed") || strings.HasSuffix(w, "expanded"):
-		case w == "italic" || w == "oblique":
-			italic = true
-		case w == "bold" || w == "bolder" || w == "lighter" || w[0] >= '1' && w[0] <= '9' && !strings.ContainsAny(w, "%/abcdefghijklmnopqrstuvwxyz"):
-			if n, ok := parseFontWeight(w, parent.fontWeight); ok {
-				weight = n
+	for i, t := range f {
+		size, _, _ := strings.Cut(t, "/")
+		if n, ok := parseFontSize(size, parent.fontSize); ok {
+			s.fontSize = n
+			rest := f[i+1:]
+			if len(rest) > 0 && strings.HasPrefix(rest[0], "/") {
+				rest = rest[1:] // a line height after a space
 			}
-		default:
-			size, _, _ := strings.Cut(w, "/")
-			l, ok := parseFontSize(size, parent.fontSize)
-			family := strings.TrimSpace(strings.Join(f[i+1:], " "))
-			if !ok || family == "" {
-				return
+			s.fontFamily = strings.Join(rest, " ")
+			s.italic, s.fontWeight = false, 400
+			for _, k := range f[:i] {
+				if k == "italic" || k == "oblique" {
+					s.italic = true
+				} else if w, ok := parseWeight(k, parent.fontWeight); ok {
+					s.fontWeight = w
+				}
 			}
-			s.fontFamily, s.fontSize, s.fontWeight, s.italic = family, l, weight, italic
 			return
 		}
 	}
 }
 
-// fontSizes are the sizes of font-size's keywords, in pixels.
-var fontSizes = map[string]float64{
-	"xx-small": 9, "x-small": 10, "small": 13, "medium": 16,
-	"large": 18, "x-large": 24, "xx-large": 32, "xxx-large": 48,
-}
-
-// parseFontSize parses a font-size, of an element whose parent's is
-// parent: a keyword, a length, or ems and percentages of parent.
+// parseFontSize parses a font size: a length, a percentage or em of the
+// parent's, or a keyword.
 func parseFontSize(v string, parent float64) (float64, bool) {
-	v = strings.ToLower(v)
-	if l, ok := fontSizes[v]; ok {
-		return l, true
-	}
 	switch v {
 	case "larger":
 		return parent * 1.2, true
 	case "smaller":
 		return parent / 1.2, true
+	case "xx-small":
+		return 9, true
+	case "x-small":
+		return 10, true
+	case "small":
+		return 13, true
+	case "medium":
+		return 16, true
+	case "large":
+		return 18, true
+	case "x-large":
+		return 24, true
+	case "xx-large":
+		return 32, true
 	}
-	var l float64
-	var ok bool
-	if n, isEm := strings.CutSuffix(v, "em"); isEm && !strings.HasSuffix(n, "r") {
-		l, ok = parseNumber(n)
-		l *= parent
-	} else {
-		l, ok = parseLength(v, parent)
+	if n, ok := parseEm(v, parent); ok && n >= 0 {
+		return n, true
 	}
-	return l, ok && l >= 0
+	return 0, false
 }
 
-// parseFontWeight parses a font-weight, of an element whose parent's is
-// parent.
-func parseFontWeight(v string, parent int) (int, bool) {
+// parseEm parses a length with em and percentages of em.
+func parseEm(v string, em float64) (float64, bool) {
+	l := strings.ToLower(v)
+	if n, ok := parseNumber(strings.TrimSuffix(l, "em")); ok && strings.HasSuffix(l, "em") && !strings.HasSuffix(l, "rem") {
+		return n * em, true
+	}
+	return parseLength(v, em)
+}
+
+// parseWeight parses a font weight, bolder and lighter than the parent's
+// as CSS's table says.
+func parseWeight(v string, parent int) (int, bool) {
 	switch v {
 	case "normal":
 		return 400, true
@@ -342,28 +387,28 @@ func parseFontWeight(v string, parent int) (int, bool) {
 		}
 		return 700, true
 	}
-	n, ok := parseNumber(v)
-	if !ok || n < 1 || n > 1000 {
-		return 0, false
+	if n, ok := parseNumber(v); ok && n >= 1 && n <= 1000 {
+		return int(n), true
 	}
-	return int(n), true
+	return 0, false
 }
 
-// parseBaseline parses a dominant-baseline or alignment-baseline.
 func parseBaseline(v string) (uint8, bool) {
 	switch v {
-	case "auto", "baseline", "alphabetic", "use-script", "no-change", "reset-size":
+	case "auto", "alphabetic", "baseline":
 		return baselineAuto, true
-	case "middle", "central":
+	case "middle":
+		return baselineMiddle, true
+	case "central":
 		return baselineCentral, true
 	case "hanging":
 		return baselineHanging, true
-	case "mathematical":
-		return baselineMathematical, true
-	case "text-before-edge", "text-top", "before-edge":
+	case "text-top", "text-before-edge", "before-edge":
 		return baselineTop, true
-	case "text-after-edge", "text-bottom", "after-edge", "ideographic":
+	case "text-bottom", "text-after-edge", "after-edge", "ideographic":
 		return baselineBottom, true
+	case "mathematical":
+		return baselineMath, true
 	}
 	return 0, false
 }
@@ -426,6 +471,8 @@ func (s *style) inherit(name string, p *style) {
 		s.fontWeight = p.fontWeight
 	case "font-style":
 		s.italic = p.italic
+	case "letter-spacing":
+		s.letterSpacing = p.letterSpacing
 	case "text-anchor":
 		s.anchor = p.anchor
 	case "dominant-baseline":
@@ -434,6 +481,16 @@ func (s *style) inherit(name string, p *style) {
 		s.align = p.align
 	case "white-space":
 		s.preserve = p.preserve
+	case "marker":
+		s.markerStart, s.markerMid, s.markerEnd = p.markerStart, p.markerMid, p.markerEnd
+	case "marker-start":
+		s.markerStart = p.markerStart
+	case "marker-mid":
+		s.markerMid = p.markerMid
+	case "marker-end":
+		s.markerEnd = p.markerEnd
+	case "overflow":
+		s.overflow = p.overflow
 	}
 }
 
@@ -474,6 +531,10 @@ func parsePaint(v string) (paintSpec, bool) {
 		return paintSpec{kind: specNone}, true
 	case strings.EqualFold(v, "currentColor"):
 		return paintSpec{kind: specCurrent}, true
+	case v == "context-fill":
+		return paintSpec{kind: specContextFill}, true
+	case v == "context-stroke":
+		return paintSpec{kind: specContextStroke}, true
 	case strings.HasPrefix(v, "url("):
 		id := urlID(v)
 		if id == "" {
@@ -482,7 +543,7 @@ func parsePaint(v string) (paintSpec, bool) {
 		p := paintSpec{kind: specURL, id: id}
 		if rest := strings.TrimSpace(v[strings.IndexByte(v, ')')+1:]); rest != "" {
 			fb, ok := parsePaint(rest)
-			if !ok || fb.kind == specURL {
+			if !ok || fb.kind >= specURL {
 				return paintSpec{}, false
 			}
 			p.fallback, p.color = fb.kind, fb.color

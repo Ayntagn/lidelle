@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"lidelle/internal/termstatus"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/agents"
@@ -121,10 +122,10 @@ func TestHCAgentsTiesTerminalsToSessions(t *testing.T) {
 	if len(loose) != 1 || loose[0].addr != "t4" || loose[0].harness != agents.Qoder || loose[0].cwd != "/s" {
 		t.Errorf("loose %+v, want t4 of Qoder in /s", loose)
 	}
-	if r := got[liveKey(agents.Claude, "c1")]; r.addr != "t1" || r.state != terminal.StatusBlocked {
+	if r := got[liveKey(agents.Claude, "c1")]; r.addr != "t1" || r.state != termstatus.StatusBlocked {
 		t.Errorf("c1 %+v", r)
 	}
-	if r := got[liveKey(agents.Codex, "x1")]; r.addr != "t2" || r.state != terminal.StatusDone || r.cwd != "/q" {
+	if r := got[liveKey(agents.Codex, "x1")]; r.addr != "t2" || r.state != termstatus.StatusDone || r.cwd != "/q" {
 		t.Errorf("x1 %+v", r)
 	}
 }
@@ -143,7 +144,7 @@ func TestPlaceLoose(t *testing.T) {
 	}
 	running := map[string]hcAgent{liveKey(agents.Claude, "c1"): {addr: "t0", harness: agents.Claude}}
 	loose := []hcAgent{
-		{addr: "t1", cwd: "/p", harness: agents.Qoder, state: terminal.StatusBlocked},
+		{addr: "t1", cwd: "/p", harness: agents.Qoder, state: termstatus.StatusBlocked},
 		{addr: "t2", cwd: "/p", harness: agents.Qoder},
 		{addr: "t3", cwd: "/r", harness: agents.Qoder},
 	}
@@ -151,7 +152,7 @@ func TestPlaceLoose(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("running %+v, want c1, new and mid", got)
 	}
-	if r := got[liveKey(agents.Qoder, "new")]; r.addr != "t1" || r.state != terminal.StatusBlocked {
+	if r := got[liveKey(agents.Qoder, "new")]; r.addr != "t1" || r.state != termstatus.StatusBlocked {
 		t.Errorf("new %+v, want t1", r)
 	}
 	if r := got[liveKey(agents.Qoder, "mid")]; r.addr != "t2" {
@@ -172,7 +173,7 @@ func TestPlaceLooseAfterItBegan(t *testing.T) {
 	a.sessions.liveSeen = true
 	a.placeLive(t0)
 	q := &session{dir: hs.root}
-	q.status.Records = []terminal.StatusRecord{{State: terminal.StatusWorking, App: "qodercli", Progress: -1}}
+	q.status.Records = []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "qodercli", Progress: -1}}
 	a.terms = append(a.terms, q)
 	a.placeLive(t0.Add(time.Minute))
 	if r, ok := a.sessions.running[liveKey(agents.Qoder, "q1")]; ok {
@@ -199,9 +200,9 @@ func TestPlaceLiveOfTerminalsHere(t *testing.T) {
 		{Harness: agents.Qoder, ID: "q1", Dir: hs.root, Updated: t0},
 	}
 	c := &session{dir: hs.root, resumed: resumed.Key()}
-	c.status.Records = []terminal.StatusRecord{{State: terminal.StatusWorking, App: "claude-code", Progress: -1}}
+	c.status.Records = []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "claude-code", Progress: -1}}
 	q := &session{dir: hs.root}
-	q.status.Records = []terminal.StatusRecord{{State: terminal.StatusBlocked, App: "qodercli", Progress: -1}}
+	q.status.Records = []termstatus.StatusRecord{{State: termstatus.StatusBlocked, App: "qodercli", Progress: -1}}
 	sh := &session{dir: hs.root}
 	a.terms = append(a.terms, c, q, sh)
 	a.placeLive(t0)
@@ -215,7 +216,7 @@ func TestPlaceLiveOfTerminalsHere(t *testing.T) {
 	if r.term != q {
 		t.Fatalf("q1 runs in %+v, want the Qoder terminal", r)
 	}
-	if got := a.liveRecord(r); got.State != terminal.StatusBlocked || got.App != "qodercli" {
+	if got := a.liveRecord(r); got.State != termstatus.StatusBlocked || got.App != "qodercli" {
 		t.Errorf("q1 says %+v, want what its terminal says", got)
 	}
 }
@@ -289,7 +290,7 @@ func TestAgentIcons(t *testing.T) {
 	seen := map[*ui.SVG]bool{}
 	for _, ag := range agents.Known {
 		icon, _ := agentIcon(p, ag.ID)
-		if icon == iconAgent || seen[icon] {
+		if icon == iconAgent() || seen[icon] {
 			t.Errorf("%s has no icon of its own", ag.Name)
 		}
 		seen[icon] = true
@@ -297,14 +298,14 @@ func TestAgentIcons(t *testing.T) {
 			t.Errorf("%s's icon was made again", ag.Name)
 		}
 	}
-	if icon, tint := agentIcon(p, "aider"); icon != iconAgent || tint != p.muted {
+	if icon, tint := agentIcon(p, "aider"); icon != iconAgent() || tint != p.muted {
 		t.Errorf("an agent not known has icon %p in %v, want the neutral one", icon, tint)
 	}
 	s := &session{}
 	if _, ok := termAgent(s); ok {
 		t.Error("a shell has an agent")
 	}
-	s.status.Records = []terminal.StatusRecord{{State: terminal.StatusWorking, App: "qodercli"}}
+	s.status.Records = []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "qodercli"}}
 	if h, _ := termAgent(s); h != agents.Qoder {
 		t.Errorf("agent %q of a terminal running qodercli", h)
 	}
@@ -478,12 +479,11 @@ func TestSessionsQueryKeysMoveTheChoice(t *testing.T) {
 // The words of the query are marked where a row shows them, ignoring
 // case, also where lower case changes a letter's length.
 func TestWordSpansMarkTheQuery(t *testing.T) {
-	var normal, hit ui.Color
-	hit.A = 1
+	normal, hit := style.RGB(100, 110, 120), style.RGB(245, 25, 80)
 	show := func(spans []ui.Span) string {
 		var b strings.Builder
 		for _, sp := range spans {
-			if sp.Color == hit {
+			if spanHasStyle(sp, style.TextColor(hit)) {
 				b.WriteString("[" + sp.Text + "]")
 			} else {
 				b.WriteString(sp.Text)
@@ -585,11 +585,8 @@ func TestSessionRowDragsItsTranscript(t *testing.T) {
 	}
 	// Its folder is gone, so resuming it only says so.
 	r, _ := tt.Find("fix there")
-	// A frame between the two, not a settle: its half second is all but
-	// the time a double click has.
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-	step(tt)
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickCount(r.Center(), 1)
+	tt.ClickCount(r.Center(), 2)
 	hs.settle()
 	if _, ok := tt.Find(locales.SessionsDirGone("/elsewhere")); !ok {
 		t.Errorf("a double click resumed nothing: %q", tt.Texts())
@@ -721,14 +718,14 @@ func TestNoteLiveFollowsTheStates(t *testing.T) {
 	var st sessionsState
 	t0 := time.Unix(1000, 0)
 	k := liveKey(agents.Claude, "c1")
-	run := func(s terminal.StatusState) map[string]hcAgent { return map[string]hcAgent{k: {state: s}} }
-	st.noteLive(run(terminal.StatusWorking), t0)
-	st.running = run(terminal.StatusWorking)
-	st.noteLive(run(terminal.StatusWorking), t0.Add(time.Second))
+	run := func(s termstatus.StatusState) map[string]hcAgent { return map[string]hcAgent{k: {state: s}} }
+	st.noteLive(run(termstatus.StatusWorking), t0)
+	st.running = run(termstatus.StatusWorking)
+	st.noteLive(run(termstatus.StatusWorking), t0.Add(time.Second))
 	if got := st.liveSince[k]; !got.Equal(t0) {
 		t.Errorf("a state kept took %v, want %v", got, t0)
 	}
-	st.noteLive(run(terminal.StatusBlocked), t0.Add(2*time.Second))
+	st.noteLive(run(termstatus.StatusBlocked), t0.Add(2*time.Second))
 	if got := st.liveSince[k]; !got.Equal(t0.Add(2 * time.Second)) {
 		t.Errorf("a state changed took %v, want the time it changed", got)
 	}
@@ -839,7 +836,7 @@ func TestSessionsStateWordSlidesIn(t *testing.T) {
 	mu.Lock()
 	runs = true
 	mu.Unlock()
-	a.sessions.running = map[string]hcAgent{liveKey(agents.Claude, "here"): {addr: "t1", harness: agents.Claude, state: terminal.StatusWorking}}
+	a.sessions.running = map[string]hcAgent{liveKey(agents.Claude, "here"): {addr: "t1", harness: agents.Claude, state: termstatus.StatusWorking}}
 	hs.tt.Frame()
 	hs.tt.Advance(motionShow / 2)
 	hs.tt.Frame()

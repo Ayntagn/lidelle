@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"lidelle/internal/termstatus"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/settings"
@@ -57,7 +57,7 @@ func TestSplitRightSharesTheDocument(t *testing.T) {
 	// moves with its text.
 	at := strings.Index(left.buf.String(), "func main")
 	hs.place(left, at, at+4)
-	right.vscroll.Focus()
+	right.area.Focus()
 	hs.settle()
 	tt.Type("// hi\n")
 	hs.settle()
@@ -71,7 +71,7 @@ func TestSplitRightSharesTheDocument(t *testing.T) {
 	}
 	// Undo is the document's: taken back from the left column, where the
 	// selection goes to where the typing was.
-	left.vscroll.Focus()
+	left.area.Focus()
 	hs.settle()
 	hs.key(ui.Cmd, ui.KeyZ)
 	if got := left.buf.String(); !strings.HasPrefix(got, "package main") {
@@ -89,7 +89,7 @@ func TestSplitRightSharesTheDocument(t *testing.T) {
 func (hs *harness) scrollEditor(d *editor, y float32) {
 	hs.t.Helper()
 	hs.until("the editor lets its scroll go", func() bool { return d.pinFrame == 0 })
-	d.vscroll.Y = y
+	d.vscroll.ScrollTo(d.vscroll.X(), y)
 	hs.settle()
 }
 
@@ -98,15 +98,15 @@ func TestOtherColumnStaysWhereItIsScrolled(t *testing.T) {
 	a, tt := hs.a, hs.tt
 	// The left column reads far from its caret, as the wheel leaves it.
 	hs.scrollEditor(left, 6000)
-	if left.vscroll.Y != 6000 {
-		t.Fatalf("scrolled to %v", left.vscroll.Y)
+	if left.vscroll.Y() != 6000 {
+		t.Fatalf("scrolled to %v", left.vscroll.Y())
 	}
 	for _, text := range []string{"x", "\n", "y"} {
 		tt.Type(text)
 		for range 4 {
 			step(tt)
-			if left.vscroll.Y != 6000 {
-				t.Fatalf("typing %q in the right column scrolled the left to %v", text, left.vscroll.Y)
+			if left.vscroll.Y() != 6000 {
+				t.Fatalf("typing %q in the right column scrolled the left to %v", text, left.vscroll.Y())
 			}
 		}
 	}
@@ -116,13 +116,13 @@ func TestOtherColumnStaysWhereItIsScrolled(t *testing.T) {
 	// the caret.
 	a.run("view.prevColumn")
 	hs.settle()
-	if a.col != 0 || left.vscroll.Y != 6000 {
-		t.Fatalf("back in column %d, scrolled to %v", a.col, left.vscroll.Y)
+	if a.col != 0 || left.vscroll.Y() != 6000 {
+		t.Fatalf("back in column %d, scrolled to %v", a.col, left.vscroll.Y())
 	}
 	tt.Type("z")
 	hs.settle()
-	if !strings.HasPrefix(left.buf.String(), "zx\ny") || left.vscroll.Y != 0 {
-		t.Fatalf("typed %q, scrolled to %v", left.buf.String()[:6], left.vscroll.Y)
+	if !strings.HasPrefix(left.buf.String(), "zx\ny") || left.vscroll.Y() != 0 {
+		t.Fatalf("typed %q, scrolled to %v", left.buf.String()[:6], left.vscroll.Y())
 	}
 }
 
@@ -141,8 +141,8 @@ func TestHiddenTabStaysWhereItIsScrolled(t *testing.T) {
 	a.activate(a.cols[0], 0, false)
 	hs.settle()
 	// On the text it showed, below the line typed above it.
-	if want := 6000 + a.font.lineH; left.vscroll.Y != want {
-		t.Fatalf("back at %v, not %v", left.vscroll.Y, want)
+	if want := 6000 + a.font.lineH; left.vscroll.Y() != want {
+		t.Fatalf("back at %v, not %v", left.vscroll.Y(), want)
 	}
 }
 
@@ -161,7 +161,7 @@ func TestHiddenTabComesBackInPlace(t *testing.T) {
 	a.activate(a.column(), 0, true)
 	for range 3 {
 		step(tt)
-		if d.vscroll.Y == 6000 {
+		if d.vscroll.Y() == 6000 {
 			return
 		}
 		box, ok := tt.Find("Editor long.go")
@@ -174,12 +174,12 @@ func TestHiddenTabComesBackInPlace(t *testing.T) {
 		for y := r.Min.Y; y < r.Max.Y; y += 3 {
 			for x := r.Min.X; x < r.Max.X; x += 3 {
 				if img.At(x, y) != first {
-					t.Fatalf("a frame shows the tab scrolled to %v", d.vscroll.Y)
+					t.Fatalf("a frame shows the tab scrolled to %v", d.vscroll.Y())
 				}
 			}
 		}
 	}
-	t.Fatalf("back at %v", d.vscroll.Y)
+	t.Fatalf("back at %v", d.vscroll.Y())
 }
 
 // TestHiddenTabComesBackWithItsText: a tab shown again with its caret in
@@ -205,7 +205,7 @@ func TestHiddenTabComesBackWithItsText(t *testing.T) {
 		s, _ := d.buf.Snapshot().LineRange(300)
 		hs.place(d, s, s)
 		if c.caretAway {
-			d.vscroll.Y = 400
+			d.vscroll.ScrollTo(d.vscroll.X(), 400)
 			hs.settle()
 		}
 		gutter := func() []byte {
@@ -226,17 +226,17 @@ func TestHiddenTabComesBackWithItsText(t *testing.T) {
 			return out
 		}
 		want := string(gutter())
-		y := d.vscroll.Y
+		y := d.vscroll.Y()
 		a.openFile(hs.path("README.md"), true)
 		hs.settle()
 		a.activate(a.column(), 0, true)
 		for i := range 3 {
 			step(tt)
-			if d.vscroll.Y != y {
-				t.Errorf("%s: frame %d is scrolled to %v, not %v", c.name, i, d.vscroll.Y, y)
+			if d.vscroll.Y() != y {
+				t.Errorf("%s: frame %d is scrolled to %v, not %v", c.name, i, d.vscroll.Y(), y)
 			}
 			if string(gutter()) != want {
-				t.Errorf("%s: frame %d shows other line numbers, scrolled to %v", c.name, i, d.vscroll.Y)
+				t.Errorf("%s: frame %d shows other line numbers, scrolled to %v", c.name, i, d.vscroll.Y())
 			}
 		}
 		// The area kept takes the keys, at the caret kept.
@@ -262,11 +262,11 @@ func TestHiddenTabComesBackToEditedText(t *testing.T) {
 		s, _ := left.buf.Snapshot().LineRange(300)
 		hs.place(left, s, s)
 		col := a.cols[0]
-		left.vscroll.Focus()
+		left.area.Focus()
 		hs.settle()
 		a.openFile(hs.path("README.md"), true)
 		hs.settle()
-		right.vscroll.Focus()
+		right.area.Focus()
 		hs.settle()
 		right.edit([2]int{0, 0}, textEdit{0, 0, "new\n"})
 		hs.settle()
@@ -278,7 +278,7 @@ func TestHiddenTabComesBackToEditedText(t *testing.T) {
 		// The area's estimates start over with the new text: only the lines
 		// that do not wrap are where they were.
 		if box, _ := hs.tt.Find("Editor prose.txt"); !wrap && !a.inView(left, a.geometry(left, left.buf.Snapshot().LineCount()), left.buf.Snapshot(), left.sel[1], box.H) {
-			t.Errorf("the caret is out of view at %v", left.vscroll.Y)
+			t.Errorf("the caret is out of view at %v", left.vscroll.Y())
 		}
 	}
 }
@@ -414,7 +414,7 @@ func TestRestoresColumns(t *testing.T) {
 	w.Column = 2
 	a := newApp(&fakeHost{folder: root}, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	step(tt)
 	if len(a.cols) != 2 || a.col != 1 || len(a.docs) != 3 {
@@ -442,7 +442,7 @@ func TestFileGivenAtStartJoinsTheSession(t *testing.T) {
 	}
 	a := newApp(&fakeHost{folder: root}, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	a.post(func() { a.openFile(file("main.go"), true) })
 	a.post(func() { a.openFile(file("README.md"), true) })
 	step(tt)
@@ -588,8 +588,8 @@ func TestTerminalInAColumn(t *testing.T) {
 	says("column-44")
 	hs.shot("13-terminal-column")
 	// The editor beside it is as it was, through the tabs coming and going.
-	if ed := a.cols[0].tab().ed; ed.sel != [2]int{} || ed.vscroll.Y != 0 {
-		t.Errorf("the editor's selection is %v, scrolled to %v", ed.sel, ed.vscroll.Y)
+	if ed := a.cols[0].tab().ed; ed.sel != [2]int{} || ed.vscroll.Y() != 0 {
+		t.Errorf("the editor's selection is %v, scrolled to %v", ed.sel, ed.vscroll.Y())
 	}
 	// Closing its tab ends it, and its column.
 	a.run("file.close")
@@ -613,7 +613,7 @@ func TestClosingABusyTerminalAsks(t *testing.T) {
 	a.run("view.terminalTab")
 	hs.settle()
 	s := a.terms[0]
-	s.status.Records = []terminal.StatusRecord{{State: terminal.StatusWorking, App: "claude-code", Progress: -1}}
+	s.status.Records = []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "claude-code", Progress: -1}}
 	a.run("file.close")
 	hs.settle()
 	if a.confirm == nil || len(a.terms) != 1 || !tt.HasText("Close this terminal?") {
@@ -641,7 +641,7 @@ func TestClosingABusyTerminalAsks(t *testing.T) {
 	// One that is idle closes at once.
 	a.run("view.terminalTab")
 	hs.settle()
-	a.terms[0].status.Records = []terminal.StatusRecord{{State: terminal.StatusDone, App: "claude-code", Progress: -1}}
+	a.terms[0].status.Records = []termstatus.StatusRecord{{State: termstatus.StatusDone, App: "claude-code", Progress: -1}}
 	a.run("file.close")
 	hs.settle()
 	if a.confirm != nil || len(a.terms) != 0 {
@@ -860,7 +860,7 @@ func TestSplitDiffRight(t *testing.T) {
 		t.Fatalf("%d columns", len(a.cols))
 	}
 	first, last := a.cols[0].tab().diff, a.column().tab().diff
-	if first == nil || last == nil || first == last || first.scroll.Handle == last.scroll.Handle {
+	if first == nil || last == nil || first == last || first.scroll == last.scroll {
 		t.Errorf("diffs share their scroll: %p %p", first, last)
 	}
 }
@@ -898,7 +898,7 @@ func TestHiddenTabsKeptAreTheLastShown(t *testing.T) {
 	a.activate(col, 0, true)
 	for range 3 {
 		step(tt)
-		if d.vscroll.Y == 6000 {
+		if d.vscroll.Y() == 6000 {
 			return
 		}
 		box, ok := tt.Find("Editor long.go")
@@ -911,12 +911,12 @@ func TestHiddenTabsKeptAreTheLastShown(t *testing.T) {
 		for y := r.Min.Y; y < r.Max.Y; y += 3 {
 			for x := r.Min.X; x < r.Max.X; x += 3 {
 				if img.At(x, y) != first {
-					t.Fatalf("a frame shows the tab scrolled to %v", d.vscroll.Y)
+					t.Fatalf("a frame shows the tab scrolled to %v", d.vscroll.Y())
 				}
 			}
 		}
 	}
-	t.Fatalf("back at %v", d.vscroll.Y)
+	t.Fatalf("back at %v", d.vscroll.Y())
 }
 
 // TestWrappedTabComesBackToItsLine: a wrapped tab that comes back with a
@@ -929,22 +929,22 @@ func TestWrappedTabComesBackToItsLine(t *testing.T) {
 		a := hs.a
 		a.settings.WordWrap = true
 		col := a.cols[0]
-		left.vscroll.Focus()
+		left.area.Focus()
 		hs.settle()
-		left.vscroll.Y = 9000
+		left.vscroll.ScrollTo(left.vscroll.X(), 9000)
 		hs.settle()
 		topLine := func() (string, float32) {
 			snap := left.buf.Snapshot()
 			g := a.geometry(left, snap.LineCount())
-			top := g.at(left.vscroll.Y - editorPadY)
+			top := g.at(left.vscroll.Y() - editorPadY)
 			s, e := snap.LineRange(top)
-			return snap.Slice(s, e), editorPadY + g.top(top) - left.vscroll.Y
+			return snap.Slice(s, e), editorPadY + g.top(top) - left.vscroll.Y()
 		}
 		want, wantY := topLine()
 		if edited {
 			a.openFile(hs.path("README.md"), true)
 			hs.settle()
-			right.vscroll.Focus()
+			right.area.Focus()
 			hs.settle()
 			right.edit([2]int{0, 0}, textEdit{0, 0, "new\n"})
 			hs.settle()
@@ -984,12 +984,12 @@ func TestWrappedTabMovesWithItsLine(t *testing.T) {
 	a.activate(a.column(), 0, true)
 	hs.settle()
 	d := a.activeEditor()
-	d.vscroll.Y = 9000
+	d.vscroll.ScrollTo(d.vscroll.X(), 9000)
 	hs.settle()
 	topLine := func() string {
 		snap := d.buf.Snapshot()
 		g := a.geometry(d, snap.LineCount())
-		s, e := snap.LineRange(g.at(d.vscroll.Y - editorPadY))
+		s, e := snap.LineRange(g.at(d.vscroll.Y() - editorPadY))
 		return snap.Slice(s, e)
 	}
 	want := topLine()

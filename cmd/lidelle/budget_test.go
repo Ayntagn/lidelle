@@ -190,7 +190,7 @@ func TestBudgets(t *testing.T) {
 			hs.a.find.query = "func"
 			hs.a.openFind(false)
 			hs.settle()
-			d.vscroll.Focus()
+			d.area.Focus()
 			hs.place(d, 5000, 5000)
 			return func() { hs.tt.Type("a"); step(hs.tt) }
 		}},
@@ -567,7 +567,7 @@ func bigDoc(hs *harness) *editor {
 	hs.a.openFile(hs.path("big.go"), true)
 	hs.settle()
 	d := hs.a.activeEditor()
-	d.vscroll.Y = 4000
+	d.vscroll.ScrollTo(d.vscroll.X(), 4000)
 	hs.settle()
 	return d
 }
@@ -635,7 +635,7 @@ func bigTable(t *testing.T, hs *harness) *editor {
 	d := openLive(t, hs, "table.md", liveLongTable(bigTableRows), 1)
 	lv := tableView(d)
 	hs.until("the table measured", func() bool { return lv.measured && lv.frame == hs.a.frame })
-	d.vscroll.Y = 2000
+	d.vscroll.ScrollTo(d.vscroll.X(), 2000)
 	hs.settle()
 	return d
 }
@@ -657,7 +657,7 @@ func bigNote(hs *harness) *editor {
 	hs.a.openFile(hs.path("big.md"), true)
 	d := hs.a.activeEditor()
 	hs.until("the note parsed", func() bool { l := d.document.live; return l != nil && l.doc != nil && !l.quick })
-	d.vscroll.Y = 40000
+	d.vscroll.ScrollTo(d.vscroll.X(), 40000)
 	hs.settle()
 	return d
 }

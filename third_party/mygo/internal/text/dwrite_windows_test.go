@@ -1,45 +1,60 @@
-//go:build windows
+//go:build windows && (amd64 || arm64)
 
 package text
 
 import (
-	"math"
+	"runtime"
+	"slices"
 	"testing"
+
+	"golang.org/x/image/font/gofont/gomono"
 )
 
-// Tabs reach their stops, those starting a line too, though DirectWrite
-// draws no glyphs of them: a line indented by tabs keeps its indent.
-func TestDWriteTabsReachTheirStops(t *testing.T) {
-	s := newSystem()
-	style := Style{Family: "monospace", Size: 13}
-	// after is where the last glyph of text starts.
-	after := func(text string) float32 {
-		l := s.Layout(Params{Text: text, Style: style})
-		g := l.Lines[0].Glyphs
-		return g[len(g)-1].X
+// Each engine's in-memory loader reads a font's data where the app keeps
+// it, through the owner register gives it (fontData), rather than copying
+// it: a copy an engine, as each Tester's has, grew a test process by a
+// large font's size a Tester (#1902). DirectWrite holds the owner of the
+// data it does not copy, once more for each engine, and each engine still
+// lays out with the font. Go Mono is monospaced, so "iiiiiiii" is as wide
+// as "mmmmmmmm" only in it.
+func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
+	const family = "MyGo Test Owned Mono"
+	data := slices.Clone(gomono.TTF) // on the heap, which register pins
+	monospaced := func(s *System) bool {
+		width := func(text string) float32 {
+			return s.Layout(Params{Text: text, Style: Style{Size: 20, Family: family}}).Lines[0].Width
+		}
+		i, m := width("iiiiiiii"), width("mmmmmmmm")
+		return i > m-0.5 && i < m+0.5
 	}
-	stop := after("\tx")
-	if stop <= after("x") {
-		t.Fatalf("x after a tab is at %g", stop)
+	var systems []*System
+	for i := range 3 {
+		s := newSystem()
+		if i == 0 {
+			s.mu.Lock()
+			added := s.engine().(*dwrite).factory5 != 0
+			s.mu.Unlock()
+			if !added {
+				t.Skip("no IDWriteFactory5 (Windows 10 version 1703)")
+			}
+		}
+		before := fontData.owner.refs.Load()
+		if err := s.RegisterFont(data, family); err != nil {
+			t.Fatal(err)
+		}
+		if got := fontData.owner.refs.Load(); got <= before {
+			t.Errorf("engine %d: DirectWrite holds the owner of the font's data %d times, as before registering it: it copied the data", i+1, got)
+		}
+		if !monospaced(s) {
+			t.Errorf("engine %d: text does not use the registered font", i+1)
+		}
+		systems = append(systems, s)
 	}
-	if x := after("ab\tx"); x != stop {
-		t.Errorf("x after ab and a tab is at %g, after a tab at %g", x, stop)
+	fontData.mu.Lock()
+	pinned := fontData.pinned[&data[0]]
+	fontData.mu.Unlock()
+	if !pinned {
+		t.Error("the font's data is not pinned")
 	}
-	if x := after("\t\tx"); x != 2*stop {
-		t.Errorf("x after two tabs is at %g, after one at %g", x, stop)
-	}
-	if w := s.Layout(Params{Text: "\t", Style: style, KeepSpaces: true}).Lines[0].Width; w != stop {
-		t.Errorf("a tab is %g wide, its stop at %g", w, stop)
-	}
-	// Tabs stop every four spaces, as on the other systems.
-	if space := after(" x"); math.Abs(float64(stop-tabStops*space)) > 0.01 {
-		t.Errorf("a tab stops at %g, four spaces at %g", stop, tabStops*space)
-	}
-	// A tab starting a line of styled spans, as code's colors make, keeps
-	// its indent.
-	spans := EncodeSpans([]Span{{End: 1}, {End: 5, Weight: 700}})
-	g := s.Layout(Params{Text: "\tcode", Style: style, Spans: spans, KeepSpaces: true}).Lines[0].Glyphs
-	if x := g[len(g)-4].X; x != stop {
-		t.Errorf("code after a tab in spans is at %g, its stop at %g", x, stop)
-	}
+	runtime.KeepAlive(systems)
 }

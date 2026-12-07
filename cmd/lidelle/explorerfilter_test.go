@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -59,14 +60,14 @@ func TestExplorerFilterRestoresOutline(t *testing.T) {
 	}
 	before := hs.path("note-37.txt")
 	a.fileRow = rowFor(before)
-	a.files.List.ScrollTo(a.fileRow, ui.Start)
+	a.files.List.ScrollTo(a.fileRow, s.Start)
 	hs.settle()
 	first, last := a.files.List.Visible()
 	bounds, ok := tt.Find("note-37.txt")
 	if !ok || first == 0 || a.explorerChoice() != before {
 		t.Fatalf("fixture was not scrolled and selected, visible %d–%d, selection %q", first, last, a.explorerChoice())
 	}
-	opened := slices.Sorted(a.files.Open.All())
+	opened := slices.Sorted(slices.Values(a.files.Open.Keys()))
 
 	if err := tt.Click(a.withKey(locales.CmdViewFilterExplorer(), "view.filterExplorer")); err != nil {
 		t.Fatal(err)
@@ -89,12 +90,11 @@ func TestExplorerFilterRestoresOutline(t *testing.T) {
 	if !ok {
 		t.Fatal("no filtered file row")
 	}
-	click := func() { tt.ClickAt(r.X+r.W/2, r.Y+r.H/2) }
-	click()
+	tt.ClickCount(r.Center(), 1)
 	if tab := a.activeTab(); tab == nil || tab.path() != leaf || !tab.transient {
 		t.Fatal("single-clicking a match did not preview it")
 	}
-	click()
+	tt.ClickCount(r.Center(), 2)
 	hs.settle()
 	if tab := a.activeTab(); tab == nil || tab.path() != leaf || tab.transient {
 		t.Fatal("double-clicking a match did not keep its tab")
@@ -104,10 +104,10 @@ func TestExplorerFilterRestoresOutline(t *testing.T) {
 	hs.key(0, ui.KeyEscape)
 	gotFirst, gotLast := a.files.List.Visible()
 	gotBounds, ok := tt.Find("note-37.txt")
-	if a.filter.previous != nil || a.filter.query != "" || !slices.Equal(slices.Sorted(a.files.Open.All()), opened) ||
+	if a.filter.previous != nil || a.filter.query != "" || !slices.Equal(slices.Sorted(slices.Values(a.files.Open.Keys())), opened) ||
 		a.explorerChoice() != before || gotFirst != first || gotLast != last || !ok || gotBounds != bounds {
 		t.Fatalf("restore: open=%v choice=%q visible=%d–%d bounds=%v, want %v %q %d–%d %v",
-			slices.Sorted(a.files.Open.All()), a.explorerChoice(), gotFirst, gotLast, gotBounds, opened, before, first, last, bounds)
+			slices.Sorted(slices.Values(a.files.Open.Keys())), a.explorerChoice(), gotFirst, gotLast, gotBounds, opened, before, first, last, bounds)
 	}
 
 	a.run("view.filterExplorer")

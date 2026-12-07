@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -194,33 +195,30 @@ func (a *app) aiFailed(err error) {
 
 // writeButton is the button at the commit box's corner that has the AI
 // write the message, or stop writing it, shown while signed in.
-func (a *gitContext) writeButton(c *ui.Context) {
+func (a *gitContext) writeButton() {
 	g := a.git
 	if a.app.host.ai() == nil && g.writing == nil {
 		return
 	}
 	p := a.app.pal
-	label := locales.ScmWriteMessage()
-	if g.writing != nil {
-		label = locales.ScmStopWriting()
-	}
-	b := ui.ButtonBase(c.Key("write-message")).Absolute().Right(4).Top(3).Size(22, 22).Radius(5).
-		Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label).Disabled(g.writing == nil && g.commanding())
-	if b.Hovered() {
-		b.Background(p.hover)
-	}
-	b.Transition(hoverFade)
-	b.Children(func() {
-		switch {
-		case g.writing != nil && b.Hovered():
-			ui.Icon(c, iconStopSquare).FontSize(13).TextColor(p.accent)
-		case g.writing != nil:
-			ui.Spinner(c).Size(12, 12)
-		default:
-			ui.Icon(c, iconSparkles).FontSize(13).TextColor(p.faint)
+	writing := func() bool { a.app.uiChanges(); return g.writing != nil }
+	label := func() string {
+		if writing() {
+			return locales.ScmStopWriting()
 		}
-	})
-	if b.Clicked() {
-		a.writeMessage()
+		return locales.ScmWriteMessage()
 	}
+	hover := ui.NewSignal(false)
+	b := ui.ButtonBase().Key("write-message").Style(style.Position(style.Absolute), style.Right(4), style.Top(3), style.Radius(5), style.Justify(style.Center), style.Align(style.Center),
+		style.Width(22), style.Height(22), style.Hover(style.Background(p.hover)), hoverFade).
+		Label(label).Tooltip(label).Disabled(func() bool { return !writing() && g.commanding() }).OnHover(hover.Set)
+	b.Children(func() {
+		ui.Show(writing, func() {
+			ui.Show(hover, func() { ui.Icon(iconStopSquare()).Style(style.FontSize(13), style.TextColor(p.accent)) }, func() {
+				ui.Spinner().Style(style.Width(12), style.Height(12))
+			})
+		}, func() {
+			ui.Icon(iconSparkles()).Style(style.FontSize(13), style.TextColor(p.faint))
+		})
+	}).OnClick(func() { a.writeMessage(); a.app.changed() })
 }

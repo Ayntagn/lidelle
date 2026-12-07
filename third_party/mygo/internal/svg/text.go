@@ -4,402 +4,434 @@ import (
 	"image"
 	"math"
 	"strings"
-	"unicode/utf8"
 )
 
-// Font is the font of a run of text: its families as CSS lists them, its
-// size in user units, its weight from 100 to 900, and its slant.
+// Font is the font of a run of text.
 type Font struct {
+	// Family is a list of families, as CSS's font-family writes it.
 	Family string
-	Size   float64
+	// Size is the em size in pixels.
+	Size float64
+	// Weight is from 1 to 1000: 400 is normal, 700 bold.
 	Weight int
 	Italic bool
+	// LetterSpacing adds pixels after every character.
+	LetterSpacing float64
 }
 
-// TextImage is a run of text set on one line, and the coverage of its
-// glyphs.
-type TextImage struct {
-	// Mask holds a byte of coverage for each of W×H pixels.
-	Mask []byte
-	W, H int
-	// X and Y are where the run's baseline starts in the mask, in pixels.
-	X, Y float64
-	// Advance is the run's width, Ascent and Descent the extent of its
-	// font above and below the baseline, in user units.
-	Advance, Ascent, Descent float64
-}
-
-// Fonts sets the text of documents, which Draw draws with: without Fonts,
-// it leaves text out.
+// Fonts lays out and rasterizes lines of text, as Draw draws the text of
+// documents with them: package ui gives the system's text stack. Draw
+// calls it from the goroutine drawing.
 type Fonts interface {
-	// Text sets s in font f on one line, its mask drawn at scale pixels
-	// per user unit.
-	Text(s string, f Font, scale float64) TextImage
+	// Measure returns how far a line of text s in font f moves the pen,
+	// and the font's ascent and descent, in pixels.
+	Measure(s string, f Font) (advance, ascent, descent float64)
+	// Rasterize returns the coverage of a line of text s in font f, its
+	// pen on the baseline x pixels right of the left edge of a pixel (0
+	// ≤ x < 1), or with stroke > 0 that of a stroke stroke pixels wide
+	// along the outlines of its glyphs.
+	Rasterize(s string, f Font, x, stroke float64) Bitmap
 }
 
-// textNode is a text element: the chunks of text it draws, each starting
-// at a position of its own and anchored there.
+// Bitmap is the coverage of a line of text: W×H bytes, row by row, the
+// first Left pixels right of the pixel the pen starts in and Top pixels
+// below the baseline (Top is usually negative).
+type Bitmap struct {
+	Left, Top, W, H int
+	Pix             []byte
+}
+
+// textNode is a text element: runs of characters, each in one style and
+// at one position, which Draw lays out with the Fonts it is given.
 type textNode struct {
-	chunks []textChunk
+	runs []textRun
 }
 
-type textChunk struct {
-	// x and y are where the chunk starts, when hasX and hasY; otherwise
-	// it starts where the text before it ends.
-	x, y       float64
-	hasX, hasY bool
-	anchor     uint8
-	runs       []textRun
-}
-
-// textRun is text of one style, shifted by dx and dy from where the text
-// before it ends.
+// textRun is a run of a text element's characters.
 type textRun struct {
-	s           string
-	font        Font
-	dx, dy      float64
-	baseline    uint8
-	fill        paint
-	fillOpacity float64
-	visible     bool
+	s    string
+	font Font // its size in user units
+	// x and y place the run, where absX and absY say they do, and dx and
+	// dy move it; otherwise it goes on from the run before.
+	x, y, dx, dy float64
+	absX, absY   bool
+	// anchor is the text-anchor of the chunk of text the run starts, if
+	// it is placed.
+	anchor   uint8
+	baseline uint8
+	hidden   bool
+	shape    shape // its paint; no path
 }
 
-// textChar is a character of a text element, with the style of the
-// element it is in and the positions the elements around it give it.
-type textChar struct {
-	r                        rune
-	st                       *style
-	x, y, dx, dy             float64
-	hasX, hasY, hasD         bool
-	setX, setY, setDX, setDY bool
+// tchar is a character of a text element, in the style of the element it
+// is in.
+type tchar struct {
+	r     rune
+	st    *style
+	space bool // a space that white space collapses
 }
 
-// maxTextChars bounds the characters of a document's text elements.
-const maxTextChars = 1 << 16
-
-// text compiles a text element of style st, or returns nil when it draws
-// nothing.
+// text compiles a text element of style st.
 func (c *compiler) text(e *elem, st *style) *textNode {
-	var chars []textChar
-	space := true // drops the spaces text starts with
-	var collect func(e *elem, st *style)
-	collect = func(e *elem, st *style) {
-		start := len(chars)
-		for _, k := range e.kids {
+	var chars []tchar
+	type placed struct {
+		el    *elem
+		start int
+	}
+	var lists []placed
+	var visit func(el *elem, st *style, preserve bool)
+	visit = func(el *elem, st *style, preserve bool) {
+		if v, ok := el.attrs["xml:space"]; ok {
+			preserve = v == "preserve"
+		}
+		preserve = preserve || st.preserve
+		lists = append(lists, placed{el, len(chars)})
+		for _, k := range el.kids {
 			switch k.name {
 			case "#text":
 				for _, r := range k.text {
-					if len(chars) >= maxTextChars {
-						break
-					}
 					switch r {
-					case '\n', '\r':
-						if !st.preserve {
-							continue
-						}
-						r = ' '
-					case '\t':
+					case '\n', '\r', '\t':
 						r = ' '
 					}
-					if r == ' ' && !st.preserve {
-						if space {
-							continue
-						}
-						space = true
-					} else {
-						space = false
+					if r == ' ' && !preserve && (len(chars) == 0 || chars[len(chars)-1].space) {
+						continue
 					}
-					chars = append(chars, textChar{r: r, st: st})
+					chars = append(chars, tchar{r, st, r == ' ' && !preserve})
 				}
-			case "tspan", "a", "textPath":
+			case "tspan", "a":
 				if c.budget <= 0 {
-					continue
+					return
 				}
 				c.budget--
 				kst := c.style(k, st)
-				if !kst.display {
-					continue
+				if kst.display {
+					p := new(style)
+					*p = kst
+					visit(k, p, preserve)
 				}
-				collect(k, &kst)
+			case "textPath":
+				c.rep.add("<textPath>")
 			}
 		}
-		c.positions(e, chars[start:])
 	}
-	collect(e, st)
-	if n := len(chars); n > 0 && chars[n-1].r == ' ' && !chars[n-1].st.preserve {
-		chars = chars[:n-1]
+	visit(e, st, false)
+	for len(chars) > 0 && chars[len(chars)-1].space {
+		chars = chars[:len(chars)-1]
 	}
 	if len(chars) == 0 {
 		return nil
 	}
-	t := &textNode{}
-	var b strings.Builder
-	var run *textRun
-	end := func() {
-		if run != nil {
-			run.s = b.String()
-			b.Reset()
+	// The positions the elements give their characters, inner elements
+	// over outer ones.
+	n := len(chars)
+	xs, ys := make([]float64, n), make([]float64, n)
+	for i := range xs {
+		xs[i], ys[i] = math.NaN(), math.NaN()
+	}
+	dxs, dys := make([]float64, n), make([]float64, n)
+	for _, p := range lists {
+		for k, list := range [4][]float64{xs, ys, dxs, dys} {
+			base := c.vw
+			if k%2 == 1 {
+				base = c.vh
+			}
+			for i, v := range c.lengths(p.el.attrs[[4]string{"x", "y", "dx", "dy"}[k]], base) {
+				if p.start+i < n {
+					list[p.start+i] = v
+				}
+			}
+		}
+		if p.el.attrs["rotate"] != "" {
+			c.rep.add("rotate")
 		}
 	}
-	for i := range chars {
-		ch := &chars[i]
-		if i == 0 || ch.hasX || ch.hasY {
-			end()
-			t.chunks = append(t.chunks, textChunk{x: ch.x, y: ch.y, hasX: ch.hasX, hasY: ch.hasY, anchor: ch.st.anchor})
-			run = nil
-		}
-		k := &t.chunks[len(t.chunks)-1]
-		if run == nil || ch.st != chars[i-1].st || ch.hasD {
-			end()
-			s := ch.st
-			bl := s.baseline
-			if s.align != baselineAuto {
-				bl = s.align
+	if math.IsNaN(xs[0]) {
+		xs[0] = 0
+	}
+	if math.IsNaN(ys[0]) {
+		ys[0] = 0
+	}
+	t := &textNode{}
+	var b strings.Builder
+	for i, ch := range chars {
+		placedHere := !math.IsNaN(xs[i]) || !math.IsNaN(ys[i]) || dxs[i] != 0 || dys[i] != 0
+		if i == 0 || placedHere || ch.st != chars[i-1].st {
+			if len(t.runs) > 0 {
+				t.runs[len(t.runs)-1].s = b.String()
+				b.Reset()
 			}
-			k.runs = append(k.runs, textRun{
-				font: Font{Family: s.fontFamily, Size: s.fontSize, Weight: s.fontWeight, Italic: s.italic},
-				dx:   ch.dx, dy: ch.dy, baseline: bl,
-				fill: c.paint(s.fill, s), fillOpacity: s.fillOpacity, visible: s.visible,
-			})
-			run = &k.runs[len(k.runs)-1]
+			t.runs = append(t.runs, c.textRun(ch.st, xs[i], ys[i], dxs[i], dys[i]))
 		}
 		b.WriteRune(ch.r)
 	}
-	end()
+	t.runs[len(t.runs)-1].s = b.String()
 	return t
 }
 
-// positions gives the characters of element e the positions its x, y, dx
-// and dy attributes list, one for each, where an element within e did
-// not give them one.
-func (c *compiler) positions(e *elem, chars []textChar) {
-	if e.name == "textPath" {
-		return
+// textRun starts a run of characters of style st at a position.
+func (c *compiler) textRun(st *style, x, y, dx, dy float64) textRun {
+	family := st.fontFamily
+	if family == "" {
+		family = "serif" // as browsers draw SVG
 	}
-	list := func(name string, base float64) []float64 {
-		v, ok := e.attrs[name]
+	r := textRun{
+		font: Font{Family: family, Size: st.fontSize, Weight: st.fontWeight, Italic: st.italic, LetterSpacing: st.letterSpacing},
+		x:    x, y: y, dx: dx, dy: dy, absX: !math.IsNaN(x), absY: !math.IsNaN(y),
+		anchor: st.anchor, baseline: st.baseline, hidden: !st.visible,
+		shape: shape{
+			fill: c.paint(st.fill, st), stroke: c.paint(st.stroke, st),
+			fillOpacity: st.fillOpacity, strokeOpacity: st.strokeOpacity,
+			width: st.strokeWidth, strokeFirst: st.strokeFirst,
+		},
+	}
+	if st.align != baselineAuto {
+		r.baseline = st.align
+	}
+	return r
+}
+
+// lengths parses a list of lengths, percentages of base, up to the first
+// in error.
+func (c *compiler) lengths(v string, base float64) []float64 {
+	var out []float64
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' }) {
+		l, ok := parseLength(f, base)
 		if !ok {
-			return nil
+			break
 		}
-		var out []float64
-		for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' }) {
-			l, ok := parseLength(f, base)
-			if !ok {
-				return nil
-			}
-			out = append(out, l)
-		}
-		return out
+		out = append(out, l)
 	}
-	xs, ys := list("x", c.vw), list("y", c.vh)
-	dxs, dys := list("dx", c.vw), list("dy", c.vh)
-	for i := range chars {
-		ch := &chars[i]
-		if i < len(xs) && !ch.setX {
-			ch.x, ch.hasX, ch.setX = xs[i], true, true
-		}
-		if i < len(ys) && !ch.setY {
-			ch.y, ch.hasY, ch.setY = ys[i], true, true
-		}
-		if i < len(dxs) && !ch.setDX {
-			ch.dx, ch.setDX = dxs[i], true
-			ch.hasD = ch.hasD || ch.dx != 0
-		}
-		if i < len(dys) && !ch.setDY {
-			ch.dy, ch.setDY = dys[i], true
-			ch.hasD = ch.hasD || ch.dy != 0
-		}
-	}
+	return out
 }
 
-// estimate returns a box around the text, before Fonts sets it: as wide as
-// its characters at half its size each, and as high as its size.
-func (t *textNode) estimate() (box, bool) {
+// textBox is where a run of text is laid out: its pen on the baseline,
+// its advance, and its ascent and descent, in user units.
+type textBox struct {
+	pen                    point
+	advance, ascent, depth float64
+}
+
+// layout lays out the runs of t, measured by measure in user units, into
+// boxes, and returns the box around them.
+func (t *textNode) layout(measure func(r *textRun) (advance, ascent, descent float64), boxes []textBox) box {
+	var pen point
+	chunk := 0
+	anchor := func(end int) {
+		if end <= chunk {
+			return
+		}
+		k := 0.0
+		switch t.runs[chunk].anchor {
+		case anchorMiddle:
+			k = 0.5
+		case anchorEnd:
+			k = 1
+		}
+		shift := (pen.x - boxes[chunk].pen.x) * k
+		for i := chunk; i < end; i++ {
+			boxes[i].pen.x -= shift
+		}
+	}
+	for i := range t.runs {
+		r := &t.runs[i]
+		if (r.absX || r.absY) && i > 0 {
+			anchor(i)
+			chunk = i
+		}
+		if r.absX {
+			pen.x = r.x
+		}
+		if r.absY {
+			pen.y = r.y
+		}
+		pen.x += r.dx
+		pen.y += r.dy
+		adv, asc, desc := measure(r)
+		size := r.font.Size
+		var shift float64 // of the baseline, down
+		switch r.baseline {
+		case baselineMiddle:
+			shift = 0.25 * size // half an x-height
+		case baselineCentral:
+			shift = (asc - desc) / 2
+		case baselineHanging:
+			shift = 0.8 * asc
+		case baselineTop:
+			shift = asc
+		case baselineBottom:
+			shift = -desc
+		case baselineMath:
+			shift = 0.5 * asc
+		}
+		boxes[i] = textBox{point{pen.x, pen.y + shift}, adv, asc, desc}
+		pen.x += adv
+	}
+	anchor(len(t.runs))
 	var b box
-	ok := false
-	var x, y float64
-	for _, k := range t.chunks {
-		if k.hasX {
-			x = k.x
-		}
-		if k.hasY {
-			y = k.y
-		}
-		for _, r := range k.runs {
-			x, y = x+r.dx, y+r.dy
-			w := float64(utf8.RuneCountInString(r.s)) * r.font.Size / 2
-			rb := box{x, y - r.font.Size*0.8, w, r.font.Size}
-			if ok {
-				b = b.union(rb)
-			} else {
-				b, ok = rb, true
-			}
-			x += w
+	for i, x := range boxes {
+		r := box{x.pen.x, x.pen.y - x.ascent, x.advance, x.ascent + x.depth}
+		if i == 0 {
+			b = r
+		} else {
+			b = b.union(r)
 		}
 	}
-	return b, ok
+	return b
 }
 
-// placedRun is a run of text set, at (x, y) in user space.
-type placedRun struct {
-	run  *textRun
-	img  TextImage
-	x, y float64
+// estimate returns the box around the text, with characters of usual
+// widths, for what is in its objectBoundingBox units before Draw
+// measures it.
+func (t *textNode) estimate() box {
+	return t.layout(func(r *textRun) (float64, float64, float64) {
+		n := float64(len([]rune(r.s)))
+		return n * (0.55*r.font.Size + r.font.LetterSpacing), 0.8 * r.font.Size, 0.2 * r.font.Size
+	}, make([]textBox, len(t.runs)))
 }
 
-// maxGlyphPixels bounds the size text is rasterized at: larger text is
-// rasterized at this size and stretched.
-const maxGlyphPixels = 512
+// maxFontPixels is the largest size text is rasterized at: larger text is
+// rasterized at it and scaled.
+const maxFontPixels = 512
 
-// text draws a text node, whose user space maps to pixels by m.
+// text draws a text element, mapped to pixels by m, into dst with an
+// opacity.
 func (r *renderer) text(t *textNode, m matrix, dst *layer, alpha float64) {
-	scale := m.stretch()
-	if r.fonts == nil || !(scale > 0) {
+	fonts := r.fonts
+	if fonts == nil {
 		return
 	}
-	placed := r.placed[:0]
-	var x, y float64
-	var bbox box
-	hasBox := false
-	for ci := range t.chunks {
-		k := &t.chunks[ci]
-		if k.hasX {
-			x = k.x
-		}
-		if k.hasY {
-			y = k.y
-		}
-		start := len(placed)
-		x0 := x
-		for ri := range k.runs {
-			run := &k.runs[ri]
-			x, y = x+run.dx, y+run.dy
-			size := run.font.Size
-			if size <= 0 || run.s == "" {
-				continue
-			}
-			rs := min(scale, maxGlyphPixels/size)
-			img := r.fonts.Text(run.s, run.font, rs)
-			placed = append(placed, placedRun{run: run, img: img, x: x, y: y + shift(run.baseline, img)})
-			x += img.Advance
-		}
-		var dx float64
-		switch k.anchor {
-		case anchorMiddle:
-			dx = (x - x0) / 2
-		case anchorEnd:
-			dx = x - x0
-		}
-		for i := start; i < len(placed); i++ {
-			p := &placed[i]
-			p.x -= dx
-			rb := box{p.x, p.y - p.img.Ascent, p.img.Advance, p.img.Ascent + p.img.Descent}
-			if hasBox {
-				bbox = bbox.union(rb)
-			} else {
-				bbox, hasBox = rb, true
-			}
-		}
-		x -= dx
+	// The scale text is rasterized at, in pixels per user unit.
+	k := math.Sqrt(math.Abs(m[0]*m[3] - m[1]*m[2]))
+	if !(k > 0) || math.IsInf(k, 0) {
+		return
 	}
-	for i := range placed {
-		p := &placed[i]
-		if !p.run.visible || p.run.fill.kind == paintNone {
+	scaled := func(f Font) (Font, float64) {
+		s := k
+		if f.Size*s > maxFontPixels {
+			s = maxFontPixels / f.Size
+		}
+		f.Size *= s
+		f.LetterSpacing *= s
+		return f, s
+	}
+	if cap(r.boxes) < len(t.runs) {
+		r.boxes = make([]textBox, len(t.runs))
+	}
+	boxes := r.boxes[:len(t.runs)]
+	bbox := t.layout(func(run *textRun) (float64, float64, float64) {
+		f, s := scaled(run.font)
+		if f.Size <= 0 {
+			return 0, 0, 0
+		}
+		adv, asc, desc := fonts.Measure(run.s, f)
+		return adv / s, asc / s, desc / s
+	}, boxes)
+	for i := range t.runs {
+		run := &t.runs[i]
+		f, s := scaled(run.font)
+		if run.hidden || f.Size < 0.5 {
 			continue
 		}
-		if rect, ok := r.coverText(p, m); ok {
-			r.paint(dst, rect, p.run.fill, alpha*p.run.fillOpacity, m, bbox)
+		sh := &run.shape
+		// Runs off the canvas, with room for glyphs reaching past their
+		// box, are left out, and so are those too large to rasterize.
+		x := &boxes[i]
+		pad := run.font.Size + sh.width
+		on := box{x.pen.x - pad, x.pen.y - x.ascent - pad, x.advance + 2*pad, x.ascent + x.depth + 2*pad}.transform(m)
+		if on.x > float64(r.w) || on.y > float64(r.h) || on.x+on.w < 0 || on.y+on.h < 0 || on.w*on.h*s*s/(k*k) > 1<<24 {
+			continue
+		}
+		draw := func(p paint, opacity, stroke float64) {
+			if p.kind == paintNone {
+				return
+			}
+			// The pen in pixels, and the transform from the pixels of the
+			// bitmap, at the left edge of the pixel the pen starts in, to
+			// those of the canvas.
+			pen := m.apply(boxes[i].pen)
+			upright := m[1] == 0 && m[2] == 0 && m[0] > 0 && math.Abs(m[0]-m[3]) < 1e-9 && s == k
+			var bm matrix
+			var x float64
+			if upright {
+				x = pen.x - math.Floor(pen.x)
+				bm = translate(math.Floor(pen.x), math.Round(pen.y))
+			} else {
+				bm = m.mul(translate(boxes[i].pen.x, boxes[i].pen.y)).mul(scaling(1/s, 1/s))
+			}
+			b := fonts.Rasterize(run.s, f, x, stroke*s)
+			if b.W <= 0 || b.H <= 0 || len(b.Pix) < b.W*b.H {
+				return
+			}
+			if rect, ok := r.coverBitmap(&b, bm, upright); ok {
+				r.paint(dst, rect, p, alpha*opacity, m, bbox)
+			}
+		}
+		stroke := func() {
+			if sh.width > 0 {
+				draw(sh.stroke, sh.strokeOpacity, sh.width)
+			}
+		}
+		if sh.strokeFirst {
+			stroke()
+		}
+		draw(sh.fill, sh.fillOpacity, 0)
+		if !sh.strokeFirst {
+			stroke()
 		}
 	}
-	clear(placed)
-	r.placed = placed[:0]
 }
 
-// shift returns how far down a baseline moves the text's alphabetic
-// baseline, which y places.
-func shift(b uint8, img TextImage) float64 {
-	switch b {
-	case baselineCentral:
-		return (img.Ascent - img.Descent) / 2
-	case baselineHanging:
-		return img.Ascent * 0.8
-	case baselineMathematical:
-		return img.Ascent / 2
-	case baselineTop:
-		return img.Ascent
-	case baselineBottom:
-		return -img.Descent
+// coverBitmap puts the coverage of a bitmap of text into r.cov, its
+// pixels mapped to the canvas's by m, and returns the rectangle of the
+// canvas it covers. An upright m moves the bitmap by whole pixels;
+// others are sampled.
+func (r *renderer) coverBitmap(b *Bitmap, m matrix, upright bool) (image.Rectangle, bool) {
+	src := image.Rect(b.Left, b.Top, b.Left+b.W, b.Top+b.H)
+	var rect image.Rectangle
+	if upright {
+		rect = src.Add(image.Pt(int(m[4]), int(m[5])))
+	} else {
+		bb := box{float64(src.Min.X), float64(src.Min.Y), float64(b.W), float64(b.H)}.transform(m)
+		rect = image.Rect(int(math.Floor(bb.x)), int(math.Floor(bb.y)), int(math.Ceil(bb.x+bb.w)), int(math.Ceil(bb.y+bb.h)))
 	}
-	return 0
-}
-
-// coverText puts the coverage of a run's mask, placed in user space and
-// mapped to pixels by m, into r.cov, returning the rectangle of the canvas
-// it covers.
-func (r *renderer) coverText(p *placedRun, m matrix) (image.Rectangle, bool) {
-	img := &p.img
-	if img.W <= 0 || img.H <= 0 || len(img.Mask) < img.W*img.H {
-		return image.Rectangle{}, false
-	}
-	rs := math.Min(m.stretch(), maxGlyphPixels/p.run.font.Size)
-	// The mask's pixels to the canvas's.
-	mm := m.mul(translate(p.x, p.y)).mul(scaling(1/rs, 1/rs)).mul(translate(-img.X, -img.Y))
-	inv, ok := mm.invert()
-	if !ok {
-		return image.Rectangle{}, false
-	}
-	b := box{0, 0, float64(img.W), float64(img.H)}.transform(mm)
-	const far = 1 << 24
-	if !(b.x > -far && b.y > -far && b.x+b.w < far && b.y+b.h < far) {
-		return image.Rectangle{}, false
-	}
-	rect := image.Rect(int(math.Floor(b.x)), int(math.Floor(b.y)), int(math.Ceil(b.x+b.w))+1, int(math.Ceil(b.y+b.h))+1).
-		Intersect(image.Rect(0, 0, r.w, r.h))
+	rect = rect.Intersect(image.Rect(0, 0, r.w, r.h))
 	if rect.Empty() {
-		return image.Rectangle{}, false
+		return rect, false
 	}
 	w, h := rect.Dx(), rect.Dy()
 	if cap(r.cov) < w*h {
 		r.cov = make([]byte, w*h)
 	}
 	r.cov = r.cov[:w*h]
-	clear(r.cov)
-	const eps = 1e-6
-	if math.Abs(mm[0]-1) < eps && math.Abs(mm[3]-1) < eps && math.Abs(mm[1]) < eps && math.Abs(mm[2]) < eps {
-		// Not turned nor stretched: the mask's pixels, on whole pixels.
-		ox, oy := int(math.Round(mm[4])), int(math.Round(mm[5]))
+	if upright {
+		ox, oy := int(m[4])+b.Left, int(m[5])+b.Top
 		for y := range h {
-			my := rect.Min.Y + y - oy
-			if my < 0 || my >= img.H {
-				continue
-			}
-			for x := range w {
-				if mx := rect.Min.X + x - ox; mx >= 0 && mx < img.W {
-					r.cov[y*w+x] = img.Mask[my*img.W+mx]
-				}
-			}
+			row := b.Pix[(rect.Min.Y+y-oy)*b.W+rect.Min.X-ox:]
+			copy(r.cov[y*w:(y+1)*w], row[:w])
 		}
 		return rect, true
 	}
-	// Turned or stretched: the mask sampled bilinearly at pixel centers.
+	inv, ok := m.invert()
+	if !ok {
+		return rect, false
+	}
 	at := func(x, y int) float64 {
-		if x < 0 || y < 0 || x >= img.W || y >= img.H {
+		if x < 0 || y < 0 || x >= b.W || y >= b.H {
 			return 0
 		}
-		return float64(img.Mask[y*img.W+x])
+		return float64(b.Pix[y*b.W+x])
 	}
 	for y := range h {
 		for x := range w {
+			// Bilinearly, between the centers of the bitmap's pixels.
 			q := inv.apply(point{float64(rect.Min.X+x) + 0.5, float64(rect.Min.Y+y) + 0.5})
-			qx, qy := q.x-0.5, q.y-0.5
-			fx, fy := math.Floor(qx), math.Floor(qy)
-			ix, iy := int(fx), int(fy)
-			if ix < -1 || iy < -1 || ix >= img.W || iy >= img.H {
-				continue
-			}
-			tx, ty := qx-fx, qy-fy
-			v := (at(ix, iy)*(1-tx)+at(ix+1, iy)*tx)*(1-ty) + (at(ix, iy+1)*(1-tx)+at(ix+1, iy+1)*tx)*ty
-			r.cov[y*w+x] = uint8(math.Min(255, v+0.5))
+			u, v := q.x-float64(b.Left)-0.5, q.y-float64(b.Top)-0.5
+			x0, y0 := math.Floor(u), math.Floor(v)
+			fx, fy := u-x0, v-y0
+			i, j := int(x0), int(y0)
+			c := (at(i, j)*(1-fx)+at(i+1, j)*fx)*(1-fy) + (at(i, j+1)*(1-fx)+at(i+1, j+1)*fx)*fy
+			r.cov[y*w+x] = uint8(c + 0.5)
 		}
 	}
 	return rect, true

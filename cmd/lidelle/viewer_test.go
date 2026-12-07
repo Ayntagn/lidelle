@@ -105,7 +105,7 @@ func TestImageOpensInAViewer(t *testing.T) {
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
 	// (The tester's scrolling has no modifiers: the event goes straight.)
 	for range 20 {
-		a.viewerInput(v, ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Cmd, X: box.W/2 + 30, Y: box.H / 2, DY: -100, Precise: true})
+		v.viewerScroll(ui.ScrollEvent{Mods: ui.Cmd, X: box.W/2 + 30, Y: box.H / 2, DY: -100, Precise: true})
 	}
 	hs.settle()
 	if v.zoom <= 4 || v.panX >= 0 {
@@ -113,7 +113,7 @@ func TestImageOpensInAViewer(t *testing.T) {
 	}
 	// Scrolling that coasts on with Cmd pressed meanwhile moves it.
 	z0, y0 := v.zoom, v.panY
-	a.viewerInput(v, ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Cmd, X: box.W / 2, Y: box.H / 2, DY: 10, Precise: true, Momentum: true})
+	v.viewerScroll(ui.ScrollEvent{Mods: ui.Cmd, X: box.W / 2, Y: box.H / 2, DY: 10, Precise: true, Momentum: true})
 	if v.zoom != z0 || v.panY >= y0 {
 		t.Fatalf("coasting zoomed %v to %v, moved %v to %v", z0, v.zoom, y0, v.panY)
 	}
@@ -228,7 +228,7 @@ func TestImageTabsMoveAndRestore(t *testing.T) {
 	// The next start opens it again.
 	b := newApp(&fakeHost{folder: hs.root}, a.settings, a.window)
 	t.Cleanup(b.shutdown)
-	tt := ui.NewTester(b.view, 1200, 760)
+	tt := newUITester(b.view, 1200, 760)
 	deadline := time.Now().Add(settleTimeout)
 	for (b.activeViewer() == nil || b.activeViewer().src == nil) && time.Now().Before(deadline) {
 		step(tt)
@@ -388,7 +388,7 @@ func TestSVGPreview(t *testing.T) {
 	a.saveAll()
 	b := newApp(&fakeHost{folder: hs.root}, a.settings, a.window)
 	t.Cleanup(b.shutdown)
-	bt := ui.NewTester(b.view, 1200, 760)
+	bt := newUITester(b.view, 1200, 760)
 	restored := func() bool {
 		e := b.activeEditor()
 		return e != nil && e.preview != nil && e.preview.src != nil

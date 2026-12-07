@@ -6,14 +6,15 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/agents"
 )
 
 // Icons from Lucide (ISC license), drawn in the color of the text.
-func lucide(body string) *ui.SVG {
-	return ui.LazySVG(24, 24, func() []byte { return lucideSVG(body) })
+func lucide(body string) func() *ui.SVG {
+	return sync.OnceValue(func() *ui.SVG { return ui.MustParseSVG(lucideSVG(body)) })
 }
 
 // lucideSVG is the SVG of the shapes body, drawn as Lucide's icons are.
@@ -141,7 +142,7 @@ var (
 
 // fileIcon returns the icon of a file and its color, by its name or path:
 // the icon theme's, in its own colors, or else Lidelle's.
-func fileIcon(p *palette, name string) (*ui.SVG, ui.Color) {
+func fileIcon(p *palette, name string) (*ui.SVG, style.Color) {
 	if s := themeFileIcon(p, name); s != nil {
 		return s, p.text
 	}
@@ -152,71 +153,71 @@ func fileIcon(p *palette, name string) (*ui.SVG, ui.Color) {
 	ext := strings.TrimPrefix(filepath.Ext(lower), ".")
 	switch lower {
 	case "go.mod", "go.sum", "go.work":
-		return iconFileCode, langColor(p, "#00add8", "#00809f")
+		return iconFileCode(), langColor(p, "#00add8", "#00809f")
 	case "package.json", "tsconfig.json", "bun.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml":
-		return iconFileJSON, langColor(p, "#cbcb41", "#9a8a00")
+		return iconFileJSON(), langColor(p, "#cbcb41", "#9a8a00")
 	case "makefile", "dockerfile", "justfile":
-		return iconSettings, langColor(p, "#e37933", "#b5571a")
+		return iconSettings(), langColor(p, "#e37933", "#b5571a")
 	case "license", "license.md", "license.txt":
-		return iconFileText, langColor(p, "#d4af37", "#a07d10")
+		return iconFileText(), langColor(p, "#d4af37", "#a07d10")
 	}
 	if strings.HasPrefix(lower, ".env") {
-		return iconLock, langColor(p, "#e8c482", "#a86a0c")
+		return iconLock(), langColor(p, "#e8c482", "#a86a0c")
 	}
 	if strings.HasPrefix(lower, ".") && ext == strings.TrimPrefix(lower, ".") {
-		return iconSettings, p.muted // dotfiles: .gitignore, .editorconfig
+		return iconSettings(), p.muted // dotfiles: .gitignore, .editorconfig
 	}
 	switch ext {
 	case "go":
-		return iconFileCode, langColor(p, "#00add8", "#00809f")
+		return iconFileCode(), langColor(p, "#00add8", "#00809f")
 	case "ts", "tsx", "mts", "cts":
-		return iconFileCode, langColor(p, "#4d8fdf", "#2f6fc0")
+		return iconFileCode(), langColor(p, "#4d8fdf", "#2f6fc0")
 	case "js", "jsx", "mjs", "cjs":
-		return iconFileCode, langColor(p, "#e8d44d", "#a68f00")
+		return iconFileCode(), langColor(p, "#e8d44d", "#a68f00")
 	case "rs":
-		return iconFileCode, langColor(p, "#dea584", "#b0643a")
+		return iconFileCode(), langColor(p, "#dea584", "#b0643a")
 	case "ipynb":
-		return iconNotebook, langColor(p, "#f6a45b", "#b5571a")
+		return iconNotebook(), langColor(p, "#f6a45b", "#b5571a")
 	case "py":
-		return iconFileCode, langColor(p, "#5a9fd4", "#3572a5")
+		return iconFileCode(), langColor(p, "#5a9fd4", "#3572a5")
 	case "rb":
-		return iconFileCode, langColor(p, "#e0525a", "#c0303a")
+		return iconFileCode(), langColor(p, "#e0525a", "#c0303a")
 	case "swift":
-		return iconFileCode, langColor(p, "#f0814b", "#d0602a")
+		return iconFileCode(), langColor(p, "#f0814b", "#d0602a")
 	case "c", "h", "cpp", "cc", "hpp", "m", "mm":
-		return iconFileCode, langColor(p, "#7aa6da", "#4a76b0")
+		return iconFileCode(), langColor(p, "#7aa6da", "#4a76b0")
 	case "java", "kt", "kts", "scala":
-		return iconFileCode, langColor(p, "#e76f51", "#c04a2b")
+		return iconFileCode(), langColor(p, "#e76f51", "#c04a2b")
 	case "html", "htm", "vue", "svelte", "astro":
-		return iconFileCode, langColor(p, "#e8714a", "#c4492a")
+		return iconFileCode(), langColor(p, "#e8714a", "#c4492a")
 	case "css", "scss", "sass", "less":
-		return iconFileCode, langColor(p, "#a074c4", "#7a4fa8")
+		return iconFileCode(), langColor(p, "#a074c4", "#7a4fa8")
 	case "sh", "bash", "zsh", "fish":
-		return iconTerminal, langColor(p, "#89e051", "#4f9a1f")
+		return iconTerminal(), langColor(p, "#89e051", "#4f9a1f")
 	case "json", "jsonc", "json5":
-		return iconFileJSON, langColor(p, "#cbcb41", "#9a8a00")
+		return iconFileJSON(), langColor(p, "#cbcb41", "#9a8a00")
 	case "yaml", "yml", "toml", "ini", "conf", "cfg", "xml", "plist":
-		return iconSettings, langColor(p, "#c9a0dc", "#8a5aa8")
+		return iconSettings(), langColor(p, "#c9a0dc", "#8a5aa8")
 	case "md", "mdx", "markdown", "txt", "rst":
-		return iconFileText, langColor(p, "#6ba4d8", "#3d78ad")
+		return iconFileText(), langColor(p, "#6ba4d8", "#3d78ad")
 	case "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "icns", "bmp":
-		return iconImage, langColor(p, "#a6c56a", "#5f8a26")
+		return iconImage(), langColor(p, "#a6c56a", "#5f8a26")
 	case "lock", "sum":
-		return iconLock, p.faint
+		return iconLock(), p.faint
 	}
-	return iconFile, p.muted
+	return iconFile(), p.muted
 }
 
 // folderIcon returns the icon of a folder, open or not, and its color, by
 // its name or path: the icon theme's, in its own colors, or else Lidelle's.
-func folderIcon(p *palette, name string, open bool) (*ui.SVG, ui.Color) {
+func folderIcon(p *palette, name string, open bool) (*ui.SVG, style.Color) {
 	if s := themeFolderIcon(p, name, open); s != nil {
 		return s, p.text
 	}
 	if open {
-		return iconFolderOpen, p.accent
+		return iconFolderOpen(), p.accent
 	}
-	return iconFolder, p.accent
+	return iconFolder(), p.accent
 }
 
 // agentIcons are the marks of the agents, by id and mark, made the first
@@ -230,7 +231,7 @@ var (
 // the other icons are, a whole SVG, or one of the app's it names, or
 // iconAgent in the color of quiet text for one with none, or whose mark
 // does not parse.
-func agentIcon(p *palette, h agents.Harness) (*ui.SVG, ui.Color) {
+func agentIcon(p *palette, h agents.Harness) (*ui.SVG, style.Color) {
 	ag := h.Agent()
 	k := [2]string{string(h), ag.Icon}
 	agentIconsMu.Lock()
@@ -251,7 +252,7 @@ func parseAgentIcon(mark string) *ui.SVG {
 	mark = strings.TrimSpace(mark)
 	switch {
 	case mark == "":
-		return iconAgent
+		return iconAgent()
 	case strings.HasPrefix(mark, "<svg"):
 		if svg, err := ui.ParseSVG([]byte(mark)); err == nil {
 			return svg
@@ -261,24 +262,24 @@ func parseAgentIcon(mark string) *ui.SVG {
 			return svg
 		}
 	default:
-		if icon := namedIcon(mark); icon != iconPlug {
+		if icon := namedIcon(mark); icon != iconPlug() {
 			return icon
 		}
 	}
-	return iconAgent
+	return iconAgent()
 }
 
 // langColor is the color of a language's icon, as it is in a dark
 // window and in a light one. A mono palette has a shade of its own for
 // it, as bright as the dark one.
-func langColor(p *palette, dark, light string) ui.Color {
+func langColor(p *palette, dark, light string) style.Color {
 	if p.mono {
-		c := ui.Hex(dark)
+		c := style.Hex(dark)
 		luma := (0.299*float32(c.R) + 0.587*float32(c.G) + 0.114*float32(c.B)) / 255
 		return p.muted.Mix(p.accent, luma)
 	}
 	if p.dark {
-		return ui.Hex(dark)
+		return style.Hex(dark)
 	}
-	return ui.Hex(light)
+	return style.Hex(light)
 }

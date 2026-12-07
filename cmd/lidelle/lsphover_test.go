@@ -307,11 +307,11 @@ func TestHoverCardContents(t *testing.T) {
 	if h.rect.H > hoverMaxH+0.5 || h.rect.H < hoverMaxH/2 {
 		t.Fatalf("long card %v high", h.rect.H)
 	}
-	y := d.vscroll.Y
+	y := d.vscroll.Y()
 	hs.tt.Wheel(h.rect.X+20, h.rect.Y+h.rect.H/2, 0, 200)
 	hs.settle()
-	if a.hover != h || d.vscroll.Y != y {
-		t.Fatalf("scrolling the card closed it (%v) or scrolled the editor (%v)", a.hover != h, d.vscroll.Y != y)
+	if a.hover != h || d.vscroll.Y() != y {
+		t.Fatalf("scrolling the card closed it (%v) or scrolled the editor (%v)", a.hover != h, d.vscroll.Y() != y)
 	}
 }
 

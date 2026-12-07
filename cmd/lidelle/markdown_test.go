@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yuin/goldmark/ast"
@@ -566,7 +567,7 @@ func TestMarkdownPreviewKeepsSource(t *testing.T) {
 
 	b := newApp(&fakeHost{folder: hs.root}, a.settings, a.window)
 	t.Cleanup(b.shutdown)
-	hs = &harness{t: t, a: b, root: hs.root, tt: ui.NewTester(b.view, 1200, 760)}
+	hs = &harness{t: t, a: b, root: hs.root, tt: newUITester(b.view, 1200, 760)}
 	a = b
 	hs.until("the tab restored", func() bool {
 		return len(a.cols) > 0 && a.cols[0].tab() != nil && a.cols[0].tab().ed != nil
@@ -673,7 +674,7 @@ func TestMarkdownPreviewRestoresPlace(t *testing.T) {
 				a.openFileAt(path, 240, true)
 				hs.settle()
 				d := a.activeEditor()
-				d.vscroll.Y = editorPadY + 240*a.font.lineH
+				d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+240*a.font.lineH)
 				hs.settle()
 				a.setPreview(d, true)
 				hs.until("preview", func() bool { return d.preview.loaded })
@@ -689,7 +690,7 @@ func TestMarkdownPreviewRestoresPlace(t *testing.T) {
 					a.rememberTabs()
 					b := newApp(&fakeHost{folder: hs.root}, a.settings, a.window)
 					t.Cleanup(b.shutdown)
-					hs = &harness{t: t, a: b, root: hs.root, tt: ui.NewTester(b.view, 1200, 760)}
+					hs = &harness{t: t, a: b, root: hs.root, tt: newUITester(b.view, 1200, 760)}
 					a = b
 				}
 				hs.until("restored preview", func() bool {
@@ -820,13 +821,13 @@ func TestMarkdownLiveSplitAndScroll(t *testing.T) {
 	// is, with its caret.
 	at := 100 * len("A paragraph.\n\n")
 	hs.place(source, at, at)
-	source.vscroll.Y = editorPadY + 200*a.font.lineH
+	source.vscroll.ScrollTo(source.vscroll.X(), editorPadY+200*a.font.lineH)
 	hs.settle()
 	hs.settle()
 	before, _ := v.markdown.list.Visible()
-	textY := source.vscroll.Y
-	if before < 90 || v.markdown.scroll.Y <= 0 {
-		t.Fatalf("scroll position %d, %v", before, v.markdown.scroll.Y)
+	textY := source.vscroll.Y()
+	if before < 90 || v.markdown.scroll.Y() <= 0 {
+		t.Fatalf("scroll position %d, %v", before, v.markdown.scroll.Y())
 	}
 	source.edit(source.sel, textEdit{0, len("A paragraph."), "Updated paragraph."})
 	hs.until("updated preview", func() bool {
@@ -834,12 +835,12 @@ func TestMarkdownLiveSplitAndScroll(t *testing.T) {
 	})
 	hs.settle()
 	// Where the text is, the preview shows, the same as before the edit.
-	source.vscroll.Y = textY
+	source.vscroll.ScrollTo(source.vscroll.X(), textY)
 	hs.settle()
 	hs.settle()
 	after, _ := v.markdown.list.Visible()
 	if after != before {
-		t.Fatalf("scroll moved from %d to %d, the text at %v", before, after, source.vscroll.Y)
+		t.Fatalf("scroll moved from %d to %d, the text at %v", before, after, source.vscroll.Y())
 	}
 	// A newer edit wins even if an older parse has already started.
 	source.edit(source.sel, textEdit{0, len("Updated paragraph."), "Newest paragraph."})
@@ -864,7 +865,7 @@ func TestMarkdownPreviewRestoreAndReopen(t *testing.T) {
 	}
 	b := newApp(&fakeHost{folder: hs.root}, a.settings, a.window)
 	t.Cleanup(b.shutdown)
-	bt := ui.NewTester(b.view, 1200, 760)
+	bt := newUITester(b.view, 1200, 760)
 	deadline := time.Now().Add(settleTimeout)
 	for time.Now().Before(deadline) {
 		step(bt)
@@ -899,7 +900,7 @@ func TestShotMarkdown(t *testing.T) {
 		hs := newHarness(t, theme.dark)
 		hs.a.settings.Theme = theme.theme
 		// A taller headless viewport includes every supported element in one image.
-		hs.tt = ui.NewTester(hs.a.view, 1200, 2200)
+		hs.tt = newUITester(hs.a.view, 1200, 2200)
 		hs.tt.SetDark(theme.dark)
 		writePNG(t, hs.path("art.png"), 160, 60)
 		os.WriteFile(hs.path("logo.svg"), []byte(testSVG), 0o644)
@@ -914,9 +915,9 @@ func TestShotMarkdown(t *testing.T) {
 	// point, with enough space for italic overhangs and no editor chrome.
 	hs := newHarness(t, false)
 	blocks := parseMarkdown([]byte("中文斜体 *中文斜体* italic *italic*"), "", "", nil)
-	img := ui.Render(func(c *ui.Context) {
-		ui.Box(c).Fill().Background(hs.a.pal.editor).Padding(16).Children(func() {
-			hs.a.markdownText(c, nil, "", blocks[0].runs, 24, hs.a.pal.text, false, ui.Start, nil)
+	img := ui.Render(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(hs.a.pal.editor), style.Padding(16)).Children(func() {
+			hs.a.markdownText(nil, "", blocks[0].runs, 24, hs.a.pal.text, false, style.Start, nil)
 		})
 	}, 640, 72, 2)
 	f, err := os.Create(filepath.Join(os.Getenv("SHOTS"), "lidelle-md-italic.png"))
@@ -1148,24 +1149,28 @@ func TestMarkdownInlineStyles(t *testing.T) {
 			p := a.pal
 			for _, run := range []markdownInline{{text: "deleted", strike: true}, {text: "deleted link", strike: true, link: "https://example.com"}} {
 				span := a.markdownSpan(run, p.text, 13, false)
-				if span.DecorationColor.A == 0 || span.DecorationColor != span.Color {
+				fg := p.text
+				if run.link != "" {
+					fg = p.accent
+				}
+				if !spanHasStyle(span, style.DecorationColor(fg), style.Strikethrough(true)) {
 					t.Fatalf("decoration: %+v", span)
 				}
 			}
 			code := a.markdownSpan(markdownInline{text: "code", code: true}, p.text, 13, false)
-			if code.Background.A == 0 || code.Background == p.editor || code.Color.A == 0 {
+			if !spanHasStyle(code, style.Background(p.surfaceHover), style.TextColor(p.text)) {
 				t.Fatalf("inline code: %+v", code)
 			}
-			if code.Font != a.settings.FontFamily || code.Weight != 500 || code.Features != "calt=0,ss01" || code.Text != "\u2009code\u2009" || code.Radius == 0 || code.Size != 13*0.9 {
+			if code.Text != "\u2009code\u2009" || !spanHasStyle(code, style.Font(a.settings.FontFamily), style.FontWeight(500), style.FontFeatures("calt=0,ss01"), style.Radius(4), style.FontSize(13*0.9)) {
 				t.Fatalf("code font/padding: %+v", code)
 			}
 			latin := a.markdownSpan(markdownInline{text: "italic", italic: true}, p.text, 13, false)
 			cjk := a.markdownSpan(markdownInline{text: "中文斜体", italic: true}, p.text, 13, false)
-			if !latin.Italic || !cjk.Italic || latin.Color != p.text || cjk.Color != p.text {
+			if !spanHasStyle(latin, style.Italic(true), style.TextColor(p.text)) || !spanHasStyle(cjk, style.Italic(true), style.TextColor(p.text)) {
 				t.Fatalf("italic styles: %+v / %+v", latin, cjk)
 			}
 			block := a.markdownSpan(markdownInline{text: "code", code: true}, p.text, 13, true)
-			if block.Background.A != 0 || block.Text != "code" {
+			if !spanHasStyle(block, style.Background(style.Transparent)) || block.Text != "code" {
 				t.Fatalf("block code: %+v", block)
 			}
 		}
@@ -1279,8 +1284,8 @@ func TestMarkdownFontAndZoom(t *testing.T) {
 	v := a.activeEditor().preview
 	for _, size := range []float32{13, 18} {
 		a.settings.FontSize = size
-		tt := ui.NewTester(func(c *ui.Context) {
-			a.markdownText(c, nil, "", []markdownInline{{text: "link", bold: true, italic: true, strike: true, code: true, link: "https://example.com"}}, size, a.pal.text, false, ui.Start, nil)
+		tt := newUITester(func() {
+			a.markdownText(nil, "", []markdownInline{{text: "link", bold: true, italic: true, strike: true, code: true, link: "https://example.com"}}, size, a.pal.text, false, style.Start, nil)
 		}, 300, 80)
 		link, ok := tt.Find("Open link https://example.com")
 		if !ok || link.H < size {
@@ -1477,7 +1482,7 @@ func TestMarkdownAnchorAndCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	hs.settle()
-	if got := a.services.ReadClipboard(); got != "func main() {}" {
+	if got := a.services.Clipboard().Text(); got != "func main() {}" {
 		t.Fatalf("clipboard %q", got)
 	}
 }
@@ -1642,7 +1647,7 @@ func TestMarkdownScrollSync(t *testing.T) {
 	}
 	// Scrolling the text, with the keyboard in it, scrolls the preview.
 	line := strings.Count(markdownSyncDoc()[:strings.Index(markdownSyncDoc(), "## Section 60\n")], "\n")
-	src.vscroll.Y = editorPadY + float32(line)*a.font.lineH
+	src.vscroll.ScrollTo(src.vscroll.X(), editorPadY+float32(line)*a.font.lineH)
 	for range 4 {
 		hs.settle()
 	}
@@ -1650,7 +1655,7 @@ func TestMarkdownScrollSync(t *testing.T) {
 		t.Fatalf("the preview shows %q at its top, not section 60", h)
 	}
 	// The end of the text is the end of the preview.
-	src.vscroll.Y = src.vscroll.MaxY
+	src.vscroll.ScrollTo(src.vscroll.X(), src.vscroll.MaxY())
 	for range 4 {
 		hs.settle()
 	}
@@ -1658,21 +1663,21 @@ func TestMarkdownScrollSync(t *testing.T) {
 		t.Fatal("the preview is not at its end with the text")
 	}
 	// Scrolling the preview scrolls the text.
-	src.vscroll.Y = 0
+	src.vscroll.ScrollTo(src.vscroll.X(), 0)
 	for range 4 {
 		hs.settle()
 	}
-	if m.scroll.Y != 0 {
-		t.Fatalf("the preview is at %v with the text at its top", m.scroll.Y)
+	if m.scroll.Y() != 0 {
+		t.Fatalf("the preview is at %v with the text at its top", m.scroll.Y())
 	}
 	for range 30 {
 		hs.tt.Scroll(pane.X+pane.W/2, pane.Y+pane.H/2, 0, 120)
 		hs.settle()
 	}
-	if src.vscroll.Y <= 0 {
+	if src.vscroll.Y() <= 0 {
 		t.Fatal("the text did not follow the preview")
 	}
-	top := a.geometry(src, src.buf.Snapshot().LineCount()).at(src.vscroll.Y - editorPadY)
+	top := a.geometry(src, src.buf.Snapshot().LineCount()).at(src.vscroll.Y() - editorPadY)
 	heading := topHeading()
 	n, _ := strconv.Atoi(strings.TrimPrefix(heading, "Section "))
 	want := strings.Count(markdownSyncDoc()[:strings.Index(markdownSyncDoc(), "## "+heading+"\n")], "\n")
@@ -1692,7 +1697,7 @@ func TestMarkdownToggleKeepsPlace(t *testing.T) {
 	lineOf := func(heading string) int {
 		return strings.Count(doc[:strings.Index(doc, "## "+heading+"\n")], "\n")
 	}
-	d.vscroll.Y = editorPadY + float32(lineOf("Section 60"))*a.font.lineH
+	d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+float32(lineOf("Section 60"))*a.font.lineH)
 	hs.settle()
 	// The preview opens where the text was.
 	a.run("view.togglePreview")
@@ -1740,7 +1745,7 @@ func TestMarkdownToggleKeepsPlace(t *testing.T) {
 	top := -1
 	for range 20 {
 		hs.settle()
-		if top = a.geometry(d, d.buf.Snapshot().LineCount()).at(d.vscroll.Y - editorPadY); top >= want-4 && top <= want+4 {
+		if top = a.geometry(d, d.buf.Snapshot().LineCount()).at(d.vscroll.Y() - editorPadY); top >= want-4 && top <= want+4 {
 			break
 		}
 	}
@@ -1820,7 +1825,7 @@ func TestMarkdownSpansHighlight(t *testing.T) {
 	for _, r := range runs {
 		for _, s := range a.markdownSpans(r, p.text, 14, false, hits, at) {
 			mark := ""
-			if s.Background == p.matchNow {
+			if spanHasStyle(s, style.Background(p.matchNow)) {
 				mark = "*"
 			}
 			got = append(got, mark+s.Text)
@@ -1853,9 +1858,10 @@ func TestMarkdownTableWidthBeforePaneLayout(t *testing.T) {
 	}
 
 	v := d.preview
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newUITester(func() {
+		c := ui.Current()
 		font := ui.Font{Family: c.Theme().Font, Size: a.settings.FontSize}
-		a.markdownRow(c, v, 0, 1, font, nil)
+		a.markdownRow(v, 0, 1, font, nil)
 	}, 360, 320)
 	tt.Frame()
 	after, ok := tt.Find("Station")
@@ -2114,9 +2120,9 @@ func TestMarkdownModeSwitchKeepsPlace(t *testing.T) {
 				case "middle":
 					hs.scrollEditor(d, 9000)
 				case "bottom":
-					hs.scrollEditor(d, d.vscroll.MaxY)
+					hs.scrollEditor(d, d.vscroll.MaxY())
 				}
-				place := a.textPlace(d, d.vscroll.Y)
+				place := a.textPlace(d, d.vscroll.Y())
 				near := func(got, want float32) bool {
 					if want == markdownEnd || got == markdownEnd {
 						return got == want
@@ -2133,7 +2139,7 @@ func TestMarkdownModeSwitchKeepsPlace(t *testing.T) {
 					}
 					if round == 1 && at == "middle" {
 						// Read on, and Live Preview opens there.
-						m.scroll.Y += 700
+						m.scroll.ScrollTo(m.scroll.X(), m.scroll.Y()+700)
 						hs.settle()
 						place = m.sync.top
 					}
@@ -2143,12 +2149,12 @@ func TestMarkdownModeSwitchKeepsPlace(t *testing.T) {
 						if d.coverFrame == a.frame {
 							continue // covered, as the new area scrolls to the caret
 						}
-						if got := a.textPlace(d, d.vscroll.Y); !near(got, place) {
+						if got := a.textPlace(d, d.vscroll.Y()); !near(got, place) {
 							t.Fatalf("round %d frame %d: Live Preview showed line %v, want %v", round, frame, got, place)
 						}
 					}
 					hs.settle()
-					if got := a.textPlace(d, d.vscroll.Y); !near(got, place) {
+					if got := a.textPlace(d, d.vscroll.Y()); !near(got, place) {
 						t.Fatalf("round %d: Live Preview settled at line %v, want %v", round, got, place)
 					}
 					if d.sel != sel {

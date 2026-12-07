@@ -8,8 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/egoist/mygo/ui"
-
 	"lidelle/internal/bg"
 	"lidelle/internal/remote"
 	"lidelle/internal/vfs"
@@ -234,7 +232,7 @@ func (a *app) relatedFileCurrent(p *relatedFileProbe) bool {
 
 // followRelatedFile releases the request or its picker as the source
 // editor goes out of view.
-func (a *app) followRelatedFile(c *ui.Context) {
+func (a *app) followRelatedFile() {
 	p := a.relatedFileProbe()
 	if p == nil {
 		return
@@ -248,7 +246,7 @@ func (a *app) followRelatedFile(c *ui.Context) {
 	}
 	// A tab can be selected before its text area takes focus. Only
 	// treat it as lost if this request has observed the area focused.
-	focused := p.editor.vscroll.FocusWithin(c)
+	focused := p.editor.area.FocusWithin()
 	if a.picksOpened != p.pickEpoch || a.focus != p.focus || p.focused && !focused {
 		a.cancelRelatedFile()
 		return

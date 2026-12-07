@@ -52,7 +52,7 @@ func nsisCompiler() (string, error) {
 	}
 	dir := nsis.Dir()
 	if dir == "" {
-		return "", errors.New("no cache directory to download NSIS into: install NSIS (makensis)")
+		return "", errors.New("no cache directory to download NSIS into: install NSIS (makensis), or build with -skip-installer")
 	}
 	return downloadNSIS(dir)
 }
@@ -67,7 +67,7 @@ func downloadNSIS(dir string) (string, error) {
 	t := con.start("Downloading NSIS " + v + " for the Windows installer")
 	p, err := nsis.Download(context.Background(), dir, func(url string) fetch.File { return downloadFile(t, url, "") })
 	if t.end(err, "Downloaded NSIS "+v) != nil {
-		return "", fmt.Errorf("downloading NSIS %s (or install it: https://nsis.sourceforge.io):\n%w", v, err)
+		return "", fmt.Errorf("downloading NSIS %s (install it, https://nsis.sourceforge.io, or build with -skip-installer):\n%w", v, err)
 	}
 	return p, nil
 }
@@ -119,7 +119,7 @@ func writeInstaller(c *Config, stage, work, exe, goarch string, installed []stri
 		return "", err
 	}
 	if tool == "" {
-		warnf("Skipping the Windows installer: install NSIS (makensis)")
+		warnf("Skipping the Windows installer: install NSIS (makensis), or build with -skip-installer")
 		return "", nil
 	}
 	out := filepath.Join(stage, installerFileName(c, goarch))
@@ -189,33 +189,43 @@ func installerScript(c *Config, out, exe, files, icon, signing string) (string, 
 	if err != nil {
 		return "", err
 	}
+	pages, include, install, uninstallBefore, uninstall, err := nsisHooks(c)
+	if err != nil {
+		return "", err
+	}
 	return `Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 ` + nsisName(c.windowsName()) + `
 OutFile ` + nsisString(out) + `
-` + signing + `InstallDir "$LOCALAPPDATA\Programs\` + nsisEscape(fsName(c.Name)) + `"
+` + signing + `InstallDir "$LOCALAPPDATA\Programs\` + nsisEscape(c.installDirName()) + `"
+; An installed app is updated in its folder, the one the user chose or the
+; one of a version with another windows.installDirName, as install.ps1 and
+; the app's own updates do.
+InstallDirRegKey HKCU ` + nsisString(uninstallKey) + ` "InstallLocation"
 RequestExecutionLevel user
 BrandingText " "
 ` + icon + `!define MUI_FINISHPAGE_RUN "$INSTDIR\` + nsisEscape(exe) + `"
 !define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "Create a desktop shortcut"
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(MYGO_DESKTOP_SHORTCUT)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!insertmacro MUI_UNPAGE_CONFIRM
+` + pages + `!insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
-` + languages + `
-` + nsisVersionInfo(c) + nsisCloseApp(c) + `
+` + languages + include + `
+` + nsisOwnFolder(c, uninstallKey) + nsisCloseApp(c) + `
 Section
+  Call OwnFolder
   Push "$INSTDIR"
   Call CloseApp
   SetOutPath "$INSTDIR"
 ` + files + `  WriteUninstaller "$INSTDIR\Uninstall.exe"
 ` + nsisRenamedShortcuts(c) + `  CreateShortCut "$SMPROGRAMS\` + shortcut + `" "$INSTDIR\` + nsisEscape(exe) + `"
-` + nsisUninstallEntry(c, uninstallKey, exe) + register + `SectionEnd
+` + nsisUninstallEntry(c, uninstallKey, exe) + register + install + `SectionEnd
 
 ; The finish page offers it, so silent installs (/S) make none.
 Function CreateDesktopShortcut
@@ -247,16 +257,97 @@ FunctionEnd
 Section "Uninstall"
   Push "$INSTDIR"
   Call un.CloseApp
-  Push "$SMPROGRAMS\` + shortcut + `"
+` + uninstallBefore + `  Push "$SMPROGRAMS\` + shortcut + `"
   Call un.DeleteShortcut
   Push "$DESKTOP\` + shortcut + `"
   Call un.DeleteShortcut
   DeleteRegKey HKCU ` + nsisString(uninstallKey) + `
-` + unregister + `  ; Last, so that the app's folder is gone once the uninstall is done:
+` + nsisLoginEntry(c) + unregister + uninstall + `  ; Last, so that the app's folder is gone once the uninstall is done:
   ; the uninstaller runs from a copy of itself that nothing waits for.
   RMDir /r "$INSTDIR"
 SectionEnd
 `, nil
+}
+
+// nsisHooks returns the commands that let windows.installerInclude, a
+// script of the app's own, add to the installer, as electron-builder's
+// include does: include includes it, after MUI2.nsh and the languages, so
+// that its macros can use them, and runs its customInit macro in
+// .onInit; install runs its customInstall macro at the end of the install,
+// once the files are in $INSTDIR; uninstallBefore runs its
+// customUnInstallBefore macro right after un.CloseApp, before shortcuts
+// and registry keys are removed; and uninstall runs its customUnInstall
+// macro before the uninstaller removes $INSTDIR. pages, before the
+// uninstaller's confirm page, adds an uninstaller page that the
+// customUnPage macro creates and customUnPageLeave leaves, and has the
+// confirm page call customUnConfirmShow and customUnConfirmLeave: the page
+// commands must come before the include, which follows the languages that
+// follow the pages, so they name functions that include defines after it.
+// Each macro runs only when the script defines it, and the page is skipped
+// without customUnPage. Silent installs and uninstalls (/S) show no pages,
+// and run the other macros too. They are all "" without
+// windows.installerInclude, which leaves the script as it was.
+func nsisHooks(c *Config) (pages, include, install, uninstallBefore, uninstall string, err error) {
+	if c.Windows.InstallerInclude == "" {
+		return "", "", "", "", "", nil
+	}
+	path := c.path(c.Windows.InstallerInclude)
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		return "", "", "", "", "", fmt.Errorf("windows.installerInclude: %s is not a file (the path is relative to the project's directory)", path)
+	}
+	pages = `UninstPage custom un.mygoPage un.mygoPageLeave
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.mygoConfirmShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.mygoConfirmLeave
+`
+	include = `!include ` + nsisString(path) + `
+!ifmacrodef customInit
+Function .onInit
+  !insertmacro customInit
+FunctionEnd
+!endif
+Function un.mygoPage
+  !ifmacrodef customUnPage
+    !insertmacro customUnPage
+  !else
+    Abort
+  !endif
+FunctionEnd
+`
+	for _, f := range [][2]string{{"un.mygoPageLeave", "customUnPageLeave"}, {"un.mygoConfirmShow", "customUnConfirmShow"}, {"un.mygoConfirmLeave", "customUnConfirmLeave"}} {
+		include += `Function ` + f[0] + `
+  !ifmacrodef ` + f[1] + `
+    !insertmacro ` + f[1] + `
+  !endif
+FunctionEnd
+`
+	}
+	install = `  !ifmacrodef customInstall
+    !insertmacro customInstall
+  !endif
+`
+	uninstallBefore = `  !ifmacrodef customUnInstallBefore
+    !insertmacro customUnInstallBefore
+  !endif
+`
+	uninstall = `  !ifmacrodef customUnInstall
+    !insertmacro customUnInstall
+  !endif
+`
+	return pages, include, install, uninstallBefore, uninstall, nil
+}
+
+// nsisLoginEntry returns the uninstaller commands that delete the Run
+// entry with which App.SetOpenAtLogin starts the app at login, named by the
+// identifier (appID, internal/windows/login.go), and Task Manager's state
+// of it in StartupApproved, lest Windows list a startup app that is gone.
+// They are the uninstalling user's: the installer installs for one user,
+// and the Run entry is in HKCU.
+func nsisLoginEntry(c *Config) string {
+	var b strings.Builder
+	for _, key := range []string{`Software\Microsoft\Windows\CurrentVersion\Run`, `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`} {
+		fmt.Fprintf(&b, "  DeleteRegValue HKCU %s %s\n", nsisString(key), nsisString(c.Identifier))
+	}
+	return b.String()
 }
 
 // nsisName returns the Name command of the installer, which titles its
@@ -267,6 +358,29 @@ func nsisName(name string) string {
 		return "Name " + nsisString(name)
 	}
 	return "Name " + nsisString(name) + " " + nsisString(strings.ReplaceAll(name, "&", "&&"))
+}
+
+// nsisOwnFolder returns the installer function OwnFolder, which moves the
+// install into a folder of the app's own, named as the default one, inside
+// a folder that holds other files, as one the user typed: the uninstaller
+// removes the install folder with all that is in it. The folder the app is
+// installed in, and one named as the app's, stay.
+func nsisOwnFolder(c *Config, uninstallKey string) string {
+	name := nsisEscape(c.installDirName())
+	return `Function OwnFolder
+  Push $0
+  ReadRegStr $0 HKCU ` + nsisString(uninstallKey) + ` "InstallLocation"
+  StrCmp $0 $INSTDIR done
+  ${GetFileName} $INSTDIR $0
+  StrCmp $0 "` + name + `" done
+  ${DirState} $INSTDIR $0
+  StrCmp $0 1 0 done
+  StrCpy $INSTDIR "$INSTDIR\` + name + `"
+  done:
+  Pop $0
+FunctionEnd
+
+`
 }
 
 // nsisRenamedShortcuts returns the installer commands that remove the
@@ -307,156 +421,101 @@ func nsisUninstallEntry(c *Config, uninstallKey, exe string) string {
 	return b.String()
 }
 
+// closeAppPS1 is the PowerShell that quits the processes of the app,
+// those whose executables are in the folder $env:MYGO_APP_DIR: it asks
+// their windows to close and, after 10 s, stops those still running, as an
+// app in the tray or menu bar keeps running without windows. With
+// $env:MYGO_APP_CHECK=1, it only tells whether any runs: exit code 2 when
+// one does. Exit code 1 is for processes that did not stop. It finds the
+// processes with CIM, which sees the paths of 64-bit processes from a
+// 32-bit PowerShell too.
+const closeAppPS1 = `$ErrorActionPreference = 'SilentlyContinue'
+$dir = $env:MYGO_APP_DIR.TrimEnd('\') + '\'
+# Not the installer, which starts this.
+$installer = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+function Get-AppProcess {
+	@(Get-CimInstance Win32_Process | Where-Object {
+		$_.ExecutablePath -and $_.ProcessId -ne $PID -and $_.ProcessId -ne $installer -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)
+	} | ForEach-Object { Get-Process -Id $_.ProcessId })
+}
+$running = Get-AppProcess
+if ($running.Count -eq 0) { exit 0 }
+if ($env:MYGO_APP_CHECK -eq '1') { exit 2 }
+foreach ($p in $running) { [void]$p.CloseMainWindow() }
+$deadline = (Get-Date).AddSeconds(10)
+foreach ($p in $running) {
+	$left = [int]($deadline - (Get-Date)).TotalMilliseconds
+	if ($left -lt 0) { $left = 0 }
+	[void]$p.WaitForExit($left)
+}
+$running = @(Get-AppProcess)
+if ($running.Count -eq 0) { exit 0 }
+$running | Stop-Process -Force
+$deadline = (Get-Date).AddSeconds(10)
+foreach ($p in $running) {
+	$left = [int]($deadline - (Get-Date)).TotalMilliseconds
+	if ($left -lt 0) { $left = 0 }
+	[void]$p.WaitForExit($left)
+}
+if (@(Get-AppProcess).Count -gt 0) { exit 1 }
+exit 0
+`
+
 // nsisCloseApp returns the installer and uninstaller functions CloseApp,
 // which quit the app running from the folder on the stack before its
-// files are replaced or deleted: they ask the windows of its processes,
-// those whose executables are in the folder, to close and, after 10 s,
-// end those still running, as an app in the tray or menu bar keeps
-// running without windows. A silent install or uninstall (/S), as an
-// update runs, quits it without asking; the others ask first and stop
-// when the user cancels.
-//
-// It calls Windows through the System plugin, not a script: an installer
-// that writes a PowerShell script and runs it past the execution policy
-// is what antivirus heuristics take for malware.
+// files are replaced or deleted (closeAppPS1). A silent install or
+// uninstall (/S), as an update runs, quits it without asking; the others
+// ask first and stop when the user cancels. Windows without PowerShell go
+// on as before.
 func nsisCloseApp(c *Config) string {
+	// NSIS strings hold 1024 characters, too few for the script on the
+	// command line: the installer writes it to a file, line by line, which
+	// PowerShell reads, named by the environment, as quotes would not do
+	// for every path. Execution policies do not apply to a command.
+	var write strings.Builder
+	for _, line := range strings.SplitAfter(closeAppPS1, "\n") {
+		if line != "" {
+			write.WriteString("  FileWrite $2 " + nsisString(strings.TrimSuffix(line, "\n")+"\r\n") + "\n")
+		}
+	}
+	command := `'"$1" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create([IO.File]::ReadAllText($$env:MYGO_APP_SCRIPT)))"'`
 	running := nsisString(c.windowsName() + " is running. Close it to continue?")
 	stuck := nsisString(c.windowsName() + " is still running. Quit it, then try again.")
 	var out strings.Builder
-	for _, p := range []string{"", "un."} {
-		out.WriteString(`; Counts the processes whose executables are in the folder under the
-; mode on the stack, not the installer's own: "count" only counts them,
-; "close" asks the windows of each to close, as taskkill without /F does,
-; and "kill" ends them. QueryFullProcessImageName sees the paths of 64-bit
-; processes from the 32-bit installer too.
-Function ` + p + `AppProcesses
-  Exch $R0
-  Exch
-  Exch $R1
-  Push $R2
-  Push $R3
-  Push $R4
-  Push $R5
-  Push $R6
-  Push $R7
-  Push $R8
-  Push $R9
-  StrCpy $R3 0
-  System::Alloc 65536
-  Pop $R2
-  IntPtrCmp $R2 0 end
-  System::Call 'kernel32::K32EnumProcesses(p R2, i 65536, *i .R4) i .R5'
-  IntCmp $R5 0 free
-  IntOp $R4 $R4 / 4
-  StrCpy $R5 0
-  loop:
-    IntCmp $R5 $R4 free 0 free
-    IntOp $R7 $R5 * 4
-    IntPtrOp $R7 $R2 + $R7
-    System::Call '*$R7(i .R6)'
-    IntOp $R5 $R5 + 1
-    System::Call 'kernel32::GetCurrentProcessId() i .R7'
-    IntCmp $R6 $R7 loop
-    ; PROCESS_QUERY_LIMITED_INFORMATION
-    System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i R6) p .R7'
-    IntPtrCmp $R7 0 loop
-    System::Call 'kernel32::QueryFullProcessImageNameW(p R7, i 0, w .R8, *i ${NSIS_MAX_STRLEN}) i .R9'
-    System::Call 'kernel32::CloseHandle(p R7)'
-    IntCmp $R9 0 loop
-    StrLen $R9 $R1
-    StrCpy $R8 $R8 $R9
-    ; StrCmp ignores case, as Windows paths do.
-    StrCmp $R8 $R1 0 loop
-    IntOp $R3 $R3 + 1
-    StrCmp $R0 "close" 0 kill
-    nsExec::Exec '"$SYSDIR\taskkill.exe" /PID $R6'
-    Pop $R9
-    Goto loop
-    kill:
-    StrCmp $R0 "kill" 0 loop
-    ; PROCESS_TERMINATE
-    System::Call 'kernel32::OpenProcess(i 0x1, i 0, i R6) p .R7'
-    IntPtrCmp $R7 0 loop
-    System::Call 'kernel32::TerminateProcess(p R7, i 1)'
-    System::Call 'kernel32::CloseHandle(p R7)'
-    Goto loop
-  free:
-  System::Free $R2
-  end:
-  StrCpy $R0 $R3
-  Pop $R9
-  Pop $R8
-  Pop $R7
-  Pop $R6
-  Pop $R5
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Pop $R1
-  Exch $R0
-FunctionEnd
-
-; Waits up to 10 s for the processes of the app in the folder on the stack
-; to quit, and leaves how many still run.
-Function ` + p + `WaitApp
-  Exch $R0
-  Push $R1
-  Push $R2
-  StrCpy $R1 100
-  loop:
-    Push $R0
-    Push "count"
-    Call ` + p + `AppProcesses
-    Pop $R2
-    StrCmp $R2 0 done
-    IntOp $R1 $R1 - 1
-    IntCmp $R1 0 done
-    Sleep 100
-    Goto loop
-  done:
-  StrCpy $R0 $R2
-  Pop $R2
-  Pop $R1
-  Exch $R0
-FunctionEnd
-
-; Quits the app running from the folder on the stack.
-Function ` + p + `CloseApp
+	for _, prefix := range []string{"", "un."} {
+		out.WriteString(`; Quits the app running from the folder on the stack.
+Function ` + prefix + `CloseApp
   Exch $0
   Push $1
-  ; With a backslash, so that the folder is no prefix of another.
-  StrCpy $1 $0 1 -1
-  StrCmp $1 "\" +2
-  StrCpy $0 "$0\"
-  Push $0
-  Push "count"
-  Call ` + p + `AppProcesses
-  Pop $1
-  StrCmp $1 0 done
+  Push $2
+  ; The PowerShell of the system's own architecture, not the 32-bit one
+  ; that a 32-bit installer would otherwise start.
+  StrCpy $1 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists $1 +2
+  StrCpy $1 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists $1 0 done
+  InitPluginsDir
+  FileOpen $2 "$PLUGINSDIR\close-app.ps1" w
+` + write.String() + `  FileClose $2
+  System::Call 'Kernel32::SetEnvironmentVariable(t "MYGO_APP_SCRIPT", t "$PLUGINSDIR\close-app.ps1")'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "MYGO_APP_DIR", t r0)'
   IfSilent close
+  System::Call 'Kernel32::SetEnvironmentVariable(t "MYGO_APP_CHECK", t "1")'
+  nsExec::Exec ` + command + `
+  Pop $2
+  System::Call 'Kernel32::SetEnvironmentVariable(t "MYGO_APP_CHECK", t "")'
+  StrCmp $2 "2" 0 done
   MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION ` + running + ` IDOK close
   Abort
   close:
-  Push $0
-  Push "close"
-  Call ` + p + `AppProcesses
-  Pop $1
-  Push $0
-  Call ` + p + `WaitApp
-  Pop $1
-  StrCmp $1 0 done
-  Push $0
-  Push "kill"
-  Call ` + p + `AppProcesses
-  Pop $1
-  Push $0
-  Call ` + p + `WaitApp
-  Pop $1
-  StrCmp $1 0 done
+  nsExec::Exec ` + command + `
+  Pop $2
+  StrCmp $2 "1" 0 done
   MessageBox MB_OK|MB_ICONSTOP ` + stuck + ` /SD IDOK
   SetErrorLevel 2
   Quit
   done:
+  Pop $2
   Pop $1
   Pop $0
 FunctionEnd
@@ -464,27 +523,6 @@ FunctionEnd
 `)
 	}
 	return out.String()
-}
-
-// nsisVersionInfo returns the commands that give the installer the file
-// properties of the app, its name, version and publisher, as Explorer
-// shows them: an executable without them looks the more like malware.
-func nsisVersionInfo(c *Config) string {
-	v := windowsVersion(c.Version)
-	var b strings.Builder
-	fmt.Fprintf(&b, "VIProductVersion \"%d.%d.%d.%d\"\n", v[0], v[1], v[2], v[3])
-	key := func(name, value string) {
-		if value != "" {
-			fmt.Fprintf(&b, "VIAddVersionKey %s %s\n", nsisString(name), nsisString(value))
-		}
-	}
-	key("ProductName", c.windowsName())
-	key("FileDescription", c.windowsName()+" Setup")
-	key("FileVersion", c.Version)
-	key("ProductVersion", c.Version)
-	key("CompanyName", c.publisher())
-	key("LegalCopyright", c.Copyright)
-	return b.String()
 }
 
 // uninstallerSigning returns the NSIS command that signs the uninstaller
@@ -531,18 +569,9 @@ func nsisVersion(tool string) (major, minor int) {
 	return major, minor
 }
 
-// nsisContextMenus are the classes whose right-click menu in Explorer
-// windows.contextMenu adds an item to, with the argument each passes the
-// app: a file's or a folder's path, or the folder whose background it is.
-var nsisContextMenus = []struct{ class, arg string }{
-	{`*`, `%1`},
-	{`Directory`, `%1`},
-	{`Directory\Background`, `%V`},
-}
-
 // nsisAssociations returns the installer commands that register, and
-// unregister, the file associations, URL schemes and Explorer context menu
-// items of the app for the user, opening them with exe.
+// unregister, the file associations and URL schemes of the app for the
+// user, opening them with exe.
 func nsisAssociations(c *Config, exe string) (register, unregister string) {
 	var r, u strings.Builder
 	open := `'"$INSTDIR\` + nsisEscape(exe) + `" "%1"'`
@@ -562,16 +591,6 @@ func nsisAssociations(c *Config, exe string) (register, unregister string) {
 			fmt.Fprintf(&r, "  WriteRegStr HKCU %s %s \"\"\n", nsisString(`Software\Classes\.`+ext+`\OpenWithProgids`), nsisString(progID))
 			fmt.Fprintf(&u, "  DeleteRegKey HKCU %s\n", nsisString(class))
 			fmt.Fprintf(&u, "  DeleteRegValue HKCU %s %s\n", nsisString(`Software\Classes\.`+ext+`\OpenWithProgids`), nsisString(progID))
-		}
-	}
-	if label := strings.TrimSpace(c.Windows.ContextMenu); label != "" {
-		icon := `"$INSTDIR\` + nsisEscape(exe) + `,0"`
-		for _, menu := range nsisContextMenus {
-			key := `Software\Classes\` + menu.class + `\shell\` + prefix
-			fmt.Fprintf(&r, "  WriteRegStr HKCU %s \"\" %s\n", nsisString(key), nsisString(label))
-			fmt.Fprintf(&r, "  WriteRegStr HKCU %s \"Icon\" %s\n", nsisString(key), icon)
-			fmt.Fprintf(&r, "  WriteRegStr HKCU %s \"\" %s\n", nsisString(key+`\command`), `'"$INSTDIR\`+nsisEscape(exe)+`" "`+menu.arg+`"'`)
-			fmt.Fprintf(&u, "  DeleteRegKey HKCU %s\n", nsisString(key))
 		}
 	}
 	for _, scheme := range c.URLSchemes {

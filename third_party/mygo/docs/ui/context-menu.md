@@ -2,71 +2,181 @@
 
 <!-- preview context-menu 180 -->
 
-`ContextMenu` gives an element a menu of the system's, which opens where
-the element is right-clicked (Control-clicked on macOS), and below it when
-the menu key or Shift+F10 is pressed while it or one inside it has the
-focus. The function builds the items when the menu opens, and runs again in
-the frame after one was chosen, where its `Chosen` reports it:
+`Element.ContextMenu` gives an element a menu that opens where the
+element is right-clicked (Control-clicked on macOS), on a long press on
+touchscreens, and below the element when the menu key or Shift+F10 is
+pressed while it or a descendant has the focus. The build function runs
+each time the menu opens, reading the app's current state without
+following it (`Peek` for signals); each item's `OnClick` runs after the
+menu closes:
 
 ```go
 row.ContextMenu(func(m *ui.Menu) {
-	if m.Item("Rename").Shortcut(0, ui.KeyF2).Chosen() {
-		app.renaming = i
-	}
-	if m.Item("Pinned").Checked(note.pinned).Chosen() {
-		note.pinned = !note.pinned
-	}
+	m.Item("Rename").Shortcut(0, ui.KeyF2).OnClick(func() { rename(note) })
+	m.Item("Pinned").Checked(note.Pinned.Peek()).OnClick(func() {
+		note.Pinned.Set(!note.Pinned.Peek())
+	})
 	m.Submenu("Move to", func(m *ui.Menu) {
-		for _, f := range app.folders {
-			if m.Item(f.name).Chosen() {
-				moveTo, moved = f, i
-			}
+		for _, f := range folders {
+			m.Item(f).OnClick(func() { move(note, f) })
 		}
 	})
 	m.Separator()
-	if m.Item("Delete").Disabled(note.locked).Chosen() {
-		deleted = i
-	}
+	m.Item("Delete").Disabled(note.Locked.Peek()).OnClick(func() { deleteNote(note) })
 })
 ```
 
-The function runs as the element builds, in the loop building the rows:
-a choice that takes the row out of the notes, as moving or deleting it,
-notes it, for the change once the loop is done (see
-[views](views.md#events-and-actions)).
+The innermost element with a context menu takes the click. The system
+shows the menu unless the window draws its menus
+([below](#every-menu-of-a-window)) or the platform has no native popup
+menus, as in browsers, where MyGo draws it in the window.
 
 ## Items
 
-- `Item(label)` adds an item; `Chosen` reports whether it was chosen.
-- `Checked(on)` shows a check mark by it, as for a setting that choosing the
-  item toggles.
-- `Disabled(d)` grays it out: it cannot be chosen.
-- `Shortcut(mods, key)` shows a key by it, as the shortcut that does the
-  same. It only shows the key: handle it with `Shortcut` on the context or
-  an element.
-- `Separator()` adds a line between groups of items, and
-  `Submenu(label, build)` an item opening a submenu, which `build` fills.
+Every method on `*ui.MenuItem` returns the item for chaining:
 
-## Which element
+- `Item(label)` adds a normal item; `OnClick(fn)` runs `fn` when chosen.
+- `Checked(on)` shows a check mark when `on` is true, for a toggled
+  setting; `Radio(on)` marks one item in a group.
+- `Disabled(d)` grays the item out so it cannot be chosen.
+- `Shortcut(mods, key)` shows a shortcut beside the label; it only draws
+  the key, so handle it yourself with `ui.Shortcut`.
+- `Subtitle(s)` shows secondary text under the label.
+- `Tooltip(s)` describes the item in system menus that show tooltips and
+  to assistive technology.
+- `Separator()` adds a dividing line, and `Submenu(label, build)` adds an
+  item that opens a submenu.
 
-The innermost element with a menu gets the click, as a row's button with a
-menu of its own inside a row with another. [Text inputs](text-input.md)
-have the editing commands of their platform's text fields, and selectable
-[text](text.md) has Copy and Select All. `ContextMenu` on the input, the
-text, or the `Selectable` container replaces that menu, and `EditItems`
-adds those commands to a menu of one's own, acting on the text that was
-clicked, as a chat message's text offers Reply above Copy:
+Three additional options apply to menus drawn in the window (system menus
+ignore them):
+
+- `Danger()` shows the item in `s.Palette.Danger`, for destructive
+  actions. Assistive technology hears no color, so let the label say what
+  the item does.
+- `Trailing(s)` shows secondary text at the end of the item, before its
+  shortcut, such as a file size.
+- `m.MaxWidth(w)` caps the drawn menu's width at `w` DIPs, truncating
+  long labels with an ellipsis.
+
+Items have more, for both system and drawn menus:
+
+- `Icon(icon)` shows an image before the label: a `*mygo.MenuIcon`
+  (`mygo.NewMenuIcon` of a PNG or an SVG), drawn in the text's color when
+  it is a template. `IconColor(c)` tints it while the item is not
+  highlighted, as a colored tag.
+- `ID(id)` names the item, so that a menu built anew while it shows keeps
+  the highlight on the same item.
+- `OnHighlight(f)` runs as the item gains and loses the highlight, as a
+  preview of what it would do.
+- `Content(f)` draws the item in a drawn menu with elements of your own,
+  `f` reading `MenuItemContent.Highlighted` as a signal.
+
+`m.EditItems()` adds the editing commands of the text the menu opens
+on, enabled as they can act: the platform's (Cut, Copy, Paste, Select
+All…) for a text input or area, which has them as its own context menu,
+and Copy and Select All for selectable text. A menu of the app's own on
+a text input puts them back after its items:
 
 ```go
-message.Selectable().ContextMenu(func(m *ui.Menu) {
-	if m.Item("Reply").Chosen() {
-		app.reply(msg)
-	}
+ui.TextInput(query).ContextMenu(func(m *ui.Menu) {
+	m.Item("Search the Web").OnClick(searchWeb)
 	m.Separator()
 	m.EditItems()
 })
 ```
 
+In a drawn menu, pressing the pointer, moving to an item and releasing
+chooses it, as the system's menus do; the pointer heading for an open
+submenu across other items keeps it open on the way.
+
 The same menu opens below a button with `Element.Menu`: see
-[menu button](menu-button.md). In tests, `tt.RightClick` opens a context
-menu, which `tt.Menu` lists and `tt.ChooseMenuItem` chooses from.
+[menu button](menu-button.md).
+
+### Headless
+
+`ui.ContextMenuBase(target, open)` is a context menu without a look,
+opening where `target` is clicked with the secondary button, or for the
+menu key or Shift+F10; build it with `Popup` as
+[`MenuBase`](menu-button.md#headless).
+
+## Drawn in the window
+
+`Element.PopoverMenu` takes the same build function and always draws the
+menu in the window with the theme's look:
+
+```go
+card.PopoverMenu(func(m *ui.Menu) {
+	m.MaxWidth(260)
+	m.Item("Play Next").OnClick(func() { playNext(album) })
+	m.Item("Pinned").Checked(album.Pinned.Peek()).OnClick(func() {
+		album.Pinned.Set(!album.Pinned.Peek())
+	})
+	m.Submenu("Sort by", func(m *ui.Menu) {
+		for _, by := range []string{"Title", "Artist", "Year"} {
+			m.Item(by).Radio(sortBy.Peek() == by).OnClick(func() { sortBy.Set(by) })
+		}
+	})
+	m.Separator()
+	m.Item("Remove").Danger().Shortcut(0, ui.KeyDelete).Disabled(album.Locked.Peek()).OnClick(func() {
+		remove(album)
+	})
+})
+```
+
+A drawn menu opens at the click point (or below the focused element for
+the menu key or Shift+F10), flips if it would leave the window, and takes
+the focus until it closes, returning focus to the element that had it.
+
+- Up and Down wrap through enabled items, skipping separators and
+  disabled items; Home and Page Up jump to the first, End and Page Down
+  to the last; typing letters or digits jumps to matching labels.
+- Right opens a submenu and Left closes it; hovering an item highlights
+  it and opens its submenu.
+- Enter and Space choose the highlighted item; Escape closes the topmost
+  submenu then the menu; Tab and a press outside close the menu, with the
+  outside press swallowed.
+
+A drawn menu shows and goes at once. `m.Style` styles its panel and its
+submenus' over the theme's look: a radius, colors, or motion of its own:
+
+```go
+m.Style(s.Radius(12), ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Opacity(0), s.Scale(0.96)), s.Exit(s.Opacity(0)))
+```
+
+### Every menu of a window
+
+`Context.SetMenuPresentation(ui.PopoverMenus)` draws every `ContextMenu`
+and `Element.Menu` in the window with the theme's look (including those
+of widgets like the [code editor](code-editor.md) and
+[rich text editor](rich-text-editor.md)), without changing any menu
+functions. Pass `ui.SystemMenus` to restore the default:
+
+```go
+c := ui.Current()
+ui.Effect(func() {
+	if drawnMenus.Get() {
+		c.SetMenuPresentation(ui.PopoverMenus)
+	} else {
+		c.SetMenuPresentation(ui.SystemMenus)
+	}
+})
+```
+
+`PopoverMenu` and `PopoverMenuButton` always draw in the window
+regardless of this setting. The window's menu bar, tray menu and Dock
+menu stay the system's.
+
+## Testing
+
+In tests, `tt.RightClick` opens a context menu. For system menus,
+`tt.Menu` returns item labels, `tt.SystemMenu` inspects the items,
+`tt.ChooseMenuItem` chooses by path and `tt.CloseMenu` dismisses it. For
+drawn menus (`PopoverMenu`, `PopoverMenus`, or `tt.SetSystemMenus(false)`),
+items are ordinary elements found with `tt.HasText` and chosen with
+`tt.Click`.
+
+## Accessibility
+
+Assistive technology sees a menu of menu items, check box items and radio
+items, with their checked, disabled and description states.

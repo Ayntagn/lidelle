@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/settings"
@@ -76,11 +77,10 @@ func TestTabsIndentTheCode(t *testing.T) {
 		p.TabSize = n
 		f := newCodeFont(p)
 		lines := []string{"\tcode", " \tcode", "\t\tcode"}
-		tt := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).AlignItems(ui.Start).Children(func() {
+		tt := newUITester(func() {
+			ui.Column().Style(style.Align(style.Start)).Children(func() {
 				for i, s := range lines {
-					ui.Text(c, s).Font(f.family).FontSize(f.size).FontWeight(f.weight).
-						TabSize(float32(f.tabSize)).SingleLine().Label(strconv.Itoa(i))
+					ui.Text(s).Style(style.Font(f.family), style.FontSize(f.size), style.FontWeight(style.Weight(f.weight)), style.TabSize(float32(f.tabSize)), style.SingleLine(true)).Label(strconv.Itoa(i))
 				}
 			})
 		}, 800, 200)

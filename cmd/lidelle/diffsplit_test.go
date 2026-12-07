@@ -150,7 +150,7 @@ func TestDiffSplitDividerWhileEditing(t *testing.T) {
 	}
 	l := a.diffGeometry(v, true, v.viewW)
 	y, _ := a.sideRowY(v, 0, row)
-	x, y := pane.X+l.half+1, pane.Y+y+a.font.lineH/2-v.scroll.Y
+	x, y := pane.X+l.half+1, pane.Y+y+a.font.lineH/2-v.scroll.Y()
 	tt.Press(x, y)
 	tt.Move(x+100, y)
 	tt.Release(x+100, y)
@@ -209,12 +209,12 @@ func TestDiffSplitDividerStaysWhileScrolling(t *testing.T) {
 	tt.Scroll(pane.X+50, pane.Y+50, 100000, 100000)
 	hs.settle()
 	after, ok := tt.Find(locales.DiffResizeSides())
-	if !ok || before != after || v.scroll.X <= 0 || v.scroll.Y <= 0 {
+	if !ok || before != after || v.scroll.X() <= 0 || v.scroll.Y() <= 0 {
 		t.Fatalf("scrolling moved the handle: %+v -> %+v, scroll=%+v", before, after, v.scroll)
 	}
 	l := a.diffGeometry(v, true, v.viewW)
 	textW := float32(v.files[0].widest)*a.font.charW + textPadR
-	if v.scroll.X+l.half-l.textX < textW-1 {
+	if v.scroll.X()+l.half-l.textX < textW-1 {
 		t.Fatal("horizontal scrolling cannot reach the end of the narrower left side")
 	}
 	x, y = after.X+after.W/2, after.Y+after.H/2

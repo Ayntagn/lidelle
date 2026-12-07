@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,8 +18,11 @@ import (
 	"syscall"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"lidelle/internal/bg"
 	"lidelle/internal/kernel/media"
@@ -28,7 +32,7 @@ import (
 	"lidelle/locales"
 )
 
-// imageExts are the files a viewer shows: those MyGo decodes.
+// imageExts are the raster files the viewer shows.
 var imageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true}
 
 // isImage reports whether a file is a picture the viewer shows, by its
@@ -74,7 +78,8 @@ type viewer struct {
 	panX, panY float32
 	// pane is the box it shows in, and paneW and paneH its size as the
 	// last frame laid it out.
-	pane         ui.Handle
+	pane         ui.Element
+	focusNext    bool
 	paneW, paneH float32
 	// grab is where the pointer pressed on it, while it drags it.
 	grab     bool
@@ -267,7 +272,7 @@ func decodeImageDataFor(data []byte, target rasterTarget) (*ui.Bitmap, int, int,
 	// Use MyGo's full decoder for images that already fit, including its
 	// EXIF orientation handling. Keep that JPEG behavior on hosts without
 	// the native thumbnailer.
-	if side <= limit || jpeg && side <= maxBitmapSide {
+	if (format == "png" || jpeg || format == "gif") && side <= limit || jpeg && side <= maxBitmapSide {
 		bm, err := ui.DecodeBitmap(data)
 		if err != nil {
 			return nil, 0, 0, err
@@ -557,7 +562,7 @@ func (v *viewer) releaseMedia() {
 
 func (t *colTab) releaseMedia() {
 	if t.view != nil {
-		t.view.releaseMedia()
+		t.view.suspendBitmap()
 	} else if t.ed != nil && t.ed.preview != nil {
 		v := t.ed.preview
 		if v.csv != nil || isSVG(v.doc) {
@@ -674,55 +679,63 @@ func (v *viewer) zoomBy(step int) {
 	v.zoomAt(next, w/2, h/2, w, h)
 }
 
-// viewerInput zooms the picture by pinching a touchpad or scrolling with
-// Cmd or Ctrl held, and moves it by scrolling or dragging. A double click
-// goes between fitted and its own size.
-func (a *app) viewerInput(v *viewer, ev ui.InputEvent) bool {
-	w, h := v.paneW, v.paneH
+// focus requests the canvas or table even if its tab is still mounting.
+func (v *viewer) focus() {
+	if v.pane.Valid() {
+		v.pane.Focus()
+		return
+	}
+	v.focusNext = true
+}
+
+func (v *viewer) retainPane(el ui.Element) {
+	el.Ref(&v.pane)
+	if v.focusNext {
+		v.focusNext = false
+		el.AutoFocus()
+	}
+}
+
+// viewerScroll zooms with Cmd or Ctrl held and pans otherwise. Momentum
+// from a previous swipe keeps panning even if a modifier is pressed later.
+func (v *viewer) viewerScroll(ev ui.ScrollEvent) bool {
 	if v.src == nil {
 		return false
 	}
-	switch ev.Kind {
-	case ui.InputZoom:
-		v.zoomAt(v.scaleIn(w, h)*ev.Scale, ev.X, ev.Y, w, h)
-		return true
-	case ui.InputScroll:
-		// Scrolling that coasts on after the fingers left moves the
-		// picture still, though Cmd was pressed meanwhile.
-		if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 && !ev.Momentum {
-			by := ev.DY
-			if !ev.Precise {
-				by *= 8
-			}
-			v.zoomAt(v.scaleIn(w, h)*float32(math.Exp(float64(-by)/200)), ev.X, ev.Y, w, h)
-			return true
-		}
+	w, h := v.paneW, v.paneH
+	if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 && !ev.Momentum {
+		v.zoomAt(v.scaleIn(w, h)*float32(math.Exp(float64(-ev.DY)/200)), ev.X, ev.Y, w, h)
+	} else {
 		v.panX -= ev.DX
 		v.panY -= ev.DY
-		return true
-	case ui.InputPointerDown:
-		v.pane.Focus()
-		if ev.Button != 0 {
-			return false
-		}
+	}
+	return true
+}
+
+func (v *viewer) viewerPointer(ev ui.PointerEvent) bool {
+	if v.src == nil || ev.Button != 0 {
+		return false
+	}
+	switch ev.Kind {
+	case ui.PointerPress:
 		if ev.Clicks == 2 {
-			if v.zoom == 0 && v.fitScale(w, h) < 1 {
-				v.zoomAt(1, ev.X, ev.Y, w, h)
+			if v.zoom == 0 && v.fitScale(v.paneW, v.paneH) < 1 {
+				v.zoomAt(1, ev.X, ev.Y, v.paneW, v.paneH)
 			} else {
-				v.zoom, v.panX, v.panY = 0, 0, 0
+				v.zoomBy(0)
 			}
 			return true
 		}
 		v.grab, v.grabX, v.grabY = true, ev.X, ev.Y
 		return true
-	case ui.InputPointerMove:
-		if v.grab && ev.Button == 0 {
+	case ui.PointerMove:
+		if v.grab {
 			v.panX += ev.X - v.grabX
 			v.panY += ev.Y - v.grabY
 			v.grabX, v.grabY = ev.X, ev.Y
 			return true
 		}
-	case ui.InputPointerUp:
+	case ui.PointerRelease, ui.PointerCancel:
 		if v.grab {
 			v.grab = false
 			return true
@@ -733,59 +746,122 @@ func (a *app) viewerInput(v *viewer, ev ui.InputEvent) bool {
 
 // viewerView is the pane of a viewer: the picture on a checkerboard,
 // which shows what is transparent, or what kept it from showing.
-func (a *app) viewerView(c *ui.Context, v *viewer, name string) {
+func (a *app) viewerView(v *viewer, name string) {
 	switch {
 	case v.pdf != nil:
-		a.pdfView(c, v)
-		return
+		a.pdfView(v)
 	case v.hex != nil:
-		a.hexView(c, v)
-		return
+		a.hexView(v)
 	case v.csv != nil:
-		a.csvView(c, v)
-		return
+		a.csvView(v)
+	case v.markdown != nil:
+		a.markdownView(v, name)
+	case v.jsonl != nil:
+		a.jsonlView(v, name)
+	case v.doc != nil && !isMermaid(v.doc) && !isSVG(v.doc):
+		ui.Watch(a.uiChanges, func(_, _ uint64) {
+			if a.hidesMedia() {
+				v.suspendBitmap()
+				return
+			}
+			a.followPluginPreview(v)
+		})
+		showPlugin := ui.NewMemo(func() bool {
+			a.uiChanges()
+			return v.plugin != nil && v.plugin.tree != nil || v.err != "" && v.src == nil
+		})
+		ui.Show(showPlugin, func() {
+			type preview struct {
+				tree *viewNode
+				err  string
+			}
+			ui.DynamicOn(func() preview {
+				a.uiChanges()
+				if v.plugin != nil && v.plugin.tree != nil {
+					return preview{tree: v.plugin.tree}
+				}
+				return preview{err: v.err}
+			}, func(_ preview) { a.pluginPreviewView(v, name) })
+		}, func() {
+			a.viewerCanvas(v, name)
+		})
+	default:
+		a.viewerCanvas(v, name)
 	}
-	if v.markdown != nil {
-		a.markdownView(c, v, name)
-		return
-	}
-	if v.jsonl != nil {
-		a.jsonlView(c, v, name)
-		return
-	}
-	p := a.pal
+}
+
+func (a *app) viewerCanvas(v *viewer, name string) {
 	label := locales.ImageLabel(name)
 	if v.doc != nil {
 		label = locales.PreviewLabel(name)
 	}
-	switch {
-	case v.doc != nil && isMermaid(v.doc):
-		a.followMermaid(v)
-	case v.doc != nil && !isSVG(v.doc):
-		a.followPluginPreview(v)
-		if a.pluginPreviewView(c, v, name) {
+	pane := ui.Box().Key("viewer").Style(
+		mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip),
+		mygostyle.Background(func() mygostyle.Color { a.uiChanges(); return a.pal.editor }),
+		mygostyle.Cursor(func() mygostyle.CursorShape {
+			a.uiChanges()
+			if v.grab {
+				return mygostyle.CursorGrabbing
+			}
+			if v.src != nil {
+				scale := v.scaleIn(v.paneW, v.paneH)
+				if v.w*scale > v.paneW+0.5 || v.h*scale > v.paneH+0.5 {
+					return mygostyle.CursorGrab
+				}
+			}
+			return mygostyle.CursorDefault
+		}),
+	).Focusable().FocusRing(false).Label(label)
+	v.retainPane(pane)
+	a.takeKeys(pane, placeViewer, nil)
+	pane.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress {
+			pane.Focus()
+		}
+		if v.viewerPointer(ev) {
+			a.changed()
+		}
+	})
+	pane.OnScroll(func(ev ui.ScrollEvent) bool {
+		if v.viewerScroll(ev) {
+			a.changed()
+			return true
+		}
+		return false
+	})
+	pane.OnPinch(func(ev ui.Pinch) {
+		if v.src != nil {
+			v.zoomAt(v.scaleIn(v.paneW, v.paneH)*ev.Scale, ev.X, ev.Y, v.paneW, v.paneH)
+			a.changed()
+		}
+	})
+	type layout struct {
+		size     ui.Size
+		revision uint64
+	}
+	size := pane.Size()
+	ui.Watch(func() layout {
+		return layout{size.Get(), a.uiChanges()}
+	}, func(next, _ layout) {
+		v.paneW, v.paneH = next.size.Width, next.size.Height
+		if a.hidesMedia() {
+			v.suspendBitmap()
+			pane.Repaint()
 			return
 		}
-	case v.doc != nil:
-		a.followSVG(v)
-	}
-	b := v.pane.Bounds(c)
-	v.paneW, v.paneH = b.W, b.H
-	pane := ui.Box(c.Key("viewer")).Bind(&v.pane).Fill().Background(p.editor).Clip().Focusable().FocusRing(false).
-		Label(label)
-	a.takeKeys(pane, placeViewer, func(ev ui.InputEvent) bool { return a.viewerInput(v, ev) })
-	switch {
-	case v.grab:
-		pane.Cursor(ui.CursorGrabbing)
-	case v.src != nil:
-		if r := v.place(b.W, b.H); r.W > b.W+0.5 || r.H > b.H+0.5 {
-			pane.Cursor(ui.CursorGrab)
+		switch {
+		case v.doc != nil && isMermaid(v.doc):
+			a.followMermaid(v)
+		case v.doc != nil && isSVG(v.doc):
+			a.followSVG(v)
+		case v.path != "":
+			a.wantRaster(v, v.paneW, v.paneH)
 		}
-	}
+		pane.Repaint()
+	})
+	ui.OnCleanup(func() { v.grab = false })
 	pane.Draw(func(pt *ui.Painter, r ui.Rect) {
-		if v.path != "" {
-			a.wantRaster(v, r.W, r.H)
-		}
+		p := a.pal
 		if v.src == nil {
 			return
 		}
@@ -818,33 +894,45 @@ func (a *app) viewerView(c *ui.Context, v *viewer, name string) {
 		if at.W < r.W && at.H < r.H {
 			// A hairline sets the picture off from the pane, as the
 			// checks would not where it is transparent at its edges.
-			pt.Stroke(ui.Rect{X: at.X - 1, Y: at.Y - 1, W: at.W + 2, H: at.H + 2}, p.border, 0, 1)
+			pt.Border(ui.Rect{X: at.X - 1, Y: at.Y - 1, W: at.W + 2, H: at.H + 2}, p.border, 1, 0)
 		}
 	})
 	pane.Children(func() {
-		switch {
-		case !v.loaded:
-		case v.src == nil:
-			msg := locales.CannotShow(name)
-			if v.err != "" {
-				msg = locales.CannotShowWhy(name, v.err)
-			}
-			ui.Column(c).Fill().Center().Padding(24).Children(func() {
-				ui.Icon(c, iconImage).FontSize(32).TextColor(p.faint)
-				ui.Text(c, msg).FontSize(13).TextColor(p.muted).TextAlign(ui.Center).Margin(12, 0, 0, 0).MaxWidth(420)
+		ui.Show(func() bool {
+			a.uiChanges()
+			return v.loaded && v.src == nil
+		}, func() {
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(24)).Children(func() {
+				ui.Icon(iconImage()).Style(mygostyle.FontSize(32), mygostyle.TextColor(func() mygostyle.Color { a.uiChanges(); return a.pal.faint }))
+				ui.Text(func() string {
+					a.uiChanges()
+					if v.err != "" {
+						return locales.CannotShowWhy(name, v.err)
+					}
+					return locales.CannotShow(name)
+				}).Style(mygostyle.FontSize(13), mygostyle.TextColor(func() mygostyle.Color { a.uiChanges(); return a.pal.muted }), mygostyle.TextAlign(mygostyle.Center), mygostyle.Margin(12, 0, 0, 0), mygostyle.MaxWidth(420))
 			})
-		case v.err != "":
-			// The picture that parsed last stays, with what is wrong now.
-			ui.Row(c).Absolute().Top(8).Left(8).Right(8).Justify(ui.Center).PassThrough().Children(func() {
-				ui.Text(c, v.err).FontSize(12).TextColor(p.dangerFg).SingleLine().Padding(4, 10).Radius(6).
-					Background(p.chrome).Border(1, p.border).MaxWidthPercent(100)
+		})
+		ui.Show(func() bool {
+			a.uiChanges()
+			return v.src != nil && (v.err != "" || v.svgWarning != "")
+		}, func() {
+			// Keep the last good picture visible beneath an error.
+			ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(8), mygostyle.Left(8), mygostyle.Right(8), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
+				ui.Text(func() string { a.uiChanges(); return cmp.Or(v.err, v.svgWarning) }).Style(
+					mygostyle.FontSize(12), mygostyle.SingleLine(true), mygostyle.Padding(4, 10), mygostyle.Radius(6), mygostyle.BorderWidth(1), mygostyle.MaxWidth(mygostyle.Percent(100)),
+					mygostyle.Background(func() mygostyle.Color { a.uiChanges(); return a.pal.chrome }),
+					mygostyle.BorderColor(func() mygostyle.Color { a.uiChanges(); return a.pal.border }),
+					mygostyle.TextColor(func() mygostyle.Color {
+						a.uiChanges()
+						if v.err != "" {
+							return a.pal.dangerFg
+						}
+						return a.pal.muted
+					}),
+				)
 			})
-		case v.svgWarning != "":
-			ui.Row(c).Absolute().Top(8).Left(8).Right(8).Justify(ui.Center).PassThrough().Children(func() {
-				ui.Text(c, v.svgWarning).FontSize(12).TextColor(p.muted).SingleLine().Padding(4, 10).Radius(5).
-					Background(p.chrome).Border(1, p.border).MaxWidthPercent(100)
-			})
-		}
+		})
 	})
 }
 
@@ -1027,12 +1115,12 @@ func (a *app) textEditor() *editor {
 
 // viewerStatus is the status bar's part for a picture: its size, the
 // file's, and the zoom, which a click fits.
-func (a *app) viewerStatus(c *ui.Context, v *viewer, item func(key, label, tip string, icon *ui.SVG, fn func()), text func(string) ui.Element) {
+func (a *app) viewerStatus(v *viewer, item func(key, label, tip string, icon *ui.SVG, fn func()), text func(string) ui.Element) {
 	p := a.pal
 	if v.diskGone {
-		ui.Row(c).Padding(0, 6).Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconTrash).FontSize(12).TextColor(p.danger)
-			text(locales.DeletedOnDisk()).TextColor(p.dangerFg)
+		ui.Row().Style(mygostyle.Padding(0, 6), mygostyle.Gap(5), mygostyle.Align(mygostyle.Center)).Children(func() {
+			ui.Icon(iconTrash()).Style(mygostyle.FontSize(12), mygostyle.TextColor(p.danger))
+			text(locales.DeletedOnDisk()).Style(mygostyle.TextColor(p.dangerFg))
 		})
 	}
 	if v.jsonl != nil {
@@ -1068,5 +1156,5 @@ func (a *app) viewerStatus(c *ui.Context, v *viewer, item func(key, label, tip s
 	if v.size > 0 {
 		item("size", sizeText(v.size), "", nil, nil)
 	}
-	item("zoom", v.zoomPercent(), a.withKey(locales.FitToView(), "image.zoomReset"), nil, func() { v.zoomBy(0) })
+	item("zoom", v.zoomPercent(), a.withKey(locales.FitToView(), "image.zoomReset"), nil, func() { v.zoomBy(0); a.changed() })
 }

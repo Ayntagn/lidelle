@@ -39,9 +39,7 @@ func (a *app) dragGitHubItems(row ui.Element, ctx *gitContext, items func() []*g
 	if a.host.nativeDrags() {
 		row.DragDataFrom(func() mtransfer.Data { return mtransfer.TextData(strings.Join(ghLinks(items()), " ")) })
 	}
-	if row.Dragging() {
-		a.dragNow = true
-	}
+	row.OnDragging(func(on bool) { a.dragging = on; a.changed() })
 }
 
 // pasteLinks types the links of the items dragged into a terminal.

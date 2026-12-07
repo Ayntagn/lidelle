@@ -23,7 +23,7 @@ func benchDoc(b *testing.B) *harness {
 
 func BenchmarkIdleFrame(b *testing.B) {
 	hs := benchDoc(b)
-	hs.a.activeEditor().vscroll.Y = 4000
+	hs.a.activeEditor().vscroll.ScrollTo(hs.a.activeEditor().vscroll.X(), 4000)
 	hs.settle()
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -68,7 +68,7 @@ func BenchmarkScrollFrame(b *testing.B) {
 
 func BenchmarkTypeFrame(b *testing.B) {
 	hs := benchDoc(b)
-	hs.a.activeEditor().vscroll.Y = 4000
+	hs.a.activeEditor().vscroll.ScrollTo(hs.a.activeEditor().vscroll.X(), 4000)
 	d := hs.a.activeEditor()
 	hs.place(d, 5000, 5000)
 	hs.settle()
@@ -101,7 +101,7 @@ func BenchmarkWrapTypeFrame(b *testing.B) {
 	hs.a.run("view.wordWrap")
 	hs.settle()
 	d := hs.a.activeEditor()
-	d.vscroll.Y = 4000
+	d.vscroll.ScrollTo(d.vscroll.X(), 4000)
 	hs.place(d, 5000, 5000)
 	hs.settle()
 	b.ReportAllocs()

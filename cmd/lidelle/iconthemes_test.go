@@ -64,7 +64,7 @@ func withIconTheme(t *testing.T) *harness {
 func TestIconThemeFiles(t *testing.T) {
 	hs := withIconTheme(t)
 	p := paletteFor("", true)
-	if s, _ := fileIcon(p, "main.go"); s != iconFileCode {
+	if s, _ := fileIcon(p, "main.go"); s != iconFileCode() {
 		t.Fatal("no icon theme chosen: Lidelle's icons")
 	}
 	hs.a.settings.IconTheme = "icons.set"
@@ -106,23 +106,23 @@ func TestIconThemeFiles(t *testing.T) {
 		t.Errorf("a font's icon: %q", got)
 	}
 	goIcon, _ := fileIcon(p, "main.go")
-	if goIcon == nil || goIcon == iconFileCode {
+	if goIcon == nil || goIcon == iconFileCode() {
 		t.Fatal("main.go has the theme's icon")
 	}
 	if again, _ := fileIcon(p, "other.go"); again != goIcon {
 		t.Error("an icon is read once")
 	}
-	if !isThemeIcon(goIcon) || isThemeIcon(iconFileCode) {
+	if !isThemeIcon(goIcon) || isThemeIcon(iconFileCode()) {
 		t.Error("the theme's icons show in their own colors, Lidelle's in the text's")
 	}
-	if s, _ := fileIcon(p, "a.bad"); s != iconFile {
+	if s, _ := fileIcon(p, "a.bad"); s != iconFile() {
 		t.Error("an icon that does not parse is Lidelle's")
 	}
 	if light, _ := fileIcon(paletteFor("", false), "main.go"); light == goIcon {
 		t.Error("a light window has the light icon")
 	}
 	hs.a.settings.IconTheme = "icons.gone"
-	if s, _ := fileIcon(p, "main.go"); s != iconFileCode {
+	if s, _ := fileIcon(p, "main.go"); s != iconFileCode() {
 		t.Error("an icon theme no plugin has: Lidelle's icons")
 	}
 }
@@ -148,7 +148,7 @@ func TestIconThemeFolders(t *testing.T) {
 		}
 	}
 	p := paletteFor("", true)
-	if s, _ := folderIcon(p, "src", false); s == iconFolder {
+	if s, _ := folderIcon(p, "src", false); s == iconFolder() {
 		t.Error("src has the theme's icon")
 	}
 }
@@ -227,7 +227,7 @@ func TestIconThemePluginToggled(t *testing.T) {
 		t.Fatal("main.go has the theme's icon")
 	}
 	toggle("false")
-	if s, _ := fileIcon(p, "main.go"); s != iconFileCode {
+	if s, _ := fileIcon(p, "main.go"); s != iconFileCode() {
 		t.Error("a plugin turned off keeps its icons")
 	}
 	toggle("true")

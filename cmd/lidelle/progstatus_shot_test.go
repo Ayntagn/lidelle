@@ -3,11 +3,10 @@ package main
 import (
 	"fmt"
 	"image"
+	"lidelle/internal/termstatus"
 	"os"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/plugins/terminal"
 )
 
 // TestShotProgramStatus shoots the pill over a terminal whose programs
@@ -18,18 +17,18 @@ func TestShotProgramStatus(t *testing.T) {
 	}
 	cases := []struct {
 		name string
-		recs []terminal.StatusRecord
+		recs []termstatus.StatusRecord
 	}{
-		{"working", []terminal.StatusRecord{{State: terminal.StatusWorking, App: "cargo", Message: "Compiling lidelle v0.16.2", Progress: -1}}},
-		{"progress", []terminal.StatusRecord{{State: terminal.StatusWorking, App: "cargo", Message: "Compiling lidelle v0.16.2", Progress: 42}}},
-		{"blocked", []terminal.StatusRecord{{State: terminal.StatusBlocked, Kind: terminal.KindPermission, App: "claude-code", Progress: -1}}},
-		{"many", []terminal.StatusRecord{
-			{ID: "", State: terminal.StatusWorking, App: "codex", Title: "Refactor the renderer to batch glyph uploads across frames", Message: "Reading cmd/lidelle/termstatus.go and twenty other files in the project before it writes anything", Progress: 87},
-			{ID: "a", State: terminal.StatusWorking, App: "codex", Progress: -1},
-			{ID: "b", State: terminal.StatusIdle, App: "codex", Progress: -1},
+		{"working", []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "cargo", Message: "Compiling lidelle v0.16.2", Progress: -1}}},
+		{"progress", []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "cargo", Message: "Compiling lidelle v0.16.2", Progress: 42}}},
+		{"blocked", []termstatus.StatusRecord{{State: termstatus.StatusBlocked, Kind: termstatus.KindPermission, App: "claude-code", Progress: -1}}},
+		{"many", []termstatus.StatusRecord{
+			{ID: "", State: termstatus.StatusWorking, App: "codex", Title: "Refactor the renderer to batch glyph uploads across frames", Message: "Reading cmd/lidelle/termstatus.go and twenty other files in the project before it writes anything", Progress: 87},
+			{ID: "a", State: termstatus.StatusWorking, App: "codex", Progress: -1},
+			{ID: "b", State: termstatus.StatusIdle, App: "codex", Progress: -1},
 		}},
-		{"done", []terminal.StatusRecord{{State: terminal.StatusDone, App: "codex", Message: "Fixed the bug", Progress: -1}}},
-		{"failed", []terminal.StatusRecord{{State: terminal.StatusError, App: "deploy", Title: "eu-west", Progress: -1}}},
+		{"done", []termstatus.StatusRecord{{State: termstatus.StatusDone, App: "codex", Message: "Fixed the bug", Progress: -1}}},
+		{"failed", []termstatus.StatusRecord{{State: termstatus.StatusError, App: "deploy", Title: "eu-west", Progress: -1}}},
 	}
 	for _, dark := range []bool{true, false} {
 		for _, tc := range cases {
@@ -38,8 +37,8 @@ func TestShotProgramStatus(t *testing.T) {
 			s := hcSession(t, a, "")
 			s.title = "zsh"
 			a.window.PanelOpen = true
-			a.programStatus(s, s.term, terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: terminal.StatusWorking, App: "x", Progress: -1}}})
-			a.programStatus(s, s.term, terminal.ProgramStatus{Records: tc.recs})
+			a.programStatus(s, s.term, termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "x", Progress: -1}}})
+			a.programStatus(s, s.term, termstatus.ProgramStatus{Records: tc.recs})
 			hs.tt.SetScale(2)
 			for range 12 {
 				hs.tt.Advance(16 * time.Millisecond)

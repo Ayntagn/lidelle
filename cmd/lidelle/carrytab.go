@@ -19,27 +19,6 @@ func carriable(t *colTab) bool {
 	return t != nil && (t.ed != nil || t.view != nil) && t.path() != ""
 }
 
-// dragOver is ui.DragOver of what is dragged to a column, which notes
-// that the project still sees the drag, as a tab carried in from another
-// one needs.
-func (a *app) dragOver(e ui.Element) (dragItem, bool) {
-	it, ok := ui.DragOver[dragItem](e)
-	if ok {
-		a.dragSeen = true
-	}
-	return it, ok
-}
-
-// treeDragOver is ui.DragOver of what is dragged to the explorer, which
-// notes, as dragOver does, that the project still sees the drag.
-func (a *app) treeDragOver(e ui.Element) (treeTake, bool) {
-	v, ok := ui.DragOver[treeTake](e)
-	if ok {
-		a.dragSeen = true
-	}
-	return v, ok
-}
-
 // carrier is the project of a tab dragged here from another, nil for one
 // of this project, or what does not go across.
 func (a *app) carrier(it dragItem) *app {
@@ -116,9 +95,9 @@ func (a *app) moveToProjectMenu(m *ui.Menu, t *colTab) {
 	m.Submenu(locales.MoveToProject(), func(sub *ui.Menu) {
 		for _, to := range others {
 			name, _ := railName(to.folder())
-			if sub.Item(name).Chosen() {
+			sub.Item(name).OnClick(func() {
 				a.post(func() { a.host.carryTab(t, to, false) })
-			}
+			})
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/highlight"
@@ -47,7 +48,6 @@ type themePicker struct {
 	open  bool
 	query string
 	sel   int
-	moved bool
 	// wasTheme and wasAppearance are the settings' as the box opened.
 	wasTheme, wasAppearance string
 	results                 []workspace.Match // the themes the query matches
@@ -113,139 +113,124 @@ func (a *app) switchAppearance(by int) {
 }
 
 // themePickerView shows the box of the color themes while it is open.
-func (a *app) themePickerView(c *ui.Context) {
+func (a *app) themePickerView() {
+	ui.Show(func() bool { a.uiChanges(); return a.themes.open }, a.themeSheet)
+}
+
+func (a *app) themeSheet() {
 	tp := &a.themes
-	if !tp.open {
-		return
-	}
-	p := a.pal
-	if tp.stale || tp.shown != tp.query {
-		q := strings.TrimSpace(tp.query)
-		names := make([]string, len(allThemes()))
-		for i, t := range allThemes() {
+	value := ui.NewSignal(tp.query)
+	refresh := func() {
+		if !tp.stale && tp.shown == tp.query {
+			return
+		}
+		query := strings.TrimSpace(tp.query)
+		themes := allThemes()
+		names := make([]string, len(themes))
+		for i, t := range themes {
 			names[i] = t.name()
 		}
-		tp.results = workspace.Fuzzy(names, q, len(names))
-		if q == "" {
+		tp.results = workspace.Fuzzy(names, query, len(names))
+		if query == "" {
 			tp.results = tp.results[:0]
 			for i := range names {
 				tp.results = append(tp.results, workspace.Match{Index: i})
 			}
 		}
-		// The row of the theme shown, or else the first, which the window
-		// then shows.
-		sel := -1
+		tp.sel = 0
 		for i, m := range tp.results {
-			if allThemes()[m.Index].id == a.settings.Theme {
-				sel = i
+			if themes[m.Index].id == a.settings.Theme {
+				tp.sel = i
+				break
 			}
 		}
-		if tp.sel = max(sel, 0); sel < 0 {
-			a.previewChoice(0)
-		}
-		// The chosen row comes into view, as the box opens or the query changes.
-		tp.moved = true
 		tp.shown, tp.stale = tp.query, false
+		a.previewChoice(tp.sel)
 	}
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
-		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Width(560).MaxWidthPercent(92).Margin(titleBarH+8, 0, 0, 0).Radius(10), true).Clip().
-				Role(ui.RoleDialog).Label(locales.ThemeLabel())
-			box.Children(func() {
-				ui.Row(c).Padding(10, 14).Gap(10).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
-					ui.Icon(c, iconSparkles).FontSize(15).TextColor(p.muted)
-					in := ui.TextInputBase(c.Key("theme-input"), &tp.query)
-					if a.chording() {
-						in.ReadOnly(true)
+	ui.Watch(a.uiChanges, func(_, _ uint64) { value.Set(tp.query); refresh() })
+	a.modalSheet(func() bool { a.closeThemePicker(false); return true }, func(box ui.Element) {
+		box.Style(style.Width(560), style.Overflow(style.Clip)).Label(locales.ThemeLabel()).Children(func() {
+			a.pickerTextField(value, "theme-input", locales.ThemeLabel, locales.ThemePlaceholder, func() *ui.SVG { return iconSparkles() }, func() {
+				tp.query = value.Peek()
+				refresh()
+				a.changed()
+			}, func(k ui.TextKey) bool {
+				switch k.Key {
+				case ui.KeyDown:
+					tp.sel = min(tp.sel+1, max(0, len(tp.results)-1))
+					a.previewChoice(tp.sel)
+				case ui.KeyUp:
+					tp.sel = max(tp.sel-1, 0)
+					a.previewChoice(tp.sel)
+				case ui.KeyLeft, ui.KeyRight:
+					if tp.query != "" || k.Mods != 0 {
+						return false
 					}
-					// ← and → switch the appearance while there is no query
-					// for the caret to move in.
-					a.takeKeys(in, placeInput, func(ev ui.InputEvent) bool {
-						if ev.Kind != ui.InputKeyDown || ev.Mods != 0 || tp.query != "" {
-							return false
-						}
-						switch ev.Key {
-						case ui.KeyLeft:
-							a.switchAppearance(-1)
-						case ui.KeyRight:
-							a.switchAppearance(1)
-						default:
-							return false
-						}
-						return true
-					})
-					in.Grow(1).FontSize(14).AutoFocus().
-						Placeholder(locales.ThemePlaceholder()).Label(locales.ThemeLabel())
-					move := func(to int) {
-						to = min(max(to, 0), len(tp.results)-1)
-						if to >= 0 && to != tp.sel {
-							tp.sel, tp.moved = to, true
-							a.previewChoice(to)
-						}
+					if k.Key == ui.KeyLeft {
+						a.switchAppearance(-1)
+					} else {
+						a.switchAppearance(1)
 					}
-					switch {
-					case in.Shortcut(0, ui.KeyDown):
-						move(tp.sel + 1)
-					case in.Shortcut(0, ui.KeyUp):
-						move(tp.sel - 1)
-					case in.Submitted():
-						a.post(func() { a.closeThemePicker(true) })
-					}
-					a.appearanceSwitch(c)
-				})
-				if len(tp.results) > 0 {
-					ui.Scroll(c.Key("theme-results")).MaxHeight(420).Padding(6).Children(func() {
-						for i := range tp.results {
-							a.themeRow(c, i)
-						}
-					})
-				} else {
-					ui.Text(c, locales.ThemeNoMatches()).FontSize(13).TextColor(p.muted).Padding(12, 16)
+				case ui.KeyEnter:
+					a.closeThemePicker(true)
+				default:
+					return false
 				}
-				tp.moved = false
-				a.themeFooter(c)
+				a.changed()
+				return true
+			}, a.appearanceSwitch)
+			ui.DynamicOn(func() string { a.uiChanges(); return tp.shown }, func(_ string) {
+				if len(tp.results) == 0 {
+					ui.Text(locales.ThemeNoMatches()).Style(style.FontSize(13), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }), style.Padding(12, 16))
+					return
+				}
+				ui.ScrollView().Key("theme-results").Style(style.MaxHeight(420), style.Padding(6)).Children(func() {
+					for i := range tp.results {
+						a.themeRow(i)
+					}
+				})
 			})
-			if box.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				a.closeThemePicker(false)
-			}
+			a.themeFooter()
 		})
 	})
 }
 
-// appearanceSwitch is the switch of the appearance in the box's head:
-// the system's, light or dark. It greys out under the themes that are
-// always dark.
-func (a *app) appearanceSwitch(c *ui.Context) {
-	sel := 0
-	for i, ap := range themeAppearances {
-		if ap == a.settings.Appearance {
-			sel = i
+// appearanceSwitch switches between system, light and dark appearance.
+func (a *app) appearanceSwitch() {
+	value := ui.NewSignal(0)
+	ui.Watch(func() string { a.uiChanges(); return a.settings.Appearance }, func(ap, _ string) {
+		for i, name := range themeAppearances {
+			if ap == name {
+				value.Set(i)
+				break
+			}
 		}
-	}
-	was := sel
-	sw := ui.Segmented(c.Key("theme-appearance"), &sel,
-		locales.CmdViewAppearanceSystem(), locales.CmdViewAppearanceLight(), locales.CmdViewAppearanceDark()).
-		FontSize(12).Shrink(0).Label(locales.ThemeAppearance())
-	if alwaysDark(a.settings.Theme) {
-		sw.Disabled(true).Tooltip(locales.ThemeAlwaysDark())
-	} else if a.settings.Theme == themeAyuLight {
-		sw.Disabled(true).Tooltip(locales.ThemeAlwaysLight())
-	}
-	if sel != was {
-		a.previewTheme(a.settings.Theme, themeAppearances[sel])
-	}
+	})
+	ui.Segmented(value, locales.CmdViewAppearanceSystem(), locales.CmdViewAppearanceLight(), locales.CmdViewAppearanceDark()).
+		Key("theme-appearance").Style(style.FontSize(12), style.NoShrink(true)).Label(locales.ThemeAppearance()).
+		Disabled(func() bool { a.uiChanges(); return alwaysDark(a.settings.Theme) || a.settings.Theme == themeAyuLight }).
+		Tooltip(func() string {
+			a.uiChanges()
+			if alwaysDark(a.settings.Theme) {
+				return locales.ThemeAlwaysDark()
+			}
+			if a.settings.Theme == themeAyuLight {
+				return locales.ThemeAlwaysLight()
+			}
+			return ""
+		}).OnChange(func() {
+		a.previewTheme(a.settings.Theme, themeAppearances[value.Peek()])
+		a.changed()
+	})
 }
 
 // themeFooter is the box's foot, with its keys.
-func (a *app) themeFooter(c *ui.Context) {
-	p := a.pal
-	ui.Row(c).Height(30).Padding(0, 14).Gap(14).AlignItems(ui.Center).Background(p.hover).
-		BorderWidth(1, 0, 0, 0).BorderColor(p.border).Children(func() {
+func (a *app) themeFooter() {
+	ui.Row().Style(style.Height(30), style.Padding(0, 14), style.Gap(14), style.Align(style.Center), style.Background(func() style.Color { a.uiChanges(); return a.pal.hover }), style.BorderColor(func() style.Color { a.uiChanges(); return a.pal.border }), style.BorderWidth(1, 0, 0, 0)).Children(func() {
 		hint := func(keys, label string) {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.keycaps(c, keys)
-				ui.Text(c, label).FontSize(11.5).TextColor(p.muted).SingleLine()
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				a.keycaps(keys)
+				ui.Text(label).Style(style.FontSize(11.5), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }), style.SingleLine(true))
 			})
 		}
 		hint("↑↓", locales.QuickNavigate())
@@ -259,38 +244,26 @@ func (a *app) themeFooter(c *ui.Context) {
 // the theme's colors, with its character, its name with the characters
 // the query matched in the accent color, what it looks like, and a check
 // on the theme the box opened on.
-func (a *app) themeRow(c *ui.Context, i int) {
+func (a *app) themeRow(i int) {
 	tp := &a.themes
-	p := a.pal
 	m := tp.results[i]
 	t := allThemes()[m.Index]
-	row := ui.ButtonBase(c.Key("theme:"+t.id)).Padding(6, 8).Gap(12).Radius(8).Justify(ui.Start).AlignItems(ui.Center).
-		Label(t.name())
-	if i != tp.sel && row.Hovered() {
-		row.Background(p.hover)
-	}
-	if i == tp.sel && tp.moved {
-		row.ScrollIntoView()
-	}
-	if row.Clicked() {
-		a.post(func() {
-			tp.sel = i
-			a.previewChoice(i)
-			a.closeThemePicker(true)
-		})
-	}
-	row.Transition(hoverFade)
-	row.Children(func() {
-		a.pickMark(c, i == tp.sel)
-		a.themeSwatch(c, t.id, i == tp.sel)
-		ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-			ui.RichText(c, a.matchSpans(t.name(), 0, m.Positions, p.text)...).FontSize(13.5).FontWeight(550).SingleLine()
-			ui.Text(c, t.about()).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1)
+	on := func() bool { a.uiChanges(); return i == tp.sel }
+	a.pickerOption("theme:"+t.id, t.name(), on, func(_ ui.Modifiers) {
+		tp.sel = i
+		a.previewChoice(i)
+		a.closeThemePicker(true)
+		a.changed()
+	}, func() {
+		a.themeSwatch(t.id, on)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
+			ui.Spans(func() []ui.Span { a.uiChanges(); return a.matchSpans(t.name(), 0, m.Positions, a.pal.text) }).Style(style.FontSize(13.5), style.FontWeight(550), style.SingleLine(true))
+			ui.Text(t.about()).Style(style.FontSize(12), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }), style.SingleLine(true), style.Shrink(1))
 		})
 		if t.id == tp.wasTheme {
-			ui.Icon(c.Key("theme-check"), iconCheck).FontSize(14).TextColor(p.accent).Transition(dotPop)
+			ui.Icon(iconCheck()).Key("theme-check").Style(style.FontSize(14), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.accent }), dotPop)
 		}
-	})
+	}).Style(style.Padding(6, 8), style.Gap(12), style.Radius(8))
 }
 
 // Sizes of a theme's little window.
@@ -300,20 +273,41 @@ const swatchW, swatchH = 92, 56
 // appearance the window is in: its sidebar, a few lines of code, the
 // caret, and the theme's character at the side. The chosen row's
 // character blinks and bobs, as in the status bar.
-func (a *app) themeSwatch(c *ui.Context, theme string, chosen bool) {
-	dark := a.pal.dark
-	switch a.settings.Appearance {
-	case "light":
-		dark = false
-	case "dark":
-		dark = true
+func (a *app) themeSwatch(theme string, chosen func() bool) {
+	dark := func() bool {
+		a.uiChanges()
+		switch a.settings.Appearance {
+		case "light":
+			return false
+		case "dark":
+			return true
+		}
+		return a.pal.dark
 	}
-	q := paletteFor(theme, dark)
+	pal := ui.NewMemo(func() *palette { return paletteFor(theme, dark()) })
 	m := themeMascotOf(theme)
-	live := chosen && !a.mascotStill(c)
-	ui.Box(c.Key("swatch")).Size(swatchW, swatchH).Shrink(0).Radius(7).Background(q.editor).Border(1, q.border).Clip().
-		Transition(ui.ElementTransition{Colors: true, Duration: paletteFadeFor}).
-		Draw(func(pt *ui.Painter, r ui.Rect) { paintSwatch(pt, r, q, m, 1, live) })
+	el := ui.Box().Key("swatch").Style(style.Width(swatchW), style.Height(swatchH), style.NoShrink(true), style.Radius(7), style.BorderWidth(1), style.Overflow(style.Clip),
+		style.Background(func() style.Color { return pal.Get().editor }), style.BorderColor(func() style.Color { return pal.Get().border }),
+		ui.Animate(&ui.Transition{Animation: motionAnimation(paletteFadeFor), Colors: true}),
+	)
+	var live bool
+	var colors *palette
+	ui.Watch(func() struct {
+		pal  *palette
+		live bool
+	} {
+		return struct {
+			pal  *palette
+			live bool
+		}{pal.Get(), chosen() && !a.mascotStill()}
+	}, func(now, _ struct {
+		pal  *palette
+		live bool
+	}) {
+		colors, live = now.pal, now.live
+		el.Repaint()
+	})
+	el.Draw(func(pt *ui.Painter, r ui.Rect) { paintSwatch(pt, r, colors, m, 1, live) })
 }
 
 // paintSwatch paints a theme's little window in r, of the palette q and
@@ -330,7 +324,7 @@ func paintSwatch(pt *ui.Painter, r ui.Rect, q *palette, m *mascot, k float32, li
 	s := q.syntax
 	lines := [][]struct {
 		w   float32
-		col ui.Color
+		col style.Color
 	}{
 		{{9, s[highlight.Keyword]}, {14, s[highlight.Function]}},
 		{{6, s[highlight.Keyword]}, {15, s[highlight.String]}},
@@ -360,7 +354,7 @@ func paintSwatch(pt *ui.Painter, r ui.Rect, q *palette, m *mascot, k float32, li
 	if live {
 		var hold time.Duration
 		pose, hold = poseAt(pt.Now(), false)
-		pt.After(hold)
+		pt.RepaintAfter(hold)
 	}
 	m.draw(q, pt, ui.Rect{X: r.X + r.W - mw - 5*k, Y: r.Y + r.H - mh - 3*k, W: mw, H: mh}, cell, q.editor, pose)
 }

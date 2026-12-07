@@ -600,7 +600,7 @@ func (hs *harness) textPoint(t *testing.T, d *editor, line, col int) (float32, f
 		t.Fatal("no editor")
 	}
 	f := hs.a.font
-	return box.X + d.textX + (float32(col)+0.3)*f.charW, box.Y + editorPadY + float32(line)*f.lineH + f.lineH/2 - d.vscroll.Y
+	return box.X + d.textX + (float32(col)+0.3)*f.charW, box.Y + editorPadY + float32(line)*f.lineH + f.lineH/2 - d.vscroll.Y()
 }
 
 func TestAltClickAddsAndTakesCarets(t *testing.T) {
@@ -666,7 +666,7 @@ func TestColumnSelectByDrag(t *testing.T) {
 			}
 			hs.settle()
 			x, y = at(2, 4)
-			a.editorKey(d, ui.InputEvent{Kind: ui.InputPointerMove, Button: tc.button, Mods: tc.mods, X: x, Y: y})
+			a.editorKey(d, ui.InputEvent{Kind: editorPointerMove, Button: tc.button, Mods: tc.mods, X: x, Y: y})
 			a.editorKey(d, ui.InputEvent{Kind: ui.InputPointerUp, Button: tc.button, Mods: tc.mods, X: x, Y: y})
 			hs.settle()
 			expectSpans(t, d, [2]int{1, 4}, [2]int{8, 9}, [2]int{11, 14})
@@ -695,7 +695,7 @@ func TestMultiEditsFollowInSplitViews(t *testing.T) {
 	at := strings.Index(text, "func main")
 	hs.place(left, at, at)
 	hs.setSpans(left, [2]int{1, 1}, [2]int{at, at})
-	right.vscroll.Focus()
+	right.area.Focus()
 	hs.settle()
 	hs.place(right, 0, 0)
 	hs.tt.Type("// x\n")

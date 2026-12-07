@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -21,13 +22,13 @@ func TestFindCountFits(t *testing.T) {
 		i18n.SetLocaleFunc(func() string { return loc })
 		m := locales.In(loc)
 		a := &app{}
-		ui.NewTester(func(c *ui.Context) {
-			w := a.findCountWidth(c)
+		newUITester(func() {
+			w := a.findCountWidth()
 			for _, s := range []string{
 				m.FindCount(1, 5), m.FindCount(19999, 19999), m.FindCountMore(maxMatches, maxMatches),
 				m.FindInvalid(), m.FindNoResults(),
 			} {
-				if tw, _ := c.MeasureText(0, ui.Span{Text: s, Size: findCountSize}); tw > w {
+				if tw := ui.ShapeText(s, style.FontSize(findCountSize), 0).Width; tw > w {
 					t.Errorf("%s: %q is %.1f wide, the count %.1f", loc, s, tw, w)
 				}
 			}
@@ -48,9 +49,9 @@ func TestFindRevealsAMatchUnderItsBox(t *testing.T) {
 		snap := d.buf.Snapshot()
 		line := 2 + 50*4 // func f50
 		g := a.geometry(d, snap.LineCount())
-		d.vscroll.Y = g.top(line)
+		d.vscroll.ScrollTo(d.vscroll.X(), g.top(line))
 		hs.settle()
-		y := d.vscroll.Y
+		y := d.vscroll.Y()
 		a.run("edit.find")
 		hs.settle()
 		tt.Type("f50()")
@@ -64,8 +65,8 @@ func TestFindRevealsAMatchUnderItsBox(t *testing.T) {
 		}
 		view := d.lastView
 		g = a.geometry(d, d.buf.Snapshot().LineCount())
-		if top := view.Y + editorPadY + g.top(line) - d.vscroll.Y; top < box.Y+box.H {
-			t.Errorf("wrap %v: the match at %v is under the find box down to %v, scrolled from %v to %v", wrap, top, box.Y+box.H, y, d.vscroll.Y)
+		if top := view.Y + editorPadY + g.top(line) - d.vscroll.Y(); top < box.Y+box.H {
+			t.Errorf("wrap %v: the match at %v is under the find box down to %v, scrolled from %v to %v", wrap, top, box.Y+box.H, y, d.vscroll.Y())
 		}
 	}
 }

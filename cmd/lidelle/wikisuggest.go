@@ -16,6 +16,7 @@ import (
 	"lidelle/internal/workspace"
 	"lidelle/locales"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -150,7 +151,6 @@ type wikiSuggest struct {
 	key, asked string
 	items      []wikiItem
 	sel        int
-	moved      bool
 	loading    bool
 	// gen counts the asks; running is set while one is being answered,
 	// and again when another came meanwhile.
@@ -177,10 +177,10 @@ const (
 // wikiFollow follows the editor's typing: it opens the box as a wiki link
 // is typed, finds its suggestions as the query changes, and closes it as
 // the caret leaves the link.
-func (a *app) wikiFollow(c *ui.Context, d *editor) {
+func (a *app) wikiFollow(d *editor) {
 	s := &a.wikiSug
 	if s.d != d {
-		if !d.vscroll.Focused(c) {
+		if !d.area.Focused() {
 			return
 		}
 		*s = wikiSuggest{d: d, seenVersion: d.buf.Snapshot().Version(), seenCaret: d.sel[1]}
@@ -193,7 +193,7 @@ func (a *app) wikiFollow(c *ui.Context, d *editor) {
 	}
 	typed := v != s.seenVersion
 	s.seenVersion, s.seenCaret = v, caret
-	q, ok := a.wikiQueryAt(c, d, snap)
+	q, ok := a.wikiQueryAt(d, snap)
 	if !ok {
 		s.open, s.refresh = false, false
 		return
@@ -213,8 +213,8 @@ func (a *app) wikiFollow(c *ui.Context, d *editor) {
 
 // wikiQueryAt is the wiki link the caret of d types, when the box may
 // show for it.
-func (a *app) wikiQueryAt(c *ui.Context, d *editor, snap ui.TextSnapshot) (wikiQuery, bool) {
-	if !isMarkdown(d.document) || d.sel[0] != d.sel[1] || d.locked() || !d.vscroll.Focused(c) ||
+func (a *app) wikiQueryAt(d *editor, snap ui.TextSnapshot) (wikiQuery, bool) {
+	if !isMarkdown(d.document) || d.sel[0] != d.sel[1] || d.locked() || !d.area.Focused() ||
 		a.prefs().Vim && d.vim.mode != vimInsert {
 		return wikiQuery{}, false
 	}
@@ -312,7 +312,7 @@ func (a *app) wikiAskFor(d *editor) {
 			s.running = false
 			if s.d == d && gen == s.gen {
 				s.items, s.key, s.loading = items, asked, false
-				s.sel, s.moved = 0, false
+				s.sel = 0
 			}
 			if s.again {
 				s.again = false
@@ -722,11 +722,11 @@ func (a *app) wikiKey(d *editor, ev ui.InputEvent) bool {
 		s.open = false
 	case ev.Key == ui.KeyUp && m == 0, ev.Key == ui.KeyP && m == ui.Ctrl:
 		if len(s.items) > 0 {
-			s.sel, s.moved = (s.sel+len(s.items)-1)%len(s.items), true
+			s.sel = (s.sel + len(s.items) - 1) % len(s.items)
 		}
 	case ev.Key == ui.KeyDown && m == 0, ev.Key == ui.KeyN && m == ui.Ctrl:
 		if len(s.items) > 0 {
-			s.sel, s.moved = (s.sel+1)%len(s.items), true
+			s.sel = (s.sel + 1) % len(s.items)
 		}
 	case ev.Key == ui.KeyEnter && m == ui.Shift:
 		a.wikiChoose(d, -1)
@@ -831,61 +831,103 @@ func (a *app) wikiGiveID(file string, line int, text, id string) {
 
 // wikiSuggestView draws the box of suggestions under the wiki link the
 // editor types, or over it near the bottom of the view.
-func (a *app) wikiSuggestView(c *ui.Context, d *editor) {
-	a.wikiFollow(c, d)
+func (a *app) wikiSuggestView(d *editor) {
 	s := &a.wikiSug
-	if !s.open || s.d != d {
-		return
+	type editorState struct {
+		revision uint64
+		focused  bool
 	}
-	p, f := a.pal, a.font
-	snap := d.buf.Snapshot()
-	view := d.lastView
-	at := max(0, min(s.q.from-2, snap.Len()))
-	var x, top, bottom float32
-	if cx, cy, ch, ok := d.lines.Caret(at); ok && a.wraps(d) {
-		x = d.textX + cx - d.hscroll.X
-		top = editorPadY + cy - d.vscroll.Y
-		bottom = top + ch
-	} else {
-		line := snap.LineAt(at)
-		ls, _ := snap.LineRange(line)
-		g := a.geometry(d, snap.LineCount())
-		x = d.textX + f.width(snap.Slice(ls, at)) - d.hscroll.X
-		top = editorPadY + g.top(line) - d.vscroll.Y
-		bottom = top + f.lineH
+	ui.Watch(func() editorState {
+		return editorState{a.uiChanges(), d.area.Focused()}
+	}, func(in, _ editorState) {
+		wasOpen, before := s.open, s.q
+		if in.focused {
+			a.wikiFollow(d)
+		} else if s.d == d {
+			s.open = false
+		}
+		if s.open != wasOpen || s.q != before {
+			a.changed()
+		}
+	})
+	type layout struct {
+		x, y, width float32
+		visible     bool
 	}
-	if bottom < 0 || top > view.H {
-		return
-	}
-	rows := max(1, min(len(s.items), wikiRows))
-	h := float32(rows)*wikiRowH + 8 + 28
-	w := min(float32(wikiBoxW), max(view.W-16, 160))
-	x = max(8, min(x, view.W-w-8))
-	box := ui.Column(c.Key("wiki-suggest")).Absolute().Left(x).Width(w).Radius(8).Clip()
-	if bottom+4+h > view.H && top-4-h >= 0 {
-		box.Top(top - 4 - h)
-	} else {
-		box.Top(bottom + 4)
-	}
-	a.floating(c, box, false).Transition(popIn).KeepFocus().Role(ui.RoleList).Label(locales.WikiSuggestLabel())
-	box.Children(func() {
-		ui.Scroll(c.Key("wiki-suggest-rows")).MaxHeight(float32(wikiRows)*wikiRowH + 8).Padding(4).Children(func() {
-			switch {
-			case s.loading:
-				ui.Text(c, locales.WikiSuggestReading()).FontSize(12.5).TextColor(p.muted).Height(wikiRowH).Padding(0, 10).SingleLine()
-			case len(s.items) == 0:
-				ui.Text(c, a.wikiNone()).FontSize(12.5).TextColor(p.muted).Height(wikiRowH).Padding(0, 10).SingleLine()
-			}
-			if s.loading {
-				return
-			}
-			for i, it := range s.items {
-				a.wikiRow(c, d, i, it)
-			}
-		})
-		ui.Row(c).Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(p.hover).
-			BorderWidth(1, 0, 0, 0).BorderColor(p.border).Children(func() {
-			ui.Text(c, locales.WikiSuggestHint()).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1)
+	areaSize := d.area.Size()
+	bounds := ui.NewMemo(func() layout {
+		a.uiChanges()
+		if !s.open || s.d != d {
+			return layout{}
+		}
+		f := a.font
+		snap := d.buf.Snapshot()
+		view := areaSize.Get()
+		if view.Width <= 0 || view.Height <= 0 {
+			return layout{}
+		}
+		at := max(0, min(s.q.from-2, snap.Len()))
+		var x, top, bottom float32
+		if cx, cy, ch, ok := d.lines.Caret(at); ok && a.wraps(d) {
+			x = d.textX + cx - d.hscroll.X()
+			top = editorPadY + cy - d.vscroll.Y()
+			bottom = top + ch
+		} else {
+			line := snap.LineAt(at)
+			ls, _ := snap.LineRange(line)
+			g := a.geometry(d, snap.LineCount())
+			x = d.textX + f.width(snap.Slice(ls, at)) - d.hscroll.X()
+			top = editorPadY + g.top(line) - d.vscroll.Y()
+			bottom = top + f.lineH
+		}
+		if bottom < 0 || top > view.Height {
+			return layout{}
+		}
+		rows := max(1, min(len(s.items), wikiRows))
+		height := float32(rows)*wikiRowH + 8 + 28
+		width := min(float32(wikiBoxW), max(view.Width-16, 160))
+		x = max(8, min(x, view.Width-width-8))
+		y := bottom + 4
+		if y+height > view.Height && top-4-height >= 0 {
+			y = top - 4 - height
+		}
+		return layout{x, y, width, true}
+	})
+	ui.Show(func() bool { return bounds.Get().visible }, func() {
+		box := ui.Column().Key("wiki-suggest").Style(style.Position(style.Absolute), style.Radius(8), style.Overflow(style.Clip), popIn,
+			style.Left(func() float32 { return bounds.Get().x }), style.Top(func() float32 { return bounds.Get().y }),
+			style.Width(func() float32 { return bounds.Get().width }),
+		)
+		a.floating(box, false).KeepFocus().Role(ui.RoleList).Label(locales.WikiSuggestLabel())
+		box.Children(func() {
+			ui.ScrollView().Key("wiki-suggest-rows").Style(style.MaxHeight(float32(wikiRows)*wikiRowH+8), style.Padding(4)).Children(func() {
+				type suggestions struct {
+					key, query        string
+					count, generation int
+					loading           bool
+				}
+				ui.DynamicOn(func() suggestions {
+					a.uiChanges()
+					return suggestions{s.key, s.q.text, len(s.items), s.gen, s.loading}
+				}, func(state suggestions) {
+					if state.loading || state.count == 0 {
+						text := locales.WikiSuggestReading()
+						if !state.loading {
+							text = a.wikiNone()
+						}
+						ui.Text(text).Style(style.FontSize(12.5), style.TextColor(a.pal.muted), style.Height(wikiRowH), style.Padding(0, 10), style.SingleLine(true))
+						return
+					}
+					for i, it := range s.items {
+						a.wikiRow(d, i, it)
+					}
+				})
+			})
+			ui.Row().Style(style.Height(28), style.Padding(0, 12), style.Gap(6), style.Align(style.Center), style.BorderWidth(1, 0, 0, 0),
+				style.Background(func() style.Color { a.uiChanges(); return a.pal.hover }), style.BorderColor(func() style.Color { a.uiChanges(); return a.pal.border }),
+			).Children(func() {
+				ui.Text(locales.WikiSuggestHint()).Style(style.FontSize(11.5), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }), style.SingleLine(true), style.Shrink(1))
+			})
 		})
 	})
 }
@@ -903,38 +945,24 @@ func (a *app) wikiNone() string {
 }
 
 // wikiRow is suggestion i of the box, which a click chooses.
-func (a *app) wikiRow(c *ui.Context, d *editor, i int, it wikiItem) {
-	s := &a.wikiSug
+func (a *app) wikiRow(d *editor, i int, it wikiItem) {
 	p := a.pal
-	row := ui.ButtonBase(c.Key("wiki-"+it.link)).Height(wikiRowH).Padding(0, 10).Gap(8).Radius(6).
-		Justify(ui.Start).AlignItems(ui.Center).Label(it.title)
-	sel := i == s.sel
-	if !sel && row.Hovered() {
-		row.Background(p.hover)
-	}
-	if sel && s.moved {
-		row.ScrollIntoView()
-		s.moved = false
-	}
-	if row.Clicked() {
-		a.wikiChoose(d, i)
-	}
-	row.Children(func() {
-		a.pickMark(c, sel)
-		icon, col := iconHash, p.muted
+	on := func() bool { a.uiChanges(); return i == a.wikiSug.sel }
+	a.pickerOption("wiki-"+it.link, it.title, on, func(_ ui.Modifiers) { a.wikiChoose(d, i); a.changed() }, func() {
+		icon, col := iconHash(), p.muted
 		switch it.mode {
 		case wikiFilesMode:
 			icon, col = fileIcon(p, it.name)
 		case wikiBlocksMode:
-			icon = iconQuote
+			icon = iconQuote()
 		}
-		iconElement(c, icon, 14, col)
-		ui.RichText(c, a.matchSpans(it.title, 0, it.positions, p.text)...).FontSize(13).SingleLine().Shrink(1)
+		iconElement(icon, 14, col)
+		ui.Spans(a.matchSpans(it.title, 0, it.positions, p.text)).Style(style.FontSize(13), style.SingleLine(true), style.Shrink(1))
 		if it.detail != "" {
-			ui.Spacer(c)
-			ui.Text(c, it.detail).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(2)
+			ui.Spacer()
+			ui.Text(it.detail).Style(style.FontSize(11.5), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(2))
 		}
-	})
+	}).Style(style.Height(wikiRowH), style.Padding(0, 10), style.Gap(8)).KeepFocus()
 }
 
 // wikiSuggestNow opens the box for the wiki link the caret of d is in,

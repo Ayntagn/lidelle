@@ -76,7 +76,7 @@ func TestScmRangeSelectionAndSpace(t *testing.T) {
 			}
 			// Refreshed rows cannot retain keys for files that moved groups.
 			if hs.a.scm.selection.Len() != 0 {
-				t.Fatalf("stale selection: %v", slices.Collect(hs.a.scm.selection.All()))
+				t.Fatalf("stale selection: %v", hs.a.scm.selection.Keys())
 			}
 			hs.tt.Click("b.txt")
 			hs.tt.ClickWith(ui.Shift, "d.txt")
@@ -231,7 +231,7 @@ func TestScmSelectionDiscard(t *testing.T) {
 	if hs.a.confirm == nil || hs.a.confirm.title != "Discard the changes of 3 files?" {
 		t.Fatalf("discard did not ask about the selection: %+v", hs.a.confirm)
 	}
-	hs.a.confirm = nil
+	hs.key(0, ui.KeyEscape)
 	// An unselected row's menu discards that file alone.
 	hs.tt.RightClick("a.txt")
 	hs.settle()

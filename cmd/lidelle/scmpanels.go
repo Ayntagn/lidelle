@@ -11,6 +11,7 @@ import (
 	"lidelle/locales"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,8 +29,8 @@ var scmPanelTabs = []struct {
 	key  string
 	icon *ui.SVG
 }{
-	{scmBranchesTab, "branches", iconBranch},
-	{scmRemotesTab, "remotes", iconCloud},
+	{scmBranchesTab, "branches", iconBranch()},
+	{scmRemotesTab, "remotes", iconCloud()},
 }
 
 // panelTabLabel names a tab of the repository panel, by its key, in the
@@ -457,46 +458,57 @@ func (a *gitContext) switchScmPanelTab(tab scmPanelTab) {
 	a.app.settings.Changed()
 	p.gen++
 	a.scm.row = -1
-	a.scm.selection.Clear()
+	a.scm.selectedRows().Clear()
 	a.scm.anchor = ""
 }
 
-func (a *gitContext) scmPanelTabsView(c *ui.Context, r scmRow, action *func()) {
+func (a *gitContext) scmPanelTabsView(r scmRow, action *func()) {
 	p := a.app.pal
-	row := ui.Row(c).Grow(1).Height(26).Gap(4).Padding(0, 4, 0, 0).AlignItems(ui.Center).Background(p.chrome)
-	clicked := row.Clicked()
+	row := ui.Row().Style(style.Grow(1), style.Height(26), style.Gap(4), style.Padding(0, 4, 0, 0), style.Align(style.Center), style.Background(p.chrome))
 	row.Children(func() {
-		chevron(c, a.app.settings.ScmRepositoryOpen).FontSize(12).TextColor(p.muted)
+		ui.DynamicOn(func() bool { a.app.uiChanges(); return a.app.settings.ScmRepositoryOpen }, func(open bool) {
+			chevron(open).Style(style.FontSize(12), style.TextColor(p.muted))
+		})
 		size, spacing := p.titleLook(11, 0.4)
-		ui.Text(c, p.title(r.panel.label)).FontSize(size).FontWeight(600).LetterSpacing(spacing).TextColor(p.muted).SingleLine().Shrink(1)
-		ui.Spacer(c)
+		ui.Text(p.title(r.panel.label)).Style(style.FontSize(size), style.FontWeight(600), style.LetterSpacing(spacing), style.TextColor(p.muted), style.SingleLine(true), style.Shrink(1))
+		ui.Spacer()
 		for _, tab := range scmPanelTabs {
-			active := a.scm.panels.tab == tab.id
-			button := ui.ButtonBase(c.Key("repository-tab:"+tab.key)).Size(26, 24).Radius(3).AlignItems(ui.Center).Justify(ui.Center).Label(panelTabLabel(tab.key)).Tooltip(panelTabLabel(tab.key))
-			color := p.muted
-			if active {
-				button.Background(p.active)
-				color = p.accent
-			} else if button.Hovered() {
-				button.Background(p.hover)
-				color = p.text
-			}
-			button.Transition(hoverFade)
+			active := func() bool { a.app.uiChanges(); return a.scm.panels.tab == tab.id }
+			hover := ui.NewSignal(false)
+			button := ui.ButtonBase().Key("repository-tab:"+tab.key).Style(style.Width(26), style.Height(24)).Style(style.Radius(3), style.Align(style.Center), style.Justify(style.Center)).Label(panelTabLabel(tab.key)).Tooltip(panelTabLabel(tab.key))
+			button.OnHover(hover.Set).Style(style.Background(func() style.Color {
+				if active() {
+					return p.active
+				}
+				if hover.Get() {
+					return p.hover
+				}
+				return style.Transparent
+			}), hoverFade)
 			pressPose(button)
-			button.Children(func() { ui.Icon(c, tab.icon).FontSize(16).TextColor(color) })
-			if button.Clicked() {
-				*action = func() { a.switchScmPanelTab(tab.id) }
-			}
+			button.Children(func() {
+				ui.Icon(tab.icon).Style(style.FontSize(16), style.TextColor(func() style.Color {
+					if active() {
+						return p.accent
+					}
+					if hover.Get() {
+						return p.text
+					}
+					return p.muted
+				}))
+			})
+			button.OnClick(func() {
+				a.switchScmPanelTab(tab.id)
+				a.app.changed()
+			})
 		}
 	})
-	if clicked && *action == nil {
-		*action = func() { a.activateScmPanelRow(r) }
-	}
+	row.OnClick(func() { a.activateScmPanelRow(r); a.app.changed() })
 }
 
-func (a *gitContext) scmPanelRowView(c *ui.Context, r scmRow, action *func()) {
+func (a *gitContext) scmPanelRowView(r scmRow, action *func()) {
 	if r.panel.kind == "tabs" {
-		a.scmPanelTabsView(c, r, action)
+		a.scmPanelTabsView(r, action)
 		return
 	}
 	p := a.app.pal
@@ -508,7 +520,7 @@ func (a *gitContext) scmPanelRowView(c *ui.Context, r scmRow, action *func()) {
 	case "branch", "remote":
 		indent = scmPanelIndent(r.depth)
 	}
-	row := ui.Row(c).Grow(1).Gap(5).AlignItems(ui.Center).Height(22).Padding(0, 4, 0, indent)
+	row := ui.Row().Style(style.Grow(1), style.Gap(5), style.Align(style.Center), style.Height(22), style.Padding(0, 4, 0, indent))
 	tip := q.label
 	if q.branch != nil && q.branch.Current {
 		tip += locales.PanelCurrentBranch()
@@ -537,9 +549,8 @@ func (a *gitContext) scmPanelRowView(c *ui.Context, r scmRow, action *func()) {
 		}
 	}
 	row.Tooltip(tip)
-	hovered := row.Hovered()
-	clicked := row.Clicked()
-	buttonHovered := false
+	hover := ui.NewSignal(false)
+	row.OnHover(hover.Set)
 	nameColor, detailColor := p.text, p.muted
 	if showCounts {
 		tint, foreground := p.added, p.addedFg
@@ -548,96 +559,88 @@ func (a *gitContext) scmPanelRowView(c *ui.Context, r scmRow, action *func()) {
 		}
 		bg, hoverBg := tint.Alpha(0.14), tint.Alpha(0.22)
 		normal, over := bg.Over(p.chrome), hoverBg.Over(p.chrome)
-		if hovered {
-			bg = hoverBg
-		}
-		row.Background(bg)
+		row.Style(style.Background(bg), style.Hover(style.Background(hoverBg)))
 		detailColor = legible(foreground, p.dark, normal, over)
 		nameColor = detailColor
 		if q.branch.Current {
 			nameColor = legible(p.accent, p.dark, normal, over)
 		}
 	} else {
-		if hovered && !r.header {
-			row.Background(p.hover)
+		if !r.header {
+			row.Style(style.Hover(style.Background(p.hover)))
 		}
 		if q.branch != nil && q.branch.Current {
 			nameColor = p.accent
 		}
 	}
 	if r.header {
-		row.Background(p.chrome)
+		row.Style(style.Background(p.chrome))
 	}
-	row.ContextMenu(func(m *ui.Menu) { a.scmPanelMenu(m, r, action) })
-	row.Transition(hoverFade)
+	row.ContextMenu(func(m *ui.Menu) { a.scmPanelMenu(m, r) })
+	row.Style(hoverFade)
 	row.Children(func() {
 		switch q.kind {
 		case "branch", "remote", "range":
-			chevron(c, !a.scm.panels.closed[r.key]).FontSize(12).TextColor(detailColor)
+			chevron(!a.scm.panels.closed[r.key]).Style(style.FontSize(12), style.TextColor(detailColor))
 		}
 		switch q.kind {
 		case "branch":
-			icon := iconBranch
+			icon := iconBranch()
 			if q.branch.WorktreePath != "" {
-				icon = iconFolderGit
+				icon = iconFolderGit()
 			}
-			ui.Icon(c, icon).FontSize(13).TextColor(detailColor)
+			ui.Icon(icon).Style(style.FontSize(13), style.TextColor(detailColor))
 		case "remote":
-			ui.Icon(c, iconCloud).FontSize(13).TextColor(p.muted)
+			ui.Icon(iconCloud()).Style(style.FontSize(13), style.TextColor(p.muted))
 		}
 		if q.kind == "url" {
 			// Which way the URL goes leads, so a long URL cannot cut it off.
-			ui.Text(c, q.detail).FontSize(11).TextColor(p.muted).SingleLine().Shrink(0)
+			ui.Text(q.detail).Style(style.FontSize(11), style.TextColor(p.muted), style.SingleLine(true), style.NoShrink(true))
 		}
 		label := q.label
 		if r.header {
 			label = p.title(label)
 		}
-		text := ui.Text(c, label).FontSize(12.5).TextColor(nameColor).SingleLine().Shrink(1)
+		text := ui.Text(label).Style(style.FontSize(12.5), style.TextColor(nameColor), style.SingleLine(true), style.Shrink(1))
 		if r.header {
 			size, spacing := p.titleLook(10, 0.2)
-			text.FontSize(size).FontWeight(500).LetterSpacing(spacing).TextColor(p.muted)
-			ui.Text(c, fmt.Sprint(r.count)).FontSize(10).TextColor(p.faint)
+			text.Style(style.FontSize(size), style.FontWeight(500), style.LetterSpacing(spacing), style.TextColor(p.muted))
+			ui.Text(fmt.Sprint(r.count)).Style(style.FontSize(10), style.TextColor(p.faint))
 		}
 		if showCounts {
-			ui.Text(c, fmt.Sprintf("↓%d", behind)).FontSize(11).FontFeatures("tnum").TextColor(detailColor).SingleLine().Shrink(0)
-			ui.Text(c, fmt.Sprintf("↑%d", ahead)).FontSize(11).FontFeatures("tnum").TextColor(detailColor).SingleLine().Shrink(0)
+			ui.Textf("↓%d", behind).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(detailColor), style.SingleLine(true), style.NoShrink(true))
+			ui.Textf("↑%d", ahead).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(detailColor), style.SingleLine(true), style.NoShrink(true))
 		}
 		if q.branch != nil && q.detail != "" {
-			ui.Text(c, q.detail).FontSize(11).TextColor(detailColor).SingleLine().Width(0).Grow(1)
+			ui.Text(q.detail).Style(style.FontSize(11), style.TextColor(detailColor), style.SingleLine(true), style.Width(0), style.Grow(1))
 		} else {
 			if q.detail != "" && q.kind != "url" {
-				ui.Text(c, q.detail).FontSize(11).TextColor(p.muted).SingleLine().Shrink(2)
+				ui.Text(q.detail).Style(style.FontSize(11), style.TextColor(p.muted), style.SingleLine(true), style.Shrink(2))
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 		}
 		if q.branch != nil {
 			b := *q.branch
-			visible := hovered || row.FocusWithin()
+			visible := func() bool { return hover.Get() || row.FocusWithin() }
 			moving := !a.git.canMutate()
-			button := func(icon *ui.SVG, label string, col ui.Color, disabled bool, run func()) {
-				btn := ui.ButtonBase(c.Key(label)).Size(20, 20).Radius(4).Justify(ui.Center).AlignItems(ui.Center).
+			button := func(icon *ui.SVG, label string, col style.Color, disabled bool, run func()) {
+				btn := ui.ButtonBase().Key(label).Style(style.Width(20), style.Height(20)).Style(style.Radius(4), style.Justify(style.Center), style.Align(style.Center)).
 					Label(label + " " + b.Name).Tooltip(label).Disabled(disabled)
-				if !visible {
-					btn.Opacity(0)
-				}
+				btn.Style(style.Opacity(func() float32 { return unit(visible()) }))
 				if disabled {
 					col = p.faint
 				}
-				if btn.Hovered() {
-					buttonHovered = true
-					btn.Background(p.active)
-				}
-				btn.Transition(hoverFade)
+				btn.Style(style.Hover(style.Background(p.active)))
+				btn.Style(hoverFade)
 				pressPose(btn)
-				btn.Children(func() { ui.Icon(c, icon).FontSize(13).TextColor(col) })
-				if btn.Clicked() {
-					*action = run
-				}
+				btn.Children(func() { ui.Icon(icon).Style(style.FontSize(13), style.TextColor(col)) })
+				btn.OnClick(func() {
+					a.app.post(func() { run(); a.bindPanelDialogs(a.git.repo) })
+				})
 			}
-			button(iconCheckout, locales.PanelCheckOutBranch(), p.muted, moving || b.Current, func() { a.checkoutPanelBranch(b) })
+			button(iconCheckout(), locales.PanelCheckOutBranch(), p.muted, moving || b.Current, func() { a.checkoutPanelBranch(b) })
 			if b.Remote {
-				button(iconFetch, locales.PanelFetchRemote(), p.muted, moving || q.remote == nil, func() {
+				button(iconFetch(), locales.PanelFetchRemote(), p.muted, moving || q.remote == nil, func() {
 					if q.remote != nil {
 						name := q.remote.Name
 						a.gitDo(locales.BusyFetchingRemote(name), func(repo *git.Repo) error { return repo.FetchRemote(name, false) }, nil)
@@ -648,147 +651,106 @@ func (a *gitContext) scmPanelRowView(c *ui.Context, r scmRow, action *func()) {
 				if behind > 0 {
 					pullColor = detailColor
 				}
-				button(iconPull, locales.PanelPullBranch(), pullColor, moving || !canPullPanelBranch(b), func() { a.pullPanelBranch(b) })
+				button(iconPull(), locales.PanelPullBranch(), pullColor, moving || !canPullPanelBranch(b), func() { a.pullPanelBranch(b) })
 				if ahead > 0 && b.UpstreamRemote != "" && b.UpstreamRemote != "." {
-					button(iconPush, locales.ScmPushCommits(b.Ahead), detailColor, moving || behind > 0, func() {
+					button(iconPush(), locales.ScmPushCommits(b.Ahead), detailColor, moving || behind > 0, func() {
 						a.gitDo(locales.BusyPushing(), func(repo *git.Repo) error { return repo.PushBranch(b.Name) }, nil)
 					})
 				}
 				if b.WorktreePath != "" && !b.Current {
-					button(iconExternal, locales.PanelOpenWorktreeNew(), p.muted, a.git.commanding(), func() {
+					button(iconExternal(), locales.PanelOpenWorktreeNew(), p.muted, a.git.commanding(), func() {
 						a.openExistingWorktree(b.WorktreePath, true)
 					})
 				}
 			}
 		}
 		if r.header {
-			if r.key == "panel:branches" && a.app.smallButton(c, iconPlus, locales.CreateBranchEllipsis()) {
-				*action = a.askPanelNewBranch
+			if r.key == "panel:branches" {
+				a.app.smallButton(iconPlus(), locales.CreateBranchEllipsis()).OnClick(func() {
+					a.app.post(a.askPanelNewBranch)
+				})
 			}
-			if r.key == "panel:remotes" && a.app.smallButton(c, iconPlus, locales.PanelAddRemote()) {
-				*action = func() { a.askPanelRemote(nil, false) }
+			if r.key == "panel:remotes" {
+				a.app.smallButton(iconPlus(), locales.PanelAddRemote()).OnClick(func() { a.askPanelRemote(nil, false) })
 			}
-			if a.app.smallButton(c, iconRefresh, locales.Refresh()) {
-				*action = a.invalidateScmPanels
-			}
+			a.app.smallButton(iconRefresh(), locales.Refresh()).OnClick(func() {
+				a.app.post(a.invalidateScmPanels)
+			})
 		}
 	})
-	if clicked && *action == nil && !buttonHovered {
-		*action = func() { a.activateScmPanelRow(r) }
-	}
+	row.OnClick(func() { a.activateScmPanelRow(r); a.app.changed() })
 }
 
-func (a *gitContext) scmPanelMenu(m *ui.Menu, r scmRow, action *func()) {
-	repo := a.git.repo
-	defer func() {
-		if *action == nil {
-			return
-		}
-		run := *action
-		*action = func() {
-			if a.git.repo != repo {
-				return
-			}
-			run()
-			a.bindPanelDialogs(repo)
-		}
-	}()
+func (a *gitContext) scmPanelMenu(m *ui.Menu, r scmRow) {
+
 	q := r.panel
 	moving := !a.git.canMutate()
 	if q.branch != nil {
 		b := *q.branch
-		if m.Item(locales.PanelCheckOutBranch()).Disabled(moving || b.Current).Chosen() {
-			*action = func() { a.checkoutPanelBranch(b) }
-		}
+		m.Item(locales.PanelCheckOutBranch()).Disabled(moving || b.Current).OnClick(func() { a.checkoutPanelBranch(b) })
 		if !b.Remote {
-			if m.Item(locales.PanelPullBranch()).Disabled(moving || !canPullPanelBranch(b)).Chosen() {
-				*action = func() { a.pullPanelBranch(b) }
-			}
+			m.Item(locales.PanelPullBranch()).Disabled(moving || !canPullPanelBranch(b)).OnClick(func() { a.pullPanelBranch(b) })
 		}
-		if m.Item(locales.ScmCreateBranchHere()).Disabled(moving).Chosen() {
-			*action = func() { a.askRefAt(git.Commit{Hash: b.Hash, Subject: b.Subject}, false) }
-		}
+		m.Item(locales.ScmCreateBranchHere()).Disabled(moving).OnClick(func() { a.askRefAt(git.Commit{Hash: b.Hash, Subject: b.Subject}, false) })
 		if !b.Remote {
-			if m.Item(locales.PanelRenameBranch()).Disabled(moving).Chosen() {
-				*action = func() { a.askRenamePanelBranch(b) }
-			}
-			if m.Item(locales.PanelDeleteBranch()).Disabled(moving || b.Current).Chosen() {
-				*action = func() {
-					a.app.present(&confirm{title: locales.PanelDeleteBranchQuestion(b.Name), ok: locales.ButtonDelete(), danger: true, message: locales.PanelDeleteBranchDetail(), run: func() {
-						a.gitDo(locales.BusyDeletingBranch(), func(repo *git.Repo) error { return repo.DeleteBranch(b.Name, false) }, nil)
-					}})
-				}
-			}
+			m.Item(locales.PanelRenameBranch()).Disabled(moving).OnClick(func() { a.askRenamePanelBranch(b) })
+			m.Item(locales.PanelDeleteBranch()).Disabled(moving || b.Current).OnClick(func() {
+				a.app.present(&confirm{title: locales.PanelDeleteBranchQuestion(b.Name), ok: locales.ButtonDelete(), danger: true, message: locales.PanelDeleteBranchDetail(), run: func() {
+					a.gitDo(locales.BusyDeletingBranch(), func(repo *git.Repo) error { return repo.DeleteBranch(b.Name, false) }, nil)
+				}})
+			})
 		}
 		m.Separator()
-		if m.Item(locales.PanelMergeIntoCurrent()).Disabled(moving || b.Current).Chosen() {
-			*action = func() { a.mergeCommit(git.Commit{Hash: b.Hash, Subject: b.Name}) }
-		}
-		if m.Item(locales.PanelRebaseCurrentOnto()).Disabled(moving || b.Current).Chosen() {
-			*action = func() { a.rebaseOnto(git.Commit{Hash: b.Hash, Subject: b.Name}) }
-		}
-		if m.Item(locales.PanelCopyBranchName()).Chosen() {
+		m.Item(locales.PanelMergeIntoCurrent()).Disabled(moving || b.Current).OnClick(func() { a.mergeCommit(git.Commit{Hash: b.Hash, Subject: b.Name}) })
+		m.Item(locales.PanelRebaseCurrentOnto()).Disabled(moving || b.Current).OnClick(func() { a.rebaseOnto(git.Commit{Hash: b.Hash, Subject: b.Name}) })
+		m.Item(locales.PanelCopyBranchName()).OnClick(func() {
 			a.app.services.WriteClipboard(b.Name)
-		}
+		})
 		return
 	}
 	if q.remote != nil {
 		remote := *q.remote
-		if m.Item(locales.CmdGitFetch()).Disabled(moving).Chosen() {
-			*action = func() {
-				a.gitDo(locales.BusyFetching(), func(repo *git.Repo) error { return repo.FetchRemote(remote.Name, false) }, nil)
-			}
-		}
-		if m.Item(locales.PanelFetchAndPrune()).Disabled(moving).Chosen() {
-			*action = func() {
-				a.askPrunePanelRemote(remote.Name, true)
-			}
-		}
-		if m.Item(locales.PanelPruneRemote()).Disabled(moving).Chosen() {
-			*action = func() {
-				a.app.present(&confirm{title: locales.PanelPruneQuestion(remote.Name), ok: locales.PanelPrune(), message: locales.PanelPruneDetail(), run: func() {
-					a.gitDo(locales.BusyPruning(), func(repo *git.Repo) error { return repo.PruneRemote(remote.Name) }, nil)
-				}})
-			}
-		}
+		m.Item(locales.CmdGitFetch()).Disabled(moving).OnClick(func() {
+			a.gitDo(locales.BusyFetching(), func(repo *git.Repo) error { return repo.FetchRemote(remote.Name, false) }, nil)
+		})
+		m.Item(locales.PanelFetchAndPrune()).Disabled(moving).OnClick(func() {
+			a.askPrunePanelRemote(remote.Name, true)
+		})
+		m.Item(locales.PanelPruneRemote()).Disabled(moving).OnClick(func() {
+			a.app.present(&confirm{title: locales.PanelPruneQuestion(remote.Name), ok: locales.PanelPrune(), message: locales.PanelPruneDetail(), run: func() {
+				a.gitDo(locales.BusyPruning(), func(repo *git.Repo) error { return repo.PruneRemote(remote.Name) }, nil)
+			}})
+		})
 		m.Separator()
-		if m.Item(locales.PanelEditFetchURL()).Disabled(moving).Chosen() {
-			*action = func() { a.editPanelRemote(remote.Name, false) }
-		}
-		if m.Item(locales.PanelEditPushURL()).Disabled(moving).Chosen() {
-			*action = func() { a.editPanelRemote(remote.Name, true) }
-		}
-		if m.Item(locales.PanelRemoveRemote()).Disabled(moving).Chosen() {
-			*action = func() {
-				a.app.present(&confirm{title: locales.PanelRemoveRemoteQuestion(remote.Name), ok: locales.PanelRemove(), danger: true, message: locales.PanelRemoveRemoteDetail(), run: func() {
-					a.gitDo(locales.BusyRemovingRemote(), func(repo *git.Repo) error { return repo.RemoveRemote(remote.Name) }, nil)
-				}})
-			}
-		}
+		m.Item(locales.PanelEditFetchURL()).Disabled(moving).OnClick(func() { a.editPanelRemote(remote.Name, false) })
+		m.Item(locales.PanelEditPushURL()).Disabled(moving).OnClick(func() { a.editPanelRemote(remote.Name, true) })
+		m.Item(locales.PanelRemoveRemote()).Disabled(moving).OnClick(func() {
+			a.app.present(&confirm{title: locales.PanelRemoveRemoteQuestion(remote.Name), ok: locales.PanelRemove(), danger: true, message: locales.PanelRemoveRemoteDetail(), run: func() {
+				a.gitDo(locales.BusyRemovingRemote(), func(repo *git.Repo) error { return repo.RemoveRemote(remote.Name) }, nil)
+			}})
+		})
 		if q.kind == "url" {
-			if m.Item(locales.PanelCopyURL()).Chosen() {
+			m.Item(locales.PanelCopyURL()).OnClick(func() {
 				a.app.services.WriteClipboard(q.label)
-			}
+			})
 		} else {
 			for _, url := range remote.FetchURLs {
-				if m.Item(locales.CopiedTextItem(url)).Chosen() {
+				m.Item(locales.CopiedTextItem(url)).OnClick(func() {
 					a.app.services.WriteClipboard(url)
-				}
+				})
 			}
 		}
 	}
 	if q.kind == "section" && r.key == "panel:branches" {
-		if m.Item(locales.CreateBranchEllipsis()).Disabled(moving).Chosen() {
-			*action = a.askPanelNewBranch
-		}
+		m.Item(locales.CreateBranchEllipsis()).Disabled(moving).OnClick(func() {
+			a.app.post(a.askPanelNewBranch)
+		})
 	} else if q.kind == "remote" || q.kind == "url" || q.kind == "addRemote" || q.kind == "section" && r.key == "panel:remotes" {
-		if m.Item(locales.PanelAddRemote()).Disabled(moving).Chosen() {
-			*action = func() { a.askPanelRemote(nil, false) }
-		}
+		m.Item(locales.PanelAddRemote()).Disabled(moving).OnClick(func() { a.askPanelRemote(nil, false) })
 	}
-	if m.Item(locales.Refresh()).Chosen() {
-		*action = a.invalidateScmPanels
-	}
+	m.Item(locales.Refresh()).OnClick(func() {
+		a.app.post(a.invalidateScmPanels)
+	})
 }
 
 func (a *gitContext) askRenamePanelBranch(b git.Branch) {

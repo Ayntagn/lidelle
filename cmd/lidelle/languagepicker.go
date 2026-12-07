@@ -84,7 +84,7 @@ func (a *app) openLanguagePicker() {
 			a.chooseLanguage(d, list[i])
 		}
 	})
-	a.pluginPick.icon, a.pluginPick.initial = iconFileCode, current
+	a.pluginPick.icon, a.pluginPick.initial = iconFileCode(), current
 }
 
 // chooseLanguage sets a document's language, or for Auto Detect has its

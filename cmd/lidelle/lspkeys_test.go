@@ -48,30 +48,30 @@ func TestHoverKeys(t *testing.T) {
 	if a.hover != h || !h.focused {
 		t.Fatalf("asked again: same card %v, focused %v", a.hover == h, h.focused)
 	}
-	if h.scroll.MaxY <= 0 {
+	if h.scroll.MaxY() <= 0 {
 		t.Fatal("the long card does not scroll")
 	}
 	tt.Key(0, ui.KeyDown)
 	hs.settle()
-	line := h.scroll.Y
+	line := h.scroll.Y()
 	if line <= 0 || d.sel != [2]int{14, 14} || a.hover != h {
 		t.Fatalf("Down: scrolled %v, caret %v, card %v", line, d.sel, a.hover == h)
 	}
 	tt.Key(0, ui.KeyPageDown)
 	hs.settle()
-	if h.scroll.Y <= line {
-		t.Fatalf("Page Down scrolled to %v from %v", h.scroll.Y, line)
+	if h.scroll.Y() <= line {
+		t.Fatalf("Page Down scrolled to %v from %v", h.scroll.Y(), line)
 	}
 	tt.Key(0, ui.KeyEnd)
 	hs.settle()
-	if h.scroll.Y != h.scroll.MaxY {
-		t.Fatalf("End scrolled to %v of %v", h.scroll.Y, h.scroll.MaxY)
+	if h.scroll.Y() != h.scroll.MaxY() {
+		t.Fatalf("End scrolled to %v of %v", h.scroll.Y(), h.scroll.MaxY())
 	}
 	tt.Key(0, ui.KeyHome)
 	tt.Key(0, ui.KeyUp)
 	hs.settle()
-	if h.scroll.Y != 0 || d.sel != [2]int{14, 14} {
-		t.Fatalf("Home and Up: scrolled %v, caret %v", h.scroll.Y, d.sel)
+	if h.scroll.Y() != 0 || d.sel != [2]int{14, 14} {
+		t.Fatalf("Home and Up: scrolled %v, caret %v", h.scroll.Y(), d.sel)
 	}
 	tt.Key(0, ui.KeyEscape)
 	hs.settle()

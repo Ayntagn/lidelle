@@ -46,8 +46,9 @@ func TestSettleWaitsForBackgroundWork(t *testing.T) {
 						synctest.Wait()
 					}
 				}()
-				tt := ui.NewTester(func(c *ui.Context) {
-					a.setServices(c.Services())
+				tt := newUITester(func() {
+					c := ui.Current()
+					a.setServices(c)
 					a.drain()
 					if c.Now() != last {
 						last, frames = c.Now(), 0
@@ -84,8 +85,9 @@ func TestSettleWaitsForSlowPolls(t *testing.T) {
 		}{{work: 6 * time.Second}, {work: 11 * time.Second}}
 		var jobs sync.WaitGroup
 		defer func() { jobs.Wait(); synctest.Wait() }()
-		tt := ui.NewTester(func(c *ui.Context) {
-			a.setServices(c.Services())
+		tt := newUITester(func() {
+			c := ui.Current()
+			a.setServices(c)
 			a.drain()
 			for i := range polls {
 				p := &polls[i]

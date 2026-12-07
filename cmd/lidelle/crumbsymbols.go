@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/symbols"
@@ -18,9 +19,8 @@ func (a *app) openFileSymbols(col *column, t *colTab) {
 	}
 	*k = crumbsPicker{
 		open: true, col: col, tab: t, file: t.path(), self: true, gen: k.gen + 1,
-		outline: ui.OutlineState[int]{Indent: treeStep}, sel: -1, focus: true, reveal: "sel",
+		outline: ui.NewSet[int](), sel: -1, focus: true, reveal: "sel",
 	}
-	k.outline.List.Selected = &k.sel
 	a.crumbsSymbols(t.ed)
 	// The symbol the reader is in, chosen, as the folder on the way to the
 	// file is.
@@ -52,71 +52,48 @@ func symbolRowOf(syms []symbols.Symbol, line int) int {
 	return at
 }
 
-// fileSymbols is the box of a file's symbols, as a folder's box lists its
-// files: a row of an icon and a name, in the order of the document, as go
-// to symbol lists them. A click shows the symbol, the keys move among the
-// rows, and Enter does what a click does.
-func (a *app) fileSymbols(c *ui.Context, d *editor) {
-	p := a.pal
+// fileSymbols keeps the selected declaration in a keyed list.
+func (a *app) fileSymbols(d *editor) {
 	k := &a.crumbs
-	note := func(s string) {
-		ui.Text(c, s).FontSize(12.5).TextColor(p.muted).Padding(6, 10).MaxWidthPercent(100)
-	}
 	if d == nil {
-		note(locales.SymbolNoFile())
+		crumbNote(locales.SymbolNoFile())
 		return
 	}
 	a.crumbsSymbols(d)
 	if len(k.syms) == 0 {
-		note(locales.SymbolsNone())
+		crumbNote(locales.SymbolsNone())
 		return
 	}
-	base := c.Theme()
-	quiet := *base
-	quiet.Accent, quiet.AccentText, quiet.SurfaceHover = p.active, p.text, p.hover
-	c.SetTheme(&quiet)
-	roots := make([]int, len(k.syms))
-	for i := range roots {
-		roots[i] = i
+	selected := ui.NewSignal(k.sel)
+	items := make([]int, len(k.syms))
+	for i := range items {
+		items[i] = i
 	}
-	var clicked int
-	clicked = -1
-	out := ui.Outline(c.Key("crumbs-symbols"), &k.outline, roots, func(int) []int {
-		return nil
-	}, func(i int) {
+	k.headings.visible = items
+	k.selectedHeading = selected
+	choose := func(i int) {
+		if i >= 0 && i < len(k.syms) {
+			sym := k.syms[i]
+			a.closeCrumbs()
+			a.openSymbolAt(d, sym)
+			a.changed()
+		}
+	}
+	out := ui.List(items, func(i int) int { return i }, func(i int, _ ui.ListRow) {
 		sym := k.syms[i]
-		row := ui.Row(c).Grow(1).Gap(6).AlignItems(ui.Center).Height(explorerRowH).Label(sym.Name)
-		if row.Clicked() {
-			clicked = i
-		}
-		row.Children(func() {
+		ui.Row().Style(style.Grow(1), style.Gap(6), style.Align(style.Center), style.Height(explorerRowH)).
+			Label(sym.Name).OnClick(func() { choose(i) }).Children(func() {
 			icon, col := a.symbolIcon(sym.Kind)
-			ui.Icon(c, icon).FontSize(14).TextColor(col)
-			ui.Text(c, sym.Name).FontSize(13).SingleLine().Shrink(1).TextColor(p.text)
+			ui.Icon(icon).Style(style.FontSize(14), style.TextColor(col))
+			ui.Text(sym.Name).Style(style.FontSize(13), style.SingleLine(true), style.Shrink(1), style.TextColor(style.Palette.Text))
 		})
-	}).Height(crumbsTreeH(c, len(k.syms))).Gap(0)
-	out.Bind(&k.view)
-	if k.focus {
-		k.focus = false
-		k.view.Focus()
+	}).Select(selected).RowHeight(crumbsRowH).OnActivate(choose).
+		Style(style.Height(crumbsTreeH(len(items))))
+	out.Element.Key("crumbs-symbols").Ref(&k.view).AutoFocus()
+	ui.Watch(selected.Get, func(i, _ int) { k.sel = i })
+	if k.sel >= 0 {
+		out.ScrollTo(k.sel, 0)
 	}
-	c.SetTheme(base)
-	if k.reveal != "" {
-		k.reveal = ""
-		if k.sel >= 0 && k.sel < len(k.syms) {
-			k.outline.List.ScrollIntoView(k.sel)
-		}
-	}
-	if clicked < 0 && out.Submitted() && k.sel >= 0 && k.sel < len(k.syms) {
-		clicked = k.sel
-	}
-	if clicked < 0 || clicked >= len(k.syms) {
-		return
-	}
-	// The box goes before the symbol is read: closing it empties it.
-	sym := k.syms[clicked]
-	a.closeCrumbs()
-	a.openSymbolAt(d, sym)
 }
 
 // openSymbolAt goes to a symbol of a document: in its text, as go to symbol

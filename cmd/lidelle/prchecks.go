@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"lidelle/internal/bg"
 	"lidelle/internal/git"
@@ -31,7 +32,6 @@ type checksPicker struct {
 	hash   string
 	query  string
 	sel    int
-	moved  bool
 	// checks are those gh listed, and err why it could not; poll asks gh
 	// again while one of them runs.
 	checks []git.Check
@@ -232,22 +232,26 @@ func (a *gitContext) rerunCheck(ch git.Check, hash string) {
 }
 
 // checkIcon is the icon and the color of how a check went.
-func checkIcon(p *palette, ch git.Check) (*ui.SVG, ui.Color) {
+func checkIcon(p *palette, ch git.Check) (*ui.SVG, s.Color) {
 	switch ch.Bucket {
 	case "pass":
-		return iconCheck, p.addedFg
+		return iconCheck(), p.addedFg
 	case "fail":
-		return iconX, p.dangerFg
+		return iconX(), p.dangerFg
 	case "pending":
-		return iconClock, p.modifiedFg
+		return iconClock(), p.modifiedFg
 	case "cancel":
-		return iconStopSquare, p.muted
+		return iconStopSquare(), p.muted
 	}
-	return iconMinus, p.faint
+	return iconMinus(), p.faint
 }
 
 // prChecksView is the box of the checks of the pull request.
-func (a *app) prChecksView(c *ui.Context) {
+func (a *app) prChecksView() {
+	ui.Show(func() bool { a.uiChanges(); return a.checks.open }, a.prChecksOverlay)
+}
+
+func (a *app) prChecksOverlay() {
 	pick := &a.checks
 	if !pick.open {
 		return
@@ -260,8 +264,7 @@ func (a *app) prChecksView(c *ui.Context) {
 	if pick.checksRunning() && pick.poll.Due(pick.asked(), checksEvery) {
 		g.readChecks()
 	}
-	choices := a.checkChoices()
-	pick.sel = min(max(pick.sel, 0), max(len(choices)-1, 0))
+	items := pickerItems(a, &pick.query, &pick.sel, a.checkChoices)
 	p := a.pal
 	hash, name := pick.hash, pick.name()
 	where := "pull request " + name
@@ -279,130 +282,114 @@ func (a *app) prChecksView(c *ui.Context) {
 	copyLog := func(ch git.Check) { run(func() { g.sendCheckLog(ch, where, true) }) }
 	rerun := func(ch git.Check) { run(func() { g.rerunCheck(ch, hash) }) }
 	openLink := func(ch git.Check) { run(func() { a.services.OpenURL(ch.Link) }) }
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
+	ui.Overlay(func() {
+		back := a.dialogBack()
 		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Width(600).MaxWidthPercent(92).Margin(titleBarH+8, 0, 0, 0).Radius(10), true).Clip().Role(ui.RoleDialog).Label(title)
+			box := a.floating(ui.Column().Style(s.Width(600), s.MaxWidth(s.Percent(92)), s.Margin(titleBarH+8, 0, 0, 0), s.Radius(10)), true).Style(s.Overflow(s.Clip)).Role(ui.RoleDialog).Label(title)
 			box.Children(func() {
-				ui.Row(c).Padding(10, 14).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
-					in := a.textKeys(ui.TextInputBase(c.Key("checks-input"), &pick.query)).Grow(1).FontSize(14).AutoFocus().Placeholder(locales.ChecksFind(name)).Label(title)
-					if in.Changed() {
-						pick.sel = 0
-					}
-					if in.Shortcut(0, ui.KeyDown) {
-						pick.sel = min(pick.sel+1, len(choices)-1)
-						pick.moved = true
-					}
-					if in.Shortcut(0, ui.KeyUp) {
-						pick.sel = max(pick.sel-1, 0)
-						pick.moved = true
-					}
-					if pick.sel < len(choices) {
-						ch := choices[pick.sel]
+				ui.Row().Style(s.Padding(10, 14), s.BorderColor(p.border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+					a.pickerInput("checks-input", &pick.query, locales.ChecksFind(name), title, &pick.sel,
+						func() int { return len(items.Get()) }, func(k ui.KeyEvent) bool {
+							ch, ok := pickItemAt(items.Peek(), pick.sel)
+							if !ok || k.Key != ui.KeyEnter {
+								return false
+							}
+							switch {
+							case k.Mods == ui.Cmd && checkFailed(ch):
+								rerun(ch)
+							case k.Mods == 0 && checkFailed(ch):
+								send(ch)
+							case k.Mods == 0 && ch.Link != "":
+								openLink(ch)
+							default:
+								return false
+							}
+							return true
+						})
+				})
+				ui.ScrollView().Key("checks-results").Style(s.MaxHeight(380), s.Padding(6)).Children(func() {
+					ui.Dynamic(func() {
+						choices := items.Get()
 						switch {
-						case in.Shortcut(ui.Cmd, ui.KeyEnter):
-							if checkFailed(ch) {
-								rerun(ch)
-							}
-						case in.Submitted():
-							if checkFailed(ch) {
-								send(ch)
-							} else if ch.Link != "" {
-								openLink(ch)
-							}
+						case pick.poll.Running() && len(pick.checks) == 0:
+							ui.Text(locales.ChecksLoading()).Style(s.FontSize(13), s.TextColor(p.muted), s.Padding(7, 10))
+						case pick.err != "" && len(pick.checks) == 0:
+							ui.Text(pick.err).Style(s.FontSize(13), s.TextColor(p.muted), s.Padding(7, 10))
+						case len(pick.checks) == 0:
+							ui.Text(none).Style(s.FontSize(13), s.TextColor(p.muted), s.Padding(7, 10))
+						case len(choices) == 0:
+							ui.Text(locales.ChecksNoMatch()).Style(s.FontSize(13), s.TextColor(p.muted), s.Padding(7, 10))
 						}
-					}
-				})
-				ui.Scroll(c.Key("checks-results")).MaxHeight(380).Padding(6).Children(func() {
-					switch {
-					case pick.poll.Running() && len(pick.checks) == 0:
-						ui.Text(c, locales.ChecksLoading()).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					case pick.err != "" && len(pick.checks) == 0:
-						ui.Text(c, pick.err).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					case len(pick.checks) == 0:
-						ui.Text(c, none).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					case len(choices) == 0:
-						ui.Text(c, locales.ChecksNoMatch()).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					}
-					for i, ch := range choices {
-						// As tall with actions as without.
-						row := ui.ButtonBase(c.Key("check:"+strconv.Itoa(i)+":"+ch.Link+":"+ch.Name)).FillWidth().MinHeight(30).Padding(5, 10).Gap(10).Radius(6).AlignItems(ui.Center).Label(ch.Title())
-						if i == pick.sel && pick.moved {
-							row.ScrollIntoView()
-						}
-						if i != pick.sel && row.Hovered() {
-							row.Background(p.hover)
-						}
-						row.Transition(hoverFade)
-						row.Children(func() {
-							a.pickMark(c, i == pick.sel)
-							icon, col := checkIcon(p, ch)
-							ui.Icon(c, icon).FontSize(14).TextColor(col)
-							ui.Text(c, ch.Title()).FontSize(13).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
-							ui.Text(c, ch.Description).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1).Grow(1).MinWidth(0)
-							if i != pick.sel && !row.Hovered() {
-								return
-							}
-							if checkFailed(ch) {
-								if a.smallButton(c, iconSend, locales.ChecksSend()) {
+						for i, ch := range choices {
+							// As tall with actions as without.
+							row := ui.ButtonBase().Key("check:"+strconv.Itoa(i)+":"+ch.Link+":"+ch.Name).Style(s.Width(s.Fill), s.MinHeight(30), s.Padding(5, 10), s.Gap(10), s.Radius(6), s.Align(s.Center)).Label(ch.Title())
+							hover := a.pickerRow(row, func() bool { return i == pick.sel })
+							row.Children(func() {
+								icon, col := checkIcon(p, ch)
+								ui.Icon(icon).Style(s.FontSize(14), s.TextColor(col))
+								ui.Text(ch.Title()).Style(s.FontSize(13), s.TextColor(p.text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+								ui.Text(ch.Description).Style(s.FontSize(12), s.TextColor(p.faint), s.SingleLine(true), s.Shrink(1), s.Grow(1), s.MinWidth(0))
+								ui.Show(func() bool { a.uiChanges(); return i == pick.sel || hover.Get() }, func() {
+									if checkFailed(ch) {
+										a.smallButton(iconSend(), locales.ChecksSend()).OnClick(func() {
+											send(ch)
+										})
+										a.smallButton(iconCopy(), locales.ChecksCopyLog()).OnClick(func() {
+											copyLog(ch)
+										})
+										a.smallButton(iconRefresh(), locales.ChecksRerun()).OnClick(func() {
+											rerun(ch)
+										})
+									}
+									if ch.Link != "" {
+										a.smallButton(iconExternal(), locales.PrOpenOnGitHub()).OnClick(func() {
+											openLink(ch)
+										})
+									}
+								})
+							})
+							row.ContextMenu(func(m *ui.Menu) {
+								failed := checkFailed(ch)
+								m.Item(locales.ChecksSend()).Disabled(!failed).OnClick(func() {
 									send(ch)
-								}
-								if a.smallButton(c, iconCopy, locales.ChecksCopyLog()) {
+								})
+								m.Item(locales.ChecksCopyLog()).Disabled(!failed).OnClick(func() {
 									copyLog(ch)
-								}
-								if a.smallButton(c, iconRefresh, locales.ChecksRerun()) {
+								})
+								m.Item(locales.ChecksRerun()).Disabled(!failed).OnClick(func() {
 									rerun(ch)
-								}
-							}
-							if ch.Link != "" && a.smallButton(c, iconExternal, locales.PrOpenOnGitHub()) {
-								openLink(ch)
-							}
-						})
-						row.ContextMenu(func(m *ui.Menu) {
-							failed := checkFailed(ch)
-							if m.Item(locales.ChecksSend()).Disabled(!failed).Chosen() {
-								send(ch)
-							}
-							if m.Item(locales.ChecksCopyLog()).Disabled(!failed).Chosen() {
-								copyLog(ch)
-							}
-							if m.Item(locales.ChecksRerun()).Disabled(!failed).Chosen() {
-								rerun(ch)
-							}
-							m.Separator()
-							if m.Item(locales.PrOpenOnGitHub()).Disabled(ch.Link == "").Chosen() {
-								openLink(ch)
-							}
-						})
-						if row.Clicked() {
-							pick.sel = i
+								})
+								m.Separator()
+								m.Item(locales.PrOpenOnGitHub()).Disabled(ch.Link == "").OnClick(func() {
+									openLink(ch)
+								})
+							})
+							row.OnClick(func() { pick.sel = i; a.changed() })
 						}
-					}
+					})
 				})
-				a.checksFooter(c)
+				a.checksFooter()
 			})
-			pick.moved = false
-			if box.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				pick.open = false
-			}
+			close := func() { pick.open = false; a.changed() }
+			box.OnPressOutside(close)
+			back.OverlayShortcut(0, ui.KeyEscape, close)
 		})
 	})
 }
 
 // checksFooter shows the keys of the box of the checks.
-func (a *app) checksFooter(c *ui.Context) {
+func (a *app) checksFooter() {
 	p := a.pal
-	ui.Row(c).Height(30).Padding(0, 14).Gap(14).AlignItems(ui.Center).Background(p.hover).
-		BorderWidth(1, 0, 0, 0).BorderColor(p.border).Children(func() {
+	ui.Row().Style(s.Height(30), s.Padding(0, 14), s.Gap(14), s.Align(s.Center), s.Background(p.hover), s.BorderColor(p.border), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 		hint := func(keys, label string) {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.keycaps(c, keys)
-				ui.Text(c, label).FontSize(11.5).TextColor(p.muted).SingleLine()
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				a.keycaps(keys)
+				ui.Text(label).Style(s.FontSize(11.5), s.TextColor(p.muted), s.SingleLine(true))
 			})
 		}
 		hint("⏎", locales.ChecksSend())
 		hint(keyText("CmdOrCtrl+Enter"), locales.ChecksRerun())
-		ui.Spacer(c)
+		ui.Spacer()
 		hint("esc", locales.QuickClose())
 	})
 }

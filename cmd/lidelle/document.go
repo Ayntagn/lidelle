@@ -192,11 +192,15 @@ type editor struct {
 	landLine int
 	landAt   time.Time
 
-	vscroll ui.ScrollState // the text area's
-	hscroll ui.ScrollState // the container that scrolls it sideways
+	vscroll     *ui.ScrollState // the text area's vertical viewport
+	hscroll     *ui.ScrollState // the container that scrolls it sideways
+	area        ui.Element
+	pointer     ui.Point
+	pointerOver bool
+	scrollEl    ui.Element
 	// lines is where the text area lays out the lines, while it wraps
 	// them.
-	lines ui.TextLines
+	lines editorLines
 	// wrap is the tab's own choice to wrap its lines or not, made while
 	// the settings' WordWrap was of generation wrapGen; nil to follow it.
 	wrap    *bool
@@ -314,7 +318,8 @@ type editor struct {
 	// one, 0 for none.
 	liveBox int
 	// liveCell is the cell of a table Live Preview edits in place.
-	liveCell liveCell
+	liveCell   liveCell
+	liveCellID uint64
 	// liveScroll is how far the next frame scrolls, as Live Preview's
 	// last asked.
 	liveScroll float32
@@ -322,7 +327,7 @@ type editor struct {
 	liveMenu liveTableTarget
 	// liveRanges and liveObjects are the ranges and the objects of Live
 	// Preview's last frame, kept for the next to fill again.
-	liveRanges  []ui.TextRange
+	liveRanges  []editorRange
 	liveObjects map[int]liveDrawn
 	// liveLines are the lines the caret's marks showed on in the last
 	// frame, liveLinesWas those before, and liveRevealAt when the caret
@@ -350,12 +355,6 @@ type editor struct {
 	// marks with its text, which a click opens while they are hidden, and
 	// liveLinkPress the one pressed, which opens as it is let go over it.
 	liveLink, liveLinkPress [2]int
-	// shownMode is how the editor showed its document in the last frame,
-	// as markdownMode says, and modeAt when that last changed, from which
-	// the view fades in; modeSeen is set once it showed.
-	shownMode string
-	modeSeen  bool
-	modeAt    time.Time
 	// gutterW is how wide the line numbers were in the last frame; peek
 	// the first line of the hunk whose box shows under it, -1 for none.
 	gutterW float32
@@ -374,7 +373,8 @@ type editor struct {
 
 // newEditor makes an editor of doc, its caret at the start.
 func newEditor(doc *document) *editor {
-	d := &editor{document: doc, parked: -1, peek: -1, lateLine: -1, version: doc.buf.Version()}
+	d := &editor{document: doc, parked: -1, peek: -1, lateLine: -1, version: doc.buf.Version(),
+		vscroll: ui.NewScrollState(), hscroll: ui.NewScrollState()}
 	doc.views = append(doc.views, d)
 	if doc.typist == nil {
 		doc.typist = d
@@ -386,6 +386,10 @@ func newEditor(doc *document) *editor {
 func (d *editor) release() {
 	if d.paged != nil {
 		_ = d.flushPagedEdit()
+	}
+	d.scrollEl.Remove()
+	if v := d.reviewSource; v != nil {
+		v.pane.Remove()
 	}
 	d.closePagedView()
 	if d.releaseReview != nil {
@@ -399,7 +403,6 @@ func (d *editor) release() {
 			doc.typist = doc.views[0]
 		}
 	}
-	d.closePagedView()
 	*d = editor{document: doc}
 }
 
@@ -636,12 +639,6 @@ func columnsWithTabs(s string, tabStop int) int {
 		}
 	}
 	return col
-}
-
-// areaShown reports whether the build before this one made the editor's
-// text area in col: its state lives on as this build makes it there again.
-func (d *editor) areaShown(a *app, col *column) bool {
-	return d.areaCol == col && d.areaBuild == a.builds-1 && d.longLine == 0
 }
 
 // editedAt returns the line of the caret an edit asked for, if one did.

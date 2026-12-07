@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -18,7 +19,7 @@ func TestLidelleThemeContrast(t *testing.T) {
 			if p != paletteFor(id, true) || p.dark != (themeSource(id, "") == mygo.ThemeDark) {
 				t.Fatal("native and editor appearance differ")
 			}
-			check := func(role string, color ui.Color, backgrounds ...ui.Color) {
+			check := func(role string, color style.Color, backgrounds ...style.Color) {
 				t.Helper()
 				for _, back := range backgrounds {
 					if ratio := contrast(color.Over(back), back); ratio < 4.5 {
@@ -26,9 +27,9 @@ func TestLidelleThemeContrast(t *testing.T) {
 					}
 				}
 			}
-			chrome := []ui.Color{p.chrome, p.editor, p.panel, p.status, p.surface, p.surfaceHover, p.surfacePressed,
+			chrome := []style.Color{p.chrome, p.editor, p.panel, p.status, p.surface, p.surfaceHover, p.surfacePressed,
 				p.active.Over(p.chrome), p.hover.Over(p.chrome)}
-			for role, color := range map[string]ui.Color{
+			for role, color := range map[string]style.Color{
 				"text": p.text, "muted": p.muted, "faint": p.faint, "accent": p.accent,
 				"added": p.addedFg, "removed": p.removedFg, "warning": p.modifiedFg, "error": p.dangerFg,
 			} {
@@ -62,7 +63,7 @@ func TestLidelleThemeCards(t *testing.T) {
 			t.Fatal(err)
 		}
 		ph.frames()
-		if ph.m.s.Theme != card.id || paletteFor(card.id, true) != ph.w.pal {
+		if ph.m.s.Theme != card.id || *paletteFor(card.id, true) != *ph.w.pal {
 			t.Fatalf("%s selected %q", card.name, ph.m.s.Theme)
 		}
 	}
@@ -86,7 +87,7 @@ func TestSidebarVibrancyPreference(t *testing.T) {
 	label := locales.PrefTitleSidebarVibrancy()
 	ph.w.query = label
 	ph.frames()
-	ph.w.firstH.Focus(ph.c)
+	ph.w.firstH.Focus()
 	ph.frames()
 	if !ph.pt.Focused(label) {
 		t.Fatal("the Appearance switch could not be focused")

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/plugin"
@@ -29,10 +30,11 @@ const (
 
 // toolView is a tab of a tool of the plugins.
 type toolView struct {
-	kind toolKind
-	pane ui.Handle
-	run  runningView
-	log  logView
+	kind      toolKind
+	pane      ui.Element
+	focusNext bool
+	run       runningView
+	log       logView
 }
 
 // newToolView makes the tab of a tool.
@@ -41,9 +43,7 @@ func newToolView(kind toolKind) *toolView {
 	v.run.hist = map[string]*memHistory{}
 	l := &v.log
 	l.levels = logAllLevels
-	l.list.FollowEnd = true
-	l.list.FollowAnimation = &logFollow
-	l.list.Key = func(i int) any { return l.shown[i] }
+	l.scroll = ui.NewScrollState()
 	return v
 }
 
@@ -56,9 +56,9 @@ func (v *toolView) name() string {
 
 func (v *toolView) icon() *ui.SVG {
 	if v.kind == toolLog {
-		return iconScrollText
+		return iconScrollText()
 	}
-	return iconActivity
+	return iconActivity()
 }
 
 // clone is the tool again, for another column: as filtered and sorted.
@@ -102,7 +102,8 @@ func (a *app) showPluginLogOf(p *plugin.Plugin) {
 		name = p.Name
 	}
 	v.log.plugin = name
-	v.log.list.ScrollToEnd()
+	v.log.scroll.ScrollTo(0, math.MaxFloat32)
+	a.invalidate()
 }
 
 // logShown draws the window anew as lines come, while it shows the log.
@@ -116,64 +117,64 @@ func (a *app) logShown() {
 }
 
 // toolViewUI draws the tab of a tool.
-func (a *app) toolViewUI(c *ui.Context, v *toolView) {
+func (a *app) toolViewUI(v *toolView) {
 	p := a.pal
-	pane := ui.Column(c.Key("tool")).Bind(&v.pane).Fill().Background(p.editor).Focusable().FocusRing(false)
+	pane := ui.Column().Key("tool").Ref(&v.pane).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor)).Focusable().FocusRing(false)
+	if v.focusNext {
+		pane.AutoFocus()
+		v.focusNext = false
+	}
 	pane.Children(func() {
 		if plugins == nil {
-			a.toolEmpty(c, "tool-none", iconPlug, locales.PluginsNotStarted(), "", nil)
+			a.toolEmpty("tool-none", iconPlug(), locales.PluginsNotStarted(), "", nil)
 			return
 		}
 		if v.kind == toolLog {
-			a.logViewUI(c, v)
+			a.logViewUI(v)
 		} else {
-			a.runningViewUI(c, v)
+			a.runningViewUI(v)
 		}
 	})
 }
 
 // toolBar is the bar along the top of a tool, over its content.
-func (a *app) toolBar(c *ui.Context, body func()) {
+func (a *app) toolBar(body func()) {
 	p := a.pal
-	ui.Row(c.Key("tool-bar")).Height(40).Padding(0, 10, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(body)
+	ui.Row().Key("tool-bar").Style(style.Height(40), style.Padding(0, 10, 0, 14), style.Gap(8), style.Align(style.Center), style.NoShrink(true), style.BorderColor(p.border), style.BorderWidth(0, 0, 1, 0)).Children(body)
 }
 
 // toolButton is a button of a tool's bar: an icon and its label.
-func (a *app) toolButton(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
+func (a *app) toolButton(key string, icon *ui.SVG, label string) ui.Element {
 	p := a.pal
-	b := ui.ButtonBase(c.Key(key)).Height(26).Padding(0, 9, 0, 7).Gap(6).Radius(6).AlignItems(ui.Center).Shrink(0).
+	b := ui.ButtonBase().Key(key).Style(style.Height(26), style.Padding(0, 9, 0, 7), style.Gap(6), style.Radius(6), style.Align(style.Center), style.NoShrink(true)).
 		Label(label).Tooltip(label)
 	col := p.muted
-	if b.Hovered() || b.Pressed() {
-		b.Background(p.hover)
-		col = p.text
-	}
-	b.Transition(hoverFade)
+	b.Style(style.Hover(style.Background(p.hover)), style.Pressed(style.Background(p.hover)))
+	b.Style(hoverFade)
 	pressPose(b)
 	b.Children(func() {
-		ui.Icon(c.Key("icon"), icon).FontSize(13).TextColor(col).ContentTransition(ui.ContentTransition{})
-		ui.Text(c.Key("label"), label).FontSize(12).TextColor(col).SingleLine().Transition(hoverFade)
+		ui.Icon(icon).Key("icon").Style(style.FontSize(13), style.TextColor(col)).ContentTransition(ui.ContentTransition{})
+		ui.Text(label).Key("label").Style(style.FontSize(12), style.TextColor(col), style.SingleLine(true)).Style(hoverFade)
 	})
 	return b
 }
 
 // toolEmpty is what a tool shows of nothing: a badge of icon over the
 // text, and a button of action, when it has one.
-func (a *app) toolEmpty(c *ui.Context, key string, icon *ui.SVG, text, action string, do func()) {
+func (a *app) toolEmpty(key string, icon *ui.SVG, text, action string, do func()) {
 	p := a.pal
-	ui.Column(c.Key(key)).Grow(1).Padding(24).Gap(12).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		popUp(ui.Box(c.Key("badge")).Size(44, 44).Radius(22).Background(p.text.Alpha(0.06)).Justify(ui.Center).AlignItems(ui.Center)).
+	ui.Column().Key(key).Style(style.Grow(1), style.Padding(24), style.Gap(12), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+		popUp(ui.Box().Key("badge").Style(style.Width(44), style.Height(44)).Style(style.Radius(22), style.Background(p.text.Alpha(0.06)), style.Justify(style.Center), style.Align(style.Center))).
 			Children(func() {
-				ui.Icon(c, icon).FontSize(19).TextColor(p.muted)
+				ui.Icon(icon).Style(style.FontSize(19), style.TextColor(p.muted))
 			})
-		ui.Text(c, text).FontSize(12.5).LineHeight(1.45).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(360)
+		ui.Text(text).Style(style.FontSize(12.5), style.LineHeight(1.45), style.TextColor(p.muted), style.TextAlign(style.Center), style.MaxWidth(360))
 		if action != "" {
-			b := ui.Button(c.Key("action"), action).FontSize(12).Padding(3, 12)
+			b := ui.Button(action).Key("action").Style(style.FontSize(12), style.Padding(3, 12))
 			pressPose(b)
-			if b.Clicked() {
+			b.OnClick(func() {
 				do()
-			}
+			})
 		}
 	})
 }
@@ -326,7 +327,7 @@ func stateOf(st plugin.Stats) (int, string) {
 }
 
 // stateColor is the color of a row's dot and its state.
-func (r *runRow) stateColor(p *palette) ui.Color {
+func (r *runRow) stateColor(p *palette) style.Color {
 	switch r.rank {
 	case 0:
 		return p.addedFg
@@ -401,58 +402,88 @@ func (col runCol) title() string {
 }
 
 // runningViewUI is Running Plugins: its bar, then the table.
-func (a *app) runningViewUI(c *ui.Context, v *toolView) {
+func (a *app) runningViewUI(v *toolView) {
+	c := ui.Current()
 	r := &v.run
-	// How they are doing is read every runningEvery while it shows, and
-	// not once it does not: the next frame asks for no more.
-	if now := c.Now(); now.Sub(r.at) >= runningEvery || r.palette != a.pal {
+	var cancel func()
+	var refresh func()
+	refresh = func() {
 		r.refresh()
-		r.at, r.palette = now, a.pal
-		c.After(runningEvery)
-	} else {
-		c.After(runningEvery - now.Sub(r.at))
+		r.at, r.palette = c.Now(), a.pal
+		a.changed()
+		cancel = c.After(runningEvery, refresh)
 	}
-	p := a.pal
-	a.toolBar(c, func() {
-		ui.Icon(c, iconActivity).FontSize(14).TextColor(p.accent).Shrink(0)
-		ui.Text(c, locales.RunningCount(len(r.rows))).FontSize(12.5).FontWeight(600).TextColor(p.text).SingleLine().Shrink(0)
-		dot := func() { ui.Text(c, "·").FontSize(12).TextColor(p.faint).Shrink(0) }
-		dot()
-		ui.Row(c.Key("active")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-			col := p.faint
-			if r.active > 0 {
-				col = p.addedFg
-			}
-			ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(col).Transition(hoverFade)
-			ui.Text(c.Key("n"), locales.RunningActive(strconv.Itoa(r.active))).FontSize(12).FontFeatures("tnum").TextColor(p.muted).SingleLine().
-				ContentTransition(ui.ContentTransition{Numeric: true})
-		})
-		if r.total > 0 {
-			dot()
-			ui.Text(c.Key("total"), locales.RunningMemoryTotal(byteSize(r.total))).FontSize(12).
-				FontFeatures("tnum").TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0).ContentTransition(ui.ContentTransition{Numeric: true})
-		}
-		ui.Spacer(c)
-		if a.toolButton(c, "reload", iconRefresh, locales.CmdPluginsReload()).Clicked() {
-			go plugins.reloadAll()
-		}
-		if a.toolButton(c, "manage", iconSettings, strings.TrimSuffix(locales.CmdPluginsManage(), "…")).Clicked() {
-			a.post(func() { a.host.showSettings(prefsPlugins, "") })
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
 		}
 	})
-	if len(r.rows) == 0 {
-		a.toolEmpty(c, "running-none", iconPlug, locales.RunningNone(), locales.CmdPluginsManage(), func() { a.host.showSettings(prefsPlugins, "") })
-		return
-	}
-	table := ui.Column(c.Key("running-table")).Grow(1).MinHeight(0)
-	width := table.Bounds().W
-	table.Children(func() {
-		a.runningHead(c, r, width)
-		ui.Scroll(c.Key("running-rows")).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c.Key("rows")).Padding(4, 8, 12, 8).Gap(1).Children(func() {
-				for i := range r.rows {
-					a.runningRow(c, r, &r.rows[i], width)
+	r.refresh()
+	cancel = c.After(runningEvery, refresh)
+	ui.Dynamic(func() {
+		a.uiChanges()
+		p := a.pal
+		a.toolBar(func() {
+			ui.Icon(iconActivity()).Style(style.FontSize(14), style.TextColor(p.accent), style.NoShrink(true))
+			ui.Text(locales.RunningCount(len(r.rows))).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(p.text), style.SingleLine(true), style.NoShrink(true))
+			dot := func() {
+				ui.Text("·").Style(style.FontSize(12), style.TextColor(p.faint), style.NoShrink(true))
+			}
+			dot()
+			ui.Row().Key("active").Style(style.Gap(5), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				col := p.faint
+				if r.active > 0 {
+					col = p.addedFg
 				}
+				ui.Box().Key("dot").Style(style.Width(6), style.Height(6)).Style(style.Radius(3), style.Background(col)).Style(hoverFade)
+				ui.Text(locales.RunningActive(strconv.Itoa(r.active))).Key("n").Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(p.muted), style.SingleLine(true)).
+					ContentTransition(ui.ContentTransition{Numeric: true})
+			})
+			if r.total > 0 {
+				dot()
+				ui.Text(locales.RunningMemoryTotal(byteSize(r.total))).Key("total").Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(p.muted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).ContentTransition(ui.ContentTransition{Numeric: true})
+			}
+			ui.Spacer()
+			a.toolButton("reload", iconRefresh(), locales.CmdPluginsReload()).OnClick(func() {
+				go plugins.reloadAll()
+			})
+			a.toolButton("manage", iconSettings(), strings.TrimSuffix(locales.CmdPluginsManage(), "…")).OnClick(func() {
+				a.post(func() { a.host.showSettings(prefsPlugins, "") })
+			})
+		})
+	})
+	ui.Show(func() bool { a.uiChanges(); return len(r.rows) == 0 }, func() {
+		a.toolEmpty("running-none", iconPlug(), locales.RunningNone(), locales.CmdPluginsManage(), func() { a.host.showSettings(prefsPlugins, "") })
+	})
+	table := ui.Column().Key("running-table").Style(style.Grow(1), style.MinHeight(0)).Hidden(func() bool { a.uiChanges(); return len(r.rows) == 0 })
+	width := table.Size()
+	table.Children(func() {
+		ui.DynamicOn(func() struct {
+			width   float32
+			sort    runCol
+			desc    bool
+			palette *palette
+		} {
+			a.uiChanges()
+			return struct {
+				width   float32
+				sort    runCol
+				desc    bool
+				palette *palette
+			}{width.Get().Width, r.sort, r.desc, a.pal}
+		}, func(k struct {
+			width   float32
+			sort    runCol
+			desc    bool
+			palette *palette
+		}) {
+			a.runningHead(r, k.width)
+		})
+		ui.ScrollView().Key("running-rows").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.Column().Key("rows").Style(style.Padding(4, 8, 12, 8), style.Gap(1)).Children(func() {
+				ui.For(func() []runRow { a.uiChanges(); return r.rows }, func(row runRow) string { return row.pl.Name }, func(row runRow) {
+					ui.DynamicOn(func() float32 { return width.Get().Width }, func(w float32) { a.runningRow(r, &row, w) })
+				})
 			})
 		})
 	})
@@ -463,28 +494,27 @@ func (a *app) runningViewUI(c *ui.Context, v *toolView) {
 func runShows(col *runColumn, width float32) bool { return width == 0 || width >= col.least }
 
 // runCell is a cell of the table, in the column's place.
-func runCell(c *ui.Context, col *runColumn) ui.Element {
-	cell := ui.Row(c.Key(col.col)).Padding(0, 8).Gap(6).AlignItems(ui.Center).MinWidth(0)
+func runCell(col *runColumn) ui.Element {
+	cell := ui.Row().Key(col.col).Style(style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.MinWidth(0))
 	if col.width > 0 {
-		cell.Width(col.width).Shrink(0)
+		cell.Style(style.Width(col.width)).Style(style.NoShrink(true))
 	} else {
-		cell.Grow(1).Basis(0).Shrink(1)
+		cell.Style(style.Grow(1)).Style(style.Basis(0)).Style(style.Shrink(1))
 	}
 	if col.col == runError {
-		cell.Grow(1.3)
+		cell.Style(style.Grow(1.3))
 	}
 	if col.end {
-		cell.Justify(ui.End)
+		cell.Style(style.Justify(style.End))
 	}
 	return cell
 }
 
 // runningHead is the head of the table: a click on a column sorts by
 // it, and again the other way.
-func (a *app) runningHead(c *ui.Context, r *runningView, width float32) {
+func (a *app) runningHead(r *runningView, width float32) {
 	p := a.pal
-	ui.Row(c.Key("running-head")).Height(30).Padding(0, 20, 0, 20).AlignItems(ui.Stretch).Shrink(0).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
+	ui.Row().Key("running-head").Style(style.Height(30), style.Padding(0, 20, 0, 20), style.Align(style.Stretch), style.NoShrink(true), style.BorderColor(p.border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 		for i := range runColumns {
 			col := &runColumns[i]
 			if !runShows(col, width) {
@@ -492,39 +522,38 @@ func (a *app) runningHead(c *ui.Context, r *runningView, width float32) {
 			}
 			on := r.sort == col.col
 			if !col.sortable {
-				runCell(c, col).Children(func() {
-					ui.Text(c, col.col.title()).FontSize(11).FontWeight(600).TextColor(p.faint).SingleLine()
+				runCell(col).Children(func() {
+					ui.Text(col.col.title()).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(p.faint), style.SingleLine(true))
 				})
 				continue
 			}
-			b := ui.ButtonBase(c.Key(col.col)).Padding(0, 8).Gap(4).AlignItems(ui.Center).MinWidth(0).Label(col.col.title())
+			b := ui.ButtonBase().Key(col.col).Style(style.Padding(0, 8), style.Gap(4), style.Align(style.Center), style.MinWidth(0)).Label(col.col.title())
 			if col.width > 0 {
-				b.Width(col.width).Shrink(0)
+				b.Style(style.Width(col.width)).Style(style.Shrink(0))
 			} else {
-				b.Grow(1).Basis(0).Shrink(1)
+				b.Style(style.Grow(1)).Style(style.Basis(0)).Style(style.Shrink(1))
 			}
 			if col.end {
-				b.Justify(ui.End)
+				b.Style(style.Justify(style.End))
 			} else {
-				b.Justify(ui.Start)
+				b.Style(style.Justify(style.Start))
 			}
 			tint := p.faint
-			if on || b.Hovered() {
+			if on {
 				tint = p.text
 			}
 			b.Children(func() {
-				ui.Text(c.Key("title"), col.col.title()).FontSize(11).FontWeight(600).TextColor(tint).SingleLine().Shrink(1).MinWidth(0).
-					Transition(hoverFade)
+				ui.Text(col.col.title()).Key("title").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(tint), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Style(hoverFade)
 				if on {
 					turn := float32(0)
 					if r.desc {
 						turn = 180
 					}
-					ui.Icon(c.Key("arrow"), iconArrowUp).FontSize(11).TextColor(p.accent).Shrink(0).
-						AnimatePose(ui.Pose{Rotate: turn}, ui.Snappy).Transition(revealFade)
+					ui.Icon(iconArrowUp()).Key("arrow").Style(style.FontSize(11), style.TextColor(p.accent), style.NoShrink(true)).
+						Style(style.Rotate(turn), revealFade, ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 				}
 			})
-			if b.Clicked() {
+			b.OnClick(func() {
 				if on {
 					r.desc = !r.desc
 				} else {
@@ -532,27 +561,26 @@ func (a *app) runningHead(c *ui.Context, r *runningView, width float32) {
 					r.sort, r.desc = col.col, col.end
 				}
 				r.sortRows()
-			}
+				a.changed()
+			})
 		}
-		ui.Box(c.Key("actions")).Width(runActionsW).Shrink(0)
+		ui.Box().Key("actions").Style(style.Width(runActionsW), style.NoShrink(true))
 	})
 }
 
 // runRowMotion is how a row of the table follows the pointer, and moves
 // to its place as the rows are sorted again.
-var runRowMotion = ui.ElementTransition{Duration: motionShow, Position: true, Colors: true}
+var runRowMotion = ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Position: true, Colors: true})
 
 // runningRow is a plugin of the table, with its buttons at the end while
 // the pointer is over it.
-func (a *app) runningRow(c *ui.Context, r *runningView, row *runRow, width float32) {
+func (a *app) runningRow(r *runningView, row *runRow, width float32) {
 	p := a.pal
 	pl := row.pl
-	el := ui.Row(c.Key(pl.Name)).Height(38).Padding(0, 12).Radius(6).AlignItems(ui.Center)
-	hovered := el.Hovered()
-	if hovered {
-		el.Background(p.hover)
-	}
-	el.Transition(runRowMotion)
+	el := ui.Row().Key(pl.Name).Style(style.Height(38), style.Padding(0, 12), style.Radius(6), style.Align(style.Center))
+	hovered := ui.NewSignal(false)
+	el.OnHover(hovered.Set).Style(style.Hover(style.Background(p.hover)))
+	el.Style(runRowMotion)
 	el.ContextMenu(func(m *ui.Menu) { a.runningMenu(m, row) })
 	mono := a.settings.FontFamily
 	tint := row.stateColor(p)
@@ -562,27 +590,27 @@ func (a *app) runningRow(c *ui.Context, r *runningView, row *runRow, width float
 			if !runShows(col, width) {
 				continue
 			}
-			runCell(c, col).Children(func() {
-				num := func(key, s string, color ui.Color) {
-					ui.Text(c.Key(key), s).FontSize(12).FontFeatures("tnum").TextColor(color).SingleLine().Shrink(0).
+			runCell(col).Children(func() {
+				num := func(key, s string, color style.Color) {
+					ui.Text(s).Key(key).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(color), style.SingleLine(true), style.NoShrink(true)).
 						ContentTransition(ui.ContentTransition{Numeric: true})
 				}
 				switch col.col {
 				case runName:
-					ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Shrink(0).Background(tint).Transition(hoverFade)
-					ui.Text(c.Key("title"), pl.Title()).FontSize(13).FontWeight(500).TextColor(p.text).SingleLine().Shrink(1).MinWidth(24)
+					ui.Box().Key("dot").Style(style.Width(7), style.Height(7)).Style(style.Radius(3.5), style.NoShrink(true), style.Background(tint)).Style(hoverFade)
+					ui.Text(pl.Title()).Key("title").Style(style.FontSize(13), style.FontWeight(500), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(24))
 					if pl.Title() != pl.Name {
-						ui.Text(c.Key("name"), pl.Name).Font(mono).FontSize(11).TextColor(p.faint).SingleLine().Shrink(1000).MinWidth(0)
+						ui.Text(pl.Name).Key("name").Style(style.Font(mono), style.FontSize(11), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1000), style.MinWidth(0))
 					}
 				case runVersion:
-					ui.Text(c, pl.Version).Font(mono).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(pl.Version).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 				case runState:
-					ui.Text(c.Key("state"), row.state).FontSize(12).TextColor(tint).SingleLine().Shrink(1).MinWidth(0).
+					ui.Text(row.state).Key("state").Style(style.FontSize(12), style.TextColor(tint), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).
 						ContentTransition(ui.ContentTransition{})
 				case runCPU:
 					num("cpu", row.cpu, p.text)
 				case runMemory:
-					a.sparkline(c, r.hist[pl.Name], tint)
+					a.sparkline(r.hist[pl.Name], tint)
 					num("mem", row.mem, p.text)
 				case runStarted:
 					num("started", row.started, p.muted)
@@ -594,36 +622,35 @@ func (a *app) runningRow(c *ui.Context, r *runningView, row *runRow, width float
 					num("crashes", row.crashes, color)
 				case runError:
 					if row.errMsg != "" {
-						ui.Icon(c, iconOctagonAlert).FontSize(12).TextColor(p.dangerFg).Shrink(0)
-						ui.Text(c, row.errMsg).FontSize(12).TextColor(p.dangerFg).SingleLine().Shrink(1).MinWidth(0).Tooltip(row.st.Err)
+						ui.Icon(iconOctagonAlert()).Style(style.FontSize(12), style.TextColor(p.dangerFg), style.NoShrink(true))
+						ui.Text(row.errMsg).Style(style.FontSize(12), style.TextColor(p.dangerFg), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(row.st.Err)
 					}
 				}
 			})
 		}
-		ui.Row(c.Key("actions")).Width(runActionsW).Shrink(0).Gap(2).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if !hovered {
-				return
-			}
-			acts := pl.HasCode() && !pl.Script
-			off := row.st.Disabled
-			if acts && !off && a.rowAction(c, "restart", iconRefresh, locales.RunningRestart()).Clicked() {
-				go plugins.restart(pl.Name)
-			}
-			if !pl.Script {
-				label := locales.RunningTurnOff()
-				if off {
-					label = locales.RunningTurnOn()
+		ui.Row().Key("actions").Style(style.Width(runActionsW), style.NoShrink(true), style.Gap(2), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+			ui.Show(hovered, func() {
+				acts := pl.HasCode() && !pl.Script
+				off := row.st.Disabled
+				if acts && !off {
+					a.rowAction("restart", iconRefresh(), locales.RunningRestart()).OnClick(func() { go plugins.restart(pl.Name) })
 				}
-				if a.rowAction(c, "toggle", iconPower, label).Clicked() {
-					a.post(func() { plugins.setEnabled(pl.Name, off) })
+				if !pl.Script {
+					label := locales.RunningTurnOff()
+					if off {
+						label = locales.RunningTurnOn()
+					}
+					a.rowAction("toggle", iconPower(), label).OnClick(func() {
+						a.post(func() { plugins.setEnabled(pl.Name, off) })
+					})
 				}
-			}
-			if a.rowAction(c, "details", iconInfo, locales.RunningDetails()).Clicked() {
-				a.post(func() { a.host.showSettings(prefsPlugins, pluginDetailKey+pl.Name) })
-			}
-			if a.rowAction(c, "log", iconScrollText, locales.RunningShowLog()).Clicked() {
-				a.post(func() { a.showPluginLogOf(pl) })
-			}
+				a.rowAction("details", iconInfo(), locales.RunningDetails()).OnClick(func() {
+					a.post(func() { a.host.showSettings(prefsPlugins, pluginDetailKey+pl.Name) })
+				})
+				a.rowAction("log", iconScrollText(), locales.RunningShowLog()).OnClick(func() {
+					a.post(func() { a.showPluginLogOf(pl) })
+				})
+			})
 		})
 	})
 }
@@ -631,25 +658,25 @@ func (a *app) runningRow(c *ui.Context, r *runningView, row *runRow, width float
 // runningMenu is the menu of a row of the table: what its buttons do.
 func (a *app) runningMenu(m *ui.Menu, row *runRow) {
 	pl, off := row.pl, row.st.Disabled
-	if m.Item(locales.RunningRestart()).Disabled(!pl.HasCode() || pl.Script || off).Chosen() {
+	m.Item(locales.RunningRestart()).Disabled(!pl.HasCode() || pl.Script || off).OnClick(func() {
 		go plugins.restart(pl.Name)
-	}
+	})
 	if !pl.Script {
 		label := locales.RunningTurnOff()
 		if off {
 			label = locales.RunningTurnOn()
 		}
-		if m.Item(label).Chosen() {
+		m.Item(label).OnClick(func() {
 			a.post(func() { plugins.setEnabled(pl.Name, off) })
-		}
+		})
 	}
 	m.Separator()
-	if m.Item(locales.RunningDetails()).Chosen() {
+	m.Item(locales.RunningDetails()).OnClick(func() {
 		a.post(func() { a.host.showSettings(prefsPlugins, pluginDetailKey+pl.Name) })
-	}
-	if m.Item(locales.RunningShowLog()).Chosen() {
+	})
+	m.Item(locales.RunningShowLog()).OnClick(func() {
 		a.post(func() { a.showPluginLogOf(pl) })
-	}
+	})
 }
 
 // pluginDetailKey starts the key of showSettings that opens the details
@@ -658,24 +685,23 @@ const pluginDetailKey = "plugin:"
 
 // rowAction is a small button of a row, showing an icon, its tooltip
 // the label.
-func (a *app) rowAction(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
+func (a *app) rowAction(key string, icon *ui.SVG, label string) ui.Element {
 	p := a.pal
-	b := ui.ButtonBase(c.Key(key)).Size(24, 24).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Shrink(0).
-		Label(label).Tooltip(label).Transition(revealFade)
+	b := ui.ButtonBase().Key(key).Style(style.Width(24), style.Height(24)).Style(style.Radius(5), style.Justify(style.Center), style.Align(style.Center), style.NoShrink(true)).
+		Label(label).Tooltip(label).Style(revealFade)
 	col := p.muted
-	if b.Hovered() {
-		b.Background(p.hover)
-		col = p.text
-	}
+	b.Style(style.Hover(style.Background(p.hover)))
 	pressPose(b)
-	b.Children(func() { ui.Icon(c, icon).FontSize(13).TextColor(col) })
+	b.Children(func() {
+		ui.Icon(icon).Style(style.FontSize(13), style.TextColor(col))
+	})
 	return b
 }
 
 // sparkline draws the memory a plugin held at its last readings, scaled
 // to the most it held, as a line over a faint fill.
-func (a *app) sparkline(c *ui.Context, h *memHistory, col ui.Color) {
-	box := ui.Box(c.Key("spark")).Size(40, 14).Shrink(0)
+func (a *app) sparkline(h *memHistory, col style.Color) {
+	box := ui.Box().Key("spark").Style(style.Width(40), style.Height(14)).Style(style.NoShrink(true))
 	if h == nil || h.n < 2 {
 		return
 	}
@@ -741,7 +767,7 @@ func (l logLevel) title() string {
 	return locales.LogLevelInfo()
 }
 
-func (l logLevel) color(p *palette) ui.Color {
+func (l logLevel) color(p *palette) style.Color {
 	switch l {
 	case logError:
 		return p.dangerFg
@@ -773,14 +799,14 @@ type logView struct {
 	upTo   uint64
 	// made is what shown was made for: the filters and the log's floor,
 	// which clearing it moves.
-	made logFilter
-	list ui.ListState
+	made   logFilter
+	list   *ui.ListElement[uint64, uint64]
+	scroll *ui.ScrollState
 	// came are the lines that came of late, as they stand out: each batch
 	// from the line it starts at, until the next. seen is how many lines
-	// were shown as the end last showed, and copied when Copy last copied.
-	came   []logBatch
-	seen   int
-	copied time.Time
+	// were shown as the end last showed, and its filters.
+	came []logBatch
+	seen int
 }
 
 // logBatch is lines that came in the same frame, from the line of number
@@ -903,184 +929,205 @@ func writeLogLine(b *strings.Builder, l *plugin.LogLine) {
 	fmt.Fprintf(b, "%s [%s] %s: %s\n", l.Time.Format("15:04:05.000"), l.Level, l.Plugin, l.Message)
 }
 
-// logViewUI is the Plugin Log: its bar of filters, then its lines, of
-// which only those in view are drawn.
-func (a *app) logViewUI(c *ui.Context, v *toolView) {
-	p := a.pal
-	l := &v.log
-	l.sync(plugins, c.Now())
-	a.logBar(c, l)
-	h := plugins
-	h.mu.Lock()
-	empty := h.log.next == h.log.first()
-	h.mu.Unlock()
-	switch {
-	case empty:
-		a.toolEmpty(c, "log-none", iconScrollText, locales.PluginLogEmpty(), "", nil)
-		return
-	case len(l.shown) == 0:
-		a.toolEmpty(c, "log-no-match", iconSearch, locales.LogNoMatch(), locales.LogClearFilters(), func() {
-			l.plugin, l.levels, l.query = "", logAllLevels, ""
-		})
-		return
+// logViewUI mounts the controls and virtualized, keyed log stream.
+func (a *app) logViewUI(v *toolView) {
+	c := ui.Current()
+	h, l := plugins, &v.log
+	ids := ui.NewSignalFunc([]uint64(nil), slices.Equal[[]uint64])
+	empty := ui.NewSignal(true)
+	refresh := func() {
+		l.sync(h, c.Now())
+		ids.Set(slices.Clone(l.shown))
+		h.mu.Lock()
+		noLog := h.log.next == h.log.first()
+		h.mu.Unlock()
+		empty.Set(noLog)
 	}
-	now := c.Now()
-	calm := c.Preferences().ReduceMotion
-	flashing := false
-	mono := a.settings.FontFamily
-	// The list's own marks of the row under the pointer give way to the
-	// rows', which blend with how they stand out.
-	base := c.Theme()
-	quiet := *base
-	quiet.Accent, quiet.AccentText, quiet.SurfaceHover = ui.Color{}, p.text, ui.Color{}
-	ui.Box(c.Key("log-body")).Grow(1).MinHeight(0).Children(func() {
-		c.SetTheme(&quiet)
-		ui.List(c.Key("log-lines"), &l.list, len(l.shown), func(i int) {
-			n := l.shown[i]
+	ui.Watch(a.uiChanges, func(_, _ uint64) { refresh() })
+	a.logBar(l, ids)
+	ui.Show(empty, func() { a.toolEmpty("log-none", iconScrollText(), locales.PluginLogEmpty(), "", nil) })
+	ui.Show(func() bool { return !empty.Get() && len(ids.Get()) == 0 }, func() {
+		a.toolEmpty("log-no-match", iconSearch(), locales.LogNoMatch(), locales.LogClearFilters(), func() {
+			l.plugin, l.levels, l.query = "", logAllLevels, ""
+			a.changed()
+		})
+	})
+	ui.Box().Key("log-body").Style(style.Grow(1), style.MinHeight(0)).Hidden(func() bool { return len(ids.Get()) == 0 }).Children(func() {
+		list := ui.List(ids, func(n uint64) uint64 { return n }, func(n uint64, _ ui.ListRow) {
 			line, ok := l.line(h, n)
 			if !ok {
-				ui.Box(c.Key("gone")).Height(logRowH)
 				return
 			}
-			lvl := levelOf(line.Level)
-			row := ui.Row(c.Key("line")).Height(logRowH).Padding(0, 14).Gap(10).AlignItems(ui.Center)
-			bg := p.editor
-			if lvl == logError {
-				bg = p.dangerFg.Alpha(0.07).Over(bg)
+			a.logRow(l, n, line)
+		}).RowHeight(logRowH).FollowEnd().FollowAnimation(logFollow).
+			Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(4, 0, 8, 0)).Label(locales.PluginLogTitle())
+		l.list = list
+		list.Element.Key("log-lines").TrackScroll(l.scroll)
+		ui.OnCleanup(func() { l.list = nil })
+		atEnd := func() bool { return l.scroll.Y() >= l.scroll.MaxY()-2 }
+		ui.Watch(func() int {
+			if atEnd() {
+				return len(ids.Get())
 			}
-			// A line that came while the tab showed stands out for a moment,
-			// and fades.
-			if at, ok := l.cameAt(n); ok && !calm {
-				since := now.Sub(at)
-				k := 1 - ui.EaseOut(float32(since)/float32(logFlash))
-				bg = p.accent.Alpha(0.18 * k).Over(bg)
-				flashing = true
+			return -1
+		}, func(n, _ int) {
+			if n >= 0 {
+				l.seen = n
 			}
-			if row.Hovered() {
-				bg = p.hover.Over(bg)
-			}
-			row.Background(bg)
-			row.ContextMenu(func(m *ui.Menu) {
-				if m.Item(locales.LogCopyLine()).Chosen() {
-					var b strings.Builder
-					writeLogLine(&b, &line)
-					a.services.WriteClipboard(strings.TrimSuffix(b.String(), "\n"))
-				}
-				if m.Item(locales.LogOnlyPlugin(line.Plugin)).Disabled(l.plugin == line.Plugin).Chosen() {
-					l.plugin = line.Plugin
-				}
-			})
-			msg := line.Message
-			multi := strings.IndexByte(msg, '\n')
-			row.Children(func() {
-				ui.Text(c.Key("time"), line.Time.Format("15:04:05.000")).Font(mono).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(0)
-				ui.Row(c.Key("level")).Width(64).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Shrink(0).Background(lvl.color(p))
-					ui.Text(c, line.Level).Font(mono).FontSize(11.5).TextColor(lvl.color(p)).SingleLine()
-				})
-				ui.Text(c.Key("plugin"), line.Plugin).FontSize(12).TextColor(p.muted).SingleLine().Width(120).Shrink(0)
-				if multi >= 0 {
-					msg = msg[:multi] + " …"
-				}
-				t := ui.Text(c.Key("msg"), msg).Font(mono).FontSize(12).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				if multi >= 0 || len(msg) > 120 {
-					t.Tooltip(line.Message)
-				}
-			})
-		}).Fill().Padding(4, 0, 8, 0).Label(locales.PluginLogTitle())
-		c.SetTheme(base)
-		atEnd := l.list.AtEnd()
-		if atEnd {
-			l.seen = len(l.shown)
-		}
-		if !atEnd {
-			a.logJump(c, l, len(l.shown)-l.seen)
-		}
+		})
+		ui.Show(func() bool { return !atEnd() }, func() {
+			ui.DynamicOn(func() int { return len(ids.Get()) - l.seen }, func(n int) { a.logJump(l, n) })
+		})
 	})
-	if flashing {
-		c.AnimationFrame()
-	}
 }
 
-// logBar is the bar of the log: the plugin and the levels it shows, what
-// to look for, and Copy and Clear.
-func (a *app) logBar(c *ui.Context, l *logView) {
+func (a *app) logRow(l *logView, n uint64, line plugin.LogLine) {
 	p := a.pal
-	a.toolBar(c, func() {
-		// The plugin the log is of, all for "".
-		label := locales.LogAllPlugins()
-		if l.plugin != "" {
-			label = l.plugin
-			if pl := plugins.reg.Plugin(l.plugin); pl != nil {
-				label = pl.Title()
+	lvl := levelOf(line.Level)
+	mono := a.settings.FontFamily
+	row := ui.Row().Style(style.Height(logRowH), style.Padding(0, 14), style.Gap(10), style.Align(style.Center))
+	row.ContextMenu(func(m *ui.Menu) {
+		m.Item(locales.LogCopyLine()).OnClick(func() {
+			var b strings.Builder
+			writeLogLine(&b, &line)
+			a.services.WriteClipboard(strings.TrimSuffix(b.String(), "\n"))
+		})
+		m.Item(locales.LogOnlyPlugin(line.Plugin)).Disabled(l.plugin == line.Plugin).OnClick(func() {
+			l.plugin = line.Plugin
+			a.changed()
+		})
+	})
+	row.Draw(func(pt *ui.Painter, r ui.Rect) {
+		p := a.pal
+		bg := p.editor
+		if lvl == logError {
+			bg = p.dangerFg.Alpha(0.07).Over(bg)
+		}
+		if at, ok := l.cameAt(n); ok && !pt.Preferences().ReduceMotion {
+			since := pt.Now().Sub(at)
+			if since < logFlash {
+				k := 1 - ui.EaseOut(float32(since)/float32(logFlash))
+				bg = p.accent.Alpha(0.18 * k).Over(bg)
+				pt.RepaintAfter(time.Second / 30)
 			}
 		}
-		pick := ui.ButtonBase(c.Key("plugin")).Height(26).Padding(0, 8, 0, 9).Gap(6).Radius(6).AlignItems(ui.Center).Shrink(0).
-			Label(label).Background(p.surface).Border(1, p.border)
-		if pick.Hovered() {
-			pick.Background(p.surfaceHover)
+		if pt.Hovered() {
+			bg = p.hover.Over(bg)
 		}
-		pick.Transition(hoverFade)
+		pt.Fill(r, bg, 0)
+	})
+	row.Children(func() {
+		ui.Text(line.Time.Format("15:04:05.000")).Key("time").Style(style.Font(mono), style.FontSize(11.5), style.TextColor(p.faint), style.SingleLine(true), style.NoShrink(true))
+		ui.Row().Key("level").Style(style.Width(64), style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Box().Key("dot").Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true), style.Background(lvl.color(p)))
+			ui.Text(line.Level).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(lvl.color(p)), style.SingleLine(true))
+		})
+		ui.Text(line.Plugin).Key("plugin").Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true), style.Width(120), style.NoShrink(true))
+		msg, _, multi := strings.Cut(line.Message, "\n")
+		if multi {
+			msg += " …"
+		}
+		t := ui.Text(msg).Key("msg").Style(style.Font(mono), style.FontSize(12), style.TextColor(p.text),
+			style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+		if multi || len(msg) > 120 {
+			t.Tooltip(line.Message)
+		}
+	})
+}
+
+// logBar holds the live filters and actions for a log.
+func (a *app) logBar(l *logView, rows *ui.Signal[[]uint64]) {
+	c := ui.Current()
+	p := a.pal
+	query := ui.NewSignal(l.query)
+	copied := ui.NewSignal(false)
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Watch(query.Get, func(text, _ string) {
+		if text != l.query {
+			l.query = text
+			a.changed()
+		}
+	})
+	ui.Watch(a.uiChanges, func(_, _ uint64) { query.Set(l.query) })
+	a.toolBar(func() {
+		label := func() string {
+			a.uiChanges()
+			if l.plugin == "" {
+				return locales.LogAllPlugins()
+			}
+			if pl := plugins.reg.Plugin(l.plugin); pl != nil {
+				return pl.Title()
+			}
+			return l.plugin
+		}
+		pick := ui.ButtonBase().Key("plugin").Style(style.Height(26), style.Padding(0, 8, 0, 9), style.Gap(6), style.Radius(6), style.Align(style.Center),
+			style.NoShrink(true), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.border), hoverFade,
+			style.Hover(style.Background(p.surfaceHover))).Label(label)
 		pick.Children(func() {
-			ui.Icon(c, iconPlug).FontSize(12).TextColor(p.muted)
-			ui.Text(c.Key("label"), label).FontSize(12).TextColor(p.text).SingleLine().MaxWidth(160)
-			ui.Icon(c, iconChevronDown).FontSize(11).TextColor(p.muted)
+			ui.Icon(iconPlug()).Style(style.FontSize(12), style.TextColor(p.muted))
+			ui.Text(label).Key("label").Style(style.FontSize(12), style.TextColor(p.text), style.SingleLine(true), style.MaxWidth(160))
+			ui.Icon(iconChevronDown()).Style(style.FontSize(11), style.TextColor(p.muted))
 		})
 		pick.Menu(func(m *ui.Menu) {
-			if m.Item(locales.LogAllPlugins()).Checked(l.plugin == "").Chosen() {
-				l.plugin = ""
-			}
+			apply := func(name string) { l.plugin = name; a.changed() }
+			m.Item(locales.LogAllPlugins()).Checked(l.plugin == "").OnClick(func() { apply("") })
 			m.Separator()
 			for _, pl := range plugins.reg.Plugins() {
-				if m.Item(pl.Title()).Checked(l.plugin == pl.Name).Chosen() {
-					l.plugin = pl.Name
-				}
+				m.Item(pl.Title()).Checked(l.plugin == pl.Name).OnClick(func() { apply(pl.Name) })
 			}
 		})
-		// The levels, each on or off.
-		ui.Row(c.Key("levels")).Height(26).Padding(2).Gap(2).Radius(7).Background(p.text.Alpha(0.05)).Shrink(0).AlignItems(ui.Center).Children(func() {
+		ui.Row().Key("levels").Style(style.Height(26), style.Padding(2), style.Gap(2), style.Radius(7), style.Background(p.text.Alpha(0.05)), style.NoShrink(true), style.Align(style.Center)).Children(func() {
 			for _, lvl := range logLevels {
-				on := l.levels&lvl != 0
-				b := ui.ButtonBase(c.Key(lvl)).Height(22).Padding(0, 8).Gap(5).Radius(5).AlignItems(ui.Center).
-					Label(lvl.title()).Checked(on)
-				switch {
-				case on:
-					b.Background(p.editor).Shadow(0, 1, 2, 0, p.shadow.Alpha(0.5))
-				case b.Hovered():
-					b.Background(p.hover)
-				}
-				b.Transition(hoverFade)
+				on := func() bool { a.uiChanges(); return l.levels&lvl != 0 }
+				b := ui.ButtonBase().Key(lvl).Style(style.Height(22), style.Padding(0, 8), style.Gap(5), style.Radius(5), style.Align(style.Center), hoverFade,
+					style.When(on, style.Background(p.editor), style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: p.shadow.Alpha(0.5)})),
+					style.Hover(style.Background(p.hover))).Label(lvl.title()).Checked(on).
+					OnClick(func() { l.levels ^= lvl; a.changed() })
 				pressPose(b)
-				col, text := lvl.color(p), p.text
-				if !on {
-					col, text = p.faint.Alpha(0.6), p.faint
-				}
 				b.Children(func() {
-					ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(col).Transition(hoverFade)
-					ui.Text(c.Key("t"), lvl.title()).FontSize(11.5).TextColor(text).SingleLine().Transition(hoverFade)
+					ui.Box().Key("dot").Style(style.Width(6), style.Height(6), style.Radius(3), hoverFade,
+						style.Background(func() style.Color {
+							if on() {
+								return lvl.color(p)
+							}
+							return p.faint.Alpha(0.6)
+						}))
+					ui.Text(lvl.title()).Key("t").Style(style.FontSize(11.5), style.SingleLine(true), hoverFade,
+						style.TextColor(func() style.Color {
+							if on() {
+								return p.text
+							}
+							return p.faint
+						}))
 				})
-				if b.Clicked() {
-					l.levels ^= lvl
-				}
 			}
 		})
-		search := ui.SearchField(c.Key("query"), &l.query).Grow(1).Shrink(1).MinWidth(80).MaxWidth(320).FontSize(12).
-			Label(locales.LogFilter())
-		a.textKeys(search)
-		ui.Spacer(c)
-		ui.Text(c.Key("count"), locales.LogLines(len(l.shown))).FontSize(11.5).FontFeatures("tnum").TextColor(p.faint).SingleLine().Shrink(0).
+		search := ui.SearchField(query).Label(locales.LogFilter())
+		a.textKeys(search).Key("query").Style(style.Grow(1), style.Shrink(1), style.MinWidth(80), style.MaxWidth(320), style.FontSize(12))
+		ui.Spacer()
+		ui.Text(func() string { return locales.LogLines(len(rows.Get())) }).Key("count").
+			Style(style.FontSize(11.5), style.FontFeatures("tnum"), style.TextColor(p.faint), style.SingleLine(true), style.NoShrink(true)).
 			ContentTransition(ui.ContentTransition{Numeric: true})
-		copied := !l.copied.IsZero() && c.Now().Sub(l.copied) < 1500*time.Millisecond
-		icon, label := iconCopy, locales.LogCopy()
-		if copied {
-			icon, label = iconCheck, locales.LogCopied()
-			c.After(1500*time.Millisecond - c.Now().Sub(l.copied))
-		}
-		if a.toolButton(c, "copy", icon, label).Disabled(len(l.shown) == 0).Clicked() {
-			a.services.WriteClipboard(l.text(plugins))
-			l.copied = c.Now()
-		}
-		if a.toolButton(c, "clear", iconTrash, locales.LogClear()).Clicked() {
+		ui.DynamicOn(copied.Get, func(on bool) {
+			icon, label := iconCopy(), locales.LogCopy()
+			if on {
+				icon, label = iconCheck(), locales.LogCopied()
+			}
+			a.toolButton("copy", icon, label).Disabled(func() bool { return len(rows.Get()) == 0 }).OnClick(func() {
+				a.services.WriteClipboard(l.text(plugins))
+				copied.Set(true)
+				if cancel != nil {
+					cancel()
+				}
+				cancel = c.After(caretIdle, func() { copied.Set(false); cancel = nil })
+			})
+		})
+		a.toolButton("clear", iconTrash(), locales.LogClear()).OnClick(func() {
 			plugins.mu.Lock()
 			plugins.log.clear()
 			plugins.mu.Unlock()
@@ -1088,41 +1135,35 @@ func (a *app) logBar(c *ui.Context, l *logView) {
 			for _, other := range plugins.apps() {
 				other.invalidate()
 			}
-		}
+		})
 	})
 }
 
 // logJump is the pill over the end of the log while it is scrolled up
 // from it: a click goes back to the end, which it follows again. It
 // tells how many lines came since.
-func (a *app) logJump(c *ui.Context, l *logView, fresh int) {
+func (a *app) logJump(l *logView, fresh int) {
 	p := a.pal
 	label := locales.LogJump()
 	if fresh > 0 {
 		label = locales.LogNewLines(fresh)
 	}
-	ui.Row(c.Key("log-jump")).Absolute().Left(0).Right(0).Bottom(14).Justify(ui.Center).PassThrough().Transition(popUpPill).Children(func() {
-		b := ui.ButtonBase(c.Key("pill")).Height(28).Padding(0, 12, 0, 10).Gap(6).Radius(14).AlignItems(ui.Center).
-			Label(locales.LogJump()).Tooltip(locales.LogJump()).Background(p.fill).Shadow(0, 4, 14, 0, p.shadow)
-		switch {
-		case b.Pressed():
-			b.Background(p.fillPressed)
-		case b.Hovered():
-			b.Background(p.fillHover)
-		}
-		b.Transition(hoverFade)
+	ui.Row().Key("log-jump").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(14), style.Justify(style.Center)).PassThrough(true).Style(popUpPill).Children(func() {
+		b := ui.ButtonBase().Key("pill").Style(style.Height(28), style.Padding(0, 12, 0, 10), style.Gap(6), style.Radius(14), style.Align(style.Center), style.Background(p.fill), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: 0, Color: p.shadow})).Label(locales.LogJump()).Tooltip(locales.LogJump())
+		b.Style(style.Pressed(style.Background(p.fillPressed)), style.Hover(style.Background(p.fillHover)))
+		b.Style(hoverFade)
 		pressPose(b)
 		b.Children(func() {
-			ui.Icon(c, iconArrowDown).FontSize(13).TextColor(p.fillText)
-			ui.Text(c.Key("label"), label).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(p.fillText).SingleLine().
+			ui.Icon(iconArrowDown()).Style(style.FontSize(13), style.TextColor(p.fillText))
+			ui.Text(label).Key("label").Style(style.FontSize(12), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(p.fillText), style.SingleLine(true)).
 				ContentTransition(ui.ContentTransition{Numeric: true})
 		})
-		if b.Clicked() {
+		b.OnClick(func() {
 			l.list.ScrollToEnd()
-		}
+		})
 	})
 }
 
 // popUpPill is how the pill over the end of the log comes and goes: up a
 // little as it fades in, and down as it fades out.
-var popUpPill = ui.ElementTransition{Duration: motionShow, Colors: true, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{Y: 8}}
+var popUpPill = style.Of(ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Colors: true}), style.Enter(style.Y(8), style.Opacity(0)), style.Exit(style.Y(8), style.Opacity(0)))

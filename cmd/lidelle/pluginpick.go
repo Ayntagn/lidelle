@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/workspace"
@@ -29,7 +31,6 @@ type pluginPicker struct {
 	open        bool
 	query       string
 	sel         int
-	moved       bool
 	items       []pickItem
 	labels      []string
 	placeholder string
@@ -38,7 +39,6 @@ type pluginPicker struct {
 	shown       string
 	stale       bool
 	icon        *ui.SVG
-	list        ui.ListState
 	shook       time.Time
 	done        func(i int) // the item's index, -1 for none
 }
@@ -46,12 +46,14 @@ type pluginPicker struct {
 // openPluginPicker shows a plugin's items; done gets the index of the one
 // chosen, or -1. A box it replaces answers -1 once the new state is set.
 func (a *app) openPluginPicker(items []pickItem, placeholder string, done func(int)) {
+	a.cancelEditorFocus()
 	a.picksOpened++
-	next := pluginPicker{open: true, placeholder: placeholder, icon: iconPlug, done: done}
+	next := pluginPicker{open: true, placeholder: placeholder, icon: iconPlug(), done: done}
 	next.setItems(items)
 	if previous := a.replacePluginPicker(next); previous != nil {
 		previous(-1)
 	}
+	a.invalidate()
 }
 
 func (pk *pluginPicker) setItems(items []pickItem) {
@@ -90,90 +92,112 @@ func (a *app) closePluginPicker(chosen int) {
 	}
 }
 
-func (a *app) pluginPickerView(c *ui.Context) {
+func (a *app) pluginPickerView() {
+	ui.DynamicOn(func() int {
+		a.uiChanges()
+		if a.pluginPick.open {
+			return a.picksOpened
+		}
+		return 0
+	}, func(opened int) {
+		if opened != 0 {
+			a.mountPluginPicker(opened)
+		}
+	})
+}
+
+func (a *app) mountPluginPicker(opened int) {
+	c := ui.Current()
 	pk := &a.pluginPick
-	if !pk.open {
-		return
-	}
-	p := a.pal
-	surface := c.Theme().Surface
-	secondary := legible(p.muted, p.dark, surface, p.active.Over(surface), p.hover.Over(surface)).Mix(p.text, 0.12)
-	if pk.stale || pk.shown != pk.query {
-		q := strings.TrimSpace(pk.query)
+	query := ui.NewSignal(pk.query)
+	result := ui.NewSignalFunc([]workspace.Match(nil), nil)
+	sel := ui.NewSignal(pk.sel)
+	refresh := func() {
+		q := strings.TrimSpace(query.Peek())
 		if q == "" {
-			pk.results = pk.results[:0]
-			for i := range pk.items {
-				pk.results = append(pk.results, workspace.Match{Index: i})
+			pk.results = make([]workspace.Match, len(pk.items))
+			for i := range pk.results {
+				pk.results[i].Index = i
 			}
 		} else {
 			pk.results = workspace.Fuzzy(pk.labels, q, 200)
 		}
-		pk.shown, pk.stale, pk.sel = pk.query, false, 0
+		pk.shown, pk.stale = query.Peek(), false
+		pk.sel = 0
 		if q == "" && pk.initial > 0 && pk.initial < len(pk.results) {
-			pk.sel, pk.moved = pk.initial, true
+			pk.sel = pk.initial
+		}
+		result.Set(pk.results)
+		sel.Set(pk.sel)
+	}
+	close := func(i int) {
+		if pk.open && a.picksOpened == opened {
+			a.closePluginPicker(i)
+			a.changed()
 		}
 	}
-	// Return on nothing found shakes the box, as the palette does.
-	opened := a.picksOpened
-	choose := func(i int) {
-		if !pk.open || a.picksOpened != opened {
-			return
-		}
-		if i < 0 || i >= len(pk.results) {
+	shakeX := ui.NewAnimated(float32(0), motionAnimation(shakeFor))
+	choose := func() {
+		if i := sel.Peek(); i >= 0 && i < len(pk.results) {
+			close(pk.results[i].Index)
+		} else {
 			pk.shook = c.Now()
-			return
+			shakeX.Play(shakeFrames(0))
 		}
-		a.closePluginPicker(pk.results[i].Index)
 	}
-	// As the command palette, whose look it has.
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
-		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Width(600).MaxWidthPercent(92).Margin(titleBarH+8, 0, 0, 0).Radius(10), true).Clip()
-			shake(c, box, pk.shook)
-			box.Role(ui.RoleDialog).Label(pk.placeholder)
-			box.Children(func() {
-				ui.Row(c).Padding(10, 14).Gap(10).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
-					ui.Icon(c, pk.icon).FontSize(15).TextColor(p.muted)
-					in := a.textKeys(ui.TextInputBase(c.Key("plugin-pick-input"), &pk.query)).Grow(1).FontSize(14).AutoFocus().
-						Placeholder(pk.placeholder).Label(pk.placeholder)
-					if in.Shortcut(0, ui.KeyDown) {
-						pk.sel, pk.moved = min(pk.sel+1, len(pk.results)-1), true
+	ui.Watch(query.Get, func(q, _ string) {
+		pk.query = q
+		refresh()
+	})
+	ui.Watch(a.uiChanges, func(_, _ uint64) {
+		if pk.stale && a.picksOpened == opened {
+			refresh()
+		}
+	})
+	a.modalSheet(func() bool { close(-1); return true }, func(box ui.Element) {
+		box.Style(s.Width(600), s.Overflow(s.Clip), ui.LivePose(ui.AnimatedPose{X: shakeX})).Label(pk.placeholder)
+		box.Children(func() {
+			var list *ui.ListElement[workspace.Match, int]
+			ui.Row().Style(s.Padding(10, 14), s.Gap(10), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+				ui.Icon(pk.icon).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+				in := ui.TextInputBase(query).Placeholder(pk.placeholder).OnSubmit(choose)
+				a.textKeys(in.Element).Key("plugin-pick-input").Style(s.Grow(1), s.FontSize(14)).AutoFocus().
+					Label(pk.placeholder).OnKey(func(e ui.KeyEvent) bool {
+					step := 1
+					switch e.Key {
+					case ui.KeyUp:
+						step = -1
+					case ui.KeyDown:
+					default:
+						return false
 					}
-					if in.Shortcut(0, ui.KeyUp) {
-						pk.sel, pk.moved = max(pk.sel-1, 0), true
-					}
-					if in.Submitted() {
-						sel := pk.sel
-						a.post(func() { choose(sel) })
-					}
-				})
-				if len(pk.results) == 0 {
-					message := a.wave2bPickerEmpty()
-					if message == "" {
-						message = locales.PluginPickNoMatches()
-					}
-					ui.Text(c, message).FontSize(13).TextColor(p.muted).Padding(12, 16)
-				} else if len(pk.results) > 200 {
-					if pk.moved {
-						pk.list.ScrollIntoView(pk.sel)
-					}
-					ui.List(c.Key("plugin-pick-large-results"), &pk.list, len(pk.results), func(i int) {
-						a.pluginPickRow(c, i, pk.results[i], secondary)
-					}).Height(380).Padding(6)
-				} else {
-					ui.Scroll(c.Key("plugin-pick-results")).MaxHeight(380).Padding(6).Children(func() {
-						for i, m := range pk.results {
-							a.pluginPickRow(c, i, m, secondary)
+					if len(pk.results) != 0 {
+						pk.sel = min(max(sel.Peek()+step, 0), len(pk.results)-1)
+						sel.Set(pk.sel)
+						if list != nil {
+							list.ScrollTo(pk.sel, 0)
 						}
-					})
-				}
-				pk.moved = false
-				a.quickFooter(c, false, locales.QuickChooseAction(), "", false, false)
+					}
+					return true
+				})
 			})
-			if box.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				a.closePluginPicker(-1)
-			}
+			ui.Show(func() bool { return len(result.Get()) == 0 }, func() {
+				ui.Text(func() string {
+					a.uiChanges()
+					return cmp.Or(a.wave2bPickerEmpty(), locales.PluginPickNoMatches())
+				}).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Padding(12, 16))
+			})
+			list = ui.List(result, func(m workspace.Match) int { return m.Index }, func(m workspace.Match, row ui.ListRow) {
+				a.pluginPickRow(row.Index, m, sel, close)
+			}).Style(s.Height(func() s.Length { return s.Length(min(380, 12+40*len(result.Get()))) }), s.Padding(6)).
+				OnActivate(func(m workspace.Match) { close(m.Index) })
+			list.Element.Key("plugin-pick-results").Hidden(func() bool { return len(result.Get()) == 0 })
+			ui.Watch(sel.Get, func(i, _ int) {
+				if i >= 0 && i < len(pk.results) {
+					list.ScrollTo(i, 0)
+				}
+			})
+			a.quickFooter(false, locales.QuickChooseAction(), "", false, false)
 		})
 	})
 }
@@ -182,45 +206,31 @@ func (a *app) pluginPickerView(c *ui.Context) {
 // command of the palette is: its icon, its label with the characters the
 // query matched in the accent color, what it says beside it, and its
 // detail below.
-func (a *app) pluginPickRow(c *ui.Context, i int, m workspace.Match, secondary ui.Color) {
+func (a *app) pluginPickRow(index func() int, m workspace.Match, sel *ui.Signal[int], choose func(int)) {
 	p := a.pal
 	pk := &a.pluginPick
 	it := &pk.items[m.Index]
-	row := ui.ButtonBase(c.Key(m.Index)).MinHeight(30).Padding(5, 10).Gap(10).Radius(6).
-		Justify(ui.Start).AlignItems(ui.Center).Label(it.Label)
-	if i != pk.sel && row.Hovered() {
-		row.Background(p.hover)
-	}
-	if i == pk.sel && pk.moved {
-		row.ScrollIntoView()
-	}
-	if row.Clicked() {
-		opened := a.picksOpened
-		a.post(func() {
-			if a.picksOpened == opened {
-				a.closePluginPicker(m.Index)
-			}
-		})
-	}
-	row.Transition(hoverFade)
+	row := ui.ButtonBase().Key(m.Index).Style(s.MinHeight(30), s.Padding(5, 10), s.Gap(10), s.Radius(6), s.Justify(s.Start), s.Align(s.Center)).Label(it.Label)
+	secondary := legible(p.muted, p.dark, p.surface, p.active.Over(p.surface), p.hover.Over(p.surface)).Mix(p.text, 0.12)
+	row.Style(hoverFade, s.Hover(s.Background(p.hover))).OnClick(func() { choose(m.Index) })
 	row.Children(func() {
-		a.pickMark(c, i == pk.sel)
+		ui.Show(func() bool { return index() == sel.Get() }, func() { a.pickMark(true) })
 		if it.icon != nil {
-			ui.Icon(c, it.icon).FontSize(14).TextColor(secondary).Shrink(0)
+			ui.Icon(it.icon).Style(s.FontSize(14), s.TextColor(secondary), s.NoShrink(true))
 		}
-		ui.Column(c).Gap(1).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Baseline).Children(func() {
-				ui.RichText(c, a.matchSpans(it.Label, 0, m.Positions, p.text)...).FontSize(13).SingleLine().Shrink(0)
+		ui.Column().Style(s.Gap(1), s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+				ui.Spans(a.matchSpans(it.Label, 0, m.Positions, p.text)).Style(s.FontSize(13), s.SingleLine(true), s.NoShrink(true))
 				if it.Description != "" {
-					ui.Text(c, it.Description).FontSize(12).TextColor(secondary).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(it.Description).Style(s.FontSize(12), s.TextColor(secondary), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				}
 			})
 			if it.Detail != "" {
-				ui.Text(c, it.Detail).FontSize(11.5).TextColor(secondary).SingleLine()
+				ui.Text(it.Detail).Style(s.FontSize(11.5), s.TextColor(secondary), s.SingleLine(true))
 			}
 		})
 		if it.current {
-			ui.Icon(c, iconCheck).FontSize(14).TextColor(p.accent).Shrink(0)
+			ui.Icon(iconCheck()).Style(s.FontSize(14), s.TextColor(p.accent), s.NoShrink(true))
 		}
 	})
 }
@@ -230,83 +240,83 @@ func (a *app) pluginPickRow(c *ui.Context, i int, m workspace.Match, secondary u
 func namedIcon(name string) *ui.SVG {
 	switch strings.ToLower(name) {
 	case "check", "done":
-		return iconCheck
+		return iconCheck()
 	case "x", "close":
-		return iconX
+		return iconX()
 	case "plus", "add":
-		return iconPlus
+		return iconPlus()
 	case "minus":
-		return iconMinus
+		return iconMinus()
 	case "file":
-		return iconFile
+		return iconFile()
 	case "code", "file-code":
-		return iconFileCode
+		return iconFileCode()
 	case "text", "file-text":
-		return iconFileText
+		return iconFileText()
 	case "folder":
-		return iconFolder
+		return iconFolder()
 	case "search":
-		return iconSearch
+		return iconSearch()
 	case "star":
-		return iconStar
+		return iconStar()
 	case "info":
-		return iconInfo
+		return iconInfo()
 	case "warning", "alert":
-		return iconTriangleAlert
+		return iconTriangleAlert()
 	case "error":
-		return iconOctagonAlert
+		return iconOctagonAlert()
 	case "trash", "delete":
-		return iconTrash
+		return iconTrash()
 	case "refresh", "reload":
-		return iconRefresh
+		return iconRefresh()
 	case "settings", "gear":
-		return iconSettings
+		return iconSettings()
 	case "terminal":
-		return iconTerminal
+		return iconTerminal()
 	case "branch", "git":
-		return iconBranch
+		return iconBranch()
 	case "commit":
-		return iconCommit
+		return iconCommit()
 	case "tag":
-		return iconTag
+		return iconTag()
 	case "clock", "time":
-		return iconClock
+		return iconClock()
 	case "lightbulb", "idea":
-		return iconLightbulb
+		return iconLightbulb()
 	case "sparkles", "ai":
-		return iconSparkles
+		return iconSparkles()
 	case "comment", "message":
-		return iconComment
+		return iconComment()
 	case "copy":
-		return iconCopy
+		return iconCopy()
 	case "external", "link":
-		return iconExternal
+		return iconExternal()
 	case "pencil", "edit":
-		return iconPencil
+		return iconPencil()
 	case "list", "tree":
-		return iconListTree
+		return iconListTree()
 	case "function":
-		return iconFunction
+		return iconFunction()
 	case "hash":
-		return iconHash
+		return iconHash()
 	case "lock":
-		return iconLock
+		return iconLock()
 	case "server":
-		return iconServer
+		return iconServer()
 	case "cloud":
-		return iconCloud
+		return iconCloud()
 	case "send":
-		return iconSend
+		return iconSend()
 	case "keyboard":
-		return iconKeyboard
+		return iconKeyboard()
 	case "box", "package":
-		return iconBox
+		return iconBox()
 	case "braces", "json":
-		return iconBraces
+		return iconBraces()
 	case "download":
-		return iconDownload
+		return iconDownload()
 	case "image":
-		return iconImage
+		return iconImage()
 	}
-	return iconPlug
+	return iconPlug()
 }

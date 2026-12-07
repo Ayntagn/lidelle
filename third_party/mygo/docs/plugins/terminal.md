@@ -15,6 +15,7 @@ Make a terminal, which starts its program, and show it in a window:
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,8 +27,8 @@ func main() {
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Terminal",
-			Content: ui.View(func(c *ui.Context) {
-				terminal.View(c, term).Fill().AutoFocus()
+			Content: ui.View(func() {
+				terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
 			}),
 		})
 		win.OnClosed(func() { term.Close() })
@@ -41,8 +42,9 @@ func main() {
 The [terminal example](../../examples/terminal) shows this app. Its window
 uses the shell's title and closes when the shell exits.
 
-`terminal.View` is an element like any other: size it with `Fill` or
-`Grow`, and put it next to other elements, as in a pane of an editor. Its
+`terminal.View` is an element like any other: size it with `Style`
+(`s.Width(s.Fill)`, `s.Height(s.Fill)`, or `Grow`), and put it next to other
+elements, as in a pane of an editor. Its
 size sets the terminal's, in cells of its font, and a click gives it the
 keyboard focus. A terminal shows in one view at a time. Its program starts
 once a view first shows it, so that it draws its first screen at the
@@ -62,7 +64,9 @@ The terminal does what terminal apps do:
   screen of full-screen programs;
 - the keyboard as programs ask: legacy sequences, xterm's modifyOtherKeys
   or the Kitty keyboard protocol, and input methods, which compose at the
-  cursor;
+  cursor. In legacy sequences Ctrl+I, Ctrl+M and Ctrl+[ send Tab, Enter
+  and Esc, as in xterm, where Ghostty sends fixterms' CSI u, which
+  shells don't read;
 - mouse reports, focus reports, bracketed paste, synchronized output,
   hyperlinks (OSC 8), the title (OSC 0 and 2), the working directory
   (OSC 7), copying to and reading the clipboard (OSC 52, OSC 5522) as the
@@ -74,10 +78,25 @@ The terminal does what terminal apps do:
 
 - **Selecting** with the pointer works as in Ghostty: a drag selects
   cells, a double click words and a triple click lines, and dragging past
-  the top or the bottom scrolls. Option (Alt elsewhere) drags a rectangle.
+  the top or the bottom scrolls. Option (Alt elsewhere) drags a rectangle
+  (from off a shell's command, where Option+click moves the cursor).
   Shift-click extends an existing selection from its original anchor;
   subsequent Shift-clicks can extend or shrink it, including across lines.
   While a program takes the mouse, as editors do, Shift selects.
+- **Moving the cursor**: Option+click (Alt+click elsewhere) on the
+  command being typed at a shell's prompt moves the shell's cursor to the
+  clicked cell, as in Ghostty and kitty, even on a command that wraps over
+  rows: the terminal sends the Left or Right arrows that take the cursor
+  there (in the application's mode, `ESC O`, when the shell set DECCKM).
+  A click past the end of the command moves to its end and no further, so
+  that a Right arrow does not accept a suggestion (zsh-autosuggestions,
+  fish). It takes a shell that marks its prompt with OSC 133 (shell
+  integration, as Ghostty's, kitty's or the shell's own). Without it, off
+  the command, on a full-screen program's screen and while the view shows
+  the scrollback, Option+click and Option drags select as before; on the
+  command, the click is the cursor's, so a rectangle starts off it. A
+  `Mirror` marks the prompt's rows for the other terminal too, where a
+  click works the same.
 - **The pointer** is Ghostty's: the I-beam over a shell, the arrow while a
   program takes the mouse (the I-beam again while Shift is held, as Shift
   selects then), and the shape a program asks for with OSC 22 (`pointer`,
@@ -105,7 +124,7 @@ The terminal does what terminal apps do:
   and is refused by default, with an empty clipboard for OSC 52 and an
   EPERM status for OSC 5522; `ClipboardRead` allows it or asks the app
   first (see [Options](#options)). The clipboard is read, and the answer
-  written, on the main thread as the view builds a frame, so what the
+  written, on the main thread when the view refreshes, so what the
   program reads is what the clipboard held then, not when it asked.
 - **Scrolling**: the wheel and the touchpad scroll the scrollback, as do
   Shift+Page Up and Shift+Page Down. Full-screen programs get the wheel as
@@ -117,10 +136,11 @@ The terminal does what terminal apps do:
 - **Links**: Command+click (Control+click elsewhere) opens a hyperlink a
   program printed (OSC 8), or a URL printed as text, even while a program
   takes the mouse; the pointer is a hand over them while Command is held.
-- Shortcuts of the app come first: Command shortcuts on macOS are never
-  sent to the program, and keys that the window or an element around the
-  terminal handles with `Shortcut`, or that a menu of the app has as its
-  key equivalent on macOS, go there.
+- The terminal comes before the app's shortcuts: a key goes to `OnKey`,
+  the keybinds and the program, and only the keys they leave go on to the
+  window's shortcuts (`ui.Shortcut`). Command keys on macOS other than
+  the keybinds' are never sent to the program, and go to the app's
+  shortcuts and menus.
 
 ## Options
 
@@ -141,6 +161,18 @@ term, err := terminal.New(terminal.Options{
   shell (`-zsh`), as terminal apps start it, so that it reads the user's
   profile: `$SHELL`, else `/bin/zsh` on macOS and `/bin/sh` elsewhere, and
   PowerShell on Windows.
+- `ShellIntegration: true` enables zsh prompt integration. A temporary
+  `.zshenv` restores the original `ZDOTDIR` before sourcing the user's startup
+  files and installs OSC 133 prompt markers after the user's prompt theme.
+  Powerlevel10k is asked to emit its own markers for asynchronous redraws.
+  When columns change, the marked prompt is cleared at its old width before
+  reflow, and zsh redraws it after `SIGWINCH`; right and multiline prompts
+  therefore do not accumulate in the scrollback. Command output and alternate
+  screens retain their normal resize behavior. The user's files are never
+  modified, temporary files are removed when the terminal exits or closes,
+  and other local shells are unchanged. With `Conn`, the source must provide
+  OSC 133 markers and redraw its prompt on resize; the plugin does not inject
+  shell startup configuration into remote sessions. Integration is off by default.
 - `Env` adds to the environment, which has `TERM=xterm-256color`,
   `COLORTERM=truecolor`, and `LANG=en_US.UTF-8` when no locale is set, as
   for apps started from the Finder.
@@ -157,6 +189,12 @@ term, err := terminal.New(terminal.Options{
 - `Cursor` and `NoBlink` set the cursor, which programs may change.
 - `Scrollback` is about how many bytes of output to keep above the
   screen: 10 MB by default, none when negative.
+- `ScrollMultiplier` scales scrolling, as Ghostty's
+  `mouse-scroll-multiplier`: `Discrete` is the rows a notch of a mouse
+  wheel scrolls (3 by default; on Windows it scales the "lines to scroll"
+  setting as 3 would be the setting's), and `Precision` scales a
+  touchpad's distance (1 by default). `SetScrollMultiplier` changes it in
+  a running terminal.
 - `MinimumContrast` is the least contrast text has with its background,
   as Ghostty's `minimum-contrast`: a WCAG ratio from 1 (none, the
   default) to 21. Text with less, as a program's light gray on a light
@@ -185,7 +223,8 @@ term, err := terminal.New(terminal.Options{
   })
   ```
 - `OptionAsAlt` makes Option on macOS the Alt key of programs (Meta),
-  instead of the key typing accented letters.
+  instead of the key typing accented letters: Option-E sends Esc and e,
+  without the ´ it types otherwise.
 - `CopyOnSelect: terminal.CopyOnSelectClipboard` copies the selection to
   the clipboard as the pointer ends it, and as Select All makes it, as
   Ghostty's `copy-on-select = clipboard`. Ghostty's `primary`, Linux's
@@ -207,8 +246,8 @@ term, err := terminal.New(terminal.Options{
   (Ghostty asks by default, but a terminal that asks needs a view), or
   `ClipboardAllow` to answer with what the clipboard holds, or
   `ClipboardAsk` to ask the app first. The clipboard is read and the
-  answer written on the main thread, as the view builds its next frame,
-  which is also the frame the terminal's own prompt shows in: a read of a
+  answer written on the main thread when the view refreshes,
+  which is also when the terminal's own prompt shows: a read of a
   terminal no view shows waits, and one of a closed terminal is never
   answered.
 - `OnClipboardRequest` asks the app before a program reads the clipboard,
@@ -267,11 +306,18 @@ term, err := terminal.New(terminal.Options{
   before `win`, and `close(ready)` once `NewWindow` set `win`). `Done` is
   closed once the program exited, and `ExitCode` returns its code (-1 for
   a program that could not start); the terminal then shows "[Process
-  exited]".
+  exited]" ("[Disconnected]" with `Conn`).
+- `NoExitMessage` leaves that line out, for an app that tells of the end
+  in its own way, or closes the view: `OnExit`, `Done` and `ExitCode` are
+  the same either way.
 - `OpenLink` takes the links Command+click opens, on the main thread,
   and with it file paths printed as text too (`/abs/path`, `~/notes.md`,
-  `./a.go`, `src/app.go:12:3`, `main.go:250`), as printed: a relative
-  path is the program's, as of `Dir`. It reports whether it opened the
+  `./a.go`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,
+  `D:\dev\main.go` and `C:/Users/me/a.png` from their drive,
+  `app.go#L12C3`, a quoted path with spaces, a path in Chinese prose with
+  no space around it), the place in the file as `path:line:col` however
+  it was printed, and without the quotes: a relative path is the
+  program's, as of `Dir`. It reports whether it opened the
   link; a hyperlink or a URL it leaves opens with the system, as every one
   does without `OpenLink`. An app opens a remote shell's paths in a
   preview of its own this way, rather than the system opening them
@@ -379,9 +425,9 @@ menu's Clear does it too; `Terminal.ClearScreen` does the same from code,
 and `Terminal.ClearScrollback` clears the scrollback alone.
 `ActionIgnore` takes the key and does nothing.
 
-A key goes first to the app's shortcuts, then to `OnKey`, then to the
-keybinds, then to the program. The context menu shows the keys bound to
-its items.
+A key goes first to `OnKey`, then to the keybinds, then to the program;
+the keys they leave go on to the window's shortcuts. The context menu
+shows the keys bound to its items.
 
 ## Fonts
 
@@ -393,12 +439,13 @@ term, err := terminal.New(terminal.Options{Font: terminal.Font{
 	Size:       14,                                  // DIPs, 13 when zero
 	Weight:     500,                                 // 400 when zero
 	Features:   []string{"-calt", "+ss01"},          // as Ghostty's font-feature
+	CellWidth:  1.03,                                // wider cells, unchanged glyph size
 	LineHeight: 1.2,                                 // as adjust-cell-height = 20%
 	Thicken:    true,                                // as font-thicken, on macOS
 }})
 ```
 
-- `Family` is a list of families, as `ui.Element.Font` takes it: the
+- `Family` is a list of families, as `s.Font` takes it: the
   system's monospaced font when empty. Characters the fonts lack come
   from the system's fallback fonts. A font the app carries, rather than
   one the user installed, is added with `ui.RegisterFont`, its styles
@@ -419,7 +466,16 @@ term, err := terminal.New(terminal.Options{Font: terminal.Font{
 - `Features` turn OpenType features on and off: `"ss01"` or `"+ss01"` on,
   `"calt=0"` or `"-calt"` off, `"cv05=2"` an alternate. Coding fonts make
   most of their ligatures with `calt`, the others with `liga`; a ligature
-  spans the cells of its characters.
+  spans the cells of its characters. On macOS, kerning is off unless the
+  list names `kern`, so that each character keeps its place in its cells;
+  `"+kern"` keeps the font's.
+- `CellWidth` multiplies the font's horizontal advance to size columns,
+  without scaling glyphs or changing row height. Zero or less means `1`;
+  `1.03` requests 3% wider cells, and below `1` glyphs overlap. Cell
+  widths round to whole display pixels, so small increments can share a
+  width or jump a pixel. Wide characters, the cursor, selection, mouse
+  reports and box drawing all follow the adjusted grid; glyphs too wide
+  for a cell, as emoji are, shrink to the font's own cell width.
 - `LineHeight` makes rows taller or shorter than the font's line height,
   with the text centered in them; box drawing still joins.
 - `Thicken` draws text with a thicker stroke, with Core Text's font
@@ -448,8 +504,9 @@ term, err := terminal.New(terminal.Options{
 ```
 
 As in Ghostty, a theme file of the user's in Ghostty's themes directory
-(`$XDG_CONFIG_HOME/ghostty/themes`, `~/.config/ghostty/themes` by default)
-comes first, and an absolute path names a theme file.
+(`$XDG_CONFIG_HOME/ghostty/themes`, `~/.config/ghostty/themes` by default,
+with `%LOCALAPPDATA%\ghostty\themes` read before it on Windows) comes
+first, and an absolute path names a theme file.
 `terminal.GhosttyThemes()` lists the names, the user's themes with
 Ghostty's, for a picker, and `terminal.ParseGhosttyTheme` reads a theme in
 Ghostty's format from bytes:
@@ -515,8 +572,8 @@ The terminal's methods are safe from any goroutine:
   `Text` (the screen and its scrollback) read the terminal.
 - `HoveredLink` returns the link Command (Control elsewhere) is held over
   in the view, as `OpenLink` takes it, whether it is a file path, and the
-  rectangle of its cells relative to the view: read it after `View` to
-  show a preview of the link over the view.
+  rectangle of its cells relative to the view; `Options.OnHoverLink`
+  tells it as it changes, to show a preview of the link over the view.
 - `SetFont` and `SetTheme` change the font and the colors; `SetFont` also
   sets the size a zoom resets to, and drops the zoom.
 - `Resize` sets the size of a terminal no view shows, and `Snapshot`
@@ -550,8 +607,9 @@ before to what the server's shows now. The window's terminal reads them from
 its `Conn` as if a program wrote them, and shows the server's screen and
 scrollback cell for cell, with its cursor and the modes that change what it
 sends (the cursor keys', the keyboard protocols', the mouse's, bracketed
-paste) and the colors programs set (OSC 4, 10, 11, 12), while it still selects, copies, opens links and composes as any
-terminal does. It never lays out a program's output itself, so it cannot
+paste), the colors programs set (OSC 4, 10, 11, 12) and the rows of a
+shell's prompt (OSC 133), while it still selects, copies, opens links,
+composes and moves the shell's cursor on Option+click as any terminal does. It never lays out a program's output itself, so it cannot
 come to show something else: a window fed the program's output from a
 snapshot of the server's screen can, as programs that redraw by moving the
 cursor relative to where it is show, as agents' interfaces do.
@@ -677,7 +735,10 @@ func TestShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 640, 400)
+	tt := ui.NewTester(func() {
+		terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
+	}, 640, 400)
+	tt.Frame() // the view refreshes from what it laid out
 	tt.Type("echo hello")
 	tt.Key(0, ui.KeyEnter)
 	for !strings.Contains(term.Text(), "\nhello") {

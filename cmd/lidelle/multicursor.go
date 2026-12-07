@@ -925,7 +925,7 @@ func spansText(snap ui.TextSnapshot, all []cursor) (text string, lines bool) {
 func (a *app) copySpans(d *editor) {
 	all, _ := d.spans()
 	text, _ := spansText(d.buf.Snapshot(), all)
-	a.services.WriteClipboard(text)
+	a.services.Clipboard().SetText(text)
 }
 
 // cutSpans cuts the selections, or the lines of the carets when all are
@@ -937,7 +937,7 @@ func (a *app) cutSpans(d *editor) {
 	if d.locked() {
 		return
 	}
-	a.services.WriteClipboard(text)
+	a.services.Clipboard().SetText(text)
 	if !lines {
 		d.editSpans(all, p, stepOwn, func(s cursor) spanEdit { return spanEdit{start: s.start(), end: s.end()} })
 		return
@@ -1520,7 +1520,7 @@ func (a *app) otherCarets(d *editor, snap ui.TextSnapshot, first, last, caretLin
 func (a *app) pointAt(d *editor, x, y float32) (line int, lx float32) {
 	snap := d.buf.Snapshot()
 	g := a.geometry(d, snap.LineCount())
-	at := y + d.vscroll.Y - editorPadY
+	at := y + d.vscroll.Y() - editorPadY
 	line = min(max(g.at(at), 0), snap.LineCount()-1)
 	lx = x - d.textX
 	if xs := d.rows.rowStarts(line); len(xs) > 1 && a.font.lineH > 0 {
@@ -1561,7 +1561,7 @@ func (a *app) multiPointer(d *editor, ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		d.mdrag = nil
-		inText := ev.X-d.hscroll.X >= d.gutterW && ev.Y >= float32(len(d.sticky))*a.font.lineH
+		inText := ev.X-d.hscroll.X() >= d.gutterW && ev.Y >= float32(len(d.sticky))*a.font.lineH
 		add := ev.Button == 0 && ev.Mods == ui.Alt
 		column := ev.Button == 0 && ev.Mods == ui.Shift|ui.Alt || ev.Button == 2 && ev.Mods&^ui.Shift == 0
 		if !inText || !(add || column) || !a.multiOK(d) {
@@ -1585,7 +1585,7 @@ func (a *app) multiPointer(d *editor, ev ui.InputEvent) bool {
 		d.focusNext = true
 		a.invalidate()
 		return true
-	case ui.InputPointerMove:
+	case editorPointerMove:
 		md := d.mdrag
 		if md == nil {
 			return false

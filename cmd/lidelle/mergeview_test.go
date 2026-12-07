@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	gitpkg "lidelle/internal/git"
@@ -490,7 +491,7 @@ func TestMergeViewTypeResult(t *testing.T) {
 	v := hs.mergeOf()
 	// Typing in the result pane edits the result: the conflict's lines
 	// become lines of its own, and the regions follow the text.
-	v.panes[1].scroll.Focus()
+	v.panes[1].area.Focus()
 	hs.settle()
 	hs.tt.Type("edit ")
 	hs.settle()
@@ -1399,18 +1400,18 @@ func TestMergeSyncScrollFollows(t *testing.T) {
 	a := hs.a
 	lineH := a.font.lineH
 	mid := func(k int) int {
-		return int((v.panes[k].scroll.Y + v.panes[k].viewH/2 - editorPadY) / lineH)
+		return int((v.panes[k].scroll.Y() + v.panes[k].viewH/2 - editorPadY) / lineH)
 	}
 	// Scroll ours deep, where the texts have diverged and the mapping is
 	// not one to one: the result lands on the line ours maps to, theirs
 	// on the line that maps back to it, and none stands pinned at the
 	// top.
-	v.panes[0].scroll.Y = 45 * lineH
+	v.panes[0].scroll.ScrollTo(v.panes[0].scroll.X(), 45*lineH)
 	hs.settle()
 	if mid(0) < 40 {
 		t.Fatalf("ours stands at line %d, the scroll did not take", mid(0))
 	}
-	if v.panes[1].scroll.Y <= 0 {
+	if v.panes[1].scroll.Y() <= 0 {
 		t.Error("the result pane stands pinned at the top while ours scrolled")
 	}
 	// A follower stands where the mapping puts it, clamped to its own
@@ -1432,9 +1433,9 @@ func TestMergeSyncScrollFollows(t *testing.T) {
 		t.Errorf("theirs' middle line %d does not stand across the result's %.0f (want %d, clamped of %.0f)", mid(2), res, want, at2)
 	}
 	// Scrolling the result leads the sides the same way.
-	v.panes[1].scroll.Y = 30 * lineH
+	v.panes[1].scroll.ScrollTo(v.panes[1].scroll.X(), 30*lineH)
 	hs.settle()
-	if v.panes[0].scroll.Y == 45*lineH {
+	if v.panes[0].scroll.Y() == 45*lineH {
 		t.Error("ours did not follow the result")
 	}
 	at0 := mapMergeLine(v.pairHunks(0), float32(mid(1)), true)
@@ -1729,7 +1730,7 @@ func TestMergePaneWrapChoosesRegion(t *testing.T) {
 	// first row still finds it. chooseMergeLine takes the pointer's place
 	// in the pane: the scroll and the padding come off inside it.
 	v.chosen = -1
-	y := a.mergeGeometry(v, 0).top(2) + a.font.lineH/2 - v.panes[0].scroll.Y + editorPadY
+	y := a.mergeGeometry(v, 0).top(2) + a.font.lineH/2 - v.panes[0].scroll.Y() + editorPadY
 	a.chooseMergeLine(v, 0, y)
 	if v.chosen != 0 {
 		t.Fatalf("a click on line 2 chose region %d, want 0", v.chosen)
@@ -1846,14 +1847,14 @@ func TestMergeSyncScrollFollowsWrapped(t *testing.T) {
 	a.toggleWordWrap()
 	hs.settle()
 	midAt := func(k int) float32 {
-		return a.mergeGeometry(v, k).atF(v.panes[k].scroll.Y + v.panes[k].viewH/2 - editorPadY)
+		return a.mergeGeometry(v, k).atF(v.panes[k].scroll.Y() + v.panes[k].viewH/2 - editorPadY)
 	}
 	// Scroll ours so the middle of its view stands in the long stretch,
 	// well past the conflict and well before the end, where the follower
 	// takes the anchor unhindered: ours' line there maps two lines on in
 	// the result and four on in theirs.
 	g := a.mergeGeometry(v, 0)
-	v.panes[0].scroll.Y = editorPadY + g.top(20) - v.panes[0].viewH/2
+	v.panes[0].scroll.ScrollTo(v.panes[0].scroll.X(), editorPadY+g.top(20)-v.panes[0].viewH/2)
 	hs.settle()
 	if at := midAt(0); at < 19 || at > 21 {
 		t.Fatalf("ours stands at line %v, the scroll did not take", at)
@@ -1868,9 +1869,9 @@ func TestMergeSyncScrollFollowsWrapped(t *testing.T) {
 	}
 	// Scrolling the result leads the sides the same way.
 	g1 := a.mergeGeometry(v, 1)
-	v.panes[1].scroll.Y = editorPadY + g1.top(24) - v.panes[1].viewH/2
+	v.panes[1].scroll.ScrollTo(v.panes[1].scroll.X(), editorPadY+g1.top(24)-v.panes[1].viewH/2)
 	hs.settle()
-	if v.panes[0].scroll.Y == editorPadY+g.top(20)-v.panes[0].viewH/2 {
+	if v.panes[0].scroll.Y() == editorPadY+g.top(20)-v.panes[0].viewH/2 {
 		t.Error("ours did not follow the result")
 	}
 	res = midAt(1)
@@ -1885,12 +1886,12 @@ func TestMergeSyncScrollFollowsWrapped(t *testing.T) {
 	// At the very top the mapped line goes negative: the followers rest
 	// at the top too, their first line across the leader's, not one pad
 	// below it.
-	v.panes[0].scroll.Y = 0
+	v.panes[0].scroll.ScrollTo(v.panes[0].scroll.X(), 0)
 	hs.settle()
-	if y := v.panes[1].scroll.Y; y != 0 {
+	if y := v.panes[1].scroll.Y(); y != 0 {
 		t.Errorf("the result rests at %v with ours at the top, want 0", y)
 	}
-	if y := v.panes[2].scroll.Y; y != 0 {
+	if y := v.panes[2].scroll.Y(); y != 0 {
 		t.Errorf("theirs rests at %v with ours at the top, want 0", y)
 	}
 }
@@ -1933,7 +1934,7 @@ func TestMergeGutterButtonChoosesWrapped(t *testing.T) {
 	g := a.mergeGeometry(v, 0)
 	lo, hi := v.regionLines(v.regions[1], 0)
 	mid := (g.top(lo) + g.top(hi)) / 2
-	v.panes[0].scroll.Y = max(0, editorPadY+mid-v.panes[0].viewH/2)
+	v.panes[0].scroll.ScrollTo(v.panes[0].scroll.X(), max(0, editorPadY+mid-v.panes[0].viewH/2))
 	hs.settle()
 	for i, r := range v.regions {
 		if st := v.stateOf(r); st != regionUndecided {
@@ -1986,7 +1987,7 @@ func TestMergeGutterButtonSurvivesTallConflict(t *testing.T) {
 	// bottom, and the buttons used to be culled away with it.
 	lo, _ := v.regionLines(v.regions[0], 0)
 	g := a.mergeGeometry(v, 0)
-	v.panes[0].scroll.Y = max(0, editorPadY+g.top(lo))
+	v.panes[0].scroll.ScrollTo(v.panes[0].scroll.X(), max(0, editorPadY+g.top(lo)))
 	hs.settle()
 	if st := v.stateOf(v.regions[0]); st != regionUndecided {
 		t.Fatalf("the conflict stands %v before the click", st)
@@ -2015,8 +2016,8 @@ func TestMergeResultScrollsSideways(t *testing.T) {
 	}
 	hs.tt.Scroll(r.X+r.W/2, r.Y+r.H+120, 90, 0)
 	hs.settle()
-	if v.panes[1].hscroll.X <= 0 {
-		t.Errorf("the result pane stands at %v after a sideways swipe", v.panes[1].hscroll.X)
+	if v.panes[1].hscroll.X() <= 0 {
+		t.Errorf("the result pane stands at %v after a sideways swipe", v.panes[1].hscroll.X())
 	}
 }
 
@@ -2048,7 +2049,7 @@ func TestMergePaneWrapLaysOutViewFirst(t *testing.T) {
 	a := hs.a
 	// Anchor the view at the top of the file: the sweep starts from the
 	// view as the last frame drew it.
-	v.panes[0].scroll.Y = 0
+	v.panes[0].scroll.ScrollTo(v.panes[0].scroll.X(), 0)
 	hs.settle()
 	a.toggleWordWrap()
 	hs.settle()
@@ -2092,28 +2093,33 @@ func TestMergePaneWrapLaysOutViewFirst(t *testing.T) {
 func TestSwipeSideways(t *testing.T) {
 	hs := newHarness(t, true)
 	a := hs.a
-	s := &ui.ScrollState{MaxX: 100}
-	if !a.swipeSideways(s, ui.InputEvent{Kind: ui.InputScroll, DX: 30, DY: 2}) {
+	s := ui.NewScrollState()
+	tt := newUITester(func() {
+		ui.ScrollView().TrackScroll(s).Style(style.Width(100), style.Height(50), style.Overflow(style.ScrollX)).Children(func() {
+			ui.Box().Style(style.Width(200), style.Height(20), style.NoShrink(true))
+		})
+	}, 100, 50)
+	if !a.swipeSideways(s, ui.ScrollEvent{DX: 30, DY: 2}) {
 		t.Fatal("a sideways swipe was not taken")
 	}
-	if s.X != 30 {
-		t.Fatalf("the swipe stood the scroll at %v, want 30", s.X)
+	tt.Frame()
+	if s.X() != 30 {
+		t.Fatalf("the swipe stood the scroll at %v, want 30", s.X())
 	}
-	if a.swipeSideways(s, ui.InputEvent{Kind: ui.InputScroll, DX: 2, DY: 30}) {
+	if a.swipeSideways(s, ui.ScrollEvent{DX: 2, DY: 30}) {
 		t.Error("a mostly vertical swipe was taken")
 	}
-	if a.swipeSideways(s, ui.InputEvent{Kind: ui.InputScroll, DX: 30, DY: 2, Mods: ui.Shift}) {
+	if a.swipeSideways(s, ui.ScrollEvent{DX: 30, DY: 2, Mods: ui.Shift}) {
 		t.Error("a Shift+wheel was taken")
 	}
-	if a.swipeSideways(s, ui.InputEvent{Kind: ui.InputPointerDown, DX: 30, DY: 2}) {
-		t.Error("a pointer event was taken")
+	a.swipeSideways(s, ui.ScrollEvent{DX: 500})
+	tt.Frame()
+	if s.X() != 100 {
+		t.Fatalf("the swipe ran past the end: %v, want 100", s.X())
 	}
-	a.swipeSideways(s, ui.InputEvent{Kind: ui.InputScroll, DX: 500})
-	if s.X != 100 {
-		t.Fatalf("the swipe ran past the end: %v, want 100", s.X)
-	}
-	a.swipeSideways(s, ui.InputEvent{Kind: ui.InputScroll, DX: -500})
-	if s.X != 0 {
-		t.Fatalf("the swipe ran before the start: %v, want 0", s.X)
+	a.swipeSideways(s, ui.ScrollEvent{DX: -500})
+	tt.Frame()
+	if s.X() != 0 {
+		t.Fatalf("the swipe ran before the start: %v, want 0", s.X())
 	}
 }

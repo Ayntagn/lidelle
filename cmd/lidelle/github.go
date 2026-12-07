@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"lidelle/internal/bg"
 	"lidelle/internal/git"
@@ -72,11 +73,12 @@ type ghAsked struct {
 // githubPanel is the GitHub view of the sidebar: its query, its list and
 // the row chosen, and the sections folded.
 type githubPanel struct {
-	query     string
-	input     ui.Handle
-	list      ui.ListState
-	row       int
-	collapsed map[string]bool
+	query      string
+	focusQuery bool
+	input      ui.Element
+	list       *ui.ListElement[ghRow, string]
+	row        int
+	collapsed  map[string]bool
 	// skeleton is set while the shapes of the rows show, for the rows to
 	// fade in over them from cameAt.
 	skeleton bool
@@ -103,7 +105,7 @@ type githubPanel struct {
 	// their rows' keys, none for the item chosen alone; anchor is the one
 	// Shift chooses from, and cursor the choice they were chosen with,
 	// which, moved otherwise, lets them go. As in Sessions.
-	selection      ui.Selection[string]
+	selection      *ui.Set[string]
 	anchor, cursor string
 	// scrolledAt is when the list last scrolled: its rows show no card
 	// until it has rested for scmScrollQuiet.
@@ -132,6 +134,13 @@ type githubPanel struct {
 	gapKey   string
 	gapAt    time.Time
 	gapGone  bool
+}
+
+func (gp *githubPanel) selectedRows() *ui.Set[string] {
+	if gp.selection == nil {
+		gp.selection = ui.NewSet[string]()
+	}
+	return gp.selection
 }
 
 // ghChecksWere is how the checks of a pull request were before a refresh
@@ -213,8 +222,13 @@ func (a *app) showGitHub() {
 	}
 	a.window.SidebarClosed, a.window.SidebarView = false, "github"
 	a.settings.Changed()
-	a.github.input.Focus()
+	if a.github.input.Valid() {
+		a.github.input.Focus()
+	} else {
+		a.github.focusQuery = true
+	}
 	a.repository().git.gh.poll.Expire()
+	a.changed()
 }
 
 // refreshGitHub asks GitHub in the background for the issues and pull
@@ -634,7 +648,7 @@ func (gp *githubPanel) selectGitHubRow(rows []ghRow, i int, mods ui.Modifiers) {
 	}
 	k := rows[i].key
 	anchor := -1
-	if gp.selection.Len() > 0 {
+	if gp.selectedRows().Len() > 0 {
 		for j, r := range rows {
 			if r.key == gp.anchor && r.item != nil {
 				anchor = j
@@ -647,25 +661,25 @@ func (gp *githubPanel) selectGitHubRow(rows []ghRow, i int, mods ui.Modifiers) {
 	}
 	switch {
 	case mods&ui.Shift != 0 && anchor >= 0:
-		gp.selection.Clear()
+		gp.selectedRows().Clear()
 		for j := min(anchor, i); j <= max(anchor, i); j++ {
 			if rows[j].item != nil && rows[j].gone.IsZero() {
-				gp.selection.Add(rows[j].key)
+				gp.selectedRows().Add(rows[j].key)
 			}
 		}
 		gp.anchor = rows[anchor].key
 	case mods&ui.Cmd != 0:
-		if gp.selection.Len() == 0 && anchor >= 0 {
-			gp.selection.Add(rows[anchor].key)
+		if gp.selectedRows().Len() == 0 && anchor >= 0 {
+			gp.selectedRows().Add(rows[anchor].key)
 		}
-		if gp.selection.Has(k) {
-			gp.selection.Remove(k)
+		if gp.selectedRows().Has(k) {
+			gp.selectedRows().Delete(k)
 		} else {
-			gp.selection.Add(k)
+			gp.selectedRows().Add(k)
 		}
 		gp.anchor = k
 	default:
-		gp.selection.Clear()
+		gp.selectedRows().Clear()
 		gp.anchor = k
 	}
 	if mods&(ui.Shift|ui.Cmd) != 0 {
@@ -677,14 +691,14 @@ func (gp *githubPanel) selectGitHubRow(rows []ghRow, i int, mods ui.Modifiers) {
 // selectAllGitHub chooses every issue and pull request of rows, the
 // choice staying where it is.
 func (gp *githubPanel) selectAllGitHub(rows []ghRow) {
-	gp.selection.Clear()
+	gp.selectedRows().Clear()
 	for _, r := range rows {
 		if r.item != nil && r.gone.IsZero() {
-			gp.selection.Add(r.key)
+			gp.selectedRows().Add(r.key)
 		}
 	}
 	gp.cursor = gp.rowKey
-	if gp.selection.Len() > 0 && gp.anchor == "" {
+	if gp.selectedRows().Len() > 0 && gp.anchor == "" {
 		gp.anchor = gp.rowKey
 	}
 }
@@ -693,11 +707,11 @@ func (gp *githubPanel) selectAllGitHub(rows []ghRow) {
 // otherwise than with them, and each as its row goes, as a refresh, the
 // query or a section folding takes it.
 func (gp *githubPanel) keepGitHubSelection(rows []ghRow) {
-	if gp.selection.Len() == 0 {
+	if gp.selectedRows().Len() == 0 {
 		return
 	}
 	if gp.rowKey != gp.cursor {
-		gp.selection.Clear()
+		gp.selectedRows().Clear()
 		return
 	}
 	listed := make(map[string]bool, len(rows))
@@ -706,9 +720,9 @@ func (gp *githubPanel) keepGitHubSelection(rows []ghRow) {
 			listed[r.key] = true
 		}
 	}
-	for k := range gp.selection.All() {
+	for _, k := range gp.selectedRows().PeekKeys() {
 		if !listed[k] {
-			gp.selection.Remove(k)
+			gp.selectedRows().Delete(k)
 		}
 	}
 }
@@ -717,7 +731,7 @@ func (gp *githubPanel) keepGitHubSelection(rows []ghRow) {
 // when r is one of several chosen, and else r's alone. An item two
 // sections list is there once.
 func (gp *githubPanel) pickedGitHubItems(rows []ghRow, r ghRow) []*git.GHItem {
-	if gp.selection.Len() < 2 || !gp.selection.Has(r.key) {
+	if gp.selectedRows().Len() < 2 || !gp.selectedRows().Has(r.key) {
 		return []*git.GHItem{r.item}
 	}
 	var out []*git.GHItem
@@ -727,7 +741,7 @@ func (gp *githubPanel) pickedGitHubItems(rows []ghRow, r ghRow) []*git.GHItem {
 	}
 	seen := map[id]bool{}
 	for _, m := range rows {
-		if m.item == nil || !m.gone.IsZero() || !gp.selection.Has(m.key) {
+		if m.item == nil || !m.gone.IsZero() || !gp.selectedRows().Has(m.key) {
 			continue
 		}
 		if k := (id{m.item.PR, m.item.Number}); !seen[k] {
@@ -756,7 +770,7 @@ func (gp *githubPanel) chooseItem(rows []ghRow, n int) bool {
 	for i, r := range rows {
 		if r.item != nil && r.item.Number == n && r.gone.IsZero() {
 			gp.row, gp.rowKey = i, r.key
-			gp.list.ScrollIntoView(i)
+			gp.revealGitHubRow()
 			return true
 		}
 	}
@@ -859,307 +873,391 @@ func (gp *githubPanel) ghShown(r ghRow, now time.Time) float32 {
 // ghOpenShut has row r of the GitHub view, h tall, open as far as it
 // shows at now: it fades, and grows or shrinks to its height, which moves
 // the rows under it along; with less motion, it only fades.
-func (a *app) ghOpenShut(c *ui.Context, row ui.Element, r ghRow, h float32, now time.Time) {
+func (a *app) ghOpenShut(row ui.Element, r ghRow, height float32, now time.Time) {
+	c := ui.Current()
 	k := a.github.ghShown(r, now)
-	if k >= 1 {
+	if k >= 1 && r.gone.IsZero() {
 		return
 	}
-	row.Opacity(k)
-	if !c.Preferences().ReduceMotion {
-		row.Height(h * k).ClipY()
+	end, duration := float32(1), motionShow
+	if !r.gone.IsZero() {
+		end, duration = 0, motionLeave
 	}
-	c.AnimationFrame()
+	if c.Preferences().ReduceMotion {
+		k = end
+	}
+	size := ui.Keyframes([]ui.Keyframe{{Value: k}, {At: duration, Value: end, Ease: ui.EaseOut}})
+	row.Style(style.Height(func() float32 { return height * size.Get() }), style.Overflow(style.Clip), ui.LiveOpacity(size))
 }
 
-// githubView is the GitHub view: the issues and pull requests open of the
-// repository, in sections, with a query that finds them.
-func (a *app) githubView(c *ui.Context) {
-	gp := &a.github
+func (a *app) githubView() {
+	ui.DynamicOn(func() *gitContext {
+		a.uiChanges()
+		return a.repository()
+	}, a.githubRepositoryView)
+}
+
+func (a *app) githubRepositoryView(ctx *gitContext) {
+	c := ui.Current()
+	gp, gh := &a.github, &ctx.git.gh
 	if gp.collapsed == nil {
 		gp.collapsed = map[string]bool{}
 	}
-	ctx := a.repository()
-	g := ctx.git
-	o := ctx.githubOverview()
-	now := c.Now()
-	a.githubActivity(c, &g.gh, now)
-	if o == nil {
-		if !a.online() {
-			a.githubNote(c, iconWifiOff, locales.NotConnectedTo(a.conn.Host), "", nil)
+	overview := func() *git.GHOverview { a.uiChanges(); return ctx.githubOverview() }
+	rows := ui.NewSignalFunc([]ghRow(nil), sameGitHubRows)
+	lastQuery := gp.query
+	var cancelGone func()
+	ui.OnCleanup(func() {
+		if cancelGone != nil {
+			cancelGone()
 		}
-		switch {
-		case !ctx.githubKnown() || g.gh.problem == git.GHFine:
-			// The query keeps its place and what is typed in it, and the
-			// keyboard, as the rows are read the first time.
-			a.githubQuery(c, ctx, nil, nil)
-			a.githubSkeleton(c)
-		default:
-			a.githubProblem(c, ctx)
+	})
+	ui.Watch(a.uiChanges, func(_, _ uint64) {
+		now := c.Now()
+		o := overview()
+		if o == nil {
+			rows.Set(nil)
+			return
 		}
-		return
-	}
-	rows := a.githubRows(ctx, o, now)
-	// The choice follows the issue or pull request whose tab shows.
-	if n := a.shownGitHubItem(ctx); n != gp.synced && (n == 0 || gp.chooseItem(rows, n)) {
-		gp.synced = n
-	}
-	queryKeys := a.githubQuery(c, ctx, o, rows)
-	// What was read stays, with a line at the foot of the view that says
-	// why it is not read again: its host is away, or GitHub failed. It
-	// floats over the list, which keeps its place as it comes and goes.
-	var bar func()
-	switch {
-	case !a.online():
-		bar = func() { a.githubBar(c, iconWifiOff, locales.NotConnectedTo(a.conn.Host), "", false, time.Time{}, nil) }
-	case g.gh.problem != git.GHFine:
-		bar = func() {
-			a.githubBar(c, iconTriangleAlert, locales.GhStale(g.gh.ghShownError()), locales.GhRetry(), g.gh.refreshing(), g.gh.failedAgain, ctx.refreshGitHubNow)
+		items := a.githubRows(ctx, o, now)
+		if !gp.goneEnd.IsZero() {
+			if cancelGone != nil {
+				cancelGone()
+			}
+			cancelGone = c.After(max(gp.goneEnd.Sub(now), 0), a.changed)
 		}
-	}
-	ui.Column(c.Key("gh-body")).Grow(1).MinHeight(0).Children(func() {
-		a.githubList(c, ctx, o, rows, now, bar != nil, queryKeys)
-		if bar != nil {
-			bar()
+		if gp.skeleton {
+			gp.skeleton, gp.cameAt = false, now
 		}
+		if gp.query != lastQuery {
+			gp.row = ghFirstItem(items)
+			lastQuery = gp.query
+		}
+		if n := a.shownGitHubItem(ctx); n != gp.synced && (n == 0 || gp.chooseItem(items, n)) {
+			gp.synced = n
+		}
+		gp.row = ghSettle(items, min(max(gp.row, 0), len(items)-1), 0)
+		gp.keepGitHubSelection(items)
+		rows.Set(items)
+	})
+
+	a.githubActivity(gh)
+	ui.Show(func() bool { return overview() != nil || !ctx.githubKnown() || gh.problem == git.GHFine }, func() {
+		a.githubQuery(ctx, rows)
+	})
+	ui.Show(func() bool { return overview() != nil }, func() {
+		ui.Column().Key("gh-body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			foot := func() bool { a.uiChanges(); return !a.online() || gh.problem != git.GHFine }
+			a.githubList(ctx, rows, foot)
+			type alert struct {
+				text          string
+				offline, busy bool
+				at            time.Time
+			}
+			ui.DynamicOn(func() alert {
+				a.uiChanges()
+				if !a.online() {
+					return alert{text: locales.NotConnectedTo(a.conn.Host), offline: true}
+				}
+				if gh.problem != git.GHFine {
+					return alert{text: locales.GhStale(gh.ghShownError()), busy: gh.refreshing(), at: gh.failedAgain}
+				}
+				return alert{}
+			}, func(b alert) {
+				switch {
+				case b.offline:
+					a.githubBar(iconWifiOff(), b.text, "", false, time.Time{}, nil)
+				case b.text != "":
+					a.githubBar(iconTriangleAlert(), b.text, locales.GhRetry(), b.busy, b.at, ctx.refreshGitHubNow)
+				}
+			})
+		})
+	}, func() {
+		ui.Show(func() bool { a.uiChanges(); return !a.online() }, func() {
+			a.githubNote(iconWifiOff(), locales.NotConnectedTo(a.conn.Host), "", nil)
+		})
+		type condition struct {
+			known   bool
+			problem git.GHProblem
+			err     string
+			at      time.Time
+		}
+		ui.DynamicOn(func() condition {
+			a.uiChanges()
+			return condition{ctx.githubKnown(), gh.problem, gh.ghShownError(), gh.failedAgain}
+		}, func(k condition) {
+			if !k.known || k.problem == git.GHFine {
+				a.githubSkeleton()
+			} else {
+				a.githubProblem(ctx)
+			}
+		})
 	})
 }
 
-// githubActivity is the line at the head of the view that runs while a
-// refresh asked for is read, once it took readingShows: one answered
-// sooner, as most are, shows nothing that flickers. A refresh the view
-// asks for on its own says nothing, as what it read stays meanwhile.
-func (a *app) githubActivity(c *ui.Context, gh *githubState, now time.Time) {
-	show := false
-	if gh.loading {
+func sameGitHubRows(a, b []ghRow) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+func (a *app) githubActivity(gh *githubState) {
+	c := ui.Current()
+	show := ui.NewSignal(false)
+	var cancel func()
+	ui.Watch(func() bool { a.uiChanges(); return gh.refreshing() }, func(loading, _ bool) {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		if !loading {
+			show.Set(false)
+			return
+		}
+		now := c.Now()
 		if gh.loadingAt.IsZero() {
 			gh.loadingAt = now
 		}
-		if wait := readingShows - now.Sub(gh.loadingAt); gh.refreshing() && wait > 0 {
-			c.After(wait)
+		delay := readingShows - now.Sub(gh.loadingAt)
+		if delay <= 0 {
+			show.Set(true)
 		} else {
-			show = gh.refreshing()
+			cancel = c.After(delay, func() { show.Set(gh.refreshing()) })
 		}
-	}
-	if show {
-		ui.Progress(c.Key("gh-activity"), -1).Height(2).Radius(0).Label(locales.GhReading())
-	} else {
-		ui.Box(c.Key("gh-activity")).Height(2)
-	}
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Show(show, func() {
+		ui.ProgressBar(-1).Key("gh-activity").Style(style.Height(2), style.Radius(0)).Label(locales.GhReading())
+	}, func() { ui.Box().Key("gh-activity").Style(style.Height(2)) })
 }
 
-// githubQuery is the query of the view, over its list, and its keys: those
-// that move the choice and run the chosen row's actions, while it has the
-// keyboard, which it reports. Without rows yet, it takes only what is typed.
-func (a *app) githubQuery(c *ui.Context, ctx *gitContext, o *git.GHOverview, rows []ghRow) (queryKeys bool) {
+func (a *app) githubQuery(ctx *gitContext, items *ui.Signal[[]ghRow]) {
 	gp := &a.github
-	ui.Column(c.Key("gh-query-row")).Padding(0, 12, 6, 12).Children(func() {
-		in := a.searchField(c, "gh-query", &gp.query, locales.GhFind(), &gp.input, nil)
-		queryKeys = in.Focused()
-		// Copy with nothing selected in the query copies the chosen row's
-		// link, as from the list.
-		a.takeKeys(in, placeInput, func(ev ui.InputEvent) bool {
-			return ev.Kind == ui.InputCommand && ev.Text == "copy" && gp.row >= 0 && gp.row < len(rows) && a.copyGitHubRow(rows, rows[gp.row])
+	ui.Column().Key("gh-query-row").Style(style.Padding(0, 12, 6, 12)).Children(func() {
+		in := a.searchField("gh-query", &gp.query, locales.GhFind(), &gp.input, nil)
+		if gp.focusQuery {
+			gp.focusQuery = false
+			in.Element.AutoFocus()
+		}
+		in.OnSubmit(func() {
+			rows := items.Peek()
+			if gp.row >= 0 && gp.row < len(rows) {
+				a.openGitHubRow(ctx, rows[gp.row], true)
+				a.changed()
+			}
 		})
-		if in.Changed() {
-			gp.row = ghFirstItem(rows)
-		}
-		// Escape clears what is typed, as Clear Search does; with nothing
-		// typed, it is left to what else takes it.
-		if gp.query != "" && in.Shortcut(0, ui.KeyEscape) {
-			gp.query = ""
-			a.invalidate()
-		}
-		if in.Shortcut(0, ui.KeyDown) {
-			gp.row = ghStep(rows, gp.row, 1)
-			gp.list.ScrollIntoView(gp.row)
-		}
-		if in.Shortcut(0, ui.KeyUp) {
-			gp.row = ghStep(rows, gp.row, -1)
-			gp.list.ScrollIntoView(gp.row)
-		}
-		if in.Submitted() && gp.row >= 0 && gp.row < len(rows) {
-			r := rows[gp.row]
-			a.post(func() { a.openGitHubRow(ctx, r, true) })
-		}
-		// The keys of the chosen row's actions, as from the list.
-		if gp.row >= 0 && gp.row < len(rows) && rows[gp.row].item != nil {
-			if do := a.githubKeys(ctx, o, rows[gp.row].item, in.Shortcut); do != nil {
-				a.post(do)
+		in.Element.OnKey(func(k ui.KeyEvent) bool {
+			rows := items.Peek()
+			switch {
+			case k.Mods == 0 && k.Key == ui.KeyEscape && gp.query != "":
+				gp.query = ""
+			case k.Mods == 0 && k.Key == ui.KeyDown:
+				gp.row = ghStep(rows, gp.row, 1)
+				gp.revealGitHubRow()
+			case k.Mods == 0 && k.Key == ui.KeyUp:
+				gp.row = ghStep(rows, gp.row, -1)
+				gp.revealGitHubRow()
+			default:
+				return a.githubRowActionKey(ctx, rows, k)
 			}
-		}
+			a.changed()
+			return true
+		}).ObserveInput(func(ev ui.InputEvent) {
+			rows := items.Peek()
+			if start, end := in.TextSelection(); ev.Kind == ui.InputCommand && ev.Text == "copy" && start == end && gp.row >= 0 && gp.row < len(rows) {
+				a.copyGitHubRow(rows, rows[gp.row])
+			}
+		})
 	})
-	return queryKeys
 }
 
-// githubList is the list of the GitHub view, under its query: its
-// sections, items and notes, or that the repository has nothing open, or
-// that nothing matches. With room kept at its foot for the line over it.
-func (a *app) githubList(c *ui.Context, ctx *gitContext, o *git.GHOverview, rows []ghRow, now time.Time, foot, queryKeys bool) {
-	p := a.pal
+func (gp *githubPanel) revealGitHubRow() {
+	if gp.list != nil && gp.row >= 0 {
+		gp.list.ScrollTo(gp.row, 0)
+	}
+}
+
+func (a *app) githubRowActionKey(ctx *gitContext, rows []ghRow, k ui.KeyEvent) bool {
 	gp := &a.github
-	if len(o.PRs) == 0 && len(o.Issues) == 0 && o.OpenPRs == 0 && o.OpenIssues == 0 {
-		a.githubEmpty(c, ctx, o)
-		return
-	}
-	if len(rows) == 0 {
-		a.githubNoMatch(c)
-		return
-	}
-	// The rows that go are left out once gone, though none shows to ask
-	// for a frame.
-	if !gp.goneEnd.IsZero() {
-		c.After(max(gp.goneEnd.Sub(now), 0))
-	}
-	if gp.skeleton {
-		gp.skeleton, gp.cameAt = false, now
-	}
-	gp.row = ghSettle(rows, min(max(gp.row, 0), len(rows)-1), 0)
-	was := gp.row
-	gp.list.Selected = &gp.row
-	gp.list.Header = func(i int) bool { return i < len(rows) && rows[i].header }
-	gp.list.Key = func(i int) any {
-		if i >= len(rows) {
-			return i
-		}
-		return rows[i].key
-	}
-	gp.list.Label = func(i int) string {
-		switch r := rows[i]; {
-		case r.item != nil:
-			return "#" + strconv.Itoa(r.item.Number) + " " + r.item.Title
-		case r.header:
-			return r.title
-		}
-		return rows[i].note
-	}
-	base := c.Theme()
-	quiet := *base
-	// The rows paint their hover themselves, as the only one under them,
-	// and the choice, to glide it between them.
-	quiet.Accent, quiet.AccentText, quiet.SurfaceHover = ui.Color{}, p.text, ui.Color{}
-	c.SetTheme(&quiet)
-	var action func()
-	reduce := c.Preferences().ReduceMotion
-	out := ui.List(c.Key("gh-list"), &gp.list, len(rows), func(i int) {
-		var choice *sessionChoice
-		if i == gp.row {
-			listKeys := gp.list.FocusWithin(c)
-			loose := gp.selection.Len() > 0 && !gp.selection.Has(rows[i].key)
-			choice = &sessionChoice{keyed: listKeys, held: listKeys || queryKeys, loose: loose}
-			choice.y, choice.there = a.ghGlide(rows, i, now, reduce)
-			if k, y := gp.ghHop(now); k > 0 {
-				choice.y, choice.there, choice.fade = y, 1-k, k
-			}
-		}
-		switch r := rows[i]; {
-		case r.header:
-			a.githubHeader(c, r, now, &action)
-		case r.item != nil:
-			a.githubItem(c, ctx, o, rows, i, choice, now, &action)
-		default:
-			a.githubNoteRow(c, r, choice, now, &action)
-		}
-	}).Grow(1).Padding(0, 6, 8, 6).FocusRing(false) // the choice rings itself
-	if foot {
-		out.Padding(0, 6, 8+ghBarRoom, 6)
-	}
-	c.SetTheme(base)
-	// The list's keys stop at a note that only says: the choice goes on
-	// past it.
-	gp.row = ghSettle(rows, gp.row, was)
-	gp.rowKey = ""
-	if gp.row >= 0 && gp.row < len(rows) {
-		gp.rowKey = rows[gp.row].key
-	}
-	listKeys := gp.list.FocusWithin(c)
-	if gp.focusList && gp.list.Focus(c) {
-		gp.focusList, listKeys = false, true
-	}
-	// Shift with Up, Down, Home and End chooses the items from the anchor
-	// to the one it moves to.
-	for _, k := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd} {
-		if !out.Shortcut(ui.Shift, k) {
-			continue
-		}
-		to := ghItemStep(rows, gp.row, 1)
-		switch k {
-		case ui.KeyUp:
-			to = ghItemStep(rows, gp.row, -1)
-		case ui.KeyHome:
-			to = ghItemStep(rows, -1, 1)
-		case ui.KeyEnd:
-			to = ghItemStep(rows, len(rows), -1)
-		}
-		gp.selectGitHubRow(rows, to, ui.Shift)
-		gp.list.ScrollIntoView(to)
-	}
-	gp.keepGitHubSelection(rows)
-	if gp.row >= 0 && gp.row < len(rows) {
-		// The list's keys and clicks move the choice after its rows are
-		// built: it glides from the next frame on.
-		a.ghGlide(rows, gp.row, now, reduce)
-	}
-	// The rows fade in over where the shapes of them were.
-	if since := now.Sub(gp.cameAt); since < motionShow {
-		out.Opacity(ui.EaseOut(float32(since) / float32(motionShow)))
-		c.AnimationFrame()
-	}
-	// Copy of the Edit menu, which takes ⌘C, copies the links of the items
-	// chosen, and Select All, which takes ⌘A, chooses every item.
-	out.HandleInput(func(ev ui.InputEvent) bool {
-		switch {
-		case ev.Kind == ui.InputScroll:
-			gp.scrolledAt = ev.Time
-		case ev.Kind != ui.InputCommand:
-		case ev.Text == "selectAll":
-			gp.selectAllGitHub(rows)
-			a.invalidate()
-			return true
-		case ev.Text == "copy":
-			return gp.row >= 0 && gp.row < len(rows) && a.copyGitHubRow(rows, rows[gp.row])
-		}
+	if gp.row < 0 || gp.row >= len(rows) || rows[gp.row].item == nil {
 		return false
-	})
-	if out.Submitted() && gp.row >= 0 && gp.row < len(rows) {
-		r := rows[gp.row]
-		action = func() { a.openGitHubRow(ctx, r, true) }
 	}
-	// Space shows the chosen row's card, or hides it, as Quick Look does,
-	// and Escape hides it; it goes as the choice moves.
-	if gp.row >= 0 && gp.row < len(rows) && rows[gp.row].item != nil {
-		r := rows[gp.row]
-		if out.Shortcut(0, ui.KeySpace) {
-			if gp.card == r.key {
+	o := ctx.githubOverview()
+	if o == nil {
+		return false
+	}
+	if run := a.githubKeys(ctx, o, rows[gp.row].item, func(mods ui.Modifiers, key ui.Key) bool {
+		return k.Mods == mods && k.Key == key
+	}); run != nil {
+		a.post(run)
+		return true
+	}
+	return false
+}
+
+func (a *app) githubList(ctx *gitContext, items *ui.Signal[[]ghRow], foot func() bool) {
+	c := ui.Current()
+	p, gp := a.pal, &a.github
+	emptyRepo := func() *git.GHOverview {
+		a.uiChanges()
+		o := ctx.githubOverview()
+		if o != nil && len(o.PRs) == 0 && len(o.Issues) == 0 && o.OpenPRs == 0 && o.OpenIssues == 0 {
+			return o
+		}
+		return nil
+	}
+	ui.DynamicOn(emptyRepo, func(o *git.GHOverview) {
+		if o != nil {
+			a.githubEmpty(ctx, o)
+		}
+	})
+	ui.Show(func() bool { return len(items.Get()) == 0 && emptyRepo() == nil }, a.githubNoMatch)
+	choice := ui.NewSignal("")
+	list := ui.List(items, func(r ghRow) string { return r.key }, func(r ghRow, lr ui.ListRow) {
+		now := c.Now()
+		switch {
+		case r.header:
+			a.githubHeader(r, now)
+		case r.item != nil:
+			if o := ctx.githubOverview(); o != nil {
+				a.githubItem(ctx, o, r, lr, now)
+			}
+		default:
+			a.githubNoteRow(r, lr, now)
+		}
+	}).Select(choice).Header(func(r ghRow) bool { return r.header }).
+		RowLabel(func(r ghRow) string {
+			switch {
+			case r.item != nil:
+				return r.number + " " + r.item.Title
+			case r.header:
+				return r.title
+			default:
+				return r.note
+			}
+		}).OnActivate(func(r ghRow) { a.openGitHubRow(ctx, r, true); a.changed() }).
+		Style(style.Grow(1), style.Padding(0, 6, 8, 6), style.PaddingBottom(func() float32 {
+			bottom := float32(8)
+			if foot() {
+				bottom += ghBarRoom
+			}
+			return bottom
+		}))
+	list.SelectionColor(style.Transparent).SelectionTextColor(p.text)
+	gp.list = list
+	out := list.Element.Key("gh-list").FocusRing(false)
+	out.OnScroll(func(_ ui.ScrollEvent) bool {
+		gp.scrolledAt = c.Now()
+		a.changed()
+		return false
+	}).OnKey(func(k ui.KeyEvent) bool {
+		rows := items.Peek()
+		if len(rows) == 0 {
+			return false
+		}
+		switch {
+		case k.Mods == ui.Shift:
+			var to int
+			switch k.Key {
+			case ui.KeyUp:
+				to = ghItemStep(rows, gp.row, -1)
+			case ui.KeyDown:
+				to = ghItemStep(rows, gp.row, 1)
+			case ui.KeyHome:
+				to = ghItemStep(rows, -1, 1)
+			case ui.KeyEnd:
+				to = ghItemStep(rows, len(rows), -1)
+			default:
+				return false
+			}
+			gp.selectGitHubRow(rows, to, ui.Shift)
+			gp.revealGitHubRow()
+		case k.Mods == ui.Cmd && k.Key == ui.KeyA:
+			gp.selectAllGitHub(rows)
+		case k.Mods == ui.Cmd && k.Key == ui.KeyC:
+			return gp.row >= 0 && gp.row < len(rows) && a.copyGitHubRow(rows, rows[gp.row])
+		case k.Mods == 0 && k.Key == ui.KeyEscape:
+			if gp.card != "" {
 				gp.card = ""
 			} else {
-				gp.card = r.key
+				gp.selectedRows().Clear()
+			}
+		case k.Mods == 0 && k.Key == ui.KeySpace && gp.row >= 0 && gp.row < len(rows) && rows[gp.row].item != nil:
+			if gp.card == rows[gp.row].key {
+				gp.card = ""
+			} else {
+				gp.card = rows[gp.row].key
+			}
+		default:
+			return a.githubRowActionKey(ctx, rows, k)
+		}
+		a.changed()
+		return true
+	}).ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind != ui.InputCommand {
+			return
+		}
+		rows := items.Peek()
+		switch ev.Text {
+		case "selectAll":
+			gp.selectAllGitHub(rows)
+			a.changed()
+		case "copy":
+			if gp.row >= 0 && gp.row < len(rows) {
+				a.copyGitHubRow(rows, rows[gp.row])
 			}
 		}
-		if do := a.githubKeys(ctx, o, r.item, out.Shortcut); do != nil && action == nil {
-			action = do
+	})
+	ui.Watch(a.uiChanges, func(_, _ uint64) {
+		rows := items.Peek()
+		key := ""
+		if gp.row >= 0 && gp.row < len(rows) {
+			key = rows[gp.row].key
 		}
-	}
-	// Escape hides the card first, then lets the items chosen go.
-	switch esc := out.Shortcut(0, ui.KeyEscape); {
-	case gp.card != "" && (esc || !listKeys || gp.row < 0 || gp.row >= len(rows) || rows[gp.row].key != gp.card):
-		gp.card = ""
-	case esc && gp.selection.Len() > 0:
-		gp.selection.Clear()
-	}
-	if action != nil {
-		action()
-	}
+		choice.Set(key)
+		gp.rowKey = key
+		if gp.card != "" && gp.card != key {
+			gp.card = ""
+		}
+		if gp.focusList {
+			gp.focusList = false
+			out.Focus()
+		}
+	})
+	ui.Watch(choice.Get, func(key, _ string) {
+		rows := items.Peek()
+		i := slices.IndexFunc(rows, func(r ghRow) bool { return r.key == key })
+		if i != gp.row {
+			gp.row = ghSettle(rows, i, gp.row)
+			gp.keepGitHubSelection(rows)
+			a.changed()
+		}
+	})
+	out.OnFocus(func(on bool) {
+		if !on && gp.card != "" {
+			gp.card = ""
+			a.changed()
+		}
+	})
+	ui.OnCleanup(func() {
+		if gp.list == list {
+			gp.list = nil
+		}
+	})
 }
 
 // githubNoMatch is the view of a query that finds nothing: what to do
 // next is to clear it, which gives the keyboard back to the query.
-func (a *app) githubNoMatch(c *ui.Context) {
+func (a *app) githubNoMatch() {
 	gp := &a.github
-	a.githubCard(c, "gh-no-match", iconSearch, locales.GhNoMatch(), "", time.Time{}, func() {
-		if ghPressed(ui.Button(c.Key("gh-clear"), locales.GhClearSearch())) {
+	a.githubCard("gh-no-match", iconSearch(), locales.GhNoMatch(), "", time.Time{}, func() {
+		ghPressed(ui.Button(locales.GhClearSearch()).Key("gh-clear")).OnClick(func() {
 			gp.query, gp.row = "", 0
 			gp.input.Focus()
-		}
+			a.changed()
+		})
 	})
 }
 
@@ -1306,72 +1404,62 @@ const ghHeaderGap = 8
 
 // githubHeader is the header of a section, whose click folds it. Under
 // the pointer its words darken, and nothing moves.
-func (a *app) githubHeader(c *ui.Context, r ghRow, now time.Time, action *func()) {
-	p := a.pal
-	gp := &a.github
-	top, moving := gp.headerGap(r, now, c.Preferences().ReduceMotion)
-	if moving {
-		c.AnimationFrame()
-	}
+func (a *app) githubHeader(r ghRow, now time.Time) {
+	p, gp := a.pal, &a.github
+	top, _ := gp.headerGap(r, now, true)
 	h := scmRowHeight + top
-	row := ui.Row(c).Grow(1).Gap(4).AlignItems(ui.Center).Height(h).Padding(top, 6, 0, 2).Background(p.chrome)
-	a.ghOpenShut(c, row, r, h, now)
+	hover := ui.NewSignal(false)
 	going := !r.gone.IsZero()
-	clicked := row.Clicked() && !going
-	col := p.muted
-	if row.Hovered() && !going {
-		col = p.text
+	row := ui.Row().Style(style.Grow(1), style.Gap(4), style.Align(style.Center), style.Height(h), style.Padding(top, 6, 0, 2), style.Background(p.chrome)).OnHover(hover.Set)
+	a.ghOpenShut(row, r, h, now)
+	col := func() style.Color {
+		if hover.Get() && !going {
+			return p.text
+		}
+		return p.muted
 	}
 	row.Children(func() {
-		chevron(c, !gp.collapsed[r.section]).FontSize(12).TextColor(col).Transition(hoverFade)
+		ui.DynamicOn(func() bool { a.uiChanges(); return gp.collapsed[r.section] }, func(closed bool) {
+			chevron(!closed).Style(style.FontSize(12), style.TextColor(col), hoverFade)
+		})
 		size, spacing := p.titleLook(10.5, 0.4)
-		ui.Text(c, p.title(r.title)).FontSize(size).FontWeight(600).LetterSpacing(spacing).
-			TextColor(col).Transition(hoverFade).SingleLine().Shrink(1)
-		ui.Spacer(c)
-		ui.Text(c, strconv.Itoa(r.count)).FontSize(10.5).TextColor(p.muted).Padding(0, 5).Radius(8).Background(p.hover).
-			FontFeatures("tnum").ContentTransition(ui.ContentTransition{Numeric: true})
+		ui.Text(p.title(r.title)).Style(style.FontSize(size), style.FontWeight(600), style.LetterSpacing(spacing), style.TextColor(col), style.SingleLine(true), style.Shrink(1), hoverFade)
+		ui.Spacer()
+		ui.Text(strconv.Itoa(r.count)).Style(style.FontSize(10.5), style.TextColor(p.muted), style.Padding(0, 5), style.Radius(8), style.Background(p.hover), style.FontFeatures("tnum")).ContentTransition(ui.ContentTransition{Numeric: true})
 	})
-	if clicked && *action == nil {
-		*action = func() { gp.collapsed[r.section] = !gp.collapsed[r.section] }
+	if !going {
+		row.OnClick(func() { gp.collapsed[r.section] = !gp.collapsed[r.section]; a.changed() })
 	}
 }
 
-// githubNoteRow is a note of a section: that it has none, or how many
-// more GitHub has, which a click shows there. Either is ghNoteH tall, for
-// the choice to glide over it.
-func (a *app) githubNoteRow(c *ui.Context, r ghRow, choice *sessionChoice, now time.Time, action *func()) {
+func (a *app) githubNoteRow(r ghRow, lr ui.ListRow, now time.Time) {
 	p := a.pal
 	if r.link == "" {
-		row := ui.Row(c).Height(ghNoteH).AlignItems(ui.Center).Padding(0, 10, 2, ghTitleIndent)
-		a.ghOpenShut(c, row, r, ghNoteH, now)
-		row.Children(func() {
-			if choice != nil {
-				a.choiceMark(c, choice, ghNoteH)
-			}
-			ui.Text(c, r.note).FontSize(12).TextColor(p.faint).SingleLine()
-		})
+		row := ui.Row().Style(style.Height(ghNoteH), style.Align(style.Center), style.Padding(0, 10, 2, ghTitleIndent))
+		a.ghOpenShut(row, r, ghNoteH, now)
+		row.Children(func() { ui.Text(r.note).Style(style.FontSize(12), style.TextColor(p.faint), style.SingleLine(true)) })
 		return
 	}
-	// Under the titles, as a row of the list would be; its arrow says it
-	// opens GitHub.
-	b := ui.ButtonBase(c.Key("note")).FillWidth().Height(ghNoteH).Justify(ui.Start).Padding(0, 10, 2, ghTitleIndent).Radius(5).Label(r.note)
-	a.ghOpenShut(c, b, r, ghNoteH, now)
+	hover := ui.NewSignal(false)
 	going := !r.gone.IsZero()
-	col := p.muted
-	if b.Hovered() && !going {
-		col = p.accent
+	b := ui.ButtonBase().Key("note").Style(style.Width(style.Fill), style.Height(ghNoteH), style.Justify(style.Start), style.Padding(0, 10, 2, ghTitleIndent), style.Radius(5),
+		style.Background(style.Transparent)).Label(r.note).OnHover(hover.Set)
+	a.githubChoice(b, r, lr)
+	a.ghOpenShut(b, r, ghNoteH, now)
+	col := func() style.Color {
+		if hover.Get() && !going {
+			return p.accent
+		}
+		return p.muted
 	}
 	b.Children(func() {
-		if choice != nil {
-			a.choiceMark(c, choice, ghNoteH)
-		}
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, r.note).FontSize(12).TextColor(col).Transition(hoverFade).SingleLine()
-			ui.Icon(c, iconExternal).FontSize(10).TextColor(col).Transition(hoverFade)
+		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+			ui.Text(r.note).Style(style.FontSize(12), style.TextColor(col), style.SingleLine(true), hoverFade)
+			ui.Icon(iconExternal()).Style(style.FontSize(10), style.TextColor(col), hoverFade)
 		})
 	})
-	if b.Clicked() && !going {
-		*action = func() { a.services.OpenURL(r.link) }
+	if !going {
+		b.OnClick(func() { a.services.OpenURL(r.link) })
 	}
 }
 
@@ -1408,49 +1496,75 @@ const (
 // The chosen row shows the choice, which glides to it from the row it was
 // on, and its actions while the list has the keyboard, as the keys that
 // run them do; Space shows its card.
-func (a *app) githubItem(c *ui.Context, ctx *gitContext, o *git.GHOverview, rows []ghRow, i int, choice *sessionChoice, now time.Time, action *func()) {
-	p := a.pal
-	gp := &a.github
-	r := rows[i]
+func (a *app) githubItem(ctx *gitContext, o *git.GHOverview, r ghRow, lr ui.ListRow, now time.Time) {
+	c := ui.Current()
+	p, gp := a.pal, &a.github
 	it := r.item
-	chosen := choice != nil
-	// Of several chosen, those but the choice show the background of the
-	// choice too, without its ring.
-	picked := !chosen && gp.selection.Len() > 0 && gp.selection.Has(r.key)
-	row := ui.Column(c).Grow(1).Height(ghItemH).Padding(3, 8, 3, 6).Gap(2).Justify(ui.Center).Radius(6)
-	a.ghOpenShut(c, row, r, ghItemH, now)
-	// A row that goes shows nothing of the pointer, and does nothing.
 	going := !r.gone.IsZero()
-	hovered := row.Hovered() && !going
-	// The row's hover is the only one under it, the list painting none,
-	// and the choice shows none over its own.
-	switch {
-	case picked:
-		row.Background(p.active)
-	case hovered && !chosen:
-		row.Background(p.hover)
-	}
-	row.Transition(hoverFade)
-	switch wait := scmScrollQuiet - now.Sub(a.github.scrolledAt); {
-	case going:
-	case chosen && a.github.card == r.key:
-		a.githubItemCard(c, o, row, r, true, now)
-	case wait > 0:
-		c.After(wait)
-	default:
-		a.githubItemCard(c, o, row, r, false, now)
-	}
+	hover, tip := ui.NewSignal(false), ui.NewSignal(false)
+	chosen := func() bool { return lr.Selected() || gp.selectedRows().Has(r.key) }
+	row := ui.Column().Style(style.Grow(1), style.Height(ghItemH), style.Padding(3, 8, 3, 6), style.Gap(2), style.Justify(style.Center), style.Radius(6),
+		style.Background(func() style.Color {
+			if lr.Selected() {
+				return style.Transparent
+			}
+			if chosen() {
+				return p.active
+			}
+			if hover.Get() {
+				return p.hover
+			}
+			return style.Transparent
+		}), hoverFade)
+	a.githubChoice(row, r, lr)
+	a.ghOpenShut(row, r, ghItemH, now)
+	var cancel func()
+	row.OnHover(func(in bool) {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		hover.Set(in && !going)
+		tip.Set(false)
+		if in && !going {
+			wait := max(hoverDwell, scmScrollQuiet-c.Now().Sub(gp.scrolledAt))
+			cancel = c.After(wait, func() { tip.Set(true) })
+		}
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.DynamicOn(func() int {
+		a.uiChanges()
+		if going {
+			return 0
+		}
+		if gp.card == r.key {
+			return 2
+		}
+		if tip.Get() {
+			return 1
+		}
+		return 0
+	}, func(show int) {
+		if show != 0 {
+			a.githubItemCard(o, row, r, show == 2, c.Now())
+		}
+	})
+
 	icon, col := ghItemIcon(p, it)
 	row.Children(func() {
-		bg := p.hover.Over(p.chrome)
-		if chosen {
-			bg = a.choiceMark(c, choice, ghItemH).Over(p.chrome)
-		}
-		// What the row shows over, as its hover fades: for the rings of
-		// its reviewers' pictures.
-		under := p.chrome
-		if chosen || hovered {
-			under = bg
+		under := func() style.Color {
+			switch {
+			case chosen():
+				return p.active.Over(p.chrome)
+			case hover.Get():
+				return p.hover.Over(p.chrome)
+			default:
+				return p.chrome
+			}
 		}
 		// A draft's title is quieter, as its icon is: it is not yet for
 		// review.
@@ -1458,11 +1572,11 @@ func (a *app) githubItem(c *ui.Context, ctx *gitContext, o *git.GHOverview, rows
 		if it.Draft {
 			title = p.muted
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon).FontSize(13).TextColor(col).Shrink(0)
-			ui.Text(c, it.Title).FontSize(13).TextColor(title).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(13), style.TextColor(col), style.NoShrink(true))
+			ui.Text(it.Title).Style(style.FontSize(13), style.TextColor(title), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			if it.PR {
-				a.ghChecks(c, it, r.checks, now)
+				a.ghChecks(it, r.checks, now)
 			}
 		})
 		age := ""
@@ -1473,86 +1587,117 @@ func (a *app) githubItem(c *ui.Context, ctx *gitContext, o *git.GHOverview, rows
 		if r.again {
 			review = locales.GhReReview()
 		}
-		fit := a.ghMetaFit(c, r, age, review)
 		// As tall as the rings of the reviewers' pictures, with them or not.
-		ui.Row(c).Height(ghRowAvatar+2).AlignItems(ui.Center).Padding(0, 0, 0, ghTitleIndent-6).Children(func() {
-			// What does not fit goes in ghMetaFit's order: the labels give
-			// their room up first, then the author's name shortens. The
-			// viewer's own items name no author.
-			ui.Text(c, r.number).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(0).FontFeatures("tnum")
-			if fit.avatar {
-				a.ghAvatar(c, r.by, r.avatar, ghRowAvatar, now).Margin(0, 4, 0, 6)
-			}
-			if fit.name {
-				ui.Text(c, r.by).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(0.01).MinWidth(fit.nameLeast)
-			}
-			if fit.age {
-				ui.Text(c, age).FontSize(11.5).TextColor(p.faint).SingleLine().Shrink(0).FontFeatures("tnum")
-			}
-			switch {
-			case r.again:
-				// In the accent, with its arrow: it is the viewer's turn.
-				a.ghStateChip(c, iconRefresh, review, p.accent).Margin(0, 0, 0, 6).Tooltip(locales.GhReReviewTip())
-			case review != "":
-				a.ghStateChip(c, nil, review, reviewCol).Margin(0, 0, 0, 6)
-			}
-			// A label that does not fit goes whole, to a line that does
-			// not show, rather than being cut: the first too, after the
-			// empty box that holds the line. The card shows them all.
-			if len(it.Labels) > 0 {
-				ui.Row(c).Wrap().Gap(4).Height(ghChipH).Shrink(1).MinWidth(0).Margin(0, 0, 0, 2).Clip().Children(func() {
-					ui.Box(c).Size(0, ghChipH)
-					for k, l := range it.Labels {
-						if k == 3 {
-							break
+		ui.Row().Style(style.Height(ghRowAvatar+2), style.Align(style.Center), style.Padding(0, 0, 0, ghTitleIndent-6)).Children(func() {
+			ui.DynamicOn(func() ghMeta {
+				a.uiChanges()
+				return a.ghMetaFit(r, age, review)
+			}, func(fit ghMeta) {
+				// What does not fit goes in ghMetaFit's order: the labels give
+				// their room up first, then the author's name shortens. The
+				// viewer's own items name no author.
+				ui.Text(r.number).Style(style.FontSize(11.5), style.TextColor(p.faint), style.SingleLine(true), style.NoShrink(true), style.FontFeatures("tnum"))
+				if fit.avatar {
+					a.ghAvatar(r.by, r.avatar, ghRowAvatar, now).Style(style.Margin(0, 4, 0, 6))
+				}
+				if fit.name {
+					ui.Text(r.by).Style(style.FontSize(11.5), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(0.01), style.MinWidth(fit.nameLeast))
+				}
+				if fit.age {
+					ui.Text(age).Style(style.FontSize(11.5), style.TextColor(p.faint), style.SingleLine(true), style.NoShrink(true), style.FontFeatures("tnum"))
+				}
+				switch {
+				case r.again:
+					// In the accent, with its arrow: it is the viewer's turn.
+					a.ghStateChip(iconRefresh(), review, p.accent).Style(style.Margin(0, 0, 0, 6)).Tooltip(locales.GhReReviewTip())
+				case review != "":
+					a.ghStateChip(nil, review, reviewCol).Style(style.Margin(0, 0, 0, 6))
+				}
+				// A label that does not fit goes whole, to a line that does
+				// not show, rather than being cut: the first too, after the
+				// empty box that holds the line. The card shows them all.
+				if len(it.Labels) > 0 {
+					ui.Row().Style(style.Wrap(true), style.Gap(4), style.Height(ghChipH), style.Shrink(1), style.MinWidth(0), style.Margin(0, 0, 0, 2), style.Overflow(style.Clip)).Children(func() {
+						ui.Box().Style(style.Width(0), style.Height(ghChipH))
+						for k, l := range it.Labels {
+							if k == 3 {
+								break
+							}
+							a.ghLabel(l, 10.5)
 						}
-						a.ghLabel(c, l, 10.5)
-					}
-				})
-			}
-			ui.Spacer(c)
-			if fit.reviewers {
-				a.ghReviewerStack(c, r, under, now)
-			}
-			if fit.comments {
-				ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Margin(0, 0, 0, 6).Children(func() {
-					ui.Icon(c, iconComment).FontSize(10).TextColor(p.faint)
-					ui.Text(c, strconv.Itoa(it.Comments)).FontSize(11).TextColor(p.faint).FontFeatures("tnum")
-				})
-			}
+					})
+				}
+				ui.Spacer()
+				if fit.reviewers {
+					a.ghReviewerStack(r, under, now)
+				}
+				if fit.comments {
+					ui.Row().Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 0, 0, 6)).Children(func() {
+						ui.Icon(iconComment()).Style(style.FontSize(10), style.TextColor(p.faint))
+						ui.Text(strconv.Itoa(it.Comments)).Style(style.FontSize(11), style.TextColor(p.faint), style.FontFeatures("tnum"))
+					})
+				}
+			})
 		})
-		if hovered || chosen && choice.keyed {
-			a.githubItemActions(c, ctx, o, it, bg, action)
-		}
+		ui.Show(func() bool { return hover.Get() || lr.Selected() && gp.list != nil && gp.list.FocusWithin() }, func() {
+			a.githubItemActions(ctx, o, it, under())
+		})
 	})
 	if going {
 		return
 	}
 	row.ContextMenu(func(m *ui.Menu) {
-		a.githubItemMenu(m, ctx, o, it, gp.pickedGitHubItems(rows, r), action)
+		a.githubItemMenu(m, ctx, o, it, gp.pickedGitHubItems(gp.rows, r))
 		m.Separator()
 		// The card of the row, chosen, as Space shows it.
-		if m.Item(locales.GhShowDetails()).Shortcut(0, ui.KeySpace).Chosen() {
-			*action = func() { a.showGitHubCard(r.key) }
-		}
+		m.Item(locales.GhShowDetails()).Shortcut(0, ui.KeySpace).OnClick(func() { a.showGitHubCard(r.key) })
 	})
 	// It drags its link, and those of the others chosen with it, to a
 	// terminal, which types them, or to a column, which opens them.
-	a.dragGitHubItems(row, ctx, func() []*git.GHItem { return gp.pickedGitHubItems(rows, r) })
+	a.dragGitHubItems(row, ctx, func() []*git.GHItem { return gp.pickedGitHubItems(gp.rows, r) })
 	// The row, not the list's, takes the clicks, and so the double click
 	// that keeps its tab open, as a file's row does. Shift and Cmd choose
 	// it with others, and open nothing.
-	switch mods := row.ClickModifiers(); {
-	case *action != nil:
-	case row.DoubleClicked():
-		*action = func() { a.openGitHubItem(ctx, it, true) }
-	case row.Clicked() && mods&(ui.Shift|ui.Cmd) != 0:
-		gp.selectGitHubRow(rows, i, mods)
-		gp.list.Focus(c)
-	case row.Clicked():
-		gp.selectGitHubRow(rows, i, 0)
-		*action = func() { a.openGitHubItem(ctx, it, false) }
-	}
+	sidebarRowClick(row, func(clicks int, mods ui.Modifiers) {
+		gp.selectGitHubRow(gp.rows, lr.Index(), mods)
+		if mods&(ui.Shift|ui.Cmd) != 0 {
+			if gp.list != nil {
+				gp.list.Focus()
+			}
+		} else {
+			a.openGitHubItem(ctx, it, clicks >= 2)
+		}
+		a.changed()
+	})
+}
+
+func (a *app) githubChoice(row ui.Element, r ghRow, lr ui.ListRow) {
+	c, p, gp := ui.Current(), a.pal, &a.github
+	choiceMark(row, func() choiceLook {
+		a.uiChanges()
+		if !lr.Selected() {
+			return choiceLook{}
+		}
+		s := choiceLook{shown: true}
+		keyed := gp.list != nil && gp.list.FocusWithin()
+		if gp.selection.Len() == 0 || gp.selection.Has(r.key) {
+			s.fill = p.active.Alpha(0.5 + 0.5*unit(keyed || gp.input.Focused()))
+		}
+		if keyed {
+			s.ring = p.accent.Alpha(0.45)
+		}
+		return s
+	}, func(now time.Time) (float32, float32, float32) {
+		i := lr.Index()
+		if i < 0 || i >= len(gp.rows) {
+			return 0, 1, 0
+		}
+		y, there := a.ghGlide(gp.rows, i, now, c.Preferences().ReduceMotion)
+		if k, hop := gp.ghHop(now); k > 0 {
+			return hop, 1 - k, k
+		}
+		return y, there, 0
+	})
 }
 
 // ghNameLeast is how narrow an author's name shortens to before it goes,
@@ -1572,10 +1717,9 @@ type ghMeta struct {
 // then, as room allows and in this order, its age, the author's picture,
 // their name at least ghNameLeast wide, its comments and its reviewers.
 // The labels take what is left, then the name the rest of its width.
-func (a *app) ghMetaFit(c *ui.Context, r ghRow, age, review string) ghMeta {
+func (a *app) ghMetaFit(r ghRow, age, review string) ghMeta {
 	text := func(s string, size float32, weight int) float32 {
-		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: size, Weight: weight, Features: "tnum"})
-		return w
+		return ui.ShapeText(s, style.Of(style.FontSize(size), style.FontWeight(style.Weight(weight)), style.FontFeatures("tnum")), 0).Width
 	}
 	// The sidebar's edge, the list's padding and the row's, then the indent
 	// of the line.
@@ -1615,22 +1759,21 @@ func (a *app) ghMetaFit(c *ui.Context, r ghRow, age, review string) ghMeta {
 // ghReviewerStack is the pictures of the reviewers of a pull request's
 // row, at its end, each over the edge of the one before, ringed in under,
 // what the row shows over, so that they read apart; then how many more.
-func (a *app) ghReviewerStack(c *ui.Context, r ghRow, under ui.Color, now time.Time) {
+func (a *app) ghReviewerStack(r ghRow, under func() style.Color, now time.Time) {
 	p := a.pal
 	const ring = ghRowAvatar + 2
-	ui.Row(c.Key("reviewers")).AlignItems(ui.Center).Shrink(0).Margin(0, 0, 0, 6).Label(locales.GhReviewersLabel(r.reviewedBy)).
+	ui.Row().Key("reviewers").Style(style.Align(style.Center), style.NoShrink(true), style.Margin(0, 0, 0, 6)).Label(locales.GhReviewersLabel(r.reviewedBy)).
 		Children(func() {
 			for k, f := range r.reviewers {
-				b := ui.Box(c.Key(f.login)).Size(ring, ring).Shrink(0).Radius(ring / 2).Background(under).Transition(hoverFade).
-					Justify(ui.Center).AlignItems(ui.Center)
+				b := ui.Box().Key(f.login).Style(style.Width(ring), style.Height(ring)).Style(style.NoShrink(true), style.Radius(ring/2), style.Background(under), style.Justify(style.Center), style.Align(style.Center)).Style(hoverFade)
+
 				if k > 0 {
-					b.Margin(0, 0, 0, -ghFaceOverlap)
+					b.Style(style.Margin(0, 0, 0, -ghFaceOverlap))
 				}
-				b.Children(func() { a.ghAvatar(c, f.login, f.avatar, ghRowAvatar, now) })
+				b.Children(func() { a.ghAvatar(f.login, f.avatar, ghRowAvatar, now) })
 			}
 			if r.moreReviewers > 0 {
-				ui.Text(c, "+"+strconv.Itoa(r.moreReviewers)).FontSize(10.5).TextColor(p.faint).FontFeatures("tnum").
-					SingleLine().Margin(0, 0, 0, 2)
+				ui.Text("+"+strconv.Itoa(r.moreReviewers)).Style(style.FontSize(10.5), style.TextColor(p.faint), style.FontFeatures("tnum"), style.SingleLine(true), style.Margin(0, 0, 0, 2))
 			}
 		})
 }
@@ -1640,30 +1783,31 @@ func (a *app) ghReviewerStack(c *ui.Context, r ghRow, under ui.Color, now time.T
 // icon of how they are fades in over the one of how they were, which fades
 // out sooner, and grows from a little smaller; with less motion, it only
 // fades.
-func (a *app) ghChecks(c *ui.Context, it *git.GHItem, room bool, now time.Time) {
+func (a *app) ghChecks(it *git.GHItem, room bool, now time.Time) {
+	c := ui.Current()
 	reduce := c.Preferences().ReduceMotion
 	w, changed := a.github.checks[it.Number]
 	since := now.Sub(w.at)
 	if !changed || since >= motionShow || since < 0 {
 		switch {
 		case it.Checks != git.ChecksNone:
-			a.ghChecksMark(c, "is", it.Checks, reduce)
+			a.ghChecksMark("is", it.Checks, reduce)
 		case room:
-			ui.Box(c).Size(11, 11).Shrink(0)
+			ui.Box().Style(style.Width(11), style.Height(11)).Style(style.NoShrink(true))
 		}
 		return
 	}
-	c.AnimationFrame()
-	k := ui.EaseOut(float32(since) / float32(motionShow))
-	gone := ui.EaseOut(min(float32(since)/float32(motionLeave), 1))
-	ui.Box(c.Key("checks")).Size(11, 11).Shrink(0).Children(func() {
+	start := ui.EaseOut(float32(since) / float32(motionShow))
+	k := ui.Keyframes([]ui.Keyframe{{Value: start}, {At: motionShow, Value: 1, Ease: ui.EaseOut}})
+	gone := ui.Keyframes([]ui.Keyframe{{Value: 1 - start}, {At: motionLeave, Value: 0, Ease: ui.EaseOut}})
+	ui.Box().Key("checks").Style(style.Width(11), style.Height(11)).Style(style.NoShrink(true)).Children(func() {
 		if w.from != git.ChecksNone {
-			a.ghChecksMark(c, "was", w.from, reduce).Absolute().Left(0).Top(0).Opacity(1 - gone)
+			a.ghChecksMark("was", w.from, reduce).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), ui.LiveOpacity(gone))
 		}
 		if it.Checks != git.ChecksNone {
-			e := a.ghChecksMark(c, "is", it.Checks, reduce).Absolute().Left(0).Top(0).Opacity(k)
+			e := a.ghChecksMark("is", it.Checks, reduce).Style(style.Position(style.Absolute), style.Left(0), style.Top(0), ui.LiveOpacity(k))
 			if !reduce {
-				e.Scale(0.6+0.4*k, 0.6+0.4*k)
+				e.Style(style.Scale(func() float32 { return 0.6 + 0.4*k.Get() }))
 			}
 		}
 	})
@@ -1673,24 +1817,24 @@ func (a *app) ghChecks(c *ui.Context, it *git.GHItem, room bool, now time.Time) 
 // checks that run, a faint ring with an arc of it that turns, once each
 // motionSpin, as spinRing paints it: a list with none running asks for no
 // frame. With less motion, it is the clock, still.
-func (a *app) ghChecksMark(c *ui.Context, key string, state git.Checks, reduce bool) ui.Element {
+func (a *app) ghChecksMark(key string, state git.Checks, reduce bool) ui.Element {
 	ic, col := prChecksIcon(a.pal, state)
 	if state != git.ChecksPending || reduce {
-		return ui.Icon(c.Key(key), ic).FontSize(11).TextColor(col).Shrink(0).Width(11)
+		return ui.Icon(ic).Key(key).Style(style.FontSize(11), style.TextColor(col), style.NoShrink(true), style.Width(11))
 	}
-	return spinRing(c, key, 11, col)
+	return spinRing(key, 11, col)
 }
 
 // ghItemIcon is the icon of an issue or a pull request, in the color of
 // its state.
-func ghItemIcon(p *palette, it *git.GHItem) (*ui.SVG, ui.Color) {
+func ghItemIcon(p *palette, it *git.GHItem) (*ui.SVG, style.Color) {
 	switch {
 	case !it.PR:
-		return iconIssue, p.addedFg
+		return iconIssue(), p.addedFg
 	case it.Draft:
-		return iconPullRequestDraft, p.muted
+		return iconPullRequestDraft(), p.muted
 	}
-	return iconPullRequest, p.addedFg
+	return iconPullRequest(), p.addedFg
 }
 
 // ghActionW is how wide a button of a row's actions is, and ghActionFade
@@ -1706,7 +1850,7 @@ const (
 // their tips naming their keys. They float over the row's end, which fades
 // out under them into bg, what the row is drawn over, so that nothing of
 // the row moves as they come.
-func (a *app) githubItemActions(c *ui.Context, ctx *gitContext, o *git.GHOverview, it *git.GHItem, bg ui.Color, action *func()) {
+func (a *app) githubItemActions(ctx *gitContext, o *git.GHOverview, it *git.GHItem, bg style.Color) {
 	p := a.pal
 	type act struct {
 		icon  *ui.SVG
@@ -1720,40 +1864,36 @@ func (a *app) githubItemActions(c *ui.Context, ctx *gitContext, o *git.GHOvervie
 	first := keyText("CmdOrCtrl+Enter")
 	switch {
 	case it.PR && it.HeadRef != ctx.branch():
-		acts = append(acts, act{iconCheckout, locales.GhCheckOut(), first, !ctx.git.canMutate(), func() { ctx.checkoutPR(n) }})
+		acts = append(acts, act{iconCheckout(), locales.GhCheckOut(), first, !ctx.git.canMutate(), func() { ctx.checkoutPR(n) }})
 	case !it.PR:
-		acts = append(acts, act{iconAgent, locales.GhWorkOnIssue(), first, !ctx.git.canMutate() || o.DefaultBranch == "", func() { a.workOnIssue(ctx, n) }})
+		acts = append(acts, act{iconAgent(), locales.GhWorkOnIssue(), first, !ctx.git.canMutate() || o.DefaultBranch == "", func() { a.workOnIssue(ctx, n) }})
 	}
 	if it.URL != "" {
 		acts = append(acts,
-			act{iconExternal, locales.PrOpenOnGitHub(), keyText("Alt+Enter"), false, func() { a.services.OpenURL(it.URL) }},
-			act{iconCopy, locales.GhCopyLink(), keyText("CmdOrCtrl+C"), false, func() { a.copyGitHubLinks([]*git.GHItem{it}) }})
+			act{iconExternal(), locales.PrOpenOnGitHub(), keyText("Alt+Enter"), false, func() { a.services.OpenURL(it.URL) }},
+			act{iconCopy(), locales.GhCopyLink(), keyText("CmdOrCtrl+C"), false, func() { a.copyGitHubLinks([]*git.GHItem{it}) }})
 	}
 	if len(acts) == 0 {
 		return
 	}
 	w := float32(len(acts)*ghActionW + ghActionFade + 4)
-	strip := ui.Row(c.Key("gh-actions")).Absolute().Top(0).Bottom(0).Right(0).Width(w).Padding(0, 4, 0, ghActionFade).
-		AlignItems(ui.Center).Justify(ui.End).Radius(6).
-		LinearGradient(ui.LinearGradient{From: bg.Alpha(0), To: bg, Angle: 90, End: ghActionFade / w}).Transition(revealFade)
+	strip := ui.Row().Key("gh-actions").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0), style.Width(w), style.Padding(0, 4, 0, ghActionFade), style.Align(style.Center), style.Justify(style.End), style.Radius(6), ui.GradientFill(ui.LinearGradient{From: bg.Alpha(0), To: bg, Angle: 90, End: ghActionFade / w})).Style(revealFade)
 	strip.Children(func() {
 		for _, ac := range acts {
-			b := ui.ButtonBase(c.Key(ac.label)).Size(ghActionW, ghActionW).Radius(5).Justify(ui.Center).AlignItems(ui.Center).
+			b := ui.ButtonBase().Key(ac.label).Style(style.Width(ghActionW), style.Height(ghActionW)).Style(style.Radius(5), style.Justify(style.Center), style.Align(style.Center)).
 				Label(ac.label).Tooltip(ac.label + " (" + ac.keys + ")").Disabled(ac.off)
 			col := p.muted
 			switch {
 			case ac.off:
 				col = p.faint
-			case b.Hovered():
-				b.Background(p.hover)
-				col = p.text
+
 			}
-			b.Transition(hoverFade)
+			b.Style(style.Hover(style.Background(p.hover)), hoverFade)
 			pressPose(b)
-			b.Children(func() { ui.Icon(c, ac.icon).FontSize(13).TextColor(col).Transition(hoverFade) })
-			if b.Clicked() && !ac.off {
-				*action = ac.do
-			}
+			b.Children(func() {
+				ui.Icon(ac.icon).Style(style.FontSize(13), style.TextColor(col)).Style(hoverFade)
+			})
+			b.OnClick(func() { a.post(ac.do) })
 		}
 	})
 }
@@ -1775,59 +1915,54 @@ const (
 //
 // Space shows it for the chosen row, keyed, at once, as a key opens what
 // it opens, and it stays until the choice moves.
-func (a *app) githubItemCard(c *ui.Context, o *git.GHOverview, row ui.Element, r ghRow, keyed bool, now time.Time) {
-	if keyed {
-		ui.Overlay(c, func() {
-			a.githubCardBox(c, o, ui.Box(c.Key("gh-card")).Absolute().PassThrough().Role(ui.RoleTooltip), row, r, false, now)
-		})
-		return
-	}
-	ui.TooltipBase(c, row, func(tip ui.Element) { a.githubCardBox(c, o, tip, row, r, true, now) })
+func (a *app) githubItemCard(o *git.GHOverview, row ui.Element, r ghRow, keyed bool, now time.Time) {
+	ui.AttachTo(row, a.sidebarTipPlacement(), func(tip ui.Element) {
+		a.githubCardBox(o, tip.Key("gh-card").PassThrough(true).Role(ui.RoleTooltip), row, r, !keyed, now)
+	})
 }
 
 // githubCardBox builds the card of row r in tip, by row, the side away
 // from the sidebar's edge; fading in, or at once.
-func (a *app) githubCardBox(c *ui.Context, o *git.GHOverview, tip, row ui.Element, r ghRow, fade bool, now time.Time) {
+func (a *app) githubCardBox(o *git.GHOverview, tip, row ui.Element, r ghRow, fade bool, now time.Time) {
 	p := a.pal
 	it := r.item
-	a.besideSidebar(tip, row)
-	a.floating(c, tip, false).Radius(10).Width(ghCardW)
+	a.floating(tip, false).Style(style.Radius(10), style.Width(ghCardW))
 	if fade {
 		fadeIn(tip)
 	}
 	tip.Children(func() {
-		ui.Column(c).Gap(6).Padding(12, 14, 10, 14).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Column().Style(style.Gap(6), style.Padding(12, 14, 10, 14)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				icon, col := ghItemIcon(p, it)
-				ui.Icon(c, icon).FontSize(13).TextColor(col).Shrink(0)
-				ui.Text(c, r.number).FontSize(11.5).TextColor(p.muted).FontFeatures("tnum").SingleLine()
+				ui.Icon(icon).Style(style.FontSize(13), style.TextColor(col), style.NoShrink(true))
+				ui.Text(r.number).Style(style.FontSize(11.5), style.TextColor(p.muted), style.FontFeatures("tnum"), style.SingleLine(true))
 				if it.Draft {
-					a.ghStateChip(c, nil, locales.PrDraft(), p.muted)
+					a.ghStateChip(nil, locales.PrDraft(), p.muted)
 				}
 			})
-			ui.Text(c, it.Title).FontSize(13).FontWeight(600).TextColor(p.text).LineHeight(1.35).MaxLines(4)
+			ui.Text(it.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.LineHeight(1.35), style.MaxLines(4))
 			if len(it.Labels) > 0 {
-				ui.Row(c).Wrap().Gap(4).Margin(2, 0, 0, 0).Children(func() {
+				ui.Row().Style(style.Wrap(true), style.Gap(4), style.Margin(2, 0, 0, 0)).Children(func() {
 					for _, l := range it.Labels {
-						a.ghLabel(c, l, 10.5)
+						a.ghLabel(l, 10.5)
 					}
 				})
 			}
 		})
-		ui.Box(c).Height(1).Background(p.border).Shrink(0)
-		ui.Column(c).Gap(6).Padding(10, 14, 12, 14).Children(func() {
+		ui.Box().Style(style.Height(1), style.Background(p.border), style.NoShrink(true))
+		ui.Column().Style(style.Gap(6), style.Padding(10, 14, 12, 14)).Children(func() {
 			field := func(name string, value func()) {
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Height(18).Children(func() {
-					ui.Text(c, name).FontSize(11.5).TextColor(p.muted).Shrink(0)
-					ui.Spacer(c)
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(value)
+				ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Height(18)).Children(func() {
+					ui.Text(name).Style(style.FontSize(11.5), style.TextColor(p.muted), style.NoShrink(true))
+					ui.Spacer()
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(value)
 				})
 			}
-			text := func(s string, col ui.Color) {
-				ui.Text(c, s).FontSize(11.5).TextColor(col).FontFeatures("tnum").SingleLine().Shrink(1).MinWidth(0)
+			text := func(s string, col style.Color) {
+				ui.Text(s).Style(style.FontSize(11.5), style.TextColor(col), style.FontFeatures("tnum"), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			}
 			person := func(login string) {
-				a.ghAvatar(c, login, o.Avatars[login], ghCardAvatar, now)
+				a.ghAvatar(login, o.Avatars[login], ghCardAvatar, now)
 				text(login, p.text)
 			}
 			if it.Author != "" {
@@ -1840,9 +1975,9 @@ func (a *app) githubCardBox(c *ui.Context, o *git.GHOverview, tip, row ui.Elemen
 			default:
 				// Their pictures side by side, their names after.
 				field(locales.GhCardAssignees(), func() {
-					ui.Row(c).Gap(2).Shrink(0).Children(func() {
+					ui.Row().Style(style.Gap(2), style.NoShrink(true)).Children(func() {
 						for _, as := range it.Assignees {
-							a.ghAvatar(c.Key(as), as, o.Avatars[as], ghCardAvatar, now)
+							a.ghAvatar(as, o.Avatars[as], ghCardAvatar, now)
 						}
 					})
 					text(strings.Join(it.Assignees, ", "), p.text)
@@ -1851,10 +1986,10 @@ func (a *app) githubCardBox(c *ui.Context, o *git.GHOverview, tip, row ui.Elemen
 			if it.PR {
 				if it.HeadRef != "" {
 					field(locales.ScmCardBranch(), func() {
-						ui.Text(c, it.HeadRef).Font(a.font.family).FontSize(11.5).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+						ui.Text(it.HeadRef).Style(style.Font(a.font.family), style.FontSize(11.5), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 						if it.BaseRef != "" {
-							ui.Icon(c, iconArrowRight).FontSize(10).TextColor(p.faint).Shrink(0)
-							ui.Text(c, it.BaseRef).Font(a.font.family).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(0)
+							ui.Icon(iconArrowRight()).Style(style.FontSize(10), style.TextColor(p.faint), style.NoShrink(true))
+							ui.Text(it.BaseRef).Style(style.Font(a.font.family), style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true), style.NoShrink(true))
 						}
 					})
 				}
@@ -1866,7 +2001,7 @@ func (a *app) githubCardBox(c *ui.Context, o *git.GHOverview, tip, row ui.Elemen
 					})
 				}
 				if it.Checks != git.ChecksNone {
-					field(locales.GhCardChecks(), func() { a.ghCheckCounts(c, it) })
+					field(locales.GhCardChecks(), func() { a.ghCheckCounts(it) })
 				}
 				if review := prReviewLabel(it.Review); review != "" {
 					_, col := a.ghReview(it)
@@ -1883,14 +2018,14 @@ func (a *app) githubCardBox(c *ui.Context, o *git.GHOverview, tip, row ui.Elemen
 					if k == 0 {
 						name = locales.GhCardReviewers()
 					}
-					ui.Row(c.Key(rv.Login)).Gap(6).AlignItems(ui.Center).Height(18).Children(func() {
-						ui.Text(c, name).FontSize(11.5).TextColor(p.muted).Shrink(0).Width(ghCardNameW).SingleLine()
-						a.ghAvatar(c, rv.Login, o.Avatars[rv.Login], ghCardAvatar, now)
+					ui.Row().Key(rv.Login).Style(style.Gap(6), style.Align(style.Center), style.Height(18)).Children(func() {
+						ui.Text(name).Style(style.FontSize(11.5), style.TextColor(p.muted), style.NoShrink(true), style.Width(ghCardNameW), style.SingleLine(true))
+						a.ghAvatar(rv.Login, o.Avatars[rv.Login], ghCardAvatar, now)
 						text(rv.Login, p.text)
-						ui.Spacer(c)
+						ui.Spacer()
 						ic, word, col := a.ghReviewerState(rv)
-						ui.Icon(c, ic).FontSize(11).TextColor(col).Shrink(0)
-						ui.Text(c, word).FontSize(11.5).TextColor(col).SingleLine().Shrink(0).Margin(0, 0, 0, -3)
+						ui.Icon(ic).Style(style.FontSize(11), style.TextColor(col), style.NoShrink(true))
+						ui.Text(word).Style(style.FontSize(11.5), style.TextColor(col), style.SingleLine(true), style.NoShrink(true), style.Margin(0, 0, 0, -3))
 					})
 				}
 			}
@@ -1906,36 +2041,37 @@ func (a *app) githubCardBox(c *ui.Context, o *git.GHOverview, tip, row ui.Elemen
 
 // ghReviewerState is the icon, word and color of how a reviewer's latest
 // review went, as GHReviewer's State says, or that it is asked again.
-func (a *app) ghReviewerState(rv git.GHReviewer) (*ui.SVG, string, ui.Color) {
+func (a *app) ghReviewerState(rv git.GHReviewer) (*ui.SVG, string, style.Color) {
 	p := a.pal
 	if rv.Again {
-		return iconRefresh, locales.GhReReview(), p.accent
+		return iconRefresh(), locales.GhReReview(), p.accent
 	}
 	switch rv.State {
 	case "APPROVED":
-		return iconCheck, locales.PrApproved(), p.addedFg
+		return iconCheck(), locales.PrApproved(), p.addedFg
 	case "CHANGES_REQUESTED":
-		return iconDiff, locales.PrChangesRequested(), p.dangerFg
+		return iconDiff(), locales.PrChangesRequested(), p.dangerFg
 	case "COMMENTED":
-		return iconComment, locales.GhReviewCommented(), p.muted
+		return iconComment(), locales.GhReviewCommented(), p.muted
 	}
-	return iconClock, locales.GhReviewPending(), p.modifiedFg
+	return iconClock(), locales.GhReviewPending(), p.modifiedFg
 }
 
 // ghCheckCounts is how the checks of a pull request went, as the card
 // shows them: how many passed, failed and run, each by its icon; or its
 // icon alone, for checks GitHub did not count.
-func (a *app) ghCheckCounts(c *ui.Context, it *git.GHItem) {
+func (a *app) ghCheckCounts(it *git.GHItem) {
+	c := ui.Current()
 	p := a.pal
 	st := it.CheckCounts
 	reduce := c.Preferences().ReduceMotion
 	if st.Passed+st.Failed+st.Pending == 0 {
 		if it.Checks != git.ChecksNone {
-			a.ghChecksMark(c, "checks", it.Checks, reduce)
+			a.ghChecksMark("checks", it.Checks, reduce)
 		}
 		return
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Description(checksSummary(st)).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Description(checksSummary(st)).Children(func() {
 		for _, n := range []struct {
 			count int
 			state git.Checks
@@ -1943,49 +2079,48 @@ func (a *app) ghCheckCounts(c *ui.Context, it *git.GHItem) {
 			if n.count == 0 {
 				continue
 			}
-			ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-				a.ghChecksMark(c, "mark", n.state, reduce)
-				ui.Text(c, strconv.Itoa(n.count)).FontSize(11.5).TextColor(p.text).FontFeatures("tnum")
+			ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+				a.ghChecksMark("mark", n.state, reduce)
+				ui.Text(strconv.Itoa(n.count)).Style(style.FontSize(11.5), style.TextColor(p.text), style.FontFeatures("tnum"))
 			})
 		}
 	})
 }
 
 // ghLabel is a label, on a chip of its color.
-func (a *app) ghLabel(c *ui.Context, l git.GHLabel, size float32) {
+func (a *app) ghLabel(l git.GHLabel, size float32) {
 	p := a.pal
 	col := p.muted
 	if len(l.Color) == 6 {
-		col = ui.Hex("#" + l.Color)
+		col = style.Hex("#" + l.Color)
 	}
 	// The label's own color as its edge and its tint, its name in text's
 	// color, which reads on every theme.
-	ui.Text(c, l.Name).FontSize(size).TextColor(p.text).SingleLine().Shrink(0).Height(ghChipH).Padding(0, 5).Radius(ghChipH/2).
-		Background(col.Alpha(0.18)).Border(1, col.Alpha(0.5))
+	ui.Text(l.Name).Style(style.FontSize(size), style.TextColor(p.text), style.SingleLine(true), style.NoShrink(true), style.Height(ghChipH), style.Padding(0, 5), style.Radius(ghChipH/2), style.Background(col.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(col.Alpha(0.5)))
 }
 
 // ghStateChip is the state of a pull request on a chip as tall as a
 // label's, tinted in col, with icon before its word if not nil: filled,
 // where a label is ringed, so that the two read apart.
-func (a *app) ghStateChip(c *ui.Context, icon *ui.SVG, word string, col ui.Color) ui.Element {
+func (a *app) ghStateChip(icon *ui.SVG, word string, col style.Color) ui.Element {
 	tint := col.Alpha(0.14)
 	if col == a.pal.muted {
 		// A draft's is grey, as its icon is.
 		tint = a.pal.text.Alpha(0.07)
 	}
-	return ui.Row(c).Gap(2).AlignItems(ui.Center).Height(ghChipH).Padding(0, 5).Radius(ghChipH / 2).Background(tint).Shrink(0).
+	return ui.Row().Style(style.Gap(2), style.Align(style.Center), style.Height(ghChipH), style.Padding(0, 5), style.Radius(ghChipH/2), style.Background(tint), style.NoShrink(true)).
 		Children(func() {
 			if icon != nil {
-				ui.Icon(c, icon).FontSize(9).TextColor(col)
+				ui.Icon(icon).Style(style.FontSize(9), style.TextColor(col))
 			}
-			ui.Text(c, word).FontSize(10.5).FontWeight(500).TextColor(col).SingleLine()
+			ui.Text(word).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(col), style.SingleLine(true))
 		})
 }
 
 // ghReview is the word of a pull request's state under its title, and its
 // color: a draft, or a review that approved or asked for changes. A review
 // that is only required says nothing, as most do.
-func (a *app) ghReview(it *git.GHItem) (string, ui.Color) {
+func (a *app) ghReview(it *git.GHItem) (string, style.Color) {
 	p := a.pal
 	switch {
 	case !it.PR:
@@ -2015,50 +2150,49 @@ func (a *app) showGitHubCard(key string) {
 // githubItemMenu is the menu of an issue or a pull request of the view,
 // with the keys of the chosen row's.
 // picked are the items chosen with it, whose links it copies.
-func (a *app) githubItemMenu(m *ui.Menu, ctx *gitContext, o *git.GHOverview, it *git.GHItem, picked []*git.GHItem, action *func()) {
+func (a *app) githubItemMenu(m *ui.Menu, ctx *gitContext, o *git.GHOverview, it *git.GHItem, picked []*git.GHItem) {
 	n := it.Number
-	do := func(fn func()) { *action = fn }
 	if it.PR {
-		if m.Item(locales.PrOpenPR()).Shortcut(0, ui.KeyEnter).Chosen() {
-			do(func() { ctx.openPullRequestWith(n, prConversation, false, false, it.Title) })
-		}
-		if m.Item(locales.PrOpenChanges()).Chosen() {
-			do(func() { ctx.openPullRequestWith(n, prChanges, false, false, it.Title) })
-		}
-		if m.Item(locales.PrShowChecks()).Disabled(it.Checks == git.ChecksNone).Chosen() {
-			do(func() { ctx.openChecksOf(n) })
-		}
+		m.Item(locales.PrOpenPR()).Shortcut(0, ui.KeyEnter).OnClick(func() {
+			ctx.openPullRequestWith(n, prConversation, false, false, it.Title)
+		})
+		m.Item(locales.PrOpenChanges()).OnClick(func() {
+			ctx.openPullRequestWith(n, prChanges, false, false, it.Title)
+		})
+		m.Item(locales.PrShowChecks()).Disabled(it.Checks == git.ChecksNone).OnClick(func() {
+			ctx.openChecksOf(n)
+		})
 		m.Separator()
-		if m.Item(locales.GhCheckOut()).Shortcut(ui.Cmd, ui.KeyEnter).Disabled(!ctx.git.canMutate() || it.HeadRef == ctx.branch()).Chosen() {
-			do(func() { ctx.checkoutPR(n) })
-		}
-		if m.Item(locales.GhAddressReview()).Chosen() {
-			do(func() { a.openPRWithThreads(ctx, n) })
-		}
+		m.Item(locales.GhCheckOut()).Shortcut(ui.Cmd, ui.KeyEnter).Disabled(!ctx.git.canMutate() || it.HeadRef == ctx.branch()).OnClick(func() {
+			ctx.checkoutPR(n)
+		})
+		m.Item(locales.GhAddressReview()).OnClick(func() {
+			a.openPRWithThreads(ctx, n)
+		})
 	} else {
-		if m.Item(locales.GhOpenIssue()).Shortcut(0, ui.KeyEnter).Chosen() {
-			do(func() { a.openIssue(ctx, n, false) })
-		}
+		m.Item(locales.GhOpenIssue()).Shortcut(0, ui.KeyEnter).OnClick(func() {
+			a.openIssue(ctx, n, false)
+		})
 		m.Separator()
-		if m.Item(locales.GhWorkOnIssue()).Shortcut(ui.Cmd, ui.KeyEnter).Disabled(!ctx.git.canMutate() || o.DefaultBranch == "").Chosen() {
-			do(func() { a.workOnIssue(ctx, n) })
-		}
-		if m.Item(locales.GhSendIssue()).Chosen() {
-			do(func() { a.sendIssue(ctx, n) })
-		}
+		m.Item(locales.GhWorkOnIssue()).Shortcut(ui.Cmd, ui.KeyEnter).Disabled(!ctx.git.canMutate() || o.DefaultBranch == "").OnClick(func() {
+			a.workOnIssue(ctx, n)
+		})
+		m.Item(locales.GhSendIssue()).OnClick(func() {
+			a.sendIssue(ctx, n)
+		})
 	}
 	m.Separator()
-	if m.Item(locales.PrOpenOnGitHub()).Shortcut(ui.Alt, ui.KeyEnter).Disabled(it.URL == "").Chosen() {
-		do(func() { a.services.OpenURL(it.URL) })
-	}
+	m.Item(locales.PrOpenOnGitHub()).Shortcut(ui.Alt, ui.KeyEnter).Disabled(it.URL == "").OnClick(func() {
+		a.services.OpenURL(it.URL)
+	})
 	// Of several chosen, the menu of one copies their links.
 	label := locales.GhCopyLink()
 	if links := ghLinks(picked); len(links) > 1 {
 		label = locales.GhCopyLinks(len(links))
 	}
-	if m.Item(label).Shortcut(ui.Cmd, ui.KeyC).Disabled(len(ghLinks(picked)) == 0).Chosen() {
-		do(func() { a.copyGitHubLinks(picked) })
-	}
+	m.Item(label).Shortcut(ui.Cmd, ui.KeyC).Disabled(len(ghLinks(picked)) == 0).OnClick(func() {
+		a.copyGitHubLinks(picked)
+	})
 }
 
 // openGitHubRow opens what a row of the view is: its item, or a note's
@@ -2139,58 +2273,63 @@ func (a *gitContext) checkoutPR(n int) {
 // githubTitleActions are the buttons of the GitHub view's title, while the
 // pointer is over the sidebar: a new issue, the repository on GitHub, and
 // a refresh.
-func (a *app) githubTitleActions(c *ui.Context, hovered bool) {
+func (a *app) githubTitleActions(hovered bool) {
+	c := ui.Current()
 	if !hovered {
 		return
 	}
 	ctx := a.repository()
 	o := ctx.githubOverview()
-	if a.iconButton(c, iconPlus, locales.GhNewIssue(), false).Disabled(o == nil || !o.IssuesOn).Clicked() {
+	a.iconButton(iconPlus(), locales.GhNewIssue(), false).Disabled(o == nil || !o.IssuesOn).OnClick(func() {
 		a.post(func() { a.newIssue(ctx) })
-	}
-	if a.iconButton(c, iconExternal, locales.GhOpenRepo(), false).Disabled(o == nil).Clicked() {
+	})
+	a.iconButton(iconExternal(), locales.GhOpenRepo(), false).Disabled(o == nil).OnClick(func() {
 		a.services.OpenURL(o.URL)
-	}
+	})
 	// Its arrow turns to a ring that turns until GitHub answers, so that
 	// the click shows at once however long that takes; with less motion,
 	// the arrow only dims.
 	refreshing := ctx.git.gh.refreshing() && a.online()
 	reduce := c.Preferences().ReduceMotion
-	b := a.iconButtonOf(c, locales.GhRefresh(), false, func(col ui.Color) {
+	b := a.iconButtonOf(locales.GhRefresh(), false, func(col style.Color) {
 		switch {
 		case !refreshing:
-			ui.Icon(c.Key("refresh"), iconRefresh).FontSize(15).TextColor(col)
+			ui.Icon(iconRefresh()).Key("refresh").Style(style.FontSize(15), style.TextColor(col))
 		case reduce:
-			ui.Icon(c.Key("refresh"), iconRefresh).FontSize(15).TextColor(a.pal.faint)
+			ui.Icon(iconRefresh()).Key("refresh").Style(style.FontSize(15), style.TextColor(a.pal.faint))
 		default:
-			spinRing(c, "refreshing", 13, col).Transition(revealFade)
+			spinRing("refreshing", 13, col).Style(revealFade)
 		}
 	})
-	if b.Clicked() && !refreshing {
-		ctx.refreshGitHubNow()
-	}
+	b.OnClick(func() {
+		if !ctx.git.gh.refreshing() {
+			ctx.refreshGitHubNow()
+			a.changed()
+		}
+	})
 }
 
 // githubSkeleton is the shapes of the view's list, under its query, while
 // it reads its rows the first time: a section's header and its rows, each
 // where the real one goes, so that nothing moves as they come. A wave runs
 // down them while they wait.
-func (a *app) githubSkeleton(c *ui.Context) {
+func (a *app) githubSkeleton() {
+	c := ui.Current()
 	p := a.pal
 	a.github.skeleton = true
 	bar := p.text.Alpha(0.07)
 	reduce := c.Preferences().ReduceMotion
-	ui.Column(c.Key("gh-skeleton")).Grow(1).Padding(0, 6, 8, 6).Label(locales.GhReading()).Children(func() {
-		ui.Row(c).Height(scmRowHeight).Padding(0, 0, 0, 16).AlignItems(ui.Center).Children(func() {
-			pulseShape(ui.Box(c).Size(84, 7), bar, 3.5, 0, reduce)
+	ui.Column().Key("gh-skeleton").Style(style.Grow(1), style.Padding(0, 6, 8, 6)).Label(locales.GhReading()).Children(func() {
+		ui.Row().Style(style.Height(scmRowHeight), style.Padding(0, 0, 0, 16), style.Align(style.Center)).Children(func() {
+			pulseShape(ui.Box().Style(style.Width(84), style.Height(7)), bar, 3.5, 0, reduce)
 		})
 		for i, w := range []float32{0.8, 0.62, 0.88, 0.55, 0.72} {
-			ui.Column(c.Key(i)).Height(ghItemH).Padding(3, 8, 3, 6).Gap(7).Justify(ui.Center).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					pulseShape(ui.Box(c).Size(13, 13), bar, 6.5, i+1, reduce)
-					pulseShape(ui.Box(c).WidthPercent(w*90).Height(8), bar, 4, i+1, reduce)
+			ui.Column().Key(i).Style(style.Height(ghItemH), style.Padding(3, 8, 3, 6), style.Gap(7), style.Justify(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					pulseShape(ui.Box().Style(style.Width(13), style.Height(13)), bar, 6.5, i+1, reduce)
+					pulseShape(ui.Box().Style(style.Width(style.Percent(w*90)), style.Height(8)), bar, 4, i+1, reduce)
 				})
-				pulseShape(ui.Box(c).Size(90, 6).Margin(0, 0, 0, ghTitleIndent-6), bar, 3, i+1, reduce)
+				pulseShape(ui.Box().Style(style.Width(90), style.Height(6)).Style(style.Margin(0, 0, 0, ghTitleIndent-6)), bar, 3, i+1, reduce)
 			})
 		}
 	})
@@ -2198,15 +2337,17 @@ func (a *app) githubSkeleton(c *ui.Context) {
 
 // githubNote is a line over the view: that its host is away, or that
 // GitHub could not be read again, with a button that tries again.
-func (a *app) githubNote(c *ui.Context, icon *ui.SVG, text, button string, fn func()) {
+func (a *app) githubNote(icon *ui.SVG, text, button string, fn func()) {
 	p := a.pal
-	ui.Column(c.Key("gh-note")).Margin(4, 12, 6, 12).Padding(6, 8).Gap(6).Radius(6).Background(p.hover).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-			ui.Icon(c, icon).FontSize(13).TextColor(p.modifiedFg).Shrink(0).Margin(1, 0, 0, 0)
-			ui.Text(c, text).FontSize(12).TextColor(p.muted).LineHeight(1.4).Grow(1).Shrink(1).MinWidth(0).Selectable()
+	ui.Column().Key("gh-note").Style(style.Margin(4, 12, 6, 12), style.Padding(6, 8), style.Gap(6), style.Radius(6), style.Background(p.hover)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(13), style.TextColor(p.modifiedFg), style.NoShrink(true), style.Margin(1, 0, 0, 0))
+			ui.Text(text).Style(style.FontSize(12), style.TextColor(p.muted), style.LineHeight(1.4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Selectable()
 		})
-		if button != "" && ghPressed(ui.Button(c.Key("gh-note-button"), button).AlignSelf(ui.End)) {
-			fn()
+		if button != "" {
+			ghPressed(ui.Button(button).Key("gh-note-button").Style(style.AlignSelf(style.End))).OnClick(func() {
+				fn()
+			})
 		}
 	})
 }
@@ -2222,49 +2363,48 @@ const ghBarRoom = 60
 // It rises in as it comes, and the list stays where it is.
 //
 // Its icon shakes its head from shakeAt, as a retry failed again.
-func (a *app) githubBar(c *ui.Context, icon *ui.SVG, text, button string, busy bool, shakeAt time.Time, fn func()) {
+func (a *app) githubBar(icon *ui.SVG, text, button string, busy bool, shakeAt time.Time, fn func()) {
 	p := a.pal
-	bar := ui.Row(c.Key("gh-bar")).Absolute().Left(8).Right(8).Bottom(8).Padding(6, 6, 6, 10).Gap(8).AlignItems(ui.Center).
-		Radius(8).Transition(barIn)
-	a.floating(c, bar, false)
+	bar := ui.Row().Key("gh-bar").Style(style.Position(style.Absolute), style.Left(8), style.Right(8), style.Bottom(8), style.Padding(6, 6, 6, 10), style.Gap(8), style.Align(style.Center), style.Radius(8)).Style(barIn)
+	a.floating(bar, false)
 	bar.Children(func() {
-		shake(c, ui.Icon(c.Key("icon"), icon).FontSize(13).TextColor(p.modifiedFg).Shrink(0), shakeAt)
-		ui.Text(c, text).FontSize(12).TextColor(p.muted).LineHeight(1.35).MaxLines(3).Tooltip(text).
-			Grow(1).Shrink(1).MinWidth(0)
+		shake(ui.Icon(icon).Key("icon").Style(style.FontSize(13), style.TextColor(p.modifiedFg), style.NoShrink(true)), shakeAt)
+		ui.Text(text).Style(style.FontSize(12), style.TextColor(p.muted), style.LineHeight(1.35), style.MaxLines(3), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Tooltip(text)
+
 		switch {
 		case button == "":
 		case busy:
-			ui.Box(c.Key(button)).Size(20, 20).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Label(button).Children(func() {
-				a.ghBusyMark(c, 13, p.muted)
+			ui.Box().Key(button).Style(style.Width(20), style.Height(20)).Style(style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center)).Label(button).Children(func() {
+				a.ghBusyMark(13, p.muted)
 			})
-		case a.smallButton(c, iconRefresh, button):
-			fn()
+		default:
+			a.smallButton(iconRefresh(), button).OnClick(func() { fn(); a.changed() })
 		}
 	})
 }
 
 // ghPressed sinks button b of the view as it is held, as pressPose does,
 // and reports whether it was clicked.
-func ghPressed(b ui.Element) bool {
+func ghPressed(b ui.Element) ui.Element {
 	pressPose(b)
-	return b.Clicked()
+	return b
 }
 
 // githubCard is a state of the view in its middle: an icon, what it is,
 // why, and what to do. Its icon shakes its head from shakeAt, as what was
 // tried again failed again; zero for never.
-func (a *app) githubCard(c *ui.Context, key string, icon *ui.SVG, title, detail string, shakeAt time.Time, buttons func()) {
+func (a *app) githubCard(key string, icon *ui.SVG, title, detail string, shakeAt time.Time, buttons func()) {
 	p := a.pal
-	ui.Column(c.Key(key)).Padding(28, 20, 8, 20).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		badge := popUp(ui.Box(c.Key("badge")).Size(44, 44).Radius(22).Background(p.text.Alpha(0.06)).Justify(ui.Center).AlignItems(ui.Center))
-		shake(c, badge, shakeAt).Children(func() {
-			ui.Icon(c, icon).FontSize(20).TextColor(p.muted)
+	ui.Column().Key(key).Style(style.Padding(28, 20, 8, 20), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		badge := popUp(ui.Box().Key("badge").Style(style.Width(44), style.Height(44)).Style(style.Radius(22), style.Background(p.text.Alpha(0.06)), style.Justify(style.Center), style.Align(style.Center)))
+		shake(badge, shakeAt).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(20), style.TextColor(p.muted))
 		})
-		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.text).TextAlign(ui.Center).Margin(4, 0, 0, 0)
+		ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.TextAlign(style.Center), style.Margin(4, 0, 0, 0))
 		if detail != "" {
-			ui.Text(c, detail).FontSize(12).TextColor(p.muted).TextAlign(ui.Center).LineHeight(1.45).Selectable()
+			ui.Text(detail).Style(style.FontSize(12), style.TextColor(p.muted), style.TextAlign(style.Center), style.LineHeight(1.45)).Selectable()
 		}
-		ui.Box(c).Height(4)
+		ui.Box().Style(style.Height(4))
 		buttons()
 	})
 }
@@ -2272,7 +2412,7 @@ func (a *app) githubCard(c *ui.Context, key string, icon *ui.SVG, title, detail 
 // githubProblem is why the view has nothing to show: gh is not there, not
 // signed in, does not know which repository, or failed; each with what
 // to do next.
-func (a *app) githubProblem(c *ui.Context, ctx *gitContext) {
+func (a *app) githubProblem(ctx *gitContext) {
 	g := ctx.git
 	again := g.gh.failedAgain
 	host := ""
@@ -2285,21 +2425,21 @@ func (a *app) githubProblem(c *ui.Context, ctx *gitContext) {
 		if host != "" {
 			detail = locales.GhMissingOn(host)
 		}
-		a.githubCard(c, "gh-missing", iconTerminal, locales.GhMissing(), detail, again, func() {
-			if ghPressed(ui.PrimaryButton(c, locales.GhGetCLI()).FillWidth()) {
+		a.githubCard("gh-missing", iconTerminal(), locales.GhMissing(), detail, again, func() {
+			ghPressed(ui.PrimaryButton(locales.GhGetCLI()).Style(style.Width(style.Fill))).OnClick(func() {
 				a.services.OpenURL(ghGetCLI)
-			}
-			a.ghRetryButton(c, ctx, false)
+			})
+			a.ghRetryButton(ctx, false)
 		})
 	case git.GHSignedOut:
-		a.githubCard(c, "gh-signed-out", iconLock, locales.GhSignedOut(), locales.GhSignedOutDetail(), again, func() {
-			if ghPressed(ui.PrimaryButton(c, locales.GhSignIn()).FillWidth()) {
+		a.githubCard("gh-signed-out", iconLock(), locales.GhSignedOut(), locales.GhSignedOutDetail(), again, func() {
+			ghPressed(ui.PrimaryButton(locales.GhSignIn()).Style(style.Width(style.Fill))).OnClick(func() {
 				a.post(func() { a.runInTerminal(ctx.git.repo.Root, "gh auth login") })
-			}
-			a.ghRetryButton(c, ctx, false)
+			})
+			a.ghRetryButton(ctx, false)
 		})
 	case git.GHNoDefault:
-		a.githubCard(c, "gh-no-default", iconGitHub, locales.GhNoDefault(), locales.GhNoDefaultDetail(), again, func() {
+		a.githubCard("gh-no-default", iconGitHub(), locales.GhNoDefault(), locales.GhNoDefaultDetail(), again, func() {
 			seen := map[string]bool{}
 			for _, rm := range g.gh.remotes {
 				if seen[rm.Path] {
@@ -2307,17 +2447,17 @@ func (a *app) githubProblem(c *ui.Context, ctx *gitContext) {
 				}
 				seen[rm.Path] = true
 				path := rm.Path
-				if ghPressed(ui.Button(c.Key("gh-default:"+path), path).FillWidth()) {
+				ghPressed(ui.Button(path).Key("gh-default:" + path).Style(style.Width(style.Fill))).OnClick(func() {
 					a.post(func() { ctx.setDefaultRepo(path) })
-				}
+				})
 			}
 		})
 	default:
-		a.githubCard(c, "gh-error", iconTriangleAlert, locales.GhFailed(), g.gh.ghShownError(), again, func() {
-			a.ghRetryButton(c, ctx, true)
-			if ghPressed(ui.Button(c.Key("gh-report"), locales.ReportProblem()).FillWidth()) {
+		a.githubCard("gh-error", iconTriangleAlert(), locales.GhFailed(), g.gh.ghShownError(), again, func() {
+			a.ghRetryButton(ctx, true)
+			ghPressed(ui.Button(locales.ReportProblem()).Key("gh-report").Style(style.Width(style.Fill))).OnClick(func() {
 				a.reportProblem(locales.GhFailed(), g.gh.err)
-			}
+			})
 		})
 	}
 }
@@ -2326,47 +2466,48 @@ func (a *app) githubProblem(c *ui.Context, ctx *gitContext) {
 // asks GitHub again. From the click until GitHub answers it is dimmed,
 // with a ring that turns at its start, so that the click shows at once
 // however long GitHub takes; its words keep their place.
-func (a *app) ghRetryButton(c *ui.Context, ctx *gitContext, primary bool) {
+func (a *app) ghRetryButton(ctx *gitContext, primary bool) {
 	busy := ctx.git.gh.refreshing() && a.online()
-	ui.Box(c.Key("gh-retry")).FillWidth().Children(func() {
+	ui.Box().Key("gh-retry").Style(style.Width(style.Fill)).Children(func() {
 		var b ui.Element
 		if primary {
-			b = ui.PrimaryButton(c, locales.GhRetry())
+			b = ui.PrimaryButton(locales.GhRetry())
 		} else {
-			b = ui.Button(c.Key("button"), locales.GhRetry())
+			b = ui.Button(locales.GhRetry()).Key("button")
 		}
-		b.FillWidth().Disabled(busy)
+		b.Style(style.Width(style.Fill)).Disabled(busy)
 		pressPose(b)
-		if b.Clicked() && !busy {
-			ctx.refreshGitHubNow()
-		}
+		b.OnClick(func() { ctx.refreshGitHubNow(); a.changed() })
 		if busy {
 			col := a.pal.muted
 			if primary {
-				col = c.Theme().AccentText
+				col = style.Palette.AccentText
 			}
-			ui.Row(c.Key("busy")).Absolute().Left(10).Top(0).Bottom(0).AlignItems(ui.Center).PassThrough().Transition(revealFade).
-				Children(func() { a.ghBusyMark(c, 12, col) })
+			ui.Row().Key("busy").Style(style.Position(style.Absolute), style.Left(10), style.Top(0), style.Bottom(0), style.Align(style.Center)).PassThrough(true).Style(revealFade).
+				Children(func() { a.ghBusyMark(12, col) })
 		}
 	})
 }
 
 // ghBusyMark is the mark of a Try Again that runs, size across: a ring
 // that turns, or with less motion, the arrow, still.
-func (a *app) ghBusyMark(c *ui.Context, size float32, col ui.Color) {
+func (a *app) ghBusyMark(size float32, col style.Color) {
+	c := ui.Current()
 	if c.Preferences().ReduceMotion {
-		ui.Icon(c.Key("busy-mark"), iconRefresh).FontSize(size).TextColor(col)
+		ui.Icon(iconRefresh()).Key("busy-mark").Style(style.FontSize(size), style.TextColor(col))
 		return
 	}
-	spinRing(c, "busy-mark", size, col)
+	spinRing("busy-mark", size, col)
 }
 
 // githubEmpty is the view of a repository with no issue or pull request
 // open.
-func (a *app) githubEmpty(c *ui.Context, ctx *gitContext, o *git.GHOverview) {
-	a.githubCard(c, "gh-empty", iconCircleCheck, locales.GhNothingOpen(), o.Repo, time.Time{}, func() {
-		if o.IssuesOn && ghPressed(ui.PrimaryButton(c, locales.GhNewIssue()).FillWidth()) {
-			a.post(func() { a.newIssue(ctx) })
+func (a *app) githubEmpty(ctx *gitContext, o *git.GHOverview) {
+	a.githubCard("gh-empty", iconCircleCheck(), locales.GhNothingOpen(), o.Repo, time.Time{}, func() {
+		if o.IssuesOn {
+			ghPressed(ui.PrimaryButton(locales.GhNewIssue()).Style(style.Width(style.Fill))).OnClick(func() {
+				a.post(func() { a.newIssue(ctx) })
+			})
 		}
 	})
 }

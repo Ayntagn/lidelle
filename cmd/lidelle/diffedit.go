@@ -203,7 +203,7 @@ func (a *app) diffEditInput(v *diffView, ev ui.InputEvent) bool {
 		return a.diffEditKey(v, e, ev)
 	case ui.InputPointerDown:
 		return a.diffEditPointerDown(v, e, ev)
-	case ui.InputPointerMove:
+	case editorPointerMove:
 		return a.diffEditPointerMove(v, e, ev)
 	case ui.InputPointerUp:
 		if !e.drag {
@@ -247,15 +247,15 @@ func (a *app) diffEditCommand(v *diffView, e *diffEdit, ev ui.InputEvent) bool {
 	switch ev.Text {
 	case "copy":
 		if text := e.diffEditedText(); text != "" {
-			a.services.WriteClipboard(text)
+			a.services.Clipboard().SetText(text)
 		}
 	case "cut":
 		if text := e.diffEditedText(); text != "" {
-			a.services.WriteClipboard(text)
+			a.services.Clipboard().SetText(text)
 			e.diffReplace("")
 		}
 	case "paste", "pasteAndMatchStyle":
-		text := strings.ReplaceAll(a.services.ReadClipboard(), "\r\n", "\n")
+		text := strings.ReplaceAll(a.services.Clipboard().Text(), "\r\n", "\n")
 		if text != "" {
 			e.diffReplace(text)
 		}
@@ -288,7 +288,7 @@ func (a *app) diffMultiCommand(e *diffEdit, name string) bool {
 		a.cutSpans(e.ed)
 	case "paste", "pasteAndMatchStyle":
 		e.endCompose()
-		if text := strings.ReplaceAll(a.services.ReadClipboard(), "\r\n", "\n"); text != "" {
+		if text := strings.ReplaceAll(a.services.Clipboard().Text(), "\r\n", "\n"); text != "" {
 			a.pasteSpans(e.ed, text)
 		}
 	case "delete":
@@ -463,6 +463,10 @@ func (a *app) diffOtherSide() {
 // rows the diff laid out.
 func (v *diffView) caretRow(e *diffEdit) int {
 	line, _, _ := e.caretLine()
+	return v.diffRowOfLine(e, line)
+}
+
+func (v *diffView) diffRowOfLine(e *diffEdit, line int) int {
 	file := slices.Index(v.files, e.f)
 	if file < 0 {
 		return -1
@@ -515,10 +519,10 @@ func (a *app) revealDiffCaret(v *diffView, e *diffEdit) {
 		v.sideY = clamp(v.sideY, 0, end)
 	} else {
 		switch {
-		case y < v.scroll.Y:
-			v.scroll.Y = y
-		case y+h > v.scroll.Y+v.viewH:
-			v.scroll.Y = y + h - v.viewH
+		case y < v.scroll.Y():
+			v.scroll.ScrollTo(v.scroll.X(), y)
+		case y+h > v.scroll.Y()+v.viewH:
+			v.scroll.ScrollTo(v.scroll.X(), y+h-v.viewH)
 		}
 	}
 	if v.built.wrap {
@@ -545,10 +549,10 @@ func (a *app) revealDiffCaret(v *diffView, e *diffEdit) {
 		right = l.half
 	}
 	switch {
-	case x < v.scroll.X+textX:
-		v.scroll.X = max(0, x-textX-4*a.font.charW)
-	case x > v.scroll.X+right-textPadR:
-		v.scroll.X = x - right + textPadR + 4*a.font.charW
+	case x < v.scroll.X()+textX:
+		v.scroll.ScrollTo(max(0, x-textX-4*a.font.charW), v.scroll.Y())
+	case x > v.scroll.X()+right-textPadR:
+		v.scroll.ScrollTo(x-right+textPadR+4*a.font.charW, v.scroll.Y())
 	}
 }
 
@@ -558,7 +562,7 @@ func (a *app) revealDiffCaret(v *diffView, e *diffEdit) {
 // a side that edits.
 func (a *app) diffCaretAtPoint(v *diffView, e *diffEdit, x, y float32, extend bool) bool {
 	l := a.diffGeometry(v, v.split, v.viewW)
-	row := a.rowUnder(v, x+v.scroll.X, y+v.scroll.Y, l)
+	row := a.rowUnder(v, x+v.scroll.X(), y+v.scroll.Y(), l)
 	if row < 0 || row >= len(v.rows) {
 		return false
 	}
@@ -594,6 +598,13 @@ func (a *app) diffCaretAtPoint(v *diffView, e *diffEdit, x, y float32, extend bo
 		extend = false
 	}
 	v.setCursor(row)
+	e.diffCaretTo(a.diffOffsetAtPoint(v, e, l, row, x, y), extend)
+	a.invalidate()
+	return true
+}
+
+func (a *app) diffOffsetAtPoint(v *diffView, e *diffEdit, l diffGeometry, row int, x, y float32) int {
+	r := v.rows[row]
 	wrap := v.built.wrap
 	lineH := a.font.lineH
 	// Where the row's text starts, and the row of a wrapped line y is in.
@@ -605,17 +616,15 @@ func (a *app) diffCaretAtPoint(v *diffView, e *diffEdit, x, y float32, extend bo
 	if v.split {
 		top, _ = a.sideRowY(v, e.side, row)
 	}
-	yInRow := y + v.scroll.Y - top
+	yInRow := y + v.scroll.Y() - top
 	text := ""
-	if line := r.sideLine(e.side); line < len(f.side(e.side == 1).lines) {
-		text = clipLine(f.side(e.side == 1).lines[line])
+	if line := r.sideLine(e.side); line < len(e.f.side(e.side == 1).lines) {
+		text = clipLine(e.f.side(e.side == 1).lines[line])
 	}
-	col := diffCaretCol(a.font, text, x+v.scroll.X-textX, yInRow, lineH, l.cols[btoi(v.split && e.side == 1)], wrap)
+	col := diffCaretCol(a.font, text, x+v.scroll.X()-textX, yInRow, lineH, l.cols[btoi(v.split && e.side == 1)], wrap)
 	snap := e.doc.buf.Snapshot()
 	s, _ := snap.LineRange(min(r.sideLine(e.side), snap.LineCount()-1))
-	e.diffCaretTo(s+col, extend)
-	a.invalidate()
-	return true
+	return min(s+col, snap.Len())
 }
 
 // diffEditPointerDown puts the caret of a diff's edit where the pointer
@@ -661,7 +670,7 @@ func (a *app) diffEditPointerDown(v *diffView, e *diffEdit, ev ui.InputEvent) bo
 func (a *app) diffPointerColumn(v *diffView, e *diffEdit, x float32) (line, col int) {
 	line, start, text := lineAround(e.doc.buf.Snapshot(), e.ed.sel[1])
 	l := a.diffGeometry(v, v.split, v.viewW)
-	x += v.scroll.X - l.textX
+	x += v.scroll.X() - l.textX
 	if v.split && e.side == 1 {
 		x -= l.right()
 	}
@@ -1176,13 +1185,17 @@ func runeByte(s string, col int) int {
 // diffCaretRect returns where the caret of a diff's edit shows, for the
 // input methods to put their candidates at.
 func (a *app) diffCaretRect(v *diffView, e *diffEdit, l diffGeometry) (ui.Rect, bool) {
-	row := v.caretRow(e)
+	return a.diffRectAt(v, e, l, e.ed.sel[1])
+}
+
+func (a *app) diffRectAt(v *diffView, e *diffEdit, l diffGeometry, at int) (ui.Rect, bool) {
+	snap := e.doc.buf.Snapshot()
+	caret := min(at, snap.Len())
+	line := snap.LineAt(caret)
+	row := v.diffRowOfLine(e, line)
 	if row < 0 || row >= len(v.tops) {
 		return ui.Rect{}, false
 	}
-	snap := e.doc.buf.Snapshot()
-	caret := min(e.ed.sel[1], snap.Len())
-	line := snap.LineAt(caret)
 	s, _ := snap.LineRange(line)
 	text := ""
 	if line < len(e.f.side(e.side == 1).lines) {

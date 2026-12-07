@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/settings"
@@ -24,20 +25,21 @@ const prefsShortcuts = "shortcuts"
 
 // prefsIcons are the icons of the sections of the settings window.
 var prefsIcons = map[string]*ui.SVG{
-	settings.CatAppearance: iconPalette, settings.CatFonts: iconType, settings.CatEditor: iconFileCode,
-	settings.CatMarkdown: iconFileText, settings.CatTerminal: iconTerminal, settings.CatDiff: iconDiff,
-	settings.CatGit: iconBranch, settings.CatVim: iconCommand, settings.CatPlugins: iconPlug, settings.CatGeneral: iconSettings,
-	prefsShortcuts: iconKeyboard,
+	settings.CatAppearance: iconPalette(), settings.CatFonts: iconType(), settings.CatEditor: iconFileCode(),
+	settings.CatMarkdown: iconFileText(), settings.CatTerminal: iconTerminal(), settings.CatDiff: iconDiff(),
+	settings.CatGit: iconBranch(), settings.CatVim: iconCommand(), settings.CatPlugins: iconPlug(), settings.CatGeneral: iconSettings(),
+	prefsShortcuts: iconKeyboard(),
 }
 
 // prefsWindow is the settings window, of which the app has one: the
 // preferences by their categories, the folders' own, and the keyboard
 // shortcuts.
 type prefsWindow struct {
-	m    *lidelle
-	win  *mygo.Window
-	pal  *palette
-	fade paletteFade
+	m        *lidelle
+	win      *mygo.Window
+	pal      *palette
+	fade     paletteFade
+	revision *ui.Signal[uint64]
 	// section is the category shown, or prefsShortcuts, and query what
 	// the search finds the preferences of, in every category.
 	section string
@@ -49,10 +51,8 @@ type prefsWindow struct {
 	// it asks, from jumpAt.
 	jump   string
 	jumpAt time.Time
-	// texts and numbers are what the fields of the preferences hold, by
-	// key, and editing the keys of those that have the keyboard: they
-	// follow the preferences while they don't.
-	texts   map[string]*string
+	// numbers holds the sliders' draft values. editing tracks the text
+	// preference fields that have focus.
 	numbers map[string]*float64
 	editing map[string]bool
 	// held is the key of the number whose slider is being dragged, which
@@ -67,11 +67,11 @@ type prefsWindow struct {
 	// searchH and sectionsH are the search and the sections of the
 	// sidebar, and sectionH each section, of whose place the mark under
 	// the one chosen slides.
-	searchH, sectionsH ui.Handle
-	sectionH           map[string]*ui.Handle
+	searchH, sectionsH ui.Element
+	searchInput        *ui.TextInputElement
 	// firstH is the first control of the page, which bindFirst binds as
 	// the page builds.
-	firstH    ui.Handle
+	firstH    ui.Element
 	bindFirst bool
 	// finding asks for the keyboard to go to the search.
 	finding bool
@@ -82,17 +82,15 @@ type prefsWindow struct {
 	// peek is the font family the picker of the fonts is on, which the
 	// code of the fonts shows, "" for none.
 	peek string
-	// drafts apply what was typed in the text fields of the keys, not yet
-	// applied, and drawn are the keys of those the frame drew.
+	// drafts applies the text fields' pending edits by preference key.
 	drafts map[string]func()
-	drawn  map[string]bool
 }
 
 // newPrefsWindow is the settings window of m, at its first section, yet
 // to show.
 func newPrefsWindow(m *lidelle) *prefsWindow {
-	w := &prefsWindow{m: m, section: settings.CatAppearance, texts: map[string]*string{}, numbers: map[string]*float64{},
-		editing: map[string]bool{}, drafts: map[string]func(){}, drawn: map[string]bool{}}
+	w := &prefsWindow{m: m, section: settings.CatAppearance, numbers: map[string]*float64{},
+		editing: map[string]bool{}, drafts: map[string]func(){}, revision: ui.NewSignal(uint64(0))}
 	w.keys.w = w
 	return w
 }
@@ -141,7 +139,7 @@ func (m *lidelle) showPrefs(section, key string, from *desktop) {
 	}
 	w.win.Show()
 	w.win.Focus()
-	w.win.Invalidate()
+	w.invalidate()
 }
 
 // prefsChanged draws the settings window anew, as the preferences or the
@@ -167,11 +165,39 @@ func (m *lidelle) closePrefs() {
 	}
 }
 
-// invalidate draws the window anew.
+func (w *prefsWindow) changes() uint64 {
+	if w.revision == nil {
+		w.revision = ui.NewSignal(uint64(0))
+	}
+	return w.revision.Get()
+}
+
+func (w *prefsWindow) changed() {
+	if w.revision == nil {
+		w.revision = ui.NewSignal(uint64(0))
+	}
+	w.revision.Set(w.revision.Peek() + 1)
+}
+
+// invalidate schedules the settings window's bindings to update.
 func (w *prefsWindow) invalidate() {
 	if w.win != nil {
-		w.win.Invalidate()
+		w.win.Update(w.changed)
+	} else {
+		w.changed()
 	}
+}
+
+func (w *prefsWindow) bindPrefText(model *string) *ui.Signal[string] {
+	value := ui.NewSignal(*model)
+	ui.Watch(value.Get, func(text, _ string) {
+		if text != *model {
+			*model = text
+			w.changed()
+		}
+	})
+	ui.Watch(func() string { w.changes(); return *model }, func(text, _ string) { value.Set(text) })
+	return value
 }
 
 // prefText is a message of the settings window by its key, as those of
@@ -276,52 +302,113 @@ func (w *prefsWindow) shown(folder bool) []settings.Field {
 	return out
 }
 
-func (w *prefsWindow) view(c *ui.Context) {
+func (w *prefsWindow) view() {
+	c := ui.Current()
 	m := w.m
 	if m.s == nil {
 		return
 	}
-	w.pal = applyTheme(c, &m.s.Prefs, &w.fade)
-	p := w.pal
-	c.SetZoom(float32(math.Pow(1.2, float64(m.s.ZoomLevel))))
+	initial := *applyTheme(&m.s.Prefs, &w.fade)
+	w.pal = &initial
+	var apply func()
+	apply = func() {
+		*w.pal = *applyTheme(&m.s.Prefs, &w.fade)
+		if w.fade.from != nil && w.fade.next == nil {
+			w.fade.next = c.After(time.Second/60, func() {
+				w.fade.next = nil
+				apply()
+				w.changed()
+			})
+		}
+	}
+	ui.OnCleanup(func() {
+		if w.fade.next != nil {
+			w.fade.next()
+			w.fade.next = nil
+		}
+	})
+	type appearance struct {
+		theme, mode string
+		dark        bool
+	}
+	ui.Watch(func() appearance {
+		w.changes()
+		return appearance{m.s.Theme, m.s.Appearance, c.Theme().Dark}
+	}, func(_, _ appearance) { apply(); w.changed() })
+	ui.Watch(func() float32 { w.changes(); return m.s.ZoomLevel }, func(zoom, _ float32) {
+		c.SetZoom(float32(math.Pow(1.2, float64(zoom))))
+	})
 	if title := locales.PrefsTitle(); w.win != nil && w.win.Title() != title {
 		w.win.SetTitle(title)
 	}
-	// As a window of Lidelle's, Close closes it and Find finds: the menu
-	// bar of macOS takes their shortcuts first.
-	if !macKeys() && c.Shortcut(ui.Cmd, ui.KeyW) {
-		w.m.closePrefs()
+	if !macKeys() {
+		ui.Shortcut(ui.Cmd, ui.KeyW, w.m.closePrefs)
+		ui.Shortcut(ui.Cmd, ui.KeyF, w.find)
 	}
-	if !macKeys() && c.Shortcut(ui.Cmd, ui.KeyF) {
-		w.finding = true
-	}
-	w.focusSearch(c)
-	// The details of a plugin close as the Plugins page does.
-	if pg := &w.plugins; (pg.detail != "" || pg.back) && (w.section != settings.CatPlugins || w.query != "") {
-		pg.detail, pg.back, pg.info = "", false, pluginInfo{}
-	}
-	ui.Row(c).Fill().Background(p.editor).AlignItems(ui.Stretch).Children(func() {
-		w.sidebar(c)
-		ui.Column(c.Key("prefs-main")).Grow(1).MinWidth(0).Children(func() {
-			if w.section == prefsShortcuts && w.query == "" {
-				w.keys.view(c)
-			} else if w.section == settings.CatPlugins && w.query == "" && w.scope() == nil {
-				w.pluginsPane(c)
-			} else {
-				w.prefsPane(c)
-			}
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill),
+		style.Background(func() style.Color { w.changes(); return w.pal.editor }), style.Align(style.Stretch)).Children(func() {
+		w.sidebar()
+		ui.Column().Key("prefs-main").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			type page struct{ section, query, folder string }
+			ui.DynamicOn(func() page {
+				w.changes()
+				folder := ""
+				if scope := w.scope(); scope != nil {
+					folder = scope.dir
+				}
+				return page{w.section, w.query, folder}
+			}, func(shown page) {
+				if pg := &w.plugins; (pg.detail != "" || pg.back) && (shown.section != settings.CatPlugins || shown.query != "") {
+					pg.detail, pg.back, pg.info = "", false, pluginInfo{}
+				}
+				switch {
+				case shown.section == prefsShortcuts && shown.query == "":
+					w.keys.view()
+				case shown.section == settings.CatPlugins && shown.query == "" && shown.folder == "":
+					w.pluginsPane()
+				default:
+					w.prefsPane()
+				}
+			})
 		})
 	})
-	w.keys.recordView(c)
-	w.settleDrafts()
-	for _, msg := range w.errors {
-		c.AddToast(ui.Toast{ID: msg, Title: msg, Type: "error"})
-	}
-	for _, t := range w.notes {
-		c.AddToast(t)
-	}
-	w.errors, w.notes = w.errors[:0], w.notes[:0]
-	w.toasts(c)
+	w.keys.recordView()
+	w.toasts()
+	var clearJump func()
+	ui.OnCleanup(func() {
+		if clearJump != nil {
+			clearJump()
+		}
+	})
+	ui.Watch(func() time.Time {
+		w.changes()
+		if w.jump != "" {
+			return w.jumpAt
+		}
+		return time.Time{}
+	}, func(at, _ time.Time) {
+		if clearJump != nil {
+			clearJump()
+			clearJump = nil
+		}
+		if !at.IsZero() {
+			clearJump = c.After(motionGlow, func() {
+				clearJump = nil
+				w.jump, w.jumpAt = "", time.Time{}
+				w.changed()
+			})
+		}
+	})
+	ui.Watch(w.changes, func(_, _ uint64) {
+		w.focusSearch()
+		for _, msg := range w.errors {
+			c.AddToast(ui.Toast{ID: msg, Title: msg, Type: "error"})
+		}
+		for _, t := range w.notes {
+			c.AddToast(t)
+		}
+		w.errors, w.notes = w.errors[:0], w.notes[:0]
+	})
 }
 
 // find asks for the keyboard to go to the search of what shows, its text
@@ -333,27 +420,29 @@ func (w *prefsWindow) find() {
 
 // focusSearch gives the keyboard to the search, as find asked: the
 // shortcuts' while they show, else the preferences'.
-func (w *prefsWindow) focusSearch(c *ui.Context) {
+func (w *prefsWindow) focusSearch() {
 	if !w.finding {
 		return
 	}
 	w.finding = false
 	if w.section == prefsShortcuts && w.query == "" {
-		w.keys.byKeys, w.keys.found = false, nil
-		w.keys.searchH.SelectAll(c)
+		w.keys.focusSearch()
 	} else {
-		w.searchH.SelectAll(c)
+		w.searchH.Focus()
+		if in := w.searchInput; in != nil {
+			in.SetTextSelection(0, len([]rune(w.query)))
+		}
 	}
 }
 
 // focusContent gives the keyboard to what the section shows, from the
 // sidebar: the list of the shortcuts, or the first control of the
 // preferences.
-func (w *prefsWindow) focusContent(c *ui.Context) {
+func (w *prefsWindow) focusContent() {
 	if w.section == prefsShortcuts && w.query == "" {
-		w.keys.listH.Focus(c)
+		w.keys.listH.Focus()
 	} else {
-		w.firstH.Focus(c)
+		w.firstH.Focus()
 	}
 }
 
@@ -361,11 +450,11 @@ func (w *prefsWindow) focusContent(c *ui.Context) {
 // page, as Escape there asks: to the search while it finds, else to the
 // sections, on the one chosen, as Left does from the list of the
 // shortcuts. Left itself moves a slider or a segmented control.
-func (w *prefsWindow) toSidebar(c *ui.Context) {
+func (w *prefsWindow) toSidebar() {
 	if w.query != "" {
-		w.searchH.Focus(c)
+		w.searchH.Focus()
 	} else {
-		w.sectionsH.Focus(c)
+		w.sectionsH.Focus()
 	}
 }
 
@@ -374,124 +463,85 @@ func (w *prefsWindow) toSidebar(c *ui.Context) {
 func (w *prefsWindow) first(e ui.Element) ui.Element {
 	if w.bindFirst {
 		w.bindFirst = false
-		e.Bind(&w.firstH)
+		e.Ref(&w.firstH)
 	}
 	return e
 }
 
 // sidebar is the window's search and its sections. Down goes from the
 // search to the sections, whose Right and Enter go on to the section.
-func (w *prefsWindow) sidebar(c *ui.Context) {
+func (w *prefsWindow) sidebar() {
 	p := w.pal
-	ui.Column(c.Key("prefs-sidebar")).Width(prefsSidebarW).Shrink(0).Padding(14, 10, 10, 10).Gap(10).
-		Background(p.chrome).BorderWidth(0, 1, 0, 0).BorderColor(p.border).Children(func() {
-		ui.SearchField(c.Key("prefs-search"), &w.query).Label(locales.PrefsSearch()).Placeholder(locales.PrefsSearch()).AutoFocus().
-			Bind(&w.searchH)
-		w.searchH.OnShortcut(c, 0, ui.KeyDown, func() {
+	ui.Column().Key("prefs-sidebar").Style(style.Width(prefsSidebarW), style.NoShrink(true), style.Padding(14, 10, 10, 10),
+		style.Gap(10), style.Background(func() style.Color { w.changes(); return p.chrome }),
+		style.BorderColor(func() style.Color { w.changes(); return p.border }), style.BorderWidth(0, 1, 0, 0)).Children(func() {
+		in := ui.SearchField(w.bindPrefText(&w.query)).Placeholder(locales.PrefsSearch())
+		w.searchInput = in
+		in.Element.Key("prefs-search").Label(locales.PrefsSearch()).AutoFocus().Ref(&w.searchH)
+		w.searchH.OnShortcut(0, ui.KeyDown, func() {
 			if w.query == "" {
-				w.sectionsH.Focus(c)
+				w.sectionsH.Focus()
 			} else {
-				w.firstH.Focus(c)
+				w.firstH.Focus()
 			}
 		})
-		// No section is chosen while the search shows what it finds of
-		// them all.
-		section := w.section
-		if w.query != "" {
-			section = ""
-		}
-		// The sections sit on the sidebar itself, not on a box of their
-		// own, as the app's sidebar lists sit on its chrome. The one chosen
-		// sits on a mark that slides to the next chosen, and takes the
-		// accent while the sections have the keyboard: the icons are quiet
-		// else, that of the one chosen in the text's color.
-		scope := w.scope()
-		base := c.Theme()
-		quiet, chosen := *base, *base
-		quiet.Accent, quiet.AccentText = p.muted, p.accent
-		chosen.Accent, chosen.AccentText = p.text, p.accent
-		c.SetTheme(&quiet)
-		focused := w.sectionsH.Focused(c)
-		mark := w.sectionMark(c, section, focused)
-		list := ui.Sidebar(c.Key("prefs-sections-list"), &section, func() {
-			for _, cat := range append(slices.Clone(settings.Categories), prefsShortcuts) {
-				if cat == section && mark != nil {
-					c.SetTheme(&chosen)
-				} else {
-					c.SetTheme(&quiet)
-				}
-				item := ui.SidebarItem(c.Key("prefs-section-"+cat), cat, prefsIcons[cat], prefSection(cat)).Bind(w.sectionHandle(cat))
-				if cat == section && mark != nil {
-					item.Background(ui.Color{}).TextColor(p.text)
-				}
-				if n := w.changedIn(cat, scope); n > 0 {
-					item.Children(func() {
-						ui.Text(c.Key("count"), fmt.Sprint(n)).FontSize(10.5).FontWeight(600).FontFeatures("tnum").TextColor(p.muted).
-							Padding(0, 6).Radius(8).MinWidth(18).Shrink(0).TextAlign(ui.Center).Background(p.text.Alpha(0.07)).
-							Tooltip(locales.PrefsChangedCount(n)).ContentTransition(ui.ContentTransition{Numeric: true}).Transition(dotPop)
-					})
-				}
+		section := ui.NewSignal(w.section)
+		ui.Watch(func() string {
+			w.changes()
+			if w.query != "" {
+				return ""
 			}
-		}).Background(ui.Color{}).Padding(0).Gap(1).Grow(1).MinHeight(0).Bind(&w.sectionsH)
-		c.SetTheme(base)
-		if mark != nil {
-			list.Draw(mark)
-		}
-		w.sectionsH.OnShortcut(c, 0, ui.KeyRight, func() { w.focusContent(c) })
-		w.sectionsH.OnShortcut(c, 0, ui.KeyEnter, func() { w.focusContent(c) })
-		if section != "" && (section != w.section || w.query != "") {
-			w.section, w.query = section, ""
-		}
-		ui.Column(c.Key("prefs-links")).Gap(1).Padding(8, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.border).Children(func() {
-			w.footLink(c, "json", "settings.json", locales.CmdFileSettingsJSON(), func() { w.inFront(func(a *app) { a.openSettings() }) })
-			w.footLink(c, "keys-json", "keybindings.json", locales.CmdFileKeybindingsJSON(), func() { w.inFront(func(a *app) { a.openKeybindings() }) })
+			return w.section
+		}, func(cat, _ string) { section.Set(cat) })
+		ui.Watch(section.Get, func(cat, _ string) {
+			if cat != "" && (cat != w.section || w.query != "") {
+				w.section, w.query = cat, ""
+				w.changed()
+			}
+		})
+		ui.Sidebar(section, func() {
+			for _, cat := range append(slices.Clone(settings.Categories), prefsShortcuts) {
+				item := ui.SidebarItem(cat, prefsIcons[cat], prefSection(cat)).Key("prefs-section-" + cat)
+				item.Style(hoverFade, style.TextColor(func() style.Color {
+					w.changes()
+					if cat == section.Get() {
+						return p.text
+					}
+					return p.muted
+				}), style.Background(func() style.Color {
+					w.changes()
+					if cat == section.Get() {
+						if w.sectionsH.FocusWithin() {
+							return p.accent.Alpha(0.16)
+						}
+						return p.active
+					}
+					return style.Transparent
+				}))
+				count := func() int { w.changes(); return w.changedIn(cat, w.scope()) }
+				item.Children(func() {
+					ui.Show(func() bool { return count() > 0 }, func() {
+						ui.Text(func() string { return fmt.Sprint(count()) }).Key("count").
+							Style(style.FontSize(10.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(p.muted),
+								style.Padding(0, 6), style.Radius(8), style.MinWidth(18), style.NoShrink(true), style.TextAlign(style.Center), style.Background(p.text.Alpha(0.07)), dotPop).
+							Tooltip(func() string { return locales.PrefsChangedCount(count()) }).
+							ContentTransition(ui.ContentTransition{Numeric: true})
+					})
+				})
+			}
+		}).Key("prefs-sections-list").
+			Style(style.Background(style.Transparent), style.Padding(0), style.Gap(1), style.Grow(1), style.MinHeight(0)).Ref(&w.sectionsH)
+		w.sectionsH.OnShortcut(0, ui.KeyRight, w.focusContent)
+		w.sectionsH.OnShortcut(0, ui.KeyEnter, w.focusContent)
+		ui.Column().Key("prefs-links").Style(style.Gap(1), style.Padding(8, 0, 0, 0), style.BorderColor(p.border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			w.footLink("json", "settings.json", locales.CmdFileSettingsJSON(), func() { w.inFront(func(a *app) { a.openSettings() }) })
+			w.footLink("keys-json", "keybindings.json", locales.CmdFileKeybindingsJSON(), func() { w.inFront(func(a *app) { a.openKeybindings() }) })
 		})
 	})
 }
 
 // prefsSidebarW is how wide the sidebar of the window is.
 const prefsSidebarW = 220
-
-// sectionHandle is the handle of the item of the section cat.
-func (w *prefsWindow) sectionHandle(cat string) *ui.Handle {
-	if w.sectionH == nil {
-		w.sectionH = map[string]*ui.Handle{}
-	}
-	h := w.sectionH[cat]
-	if h == nil {
-		h = new(ui.Handle)
-		w.sectionH[cat] = h
-	}
-	return h
-}
-
-// sectionMark paints the mark under the section chosen, as the sections
-// were laid out: it slides to the one chosen, as its color fades to the
-// accent's while the sections have the keyboard. It is nil while none is
-// chosen, or before the sections were laid out.
-func (w *prefsWindow) sectionMark(c *ui.Context, section string, focused bool) func(*ui.Painter, ui.Rect) {
-	p := w.pal
-	list, item := w.sectionsH.Bounds(c), w.sectionHandle(section).Bounds(c)
-	if section == "" || list.W == 0 || item.W == 0 {
-		return nil
-	}
-	fill, edge := p.active, ui.Color{}
-	if focused {
-		fill, edge = p.accent.Alpha(0.16), p.accent.Alpha(0.5)
-	}
-	host := ui.Box(c.Key("prefs-section-mark")).Absolute().Size(0, 0)
-	y := host.Animate("y", item.Y-list.Y, motionShow)
-	fill = host.AnimateColor("fill", fill, ui.Animation{Duration: motionHover})
-	edge = host.AnimateColor("edge", edge, ui.Animation{Duration: motionHover})
-	x, h := item.X-list.X, item.H
-	return func(pt *ui.Painter, r ui.Rect) {
-		box := ui.Rect{X: r.X + x, Y: r.Y + y, W: item.W, H: h}
-		pt.Fill(box, fill, 6)
-		if edge.A > 0 {
-			pt.Stroke(box, edge, 6, 1)
-		}
-	}
-}
 
 // changedIn is how many of the person's preferences of the category are
 // not as a first launch has them, or the folder chooses while its own
@@ -525,23 +575,20 @@ func (w *prefsWindow) changedIn(cat string, scope *prefFolder) int {
 
 // footLink is a link of the foot of the sidebar to the file name, which
 // label says what opening does.
-func (w *prefsWindow) footLink(c *ui.Context, key, name, label string, fn func()) {
+func (w *prefsWindow) footLink(key, name, label string, fn func()) {
 	p := w.pal
-	b := ui.ButtonBase(c.Key("prefs-link-"+key)).Padding(6, 8).Gap(8).Radius(6).AlignItems(ui.Center).Label(label).Tooltip(label)
+	b := ui.ButtonBase().Key("prefs-link-"+key).Style(style.Padding(6, 8), style.Gap(8), style.Radius(6), style.Align(style.Center)).Label(label).Tooltip(label)
 	col := p.muted
-	if b.Hovered() {
-		b.Background(p.hover)
-		col = p.text
-	}
-	b.Transition(hoverFade)
+	b.Style(style.Hover(style.Background(p.hover)))
+	b.Style(hoverFade)
 	b.Children(func() {
-		ui.Icon(c, iconFileJSON).FontSize(13).TextColor(col).Shrink(0)
-		ui.Text(c, name).Font(w.monoFont()).FontSize(11.5).TextColor(col).SingleLine().Grow(1).Shrink(1)
-		ui.Icon(c, iconExternal).FontSize(11).TextColor(p.faint).Shrink(0)
+		ui.Icon(iconFileJSON()).Style(style.FontSize(13), style.TextColor(col), style.NoShrink(true))
+		ui.Text(name).Style(style.Font(w.monoFont()), style.FontSize(11.5), style.TextColor(col), style.SingleLine(true), style.Grow(1), style.Shrink(1))
+		ui.Icon(iconExternal()).Style(style.FontSize(11), style.TextColor(p.faint), style.NoShrink(true))
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		fn()
-	}
+	})
 }
 
 // inFront runs fn on the window in front, which comes forward.
@@ -556,25 +603,24 @@ func (w *prefsWindow) inFront(fn func(a *app)) {
 
 // prefsPane is the preferences of the section, or those the search
 // finds, with the choice of whose they are.
-func (w *prefsWindow) prefsPane(c *ui.Context) {
+func (w *prefsWindow) prefsPane() {
 	p := w.pal
 	scope := w.scope()
 	fields := w.shown(scope != nil)
 	title, icon := prefSection(w.section), prefsIcons[w.section]
 	if w.query != "" {
-		title, icon = locales.PrefsFound(len(fields)), iconSearch
+		title, icon = locales.PrefsFound(len(fields)), iconSearch()
 	}
-	w.head(c, "prefs-head", icon, title, func() { w.scopePicker(c, scope) })
+	w.head("prefs-head", icon, title, func() { w.scopePicker(scope) })
 	if scope != nil {
-		ui.Row(c.Key("prefs-folder-note")).Padding(10, 24).Gap(8).AlignItems(ui.Center).Background(p.accent.Alpha(0.08)).
-			BorderWidth(0, 0, 1, 0).BorderColor(p.border).Transition(popIn).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(13).TextColor(p.accent).Shrink(0)
-			ui.Text(c, locales.PrefsFolderNote(settings.FolderDir+"/"+settings.FolderFile)).FontSize(12).TextColor(p.text).Grow(1).Shrink(1)
-			if ui.Button(c.Key("prefs-folder-open"), locales.PrefsOpenFile()).FontSize(12).Padding(3, 10).Clicked() {
+		ui.Row().Key("prefs-folder-note").Style(style.Padding(10, 24), style.Gap(8), style.Align(style.Center), style.Background(p.accent.Alpha(0.08)), style.BorderColor(p.border), style.BorderWidth(0, 0, 1, 0)).Style(popIn).Children(func() {
+			ui.Icon(iconFolder()).Style(style.FontSize(13), style.TextColor(p.accent), style.NoShrink(true))
+			ui.Text(locales.PrefsFolderNote(settings.FolderDir+"/"+settings.FolderFile)).Style(style.FontSize(12), style.TextColor(p.text), style.Grow(1), style.Shrink(1))
+			ui.Button(locales.PrefsOpenFile()).Key("prefs-folder-open").Style(style.FontSize(12), style.Padding(3, 10)).OnClick(func() {
 				h := scope.h
 				h.do(h.a.openFolderSettings)
 				h.show()
-			}
+			})
 		})
 	}
 	// A page of its own for each section and for the search, so that it
@@ -583,11 +629,11 @@ func (w *prefsWindow) prefsPane(c *ui.Context) {
 	if w.query != "" {
 		page = "search"
 	}
-	ui.Scroll(c.Key("prefs-rows-" + page)).Grow(1).MinHeight(0).Children(func() {
-		fadePage(ui.Column(c.Key("prefs-page-"+page)).Padding(20, 28, 32, 28).Gap(8).AlignSelf(ui.Center).
-			WidthPercent(100).MaxWidth(prefsPageWidth)).OnShortcut(0, ui.KeyEscape, func() { w.toSidebar(c) }).Children(func() {
+	ui.ScrollView().Key("prefs-rows-"+page).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		fadePage(ui.Column().Key("prefs-page-"+page).Style(style.Padding(20, 28, 32, 28), style.Gap(8), style.AlignSelf(style.Center), style.Width(style.Percent(
+			100)), style.MaxWidth(prefsPageWidth))).OnShortcut(0, ui.KeyEscape, func() { w.toSidebar() }).Children(func() {
 			if len(fields) == 0 {
-				w.noneFound(c, locales.PrefsNoneFound(), func() {
+				w.noneFound(locales.PrefsNoneFound(), func() {
 					w.query = ""
 					w.find()
 				})
@@ -596,7 +642,7 @@ func (w *prefsWindow) prefsPane(c *ui.Context) {
 			w.bindFirst = true
 			defer func() { w.bindFirst = false }()
 			if w.query == "" && w.section == settings.CatFonts && scope == nil {
-				w.fontPreview(c)
+				w.fontPreview()
 			}
 			for len(fields) > 0 {
 				// The search finds them by category, each under its name.
@@ -608,21 +654,19 @@ func (w *prefsWindow) prefsPane(c *ui.Context) {
 					n = len(fields)
 				} else {
 					cat := fields[0].Category
-					ui.Row(c.Key("prefs-cat-"+cat)).Gap(6).AlignItems(ui.Center).Padding(10, 4, 0, 4).
-						Transition(revealFade).Children(func() {
-						ui.Icon(c, prefsIcons[cat]).FontSize(11.5).TextColor(p.faint)
-						ui.Text(c, strings.ToUpper(prefSection(cat))).FontSize(10.5).FontWeight(600).
-							LetterSpacing(0.7).TextColor(p.faint).SingleLine()
+					ui.Row().Key("prefs-cat-"+cat).Style(style.Gap(6), style.Align(style.Center), style.Padding(10, 4, 0, 4)).Style(revealFade).Children(func() {
+						ui.Icon(prefsIcons[cat]).Style(style.FontSize(11.5), style.TextColor(p.faint))
+						ui.Text(strings.ToUpper(prefSection(cat))).Style(style.FontSize(10.5), style.FontWeight(600), style.LetterSpacing(0.7), style.TextColor(p.faint), style.SingleLine(true))
 					})
 				}
 				group := fields[:n]
 				fields = fields[n:]
-				w.card(c, "prefs-card-"+group[0].Category, func() {
+				w.card("prefs-card-"+group[0].Category, func() {
 					for i, f := range group {
 						if i > 0 {
-							ui.Row(c.Key("prefs-rule-"+f.Key)).Height(1).Margin(0, 16).Background(p.border).Shrink(0)
+							ui.Row().Key("prefs-rule-"+f.Key).Style(style.Height(1), style.Margin(0, 16), style.Background(p.border), style.NoShrink(true))
 						}
-						w.row(c, f, scope)
+						w.row(f, scope)
 					}
 				})
 			}
@@ -636,58 +680,56 @@ const prefsPageWidth = 760
 
 // head is the head of a pane of the window: its icon and title, and the
 // controls fn adds at its end.
-func (w *prefsWindow) head(c *ui.Context, key string, icon *ui.SVG, title string, fn func()) {
+func (w *prefsWindow) head(key string, icon *ui.SVG, title string, fn func()) {
 	p := w.pal
-	ui.Row(c.Key(key)).Height(56).Padding(0, 20, 0, 24).Gap(10).AlignItems(ui.Center).Shrink(0).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
-		ui.Box(c.Key("icon")).Size(26, 26).Radius(7).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).
-			Background(p.text.Alpha(0.06)).Children(func() {
-			ui.Icon(c, icon).FontSize(14).TextColor(p.muted)
+	ui.Row().Key(key).Style(style.Height(56), style.Padding(0, 20, 0, 24), style.Gap(10), style.Align(style.Center), style.NoShrink(true), style.BorderColor(p.border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Box().Key("icon").Style(style.Width(26), style.Height(26)).Style(style.Radius(7), style.NoShrink(true), style.Justify(style.Center), style.Align(style.Center), style.Background(p.text.Alpha(0.06))).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(14), style.TextColor(p.muted))
 		})
-		ui.Text(c.Key("title"), title).FontSize(16).FontWeight(600).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(title).Key("title").Style(style.FontSize(16), style.FontWeight(600), style.TextColor(p.text), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		fn()
 	})
 }
 
 // card is a box of rows of the window, as a group of System Settings.
-func (w *prefsWindow) card(c *ui.Context, key string, fn func()) {
+func (w *prefsWindow) card(key string, fn func()) {
 	p := w.pal
-	ui.Column(c.Key(key)).Radius(10).Clip().Background(p.text.Alpha(0.025)).Border(1, p.border).Children(fn)
+	ui.Column().Key(key).Style(style.Radius(10), style.Overflow(style.Clip), style.Background(p.text.Alpha(0.025)), style.BorderWidth(1), style.BorderColor(p.border)).Children(fn)
 }
 
 // noneFound says a search found nothing, and offers to clear it when
 // clear is set: the next step, back to all there is.
-func (w *prefsWindow) noneFound(c *ui.Context, text string, clear func()) {
+func (w *prefsWindow) noneFound(text string, clear func()) {
 	p := w.pal
-	ui.Column(c.Key("none-found")).Padding(48, 16).Gap(10).AlignItems(ui.Center).Children(func() {
-		popUp(ui.Box(c.Key("badge")).Size(44, 44).Radius(22).Background(p.text.Alpha(0.06)).Justify(ui.Center).AlignItems(ui.Center)).Children(func() {
-			ui.Icon(c, iconSearch).FontSize(19).TextColor(p.muted)
+	ui.Column().Key("none-found").Style(style.Padding(48, 16), style.Gap(10), style.Align(style.Center)).Children(func() {
+		popUp(ui.Box().Key("badge").Style(style.Width(44), style.Height(44)).Style(style.Radius(22), style.Background(p.text.Alpha(0.06)), style.Justify(style.Center), style.Align(style.Center))).Children(func() {
+			ui.Icon(iconSearch()).Style(style.FontSize(19), style.TextColor(p.muted))
 		})
-		ui.Text(c, text).FontSize(13).TextColor(p.muted).TextAlign(ui.Center)
+		ui.Text(text).Style(style.FontSize(13), style.TextColor(p.muted), style.TextAlign(style.Center))
 		if clear != nil {
-			if ui.Button(c.Key("clear"), locales.PrefsClearSearch()).FontSize(12).Padding(3, 10).Margin(4, 0, 0, 0).Clicked() {
+			ui.Button(locales.PrefsClearSearch()).Key("clear").Style(style.FontSize(12), style.Padding(3, 10), style.Margin(4, 0, 0, 0)).OnClick(func() {
 				clear()
-			}
+			})
 		}
 	})
 }
 
 // found is text, with the words the search looks for highlighted in it
 // while there is one, as VS Code's settings show them, in col.
-func (w *prefsWindow) found(c *ui.Context, key, text string, col ui.Color) ui.Element {
+func (w *prefsWindow) found(key, text string, col style.Color) ui.Element {
 	if w.query == "" {
-		return ui.Text(c.Key(key), text).TextColor(col)
+		return ui.Text(text).Key(key).Style(style.TextColor(col))
 	}
-	return ui.RichText(c.Key(key), foundSpans(text, w.query, col, w.pal.accent.Alpha(0.24))...)
+	return ui.Spans(foundSpans(text, w.query, col, w.pal.accent.Alpha(0.24))).Key(key)
 }
 
 // foundSpans is text in spans, the runs of it that a word of query
 // matches, whatever their case, on hit. A text whose lower case is not as
 // long as it, which the runs could not be found back in, shows plain.
-func foundSpans(text, query string, col, hit ui.Color) []ui.Span {
+func foundSpans(text, query string, col, hit style.Color) []ui.Span {
 	lower := strings.ToLower(text)
 	if len(lower) != len(text) {
-		return []ui.Span{{Text: text, Color: col}}
+		return []ui.Span{{Text: text, Style: style.TextColor(col)}}
 	}
 	on := make([]bool, len(text))
 	for _, word := range strings.Fields(strings.ToLower(query)) {
@@ -706,9 +748,9 @@ func foundSpans(text, query string, col, hit ui.Color) []ui.Span {
 	start := 0
 	for i := 1; i <= len(text); i++ {
 		if i == len(text) || on[i] != on[start] {
-			sp := ui.Span{Text: text[start:i], Color: col}
+			sp := ui.Span{Text: text[start:i], Style: style.TextColor(col)}
 			if on[start] {
-				sp.Background, sp.Radius = hit, 3
+				sp.Style = style.Of(style.TextColor(col), style.Background(hit), style.Radius(3))
 			}
 			spans = append(spans, sp)
 			start = i
@@ -719,7 +761,7 @@ func foundSpans(text, query string, col, hit ui.Color) []ui.Span {
 
 // scopePicker chooses whose preferences show: the person's, or a
 // folder's own, of the folders open.
-func (w *prefsWindow) scopePicker(c *ui.Context, scope *prefFolder) {
+func (w *prefsWindow) scopePicker(scope *prefFolder) {
 	folders := w.prefFolders()
 	if len(folders) == 0 {
 		return
@@ -733,76 +775,72 @@ func (w *prefsWindow) scopePicker(c *ui.Context, scope *prefFolder) {
 			chosen = label
 		}
 	}
-	if ui.Select(c.Key("prefs-scope"), &chosen, labels).Label(locales.PrefsScope()).Width(260).Changed() {
+	picked := ui.NewSignal(chosen)
+	ui.Select(picked, labels).Key("prefs-scope").Label(locales.PrefsScope()).Style(style.Width(260))
+	ui.Watch(picked.Get, func(chosen, _ string) {
 		w.folder = ""
 		if i := slices.Index(labels, chosen); i > 0 {
 			w.folder = folders[i-1].dir
 		}
-	}
+		w.changed()
+	})
 }
 
 // row is a preference: its name and what it does, and its control, with
 // a mark while it is not as a first launch has it, or a folder chooses
 // it, and the button that takes that back.
-func (w *prefsWindow) row(c *ui.Context, f settings.Field, scope *prefFolder) {
-	p := w.pal
-	m := w.m
-	user := m.s.Prefs
-	eff, changed := user, !user.IsDefaultKey(f.Key)
-	if scope != nil {
-		if f.FolderOnly {
-			user.Reset(f.Key)
+func (w *prefsWindow) row(f settings.Field, scope *prefFolder) {
+	p, m := w.pal, w.m
+	changed := func() bool { _, changed := w.prefValue(f, scope); return changed }
+	row := ui.Column().Key("prefs-row-"+f.Key).Style(style.Padding(14, 16), style.Gap(10), style.Enter(style.Y(4)),
+		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: motionShow, Ease: ui.EaseOut}}))
+	jump := ui.NewAnimated(0, ui.Animation{Duration: motionGlow, Ease: ui.Linear, NonMotion: true})
+	ui.Watch(func() time.Time {
+		w.changes()
+		if f.Key == w.jump {
+			return w.jumpAt
 		}
-		eff, changed = scope.f.Apply(user), scope.f.Has(f.Key)
-	}
-	raw := eff.Raw(f.Key)
-	row := ui.Column(c.Key("prefs-row-"+f.Key)).Padding(14, 16).Gap(10).Transition(ui.ElementTransition{
-		Colors: true, Duration: motionShow, Enter: &ui.Motion{Y: 4},
+		return time.Time{}
+	}, func(at, _ time.Time) {
+		if !at.IsZero() {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			jump.Jump(1)
+			jump.Set(0)
+		}
 	})
-	if f.Key == w.jump {
-		row.ScrollIntoView()
-		// The row a link asked for glows, and fades back as it is seen:
-		// a color that fades, so with less motion too.
-		if since := c.Now().Sub(w.jumpAt); since < motionGlow {
-			row.Background(p.accent.Alpha(0.14 * (1 - float32(since)/float32(motionGlow))))
-			c.AnimationFrame()
-		} else {
-			w.jump = ""
-		}
-	}
+	row.Style(style.Background(func() style.Color { return p.accent.Alpha(0.14 * jump.Get()) }))
 	wide := f.Kind == settings.KindList || f.Kind == settings.KindStyles || f.Key == "theme" || f.Key == "appIcon"
 	row.Children(func() {
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					w.found(c, "title", prefTitle(f.Key), p.text).FontSize(13).FontWeight(500).Shrink(1)
-					if changed {
-						ui.Box(c.Key("changed")).Size(6, 6).Radius(3).Shrink(0).Background(p.accent).Transition(dotPop)
-						w.resetButton(c, f, scope)
-					}
+		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Gap(3), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+					w.found("title", prefTitle(f.Key), p.text).Style(style.FontSize(13), style.FontWeight(500), style.Shrink(1))
+					ui.Show(changed, func() {
+						ui.Box().Key("changed").Style(style.Width(6), style.Height(6)).Style(style.Radius(3), style.NoShrink(true), style.Background(p.accent)).Style(dotPop)
+						w.resetButton(f, scope)
+					})
 				})
-				w.found(c, "desc", prefDesc(f.Key), p.muted).FontSize(12).LineHeight(1.4)
+				w.found("desc", prefDesc(f.Key), p.muted).Style(style.FontSize(12), style.LineHeight(1.4))
 				if f.Key == claudeThemeKey && scope == nil {
 					if msg, failed := claudeThemeMessage(claudeSync.current()); msg != "" {
 						col := p.text
 						if failed {
 							col = p.dangerFg
 						}
-						ui.Text(c.Key("claude-theme-status"), msg).FontSize(12).LineHeight(1.4).TextColor(col).Transition(revealFade)
+						ui.Text(msg).Key("claude-theme-status").Style(style.FontSize(12), style.LineHeight(1.4), style.TextColor(col)).Style(revealFade)
 					}
 				}
 				if f.Key == "appIcon" && m.appIconErr != nil {
-					ui.Text(c.Key("app-icon-status"), locales.FailAppIcon(m.appIconErr.Error())).FontSize(12).LineHeight(1.4).
-						TextColor(p.dangerFg).Transition(revealFade)
+					ui.Text(locales.FailAppIcon(m.appIconErr.Error())).Key("app-icon-status").Style(style.FontSize(12), style.LineHeight(1.4), style.TextColor(p.dangerFg)).Style(revealFade)
 				}
-				ui.Text(c, f.Key).Font(w.monoFont()).FontSize(10.5).TextColor(p.faint).SingleLine().Shrink(1)
+				ui.Text(f.Key).Style(style.Font(w.monoFont()), style.FontSize(10.5), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1))
 			})
 			if !wide {
-				ui.Row(c.Key("control")).Shrink(0).Children(func() { w.control(c, f, raw, scope) })
+				ui.Row().Key("control").Style(style.NoShrink(true)).Children(func() { w.control(f, scope) })
 			}
 		})
 		if wide {
-			w.control(c, f, raw, scope)
+			w.control(f, scope)
 		}
 	})
 }
@@ -814,28 +852,25 @@ func (w *prefsWindow) monoFont() string { return w.m.s.FontFamily }
 // choice of it away, by the mark that says it changed. It stands on a
 // box of no height, so that its title's line keeps its own, and what the
 // row says and its control stay put as it comes and goes.
-func (w *prefsWindow) resetButton(c *ui.Context, f settings.Field, scope *prefFolder) {
+func (w *prefsWindow) resetButton(f settings.Field, scope *prefFolder) {
 	p := w.pal
 	label := locales.PrefsReset()
 	if scope != nil {
 		label = locales.PrefsInherit()
 	}
-	ui.Box(c.Key("reset-slot")).Size(prefsResetW, 0).Shrink(0).Children(func() {
-		b := ui.ButtonBase(c.Key("prefs-reset-"+f.Key)).Absolute().Left(0).Top(-prefsResetW/2).Size(prefsResetW, prefsResetW).
-			Radius(5).AlignItems(ui.Center).Justify(ui.Center).Label(label).Tooltip(label)
+	ui.Box().Key("reset-slot").Style(style.Width(prefsResetW), style.Height(0)).Style(style.NoShrink(true)).Children(func() {
+		b := ui.ButtonBase().Key("prefs-reset-"+f.Key).Style(style.Position(style.Absolute), style.Left(0), style.Top(-prefsResetW/2), style.Radius(5), style.Align(style.Center), style.Justify(style.Center)).Style(style.Width(prefsResetW), style.Height(prefsResetW)).
+			Label(label).Tooltip(label)
 		col := p.faint
-		if b.Hovered() {
-			b.Background(p.hover)
-			col = p.text
-		}
-		b.Transition(revealFade)
+		b.Style(style.Hover(style.Background(p.hover)))
+		b.Style(revealFade)
 		pressPose(b)
 		b.Children(func() {
-			ui.Icon(c, iconUndo).FontSize(12).TextColor(col)
+			ui.Icon(iconUndo()).Style(style.FontSize(12), style.TextColor(col))
 		})
-		if b.Clicked() {
+		b.OnClick(func() {
 			w.reset(f.Key, scope)
-		}
+		})
 	})
 }
 
@@ -865,116 +900,133 @@ func (w *prefsWindow) reset(key string, scope *prefFolder) {
 }
 
 // control is the control that changes a preference.
-func (w *prefsWindow) control(c *ui.Context, f settings.Field, raw json.RawMessage, scope *prefFolder) {
-	k := c.Key("prefs-control-" + f.Key)
-	apply := func(v any) {
-		data, err := json.Marshal(v)
-		if err != nil {
-			return
+func (w *prefsWindow) prefValue(f settings.Field, scope *prefFolder) (json.RawMessage, bool) {
+	w.changes()
+	prefs := w.m.s.Prefs
+	if scope == nil {
+		return prefs.Raw(f.Key), !prefs.IsDefaultKey(f.Key)
+	}
+	if f.FolderOnly {
+		prefs.Reset(f.Key)
+	}
+	prefs = scope.f.Apply(prefs)
+	return prefs.Raw(f.Key), scope.f.Has(f.Key)
+}
+
+// prefSignal binds a widget to the current setting and applies widget edits.
+func prefSignal[T any](read func() T, equal func(T, T) bool, apply func(T)) *ui.Signal[T] {
+	value := ui.NewSignalFunc(read(), equal)
+	ui.WatchFunc(value.Get, func(next, _ T) {
+		if !equal(next, read()) {
+			apply(next)
 		}
+	}, equal)
+	ui.WatchFunc(read, func(next, _ T) { value.Set(next) }, equal)
+	return value
+}
+
+func (w *prefsWindow) control(f settings.Field, scope *prefFolder) {
+	key := "prefs-control-" + f.Key
+	raw := func() json.RawMessage { v, _ := w.prefValue(f, scope); return v }
+	apply := func(v any) {
+		data, _ := json.Marshal(v)
 		if scope != nil {
 			w.setFolder(scope, f.Key, data)
 		} else {
 			w.set(f.Key, data)
 		}
 	}
+	readString := func() string { var value string; json.Unmarshal(raw(), &value); return value }
+	readNumber := func() float64 { var value float64; json.Unmarshal(raw(), &value); return value }
 	switch f.Kind {
 	case settings.KindBool:
-		var on bool
-		json.Unmarshal(raw, &on)
-		if w.first(w.toggle(k, &on).Label(prefTitle(f.Key))).Changed() {
-			apply(on)
-		}
+		on := prefSignal(func() bool {
+			var value bool
+			json.Unmarshal(raw(), &value)
+			return value
+		}, func(a, b bool) bool { return a == b }, func(value bool) { apply(value) })
+		w.first(w.toggle(on).Key(key).Label(prefTitle(f.Key)))
 	case settings.KindEnum:
-		var v string
-		json.Unmarshal(raw, &v)
-		if f.Key == "theme" {
-			w.themeTiles(c, v)
+		switch f.Key {
+		case "theme":
+			w.themeTiles(readString())
 			return
-		}
-		if f.Key == "appIcon" {
-			w.appIconTiles(c, v, apply)
+		case "appIcon":
+			w.appIconTiles(readString(), apply)
 			return
 		}
 		labels := make([]string, len(f.Options))
-		chosen := ""
 		for i, o := range f.Options {
 			labels[i] = prefOption(f.Key, o)
-			if o == v {
-				chosen = labels[i]
-			}
 		}
-		if chosen == "" {
-			// A value of the file the window doesn't offer, as "zh".
-			chosen = v
-			labels = append(labels, v)
+		disabled := func() bool {
+			w.changes()
+			return f.Key == "appearance" && (alwaysDark(w.m.s.Theme) || w.m.s.Theme == themeAyuLight)
 		}
-		disabled := f.Key == "appearance" && (alwaysDark(w.m.s.Theme) || w.m.s.Theme == themeAyuLight)
+		current := readString()
+		if !slices.Contains(f.Options, current) {
+			labels = append(labels, current)
+		}
 		if segmentedFits(labels) {
-			if i, ok := w.segmented(c, "prefs-control-"+f.Key, slices.Index(labels, chosen), labels, prefTitle(f.Key), disabled); ok && i < len(f.Options) {
-				apply(f.Options[i])
-			}
+			selected := prefSignal(func() int { return slices.Index(f.Options, readString()) }, func(a, b int) bool { return a == b }, func(i int) {
+				if i >= 0 && i < len(f.Options) {
+					apply(f.Options[i])
+				}
+			})
+			w.segmented(key, selected, labels, prefTitle(f.Key), disabled)
 			return
 		}
-		sel := w.first(ui.Select(k, &chosen, labels).Label(prefTitle(f.Key)).MinWidth(180))
-		if disabled {
-			sel.Disabled(true)
-		}
-		if sel.Changed() {
-			if i := slices.Index(labels, chosen); i >= 0 && i < len(f.Options) {
+		selected := prefSignal(func() string {
+			if i := slices.Index(f.Options, readString()); i >= 0 {
+				return labels[i]
+			}
+			return readString()
+		}, func(a, b string) bool { return a == b }, func(label string) {
+			if i := slices.Index(labels, label); i >= 0 && i < len(f.Options) {
 				apply(f.Options[i])
 			}
-		}
+		})
+		w.first(ui.Select(selected, labels).Key(key).Label(prefTitle(f.Key)).Style(style.MinWidth(180)).Disabled(disabled))
 	case settings.KindNumber:
-		var v float64
-		json.Unmarshal(raw, &v)
 		if prefSliders[f.Key] {
-			w.sliderControl(c, f, v, apply)
+			w.sliderControl(f, readNumber, apply)
 			return
 		}
-		buf := w.numbers[f.Key]
-		if buf == nil {
-			buf = new(float64)
-			w.numbers[f.Key] = buf
-		}
-		if !w.editing[f.Key] {
-			*buf = v
-		}
-		in := w.first(ui.NumberInput(k, buf, f.Min, f.Max, f.Step).Label(prefTitle(f.Key)).Width(132))
-		w.editing[f.Key] = in.Focused()
-		if in.Changed() && *buf != v {
-			apply(*buf)
-		}
+		n := prefSignal(readNumber, func(a, b float64) bool { return a == b }, func(v float64) { apply(v) })
+		w.first(ui.NumberInput(n, f.Min, f.Max, f.Step).Key(key).Label(prefTitle(f.Key)).Style(style.Width(132)))
 	case settings.KindText:
-		var v string
-		json.Unmarshal(raw, &v)
 		if f.Key == "iconTheme" {
-			w.iconThemeSelect(k, f, v, apply)
+			w.iconThemeSelect(f, readString, apply)
 			return
 		}
-		buf := w.textBuffer(f.Key, v)
 		if prefFonts[f.Key] {
-			w.fontPicker(c, f, v, buf, apply)
+			w.fontPicker(f, readString, apply)
 			return
 		}
-		in := w.first(ui.TextInput(k, buf).Label(prefTitle(f.Key)).Width(240))
+		value := ui.NewSignal(readString())
+		in := ui.TextInput(value)
 		if ph := prefText("prefHint", f.Key); ph != prefKey("prefHint", f.Key) {
 			in.Placeholder(ph)
 		}
-		w.draft(f.Key, v, buf, in.Focused(), in.Submitted(), apply)
+		el := w.first(in.Element.Key(key).Label(prefTitle(f.Key)).Style(style.Width(240)))
+		in.OnSubmit(w.trackDraft(f.Key, el, value, readString, apply))
 	case settings.KindList:
-		var tokens []string
-		json.Unmarshal(raw, &tokens)
-		if w.first(ui.TokenField(k, &tokens, w.listSuggestions(f.Key)).Label(prefTitle(f.Key))).Changed() {
-			if tokens == nil {
-				tokens = []string{}
+		tokens := prefSignal(func() []string {
+			var items []string
+			json.Unmarshal(raw(), &items)
+			return items
+		}, slices.Equal, func(v []string) {
+			if v == nil {
+				v = []string{}
 			}
-			apply(tokens)
-		}
+			apply(v)
+		})
+		field := ui.TokenField(tokens, w.listSuggestions(f.Key))
+		w.first(field.Element.Key(key).Label(prefTitle(f.Key)))
 	case settings.KindStyles:
-		w.stylesControl(c, raw)
+		w.stylesControl()
 	case settings.KindJSON:
-		if ui.Button(k, locales.PrefsEditInJSON()).FontSize(12).Padding(3, 10).Clicked() {
+		ui.Button(locales.PrefsEditInJSON()).Key(key).Style(style.FontSize(12), style.Padding(3, 10)).OnClick(func() {
 			if scope != nil {
 				h := scope.h
 				h.do(h.a.openFolderSettings)
@@ -982,53 +1034,45 @@ func (w *prefsWindow) control(c *ui.Context, f settings.Field, raw json.RawMessa
 			} else {
 				w.inFront(func(a *app) { a.openSettings() })
 			}
+		})
+	}
+}
+
+// trackDraft saves edited text on submit, blur and removal, and keeps a
+// pending save available to the window's close handler.
+func (w *prefsWindow) trackDraft(key string, el ui.Element, text *ui.Signal[string], read func() string, apply func(any), hold ...func() bool) func() {
+	commit := func() {
+		delete(w.drafts, key)
+		if value := text.Peek(); value != read() {
+			apply(value)
 		}
 	}
-}
-
-// textBuffer is what the field of the text preference of key holds: v,
-// unless the field has the keyboard.
-func (w *prefsWindow) textBuffer(key, v string) *string {
-	buf := w.texts[key]
-	if buf == nil {
-		buf = new(string)
-		w.texts[key] = buf
-	}
-	if !w.editing[key] {
-		*buf = v
-	}
-	return buf
-}
-
-// draft applies what is typed in the field of the text preference of key
-// as Enter is pressed or the field is left, rather than at each key,
-// which would lay every window out anew: a field that goes away with its
-// page applies it as the window is drawn without it.
-func (w *prefsWindow) draft(key, v string, buf *string, focused, submitted bool, apply func(any)) {
-	was := w.editing[key]
-	w.editing[key] = focused
-	w.drawn[key] = true
-	delete(w.drafts, key)
-	switch {
-	case *buf == v:
-	case submitted || was && !focused:
-		apply(*buf)
-	case focused:
-		w.drafts[key] = func() { apply(*buf) }
-	}
-}
-
-// settleDrafts applies what was typed in the fields the window no longer
-// shows.
-func (w *prefsWindow) settleDrafts() {
-	for key, apply := range w.drafts {
-		if !w.drawn[key] {
+	el.OnFocus(func(focused bool) {
+		was := w.editing[key]
+		w.editing[key] = focused
+		if was && !focused && (len(hold) == 0 || !hold[0]()) {
+			commit()
+		}
+	})
+	ui.Watch(text.Get, func(value, _ string) {
+		if value != read() {
+			w.drafts[key] = commit
+		} else {
 			delete(w.drafts, key)
-			w.editing[key] = false
-			apply()
 		}
-	}
-	clear(w.drawn)
+	})
+	ui.Watch(read, func(value, _ string) {
+		if !w.editing[key] {
+			text.Set(value)
+		}
+	})
+	ui.OnCleanup(func() {
+		w.editing[key] = false
+		if save := w.drafts[key]; save != nil {
+			save()
+		}
+	})
+	return commit
 }
 
 // commitDrafts applies what was typed in the fields the window closes with.
@@ -1074,70 +1118,54 @@ func (w *prefsWindow) listSuggestions(key string) []string {
 
 // stylesControl edits the looks of the projects on the rail: a label and
 // a color for each folder that has one, and what takes it away.
-func (w *prefsWindow) stylesControl(c *ui.Context, raw json.RawMessage) {
+func (w *prefsWindow) stylesControl() {
 	p := w.pal
-	var styles map[string]settings.TabStyle
-	json.Unmarshal(raw, &styles)
-	dirs := slices.Sorted(func(yield func(string) bool) {
-		for d := range styles {
-			if !yield(d) {
-				return
-			}
+	dirs := func() []string {
+		w.changes()
+		items := make([]string, 0, len(w.m.s.ProjectTabStyle))
+		for dir := range w.m.s.ProjectTabStyle {
+			items = append(items, dir)
 		}
-	})
-	ui.Column(c.Key("prefs-styles")).Gap(6).Children(func() {
-		if len(dirs) == 0 {
-			ui.Text(c, locales.PrefsNoStyles()).FontSize(12).TextColor(p.faint)
-			return
-		}
-		colors, colorLabels := []string{""}, []string{locales.PrefsStyleOwnColor()}
+		slices.Sort(items)
+		return items
+	}
+	ui.Column().Key("prefs-styles").Style(style.Gap(6)).Children(func() {
+		ui.Show(func() bool { return len(dirs()) == 0 }, func() {
+			ui.Text(locales.PrefsNoStyles()).Style(style.FontSize(12), style.TextColor(p.faint))
+		})
+		colors, labels := []string{""}, []string{locales.PrefsStyleOwnColor()}
 		for _, rc := range railColors {
-			colors, colorLabels = append(colors, rc.name), append(colorLabels, rc.label())
+			colors, labels = append(colors, rc.name), append(labels, rc.label())
 		}
-		for _, dir := range dirs {
-			st := styles[dir]
-			ui.Row(c.Key("prefs-style-"+dir)).Gap(8).AlignItems(ui.Center).Padding(6, 10).Radius(6).
-				Background(p.hover).Children(func() {
-				ui.Text(c, shortenHome(dir)).FontSize(12).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				buf := w.texts["style:"+dir]
-				if buf == nil {
-					buf = new(string)
-					w.texts["style:"+dir] = buf
-				}
-				if !w.editing["style:"+dir] {
-					*buf = st.Label
-				}
-				in := ui.TextInput(c.Key("prefs-style-label-"+dir), buf).Label(locales.PrefsStyleLabel()).
-					Placeholder(locales.PrefsStyleLabel()).Width(72)
-				w.editing["style:"+dir] = in.Focused()
-				if in.Changed() {
-					st.Label = railLabel(*buf)
+		ui.For(dirs, func(dir string) string { return dir }, func(dir string) {
+			current := func() settings.TabStyle { w.changes(); return w.m.s.ProjectTabStyle[dir] }
+			ui.Row().Key("prefs-style-"+dir).Style(style.Gap(8), style.Align(style.Center), style.Padding(6, 10), style.Radius(6), style.Background(p.hover)).Children(func() {
+				ui.Text(shortenHome(dir)).Style(style.FontSize(12), style.TextColor(p.text), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				label := prefSignal(func() string { return current().Label }, func(a, b string) bool { return a == b }, func(text string) {
+					st := current()
+					st.Label = railLabel(text)
 					w.setTabStyle(dir, st)
-				}
-				chosen := colorLabels[0]
-				if i := slices.Index(colors, st.Color); i >= 0 {
-					chosen = colorLabels[i]
-				}
-				if ui.Select(c.Key("prefs-style-color-"+dir), &chosen, colorLabels).Label(locales.PrefsStyleColor()).Width(130).Changed() {
-					if i := slices.Index(colorLabels, chosen); i >= 0 {
-						st.Color = colors[i]
-						w.setTabStyle(dir, st)
-					}
-				}
-				if st.Icon != "" {
-					ui.Icon(c, iconImage).FontSize(13).TextColor(p.muted).Tooltip(st.Icon)
-				}
-				x := ui.ButtonBase(c.Key("prefs-style-x-" + dir)).Width(24).Height(24).Radius(5).AlignItems(ui.Center).
-					Justify(ui.Center).Label(locales.PrefsStyleRemove()).Tooltip(locales.PrefsStyleRemove())
-				if x.Hovered() {
-					x.Background(p.surfaceHover)
-				}
-				x.Children(func() { ui.Icon(c, iconX).FontSize(12).TextColor(p.muted) })
-				if x.Clicked() {
-					w.setTabStyle(dir, settings.TabStyle{})
-				}
+				})
+				ui.TextInput(label).Placeholder(locales.PrefsStyleLabel()).Key("prefs-style-label-" + dir).
+					Label(locales.PrefsStyleLabel()).Style(style.Width(72))
+				color := prefSignal(func() string { return labels[max(slices.Index(colors, current().Color), 0)] },
+					func(a, b string) bool { return a == b }, func(label string) {
+						if i := slices.Index(labels, label); i >= 0 {
+							st := current()
+							st.Color = colors[i]
+							w.setTabStyle(dir, st)
+						}
+					})
+				ui.Select(color, labels).Key("prefs-style-color-" + dir).Label(locales.PrefsStyleColor()).Style(style.Width(130))
+				ui.Show(func() bool { return current().Icon != "" }, func() {
+					ui.Icon(iconImage()).Style(style.FontSize(13), style.TextColor(p.muted)).Tooltip(func() string { return current().Icon })
+				})
+				ui.ButtonBase().Key("prefs-style-x-"+dir).Style(style.Width(24), style.Height(24), style.Radius(5), style.Align(style.Center),
+					style.Justify(style.Center), style.Hover(style.Background(p.surfaceHover))).Label(locales.PrefsStyleRemove()).Tooltip(locales.PrefsStyleRemove()).
+					Children(func() { ui.Icon(iconX()).Style(style.FontSize(12), style.TextColor(p.muted)) }).
+					OnClick(func() { w.setTabStyle(dir, settings.TabStyle{}) })
 			})
-		}
+		})
 	})
 }
 
@@ -1152,6 +1180,7 @@ func (w *prefsWindow) setTabStyle(dir string, st settings.TabStyle) {
 	for _, h := range w.m.wins {
 		h.a.invalidate()
 	}
+	w.changed()
 }
 
 // set makes raw the person's preference of key, in every window at once.
@@ -1159,10 +1188,12 @@ func (w *prefsWindow) set(key string, raw json.RawMessage) {
 	p := w.m.s.Prefs
 	if err := p.Set(key, raw); err != nil {
 		w.errors = append(w.errors, err.Error())
+		w.changed()
 		return
 	}
 	w.m.reload(p)
 	w.m.s.Changed()
+	w.changed()
 }
 
 // setFolder has the folder choose raw for the preference of key, or no
@@ -1178,19 +1209,24 @@ func (w *prefsWindow) setFolder(scope *prefFolder, key string, raw json.RawMessa
 
 // iconThemeSelect chooses the file icon theme: Lidelle's icons, or one a
 // plugin that is on contributes. An id no plugin has shows as it is.
-func (w *prefsWindow) iconThemeSelect(k *ui.Context, f settings.Field, v string, apply func(any)) {
+func (w *prefsWindow) iconThemeSelect(f settings.Field, read func() string, apply func(any)) {
 	ids, labels := []string{""}, []string{"Lidelle"}
 	for _, t := range pluginIconThemes() {
 		ids, labels = append(ids, t.contrib.ID), append(labels, t.contrib.Label)
 	}
-	i := slices.Index(ids, v)
-	if i < 0 {
-		ids, labels, i = append(ids, v), append(labels, v), len(ids)
+	v := read()
+	if !slices.Contains(ids, v) {
+		ids, labels = append(ids, v), append(labels, v)
 	}
-	chosen := labels[i]
-	if w.first(ui.Select(k, &chosen, labels).Label(prefTitle(f.Key)).MinWidth(180)).Changed() {
-		if j := slices.Index(labels, chosen); j >= 0 && ids[j] != v {
+	chosen := prefSignal(func() string {
+		if i := slices.Index(ids, read()); i >= 0 {
+			return labels[i]
+		}
+		return read()
+	}, func(a, b string) bool { return a == b }, func(label string) {
+		if j := slices.Index(labels, label); j >= 0 {
 			apply(ids[j])
 		}
-	}
+	})
+	w.first(ui.Select(chosen, labels).Key("prefs-control-" + f.Key).Label(prefTitle(f.Key)).Style(style.MinWidth(180)))
 }

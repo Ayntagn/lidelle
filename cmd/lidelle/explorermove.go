@@ -19,17 +19,20 @@ import (
 // folder of its name, nor into itself, and its open documents follow it
 // as they follow a rename.
 
-// treeRootDrop makes e move a file or a folder of the explorer dropped on
-// it into the workspace's folder, setting action to, and reports whether
-// one that would is over it.
-func (a *app) treeRootDrop(e ui.Element, action *func()) bool {
-	if v, ok := ui.Drop[treeTake](e); ok {
-		if s := treeSource(v); s != nil {
-			*action = func() { a.dropInTree(s, a.root) }
-		}
-	}
-	v, ok := a.treeDragOver(e)
-	return ok && a.canMove(treeSource(v), a.root)
+// explorerDropTarget copies incoming files and moves entries from the Explorer
+// into the target folder. Its signal drives the corresponding highlight.
+func (a *app) explorerDropTarget(e ui.Element, dir func() string) *ui.Memo[bool] {
+	filesOver, treeOver := ui.NewSignal(false), ui.NewSignal(false)
+	e.OnFileDrop(func(paths []string) { a.copyPathsInto(paths, dir()); a.changed() }).
+		OnFileDragOver(filesOver.Set).
+		OnDrop(func(v treeTake, _ ui.Point) {
+			a.dropInTree(treeSource(v), dir())
+			a.changed()
+		}).
+		OnDragOver(func(v treeTake, in bool) {
+			treeOver.Set(in && a.canMove(treeSource(v), dir()))
+		})
+	return ui.NewMemo(func() bool { return filesOver.Get() || treeOver.Get() })
 }
 
 // canMove reports whether s, dropped into dir, would move: it is of this
@@ -100,7 +103,7 @@ func (a *app) moved(path, to string, err error) {
 		a.files.Open.Add(dir)
 	}
 	if a.files.Open.Has(path) {
-		a.files.Open.Remove(path)
+		a.files.Open.Delete(path)
 		a.files.Open.Add(to)
 	}
 	a.selectInTree = to

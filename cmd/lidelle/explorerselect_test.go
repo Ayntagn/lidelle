@@ -108,7 +108,7 @@ func TestExplorerRangeOffscreen(t *testing.T) {
 	hs.until("the folder's files", func() bool { return hs.tt.HasText("f00.txt") })
 	mustClick(t, hs, ui.Cmd, "f00.txt")
 	last := a.explorerRowOf(hs.path("many/f79.txt"))
-	a.files.List.ScrollIntoView(last)
+	a.files.List.ScrollTo(last, 0)
 	hs.settle()
 	if hs.tt.HasText("f00.txt") {
 		t.Fatal("the first file still shows")
@@ -133,7 +133,7 @@ func TestExplorerSelectionFollowsTheTree(t *testing.T) {
 	mustClick(t, hs, ui.Cmd, "style.css")
 	mustClick(t, hs, ui.Cmd, "go.mod")
 	mustClick(t, hs, ui.Cmd, "main.go")
-	a.files.Open.Remove(hs.path("web"))
+	a.files.Open.Delete(hs.path("web"))
 	hs.settle()
 	if got, want := explorerSelected(hs), []string{"go.mod", "main.go"}; !slices.Equal(got, want) {
 		t.Fatalf("after closing web %q, want %q", got, want)
@@ -221,7 +221,7 @@ func TestExplorerCopiesSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	hs.settle()
-	if got := a.services.ReadClipboard(); got != "go.mod\nREADME.md" {
+	if got := a.services.Clipboard().Text(); got != "go.mod\nREADME.md" {
 		t.Fatalf("Copy Relative Path copied %q", got)
 	}
 	for _, item := range []string{"Rename…", a.trashLabel()} {

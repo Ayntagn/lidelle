@@ -119,8 +119,8 @@ func onDiffText(v *diffView, l diffGeometry, x float32) (side int, ok bool) {
 // overDiffControl reports whether x, y in a diff's view are on one of the
 // buttons over its rows, or on the header of the file at its top.
 func (a *app) overDiffControl(v *diffView, x, y float32) bool {
-	cx, cy := x+v.scroll.X, y+v.scroll.Y
-	if slices.ContainsFunc(v.controls, func(r ui.Rect) bool { return r.Contains(cx, cy) }) {
+	cx, cy := x+v.scroll.X(), y+v.scroll.Y()
+	if slices.ContainsFunc(v.controls, func(r ui.Rect) bool { return r.Contains(ui.Point{X: cx, Y: cy}) }) {
 		return true
 	}
 	lineH := a.font.lineH
@@ -131,7 +131,7 @@ func (a *app) overDiffControl(v *diffView, x, y float32) bool {
 // diffTextRow returns the row of side of a diff at y of its view.
 func (a *app) diffTextRow(v *diffView, y float32, side int) int {
 	lineH := a.font.lineH
-	y += v.scroll.Y
+	y += v.scroll.Y()
 	if side == 1 {
 		y -= a.rightShift(v)
 	}
@@ -158,7 +158,7 @@ func (a *app) diffTextAt(v *diffView, l diffGeometry, x, y float32, side int) (d
 		top, _ = a.sideRowY(v, side, row)
 		cols = l.cols[side]
 	}
-	col := diffCaretCol(a.font, clipLine(text), x+v.scroll.X-textX, y+v.scroll.Y-top, lineH, cols, v.built.wrap)
+	col := diffCaretCol(a.font, clipLine(text), x+v.scroll.X()-textX, y+v.scroll.Y()-top, lineH, cols, v.built.wrap)
 	return diffPoint{row, col}, true
 }
 
@@ -244,7 +244,7 @@ func (a *app) diffTextInput(v *diffView, ev ui.InputEvent) bool {
 		if !ok || a.overDiffControl(v, ev.X, ev.Y) {
 			return false
 		}
-		row := a.rowUnder(v, ev.X+v.scroll.X, ev.Y+v.scroll.Y, l)
+		row := a.rowUnder(v, ev.X+v.scroll.X(), ev.Y+v.scroll.Y(), l)
 		if row >= 0 && row < len(v.rows) && v.rows[row].kind == rowLine {
 			f := v.files[v.rows[row].file]
 			clickEdits := f.buffers != nil || a.diffEditEnabled(v, f)
@@ -293,7 +293,7 @@ func (a *app) diffTextInput(v *diffView, ev ui.InputEvent) bool {
 		v.textDrag = true
 		a.invalidate()
 		return true
-	case ui.InputPointerMove:
+	case editorPointerMove:
 		if !v.textDrag || v.textSel == nil {
 			return false
 		}
@@ -302,9 +302,9 @@ func (a *app) diffTextInput(v *diffView, ev ui.InputEvent) bool {
 		maxY := max(0, 2*editorPadY+float32(v.tops[len(v.rows)])*lineH-v.viewH)
 		switch {
 		case ev.Y < 0:
-			v.scroll.Y = clamp(v.scroll.Y+ev.Y, 0, maxY)
+			v.scroll.ScrollTo(v.scroll.X(), clamp(v.scroll.Y()+ev.Y, 0, maxY))
 		case ev.Y > v.viewH:
-			v.scroll.Y = clamp(v.scroll.Y+ev.Y-v.viewH, 0, maxY)
+			v.scroll.ScrollTo(v.scroll.X(), clamp(v.scroll.Y()+ev.Y-v.viewH, 0, maxY))
 		}
 		l := a.diffGeometry(v, v.split, v.viewW)
 		if p, ok := a.diffDragPoint(v, l, ev.X, clamp(ev.Y, 0, v.viewH-1)); ok {

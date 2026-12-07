@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
 	"lidelle/internal/settings"
@@ -25,7 +24,7 @@ func TestWSLEntries(t *testing.T) {
 		a.shutdown()
 		remote.Shutdown()
 	})
-	tt := ui.NewTester(a.view, 1200, 900)
+	tt := newUITester(a.view, 1200, 900)
 	for range 8 {
 		step(tt)
 	}
@@ -74,6 +73,7 @@ func TestWSLEntries(t *testing.T) {
 	if ja := locales.In("ja").CmdWSLOpenFolder(); ja == "" || ja == locales.In("en").CmdWSLOpenFolder() {
 		t.Fatalf("Japanese label %q", ja)
 	}
+	a.changed()
 	for range 4 {
 		step(tt)
 	}

@@ -8,8 +8,11 @@
 package text
 
 import (
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -30,7 +33,9 @@ type engine interface {
 	// most width DIPs, or into one line when width is 0, and shapes them.
 	// rtl sets the paragraph's direction; wholeWords lets a word longer
 	// than a line overflow it instead of breaking it. spans style runs of
-	// the text apart from style, with their ends relative to it.
+	// the text apart from style, with their ends relative to it. The runs
+	// of a line and the glyphs of a run are in visual order, from the
+	// left, a right-to-left run's too.
 	shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine
 	// glyph rasterizes glyph id of f at scale pixels per DIP, its origin
 	// dx pixels (0 ≤ dx < 1) right of the left edge of a pixel, for text
@@ -90,6 +95,10 @@ func (s *shapeScratch) resetScratch() {
 	s.glyphs, s.runs, s.lines = s.glyphs[:0], s.runs[:0], s.lines[:0]
 }
 
+// dropScratch lets go of the room, and of the Fonts its glyphs and runs
+// still refer to past their lengths, so that those can be released.
+func (s *shapeScratch) dropScratch() { *s = shapeScratch{} }
+
 // glyphRoom returns room for n glyphs until the next layout.
 func (s *shapeScratch) glyphRoom(n int) []Glyph {
 	if cap(s.glyphs)-len(s.glyphs) < n {
@@ -121,6 +130,9 @@ type shapedLine struct {
 	// whitespace ending it included.
 	start, end int
 	runs       []shapedRun
+	// mark is the rune of the paragraph an ellipsis stands at, whose
+	// glyphs have Cluster -1: the first it hides.
+	mark int
 }
 
 // shapedRun is a run of glyphs of one font and direction.
@@ -130,7 +142,8 @@ type shapedRun struct {
 	start, end int
 	// glyphs are positioned relative to the start of the line's pen, Y
 	// down from the baseline, with Cluster the paragraph's rune that
-	// starts the glyph's cluster; Runes is set later.
+	// starts the glyph's cluster; Runes is set later. They are in visual
+	// order: a right-to-left run's clusters descend.
 	glyphs []Glyph
 }
 
@@ -148,7 +161,8 @@ type bitmap struct {
 
 // Font is a font of the system, or of the app, at a size. Layouts and
 // glyphs refer to fonts by pointer: an engine returns the same Font for
-// the same font and size.
+// the same font and size. A Font draws for as long as anything refers to
+// it, after the System let go of it too (nativeFonts).
 type Font struct {
 	// Size is the em size in DIPs.
 	Size float32
@@ -157,19 +171,201 @@ type Font struct {
 	Ascent, Descent, LineGap float32
 
 	native uintptr // the engine's font
-	// released fonts are ones the engine let go of (forgetFonts): their
-	// native font is gone, and they draw nothing, though what kept them,
-	// as a terminal's shaped rows, may still ask.
-	released bool
+	// data is what an engine keeps of the font in Go, which lives as long
+	// as the Font: the canvas engine's CSS font and its glyphs' texts.
+	data any
 	// shaded fonts' glyphs differ by the shade of the text; thin ones are
 	// too thin for antialiasing (GlyphImage.Thin). The engine draws the
-	// glyphs of fonts that thicken thicker for Thick.
-	shaded, thin, thickens bool
+	// glyphs of fonts that thicken thicker for Thick. color ones draw
+	// their glyphs in color (emoji), for the engines that ask (Core Text
+	// and DirectWrite).
+	shaded, thin, thickens, color bool
 	// The tops of the font's underline and strikethrough, in DIPs above
 	// the baseline, and their thickness, for engines that decorate with
 	// them (DirectWrite and Pango).
 	underlineTop, underlineThick, strikeTop, strikeThick float32
 }
+
+// nativeFonts releases the native fonts of an engine's Fonts once nothing
+// refers to them. The System lets go of an engine's Fonts when they are
+// many (EndFrame), but layouts kept out of its caches, as the text a
+// cross-fade fades out or the lines an editor keeps, may still draw with
+// them: their native fonts go with the Fonts, not before. Engines embed
+// it, own the native font of each Font they make, and release the native
+// fonts of the Fonts found unreachable as the System asks
+// (fontForgetter.releaseFonts), with its lock held.
+//
+// The cleanups that find Fonts unreachable run on the runtime's cleanup
+// goroutines, at any time: while a window draws a frame, or a Tester
+// counts a frame's allocations (testing.AllocsPerRun counts the whole
+// process's). They only note the native font, in room made as the Font
+// was, and so allocate nothing and call no native code (a call through
+// purego allocates), but where the engine closed as its System was found
+// unreachable: nothing else runs then.
+type nativeFonts struct {
+	// dead is apart from the engine, so that the cleanups, which refer
+	// to it, keep neither the engine nor the Fonts its maps hold.
+	dead *deadFonts
+	// out holds the native fonts releaseDead takes from dead, to release
+	// them out of its lock.
+	out []uintptr
+}
+
+// deadFonts are the native fonts of Fonts found unreachable, to release.
+type deadFonts struct {
+	mu sync.Mutex
+	// native has room for the native fonts of the live Fonts too, which
+	// own makes, so that add allocates nothing.
+	native []uintptr
+	// live counts the Fonts owned that were not found unreachable yet.
+	live int
+	// release, once the engine closed (closeFonts), releases the native
+	// font of each Font found unreachable since, as it is found, or, if
+	// later, as releaseClosedFonts runs.
+	release func(native uintptr)
+	// later tells that the engine closed through System.CloseEngine, on
+	// the goroutine of the code making Systems, which also releases the
+	// native fonts of its Fonts found unreachable after
+	// (releaseClosedFonts).
+	later bool
+}
+
+// own has the native font of f released once f is unreachable.
+func (n *nativeFonts) own(f *Font) {
+	if n.dead == nil {
+		n.dead = &deadFonts{}
+	}
+	d := n.dead
+	d.mu.Lock()
+	d.live++
+	d.native = slices.Grow(d.native, d.live)
+	d.mu.Unlock()
+	runtime.AddCleanup(f, d.add, f.native)
+}
+
+// add runs on a cleanup goroutine of the runtime: the native font waits
+// for releaseDead, as engines run with the System's lock held, or, once
+// the engine closed through CloseEngine, for releaseClosedFonts. Once the
+// engine closed as its System was found unreachable, when nothing else
+// runs, it releases it.
+func (d *deadFonts) add(native uintptr) {
+	d.mu.Lock()
+	d.live--
+	release := d.release
+	if release == nil || d.later {
+		d.native = append(d.native, native) // in the room own made
+		release = nil
+	}
+	d.mu.Unlock()
+	if release != nil {
+		closing.Lock()
+		defer closing.Unlock()
+		release(native)
+	}
+}
+
+// take appends the native fonts waiting to out, keeping their room.
+func (d *deadFonts) take(out []uintptr) []uintptr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out = append(out, d.native...)
+	d.native = d.native[:0]
+	return out
+}
+
+// releaseDead releases the native fonts of the Fonts found unreachable
+// since it last ran.
+func (n *nativeFonts) releaseDead(release func(native uintptr)) {
+	if n.dead == nil {
+		return
+	}
+	n.out = n.dead.take(n.out[:0])
+	for _, native := range n.out {
+		release(native)
+	}
+}
+
+// releaseLater has the native fonts of the Fonts found unreachable once
+// the engine closed released by releaseClosedFonts, rather than on the
+// cleanup goroutines that find them (System.CloseEngine).
+func (n *nativeFonts) releaseLater() {
+	if n.dead == nil {
+		return // no Font was made
+	}
+	n.dead.mu.Lock()
+	n.dead.later = true
+	n.dead.mu.Unlock()
+}
+
+// closeFonts releases the native fonts of the Fonts found unreachable as
+// the engine closes (engineCloser), and has those of the Fonts found
+// unreachable later released as they are found, or by releaseClosedFonts
+// (releaseLater): layouts kept elsewhere may still hold Fonts of the
+// engine, but no engine draws with them anymore. closing is held.
+func (n *nativeFonts) closeFonts(release func(native uintptr)) {
+	if n.dead == nil {
+		return // no Font was made
+	}
+	d := n.dead
+	d.mu.Lock()
+	dead := slices.Clone(d.native)
+	d.native = d.native[:0]
+	d.release = release
+	wait := d.later && d.live > 0
+	d.mu.Unlock()
+	for _, native := range dead {
+		release(native)
+	}
+	if wait {
+		closedFonts.mu.Lock()
+		closedFonts.engines = append(closedFonts.engines, d)
+		closedFonts.mu.Unlock()
+	}
+}
+
+// closedFonts are the dead fonts of the engines closed through
+// System.CloseEngine whose Fonts were not all found unreachable yet.
+var closedFonts struct {
+	mu      sync.Mutex
+	engines []*deadFonts
+	out     []uintptr
+}
+
+// releaseClosedFonts releases the native fonts of the Fonts found
+// unreachable since the engines closed through System.CloseEngine closed,
+// on the caller's goroutine, as a System is made, readied for another
+// window or closed: package ui closes the text systems of ended Testers
+// it doesn't keep, whose Fonts are found unreachable as a later Tester
+// counts a frame's allocations.
+func releaseClosedFonts() {
+	closing.Lock()
+	defer closing.Unlock()
+	p := &closedFonts
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	left := p.engines[:0]
+	for _, d := range p.engines {
+		d.mu.Lock()
+		p.out = append(p.out[:0], d.native...)
+		d.native = d.native[:0]
+		if d.live > 0 {
+			left = append(left, d)
+		}
+		d.mu.Unlock()
+		for _, native := range p.out {
+			d.release(native)
+		}
+	}
+	clear(p.engines[len(left):])
+	p.engines = left
+}
+
+// closing is held while closed engines release what they held, one at a
+// time: cleanups run in parallel, and each running a native call would
+// take a thread of its own, as many as the Systems found unreachable at
+// once. It also keeps the native fonts of a closed engine's Fonts from
+// being released while the engine closes.
+var closing sync.Mutex
 
 // generic names the families "system-ui", "sans-serif", "serif" and
 // "monospace" stand for, and their aliases: "" when family is none.

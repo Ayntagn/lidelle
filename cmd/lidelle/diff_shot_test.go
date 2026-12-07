@@ -106,7 +106,7 @@ func TestShotDiffInteractions(t *testing.T) {
 		hs.shot(name + "-split")
 		// The pointer over a change's arrow.
 		from, to := v.hunkRows(1)
-		y := titleBarH + tabStripH + crumbsH + editorPadY + float32(v.tops[from]+v.tops[to])/2*a.font.lineH - v.scroll.Y
+		y := titleBarH + tabStripH + crumbsH + editorPadY + float32(v.tops[from]+v.tops[to])/2*a.font.lineH - v.scroll.Y()
 		hs.tt.Move(a.window.SidebarWidth+v.viewW/2, y)
 		hs.settle()
 		hs.shot(name + "-arrow")
@@ -121,10 +121,10 @@ func TestShotDiffInteractions(t *testing.T) {
 		hs.settle()
 		hs.shot(name + "-streams")
 		// Scrolled, the right side follows the left.
-		v.scroll.Y = 120
+		v.scroll.ScrollTo(v.scroll.X(), 120)
 		hs.settle()
 		hs.shot(name + "-streams-scrolled")
-		v.scroll.Y = 0
+		v.scroll.ScrollTo(v.scroll.X(), 0)
 		a.settings.DiffAlignedRows = true
 		a.setDiffLayout(v, layoutInline)
 		hs.settle()

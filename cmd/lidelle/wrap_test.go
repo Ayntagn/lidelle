@@ -31,8 +31,8 @@ func TestWordWrapToggles(t *testing.T) {
 	if !a.settings.WordWrap || !a.wraps(d) {
 		t.Fatalf("Word Wrap on: settings %v, the editor wraps %v", a.settings.WordWrap, a.wraps(d))
 	}
-	if d.hscroll.MaxX != 0 {
-		t.Errorf("a wrapping editor scrolls sideways, as far as %v", d.hscroll.MaxX)
+	if d.hscroll.MaxX() != 0 {
+		t.Errorf("a wrapping editor scrolls sideways, as far as %v", d.hscroll.MaxX())
 	}
 	if rows := d.lines.Rows(2); len(rows) < 2 {
 		t.Fatalf("the long line takes rows %v", rows)
@@ -44,7 +44,7 @@ func TestWordWrapToggles(t *testing.T) {
 	if !a.settings.WordWrap || a.wraps(d) {
 		t.Fatalf("the tab still wraps (%v), or the setting changed (%v)", a.wraps(d), a.settings.WordWrap)
 	}
-	if d.hscroll.MaxX <= 0 {
+	if d.hscroll.MaxX() <= 0 {
 		t.Errorf("the tab that stopped wrapping does not scroll sideways")
 	}
 	// A column split from it makes the same choice.
@@ -173,7 +173,7 @@ func TestWrappedCaretStaysInView(t *testing.T) {
 		t.Fatalf("the caret is at %d, not the end", d.sel[1])
 	}
 	g := a.geometry(d, d.buf.Snapshot().LineCount())
-	if y := editorPadY + g.top(300) - d.vscroll.Y; y < 0 || y > 700 {
+	if y := editorPadY + g.top(300) - d.vscroll.Y(); y < 0 || y > 700 {
 		t.Fatalf("the last line is at %v in the view", y)
 	}
 	// A line far down, gone to, shows.
@@ -181,7 +181,7 @@ func TestWrappedCaretStaysInView(t *testing.T) {
 	a.goToLine(200, 0)
 	hs.settle()
 	g = a.geometry(d, d.buf.Snapshot().LineCount())
-	if y := editorPadY + g.top(199) - d.vscroll.Y; y < 0 || y > 760 {
+	if y := editorPadY + g.top(199) - d.vscroll.Y(); y < 0 || y > 760 {
 		t.Errorf("line 200 is at %v in the view", y)
 	}
 }
@@ -189,14 +189,14 @@ func TestWrappedCaretStaysInView(t *testing.T) {
 func TestWrapKeepsPlace(t *testing.T) {
 	hs, d := editHarness(t, "w.go", wrapFile(400))
 	a := hs.a
-	d.vscroll.Y = 3000
+	d.vscroll.ScrollTo(d.vscroll.X(), 3000)
 	hs.settle()
 	g := a.geometry(d, d.buf.Snapshot().LineCount())
-	line := g.at(d.vscroll.Y - editorPadY)
+	line := g.at(d.vscroll.Y() - editorPadY)
 	a.run("view.wordWrap")
 	hs.settle()
 	g = a.geometry(d, d.buf.Snapshot().LineCount())
-	if got := g.at(d.vscroll.Y - editorPadY); got < line-1 || got > line+1 {
+	if got := g.at(d.vscroll.Y() - editorPadY); got < line-1 || got > line+1 {
 		t.Errorf("the view showed line %d, and after wrapping %d", line, got)
 	}
 }
@@ -215,12 +215,12 @@ func TestWrappedHiddenTabKeepsPlace(t *testing.T) {
 	// The area measures the rows above as it shows them: it ends where
 	// the line it reached is.
 	hs.scrollEditor(d, 6000)
-	at := d.vscroll.Y
+	at := d.vscroll.Y()
 	a.openFile(hs.path("README.md"), true)
 	hs.settle()
 	a.activate(a.column(), 0, true)
 	hs.settle()
-	if d.vscroll.Y != at {
-		t.Errorf("left at %v, back at %v", at, d.vscroll.Y)
+	if d.vscroll.Y() != at {
+		t.Errorf("left at %v, back at %v", at, d.vscroll.Y())
 	}
 }

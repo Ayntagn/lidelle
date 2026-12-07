@@ -185,29 +185,29 @@ func TestHeadingCrumbsBox(t *testing.T) {
 				t.Fatal("no box of headings")
 			}
 			var rows []string
-			for r := range k.outline.Rows() {
-				rows = append(rows, strings.Repeat(" ", k.outline.Depth(r))+d.headings.heads[k.outline.Item(r)].Name)
+			for r := range k.headings.Rows() {
+				rows = append(rows, strings.Repeat(" ", crumbHeadingDepth(d.headings, k.headings.Item(r)))+d.headings.heads[k.headings.Item(r)].Name)
 			}
 			if want := []string{"Title", " 1. Section", "  Deep", " 2. Other"}; !slices.Equal(rows, want) {
 				t.Errorf("rows %q, want %q", rows, want)
 			}
-			if k.sel < 0 || d.headings.heads[k.outline.Item(k.sel)].Name != "Deep" {
+			if k.sel < 0 || d.headings.heads[k.headings.Item(k.sel)].Name != "Deep" {
 				t.Errorf("row %d is chosen, not Deep", k.sel)
 			}
 			// With the tree's keyboard, Left on the chosen row folds the
 			// one it is under; Right opens it.
 			k.view.Focus()
 			hs.settle()
-			k.sel = 1
+			k.selectedHeading.Set(k.headings.Item(1))
 			tt.Key(0, ui.KeyLeft)
 			hs.settle()
-			if k.outline.Rows() != 3 {
-				t.Errorf("Left left %d rows", k.outline.Rows())
+			if k.headings.Rows() != 3 {
+				t.Errorf("Left left %d rows", k.headings.Rows())
 			}
 			tt.Key(0, ui.KeyRight)
 			hs.settle()
 			// Down to 2. Other, and Enter goes there.
-			k.sel = 3
+			k.selectedHeading.Set(k.headings.Item(3))
 			tt.Key(0, ui.KeyEnter)
 			for range 4 {
 				hs.settle()
@@ -279,8 +279,8 @@ func TestHeadingCrumbsFilter(t *testing.T) {
 	k := &a.crumbs
 	rowsOf := func() []string {
 		var rows []string
-		for r := range k.outline.Rows() {
-			rows = append(rows, strings.Repeat(" ", k.outline.Depth(r))+d.headings.heads[k.outline.Item(r)].Name)
+		for r := range k.headings.Rows() {
+			rows = append(rows, strings.Repeat(" ", crumbHeadingDepth(d.headings, k.headings.Item(r)))+d.headings.heads[k.headings.Item(r)].Name)
 		}
 		return rows
 	}
@@ -412,8 +412,8 @@ func TestHeadingCrumbsLabels(t *testing.T) {
 	tt.Type("finding")
 	hs.settle()
 	rows := []string{}
-	for r := range k.outline.Rows() {
-		rows = append(rows, d.headings.label(k.outline.Item(r)))
+	for r := range k.headings.Rows() {
+		rows = append(rows, d.headings.label(k.headings.Item(r)))
 	}
 	if want := []string{"Title", "11.03 — Finding my thing"}; !slices.Equal(rows, want) {
 		t.Errorf("rows %q, want %q", rows, want)
@@ -428,4 +428,12 @@ func TestHeadingCrumbsLabels(t *testing.T) {
 	if _, ok := tt.Find(locales.CrumbsHeadingTip("11.03 — Finding my thing")); !ok {
 		t.Errorf("no crumb of the heading's text: %v", tt.Texts())
 	}
+}
+
+func crumbHeadingDepth(o headingOutline, at int) int {
+	d := 0
+	for p := o.parent[at]; p >= 0; p = o.parent[p] {
+		d++
+	}
+	return d
 }

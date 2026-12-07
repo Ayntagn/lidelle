@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,7 +29,7 @@ func TestTabRevealsItsFileInTheExplorer(t *testing.T) {
 	a.showSourceControl()
 	a.files.Open.Clear()
 	a.fileRow = -1
-	a.files.List.ScrollTo(0, ui.Start)
+	a.files.List.ScrollTo(0, s.Start)
 	hs.settle()
 	rightClickTab(t, tt, "f79.txt")
 	if err := tt.ChooseMenuItem("Reveal in Explorer"); err != nil {
@@ -59,7 +60,7 @@ func TestTabRevealsItsFileInTheExplorer(t *testing.T) {
 
 // rightClickTab opens the context menu of the tab named name: the title
 // bar shows the name first, so it clicks beside the tab's close button.
-func rightClickTab(t *testing.T, tt *ui.Tester, name string) {
+func rightClickTab(t *testing.T, tt *appTester, name string) {
 	t.Helper()
 	r, ok := tt.Find("Close " + name)
 	if !ok {

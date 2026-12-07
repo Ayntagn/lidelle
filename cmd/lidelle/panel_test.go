@@ -45,12 +45,11 @@ func TestPanelTerminalChipsStayClickable(t *testing.T) {
 				a.panelTerm = second
 				// Render the real panel with the app's scroll bar width, with
 				// no shell output or sidebar affecting the fixture's size.
-				var terminalBox ui.Rect
-				tt := ui.NewTester(func(c *ui.Context) {
-					a.pal = a.applyTheme(c)
-					a.panel(c)
-					terminalBox = a.panelTerm.view.Bounds(c)
+				tt := newUITester(func() {
+					a.pal = a.applyTheme()
+					a.panel()
 				}, width, 280)
+				terminalTop := func() float32 { return a.panelTerm.view.Bounds().Y }
 				tt.SetDark(dark)
 				hs.tt = tt
 				for range 5 {
@@ -60,8 +59,8 @@ func TestPanelTerminalChipsStayClickable(t *testing.T) {
 				if width == 640 {
 					wantY += 14
 				}
-				if terminalBox.Y != wantY {
-					t.Errorf("terminal starts at %v, want %v; reserve space only for an overflowing strip", terminalBox.Y, wantY)
+				if y := terminalTop(); y != wantY {
+					t.Errorf("terminal starts at %v, want %v; reserve space only for an overflowing strip", y, wantY)
 				}
 				chip := func(s *session) ui.Rect {
 					t.Helper()
@@ -74,6 +73,7 @@ func TestPanelTerminalChipsStayClickable(t *testing.T) {
 				click := func(s, other *session, fraction float32) {
 					t.Helper()
 					a.panelTerm = other
+					a.changed()
 					step(tt)
 					box := chip(s)
 					tt.ClickAt(box.X+box.W/2, box.Y+box.H*fraction)
@@ -120,8 +120,8 @@ func TestPanelTerminalChipsStayClickable(t *testing.T) {
 					step(tt)
 				}
 				click(first, second, 0.9)
-				if terminalBox.Y != panelHeadH+2 {
-					t.Errorf("widening the panel left an empty scroll bar lane: terminal starts at %v", terminalBox.Y)
+				if y := terminalTop(); y != panelHeadH+2 {
+					t.Errorf("widening the panel left an empty scroll bar lane: terminal starts at %v", y)
 				}
 				// Narrowing it again restores the lane before a click; titles
 				// becoming shorter remove it without another window resize.
@@ -129,16 +129,17 @@ func TestPanelTerminalChipsStayClickable(t *testing.T) {
 				for range 3 {
 					step(tt)
 				}
-				if terminalBox.Y != panelHeadH+14+2 {
-					t.Errorf("narrowing the panel did not reserve the scroll bar lane: terminal starts at %v", terminalBox.Y)
+				if y := terminalTop(); y != panelHeadH+14+2 {
+					t.Errorf("narrowing the panel did not reserve the scroll bar lane: terminal starts at %v", y)
 				}
 				click(first, second, 0.9)
 				first.title, second.title = "one", "two"
+				a.changed()
 				for range 3 {
 					step(tt)
 				}
-				if terminalBox.Y != panelHeadH+2 {
-					t.Errorf("shorter titles left an empty scroll bar lane: terminal starts at %v", terminalBox.Y)
+				if y := terminalTop(); y != panelHeadH+2 {
+					t.Errorf("shorter titles left an empty scroll bar lane: terminal starts at %v", y)
 				}
 				click(first, second, 0.9)
 			})
@@ -216,7 +217,7 @@ func TestReportProblemCopiesDiagnostics(t *testing.T) {
 	hs := newHarness(t, false)
 	hs.a.reportProblem("zsh exited", "Exit code: 3")
 	hs.settle()
-	got := hs.a.services.ReadClipboard()
+	got := hs.a.services.Clipboard().Text()
 	for _, text := range []string{"zsh exited", "Exit code: 3", appVersion(), runtime.GOOS + "/" + runtime.GOARCH} {
 		if !strings.Contains(got, text) {
 			t.Errorf("report %q has no %q", got, text)

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
@@ -36,32 +37,6 @@ type treeRename struct {
 // in VS Code on macOS, where ⌘↓ keeps its file open; F2 renames it on
 // every system, and Enter elsewhere keeps the file open.
 var enterRenames = runtime.GOOS == "darwin"
-
-// treeRenameKeys starts editing the name of the row chosen alone, by its
-// key, as the tree is built, and ends it where its row went: one scrolled
-// away keeps the name typed, as the focus leaving does, and one gone keeps
-// the old. submitted is whether the list had Enter, shown whether the row
-// showed, action what runs after.
-func (a *app) treeRenameKeys(c *ui.Context, submitted, shown bool, action *func()) {
-	enter := enterRenames && submitted
-	f2 := a.files.List.Shortcut(c, 0, ui.KeyF2)
-	r := a.treeRename
-	switch {
-	case r == nil:
-		if !enter && !f2 {
-			return
-		}
-		if path := a.explorerChoice(); path != "" && !a.explorerMulti(path) {
-			*action = func() { a.renameInTree(path) }
-		}
-	case shown || r.fresh:
-		// Shown, or on its way: a folder read for it, a row scrolled to.
-	case a.explorerRowOf(r.path) >= 0:
-		*action = func() { a.endTreeRename(true, true) }
-	default:
-		*action = func() { a.endTreeRename(false, true) }
-	}
-}
 
 // explorerShown reports whether the sidebar shows the explorer.
 func (a *app) explorerShown() bool {
@@ -156,54 +131,74 @@ func (a *app) renamedInTree(to string, reselect bool) {
 	}
 }
 
-// treeRenameField shows the name of the row of path being edited, after
-// the folders of a compact row that lead to it, in place of the row's
-// label: it keeps the row's height and the place of its name. It returns
-// what ends editing, to run once the tree is built, nil for nothing.
-func (a *app) treeRenameField(c *ui.Context, r *treeRename, lead string) func() {
+// treeRenameField replaces the row's name while the Explorer is renaming it.
+func (a *app) treeRenameField(r *treeRename, lead string) {
 	p := a.pal
 	if lead != "" {
-		ui.Text(c, lead).FontSize(13).SingleLine().Shrink(1).TextColor(p.muted)
+		ui.Text(lead).Style(s.FontSize(13), s.SingleLine(true), s.Shrink(1), s.TextColor(p.muted))
 	}
-	// Where the label was, within the field's padding and border.
-	const padY, padX = 2, 4
-	in := a.textKeys(ui.TextInputBase(c.Key("tree-rename"), &r.draft)).FontSize(13).Grow(1).Shrink(1).MinWidth(40).
-		Padding(padY, padX).Margin(-padY-1, 0, -padY-1, -padX-1).Radius(4).Background(p.editor).
-		Border(1, p.accent).TextColor(p.text).Label(locales.RenameTitle())
-	switch {
-	case r.fresh:
-		r.fresh = false
-		in.Focus()
-		in.SetTextSelection(0, stemLen(r.draft))
-	case in.Focused():
-		r.focused = true
-	}
-	if in.Changed() {
-		r.err, r.errOpen = "", false
-	}
-	if r.err != "" {
-		in.Error(r.err).Border(1, p.dangerFg)
-		ui.PopoverBase(c, in, &r.errOpen, func(panel ui.Element) {
-			panel.Margin(2, 0, 0, 0).Padding(4, 8).Radius(4).MaxWidth(320).Background(p.editor).Border(1, p.dangerFg).
-				Children(func() {
-					ui.Text(c, r.err).FontSize(12).TextColor(p.dangerFg)
-				})
-		})
-		if !r.errOpen {
-			// Escape, or a press elsewhere: the old name stays.
-			return func() { a.endTreeRename(false, false) }
+	draft, open := ui.NewSignal(r.draft), ui.NewSignal(r.errOpen)
+	end := func(keep, lostFocus bool) {
+		if a.treeRename != r {
+			return
 		}
+		r.draft = draft.Peek()
+		a.endTreeRename(keep, lostFocus)
+		a.changed()
 	}
-	switch {
-	case in.Submitted():
-		return func() { a.endTreeRename(true, false) }
-	case in.Shortcut(0, ui.KeyEscape):
-		return func() { a.endTreeRename(false, false) }
-	case r.focused && !in.Focused():
-		// The focus went elsewhere: the name typed is kept, if it can be.
-		return func() { a.endTreeRename(true, true) }
+	const padY, padX = 2, 4
+	in := ui.TextInputBase(draft).OnSubmit(func() { end(true, false) })
+	el := in.Key("tree-rename").Style(s.FontSize(13), s.Grow(1), s.Shrink(1), s.MinWidth(40), s.Padding(padY, padX),
+		s.Margin(-padY-1, 0, -padY-1, -padX-1), s.Radius(4), s.Background(p.editor), s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			a.uiChanges()
+			if r.err != "" {
+				return p.dangerFg
+			}
+			return p.accent
+		}), s.TextColor(p.text)).Label(locales.RenameTitle()).Error(func() string {
+		a.uiChanges()
+		return r.err
+	})
+	el.OnKey(func(k ui.KeyEvent) bool {
+		if k.Mods == 0 && k.Key == ui.KeyEscape {
+			end(false, false)
+			return true
+		}
+		return false
+	}).OnFocus(func(focused bool) {
+		if focused {
+			r.focused = true
+		} else if r.focused {
+			end(true, true)
+		}
+	})
+	a.textKeys(el)
+	if r.fresh {
+		r.fresh = false
+		el.AutoFocus()
+		in.SetTextSelection(0, stemLen(r.draft))
 	}
-	return nil
+	ui.Watch(draft.Get, func(text, _ string) {
+		if r.draft != text {
+			r.draft, r.err, r.errOpen = text, "", false
+			open.Set(false)
+			a.changed()
+		}
+	})
+	ui.Watch(func() bool {
+		a.uiChanges()
+		return r.errOpen
+	}, func(on, _ bool) { open.Set(on) })
+	ui.PopoverBase(el, open, func(panel ui.Element) {
+		panel.Style(s.Margin(2, 0, 0, 0), s.Padding(4, 8), s.Radius(4), s.MaxWidth(320), s.Background(p.editor),
+			s.BorderWidth(1), s.BorderColor(p.dangerFg)).Children(func() {
+			ui.Text(func() string {
+				a.uiChanges()
+				return r.err
+			}).Style(s.FontSize(12), s.TextColor(p.dangerFg))
+		})
+	})
 }
 
 // stemLen is the length in runes of name before its extension, as Finder

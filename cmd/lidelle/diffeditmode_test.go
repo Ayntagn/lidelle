@@ -18,7 +18,7 @@ func clickDiffText(t *testing.T, hs *harness, v *diffView, row, side int, col fl
 	}
 	a := hs.a
 	y, _ := a.sideRowY(v, max(side, 0), row)
-	v.scroll.Y = max(0, y-150)
+	v.scroll.ScrollTo(v.scroll.X(), max(0, y-150))
 	hs.settle()
 	l := a.diffGeometry(v, v.split, v.viewW)
 	origin, ok := hs.tt.Find(locales.DiffPaneLabel())
@@ -29,7 +29,7 @@ func clickDiffText(t *testing.T, hs *harness, v *diffView, row, side int, col fl
 	if v.split && side == 1 {
 		x += l.right()
 	}
-	hs.tt.ClickAt(origin.X+x-v.scroll.X, origin.Y+y-v.scroll.Y+a.font.lineH/2)
+	hs.tt.ClickAt(origin.X+x-v.scroll.X(), origin.Y+y-v.scroll.Y()+a.font.lineH/2)
 	hs.settle()
 }
 
@@ -443,15 +443,15 @@ func TestDiffEditModeMultipleClicksSelectText(t *testing.T) {
 				hs, v, path, at := diffSelTab(t, layout)
 				hs.a.settings.AutoSave, hs.a.settings.DiffEditMode = false, true
 				x, y := at(diffEditRow(v, path, 25), 1, 7.3)
-				for range clicks {
-					hs.tt.ClickAt(x, y)
-				}
+				p := ui.Point{X: x, Y: y}
+				hs.tt.Tester.PressButton(p, 0, clicks)
+				hs.tt.Tester.ReleaseButton(p, 0)
 				hs.settleDiff(v)
 				if v.editing == nil || v.editing.diffEditedText() != want {
 					t.Fatalf("%d clicks did not select %q", clicks, want)
 				}
 				hs.tt.Command("copy")
-				if got := hs.a.services.ReadClipboard(); got != want {
+				if got := hs.a.services.Clipboard().Text(); got != want {
 					t.Fatalf("copied %q, want %q", got, want)
 				}
 			})
@@ -479,7 +479,7 @@ func TestDiffEditModeDragExtendsWordsAndLines(t *testing.T) {
 				for range tc.clicks - 1 {
 					hs.tt.ClickAt(x, y)
 				}
-				hs.tt.Press(x, y)
+				hs.tt.Tester.PressButton(ui.Point{X: x, Y: y}, 0, tc.clicks)
 				x, y = at(diffEditRow(v, path, tc.row), 1, tc.col)
 				hs.tt.Move(x, y)
 				hs.tt.Release(x, y)

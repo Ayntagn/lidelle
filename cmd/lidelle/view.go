@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -36,24 +37,15 @@ const (
 	panelTitleW = 300
 )
 
-// view builds the window: a title bar, the explorer beside the editor
-// and the terminal panel below it, and a status bar.
-func (a *app) view(c *ui.Context) {
-	// The window's, which may be another than the frame before's as the
-	// project moves to another window.
-	a.setServices(c.Services())
-	if a.loadsClosed {
-		a.drain()
-		return
-	}
+// view mounts the workbench. Each pane owns its bindings and its overlays.
+func (a *app) view() {
+	c := ui.Current()
+	a.setServices(c)
 	a.review.ctx = c
-	// Restoring a preview uses font metrics to recover its scroll position.
-	if p := a.settings.Prefs; !a.font.is(p) {
-		a.font = newCodeFont(p)
+	if !a.font.is(a.settings.Prefs) {
+		a.font = newCodeFont(a.settings.Prefs)
 	}
-	if !a.started {
-		// Before what was posted meanwhile, as opening the file the app was
-		// started with: it opens in the columns of the last session.
+	if !a.started && !a.loadsClosed {
 		a.started = true
 		a.start()
 	}
@@ -61,211 +53,150 @@ func (a *app) view(c *ui.Context) {
 	if a.loadsClosed {
 		return
 	}
+	a.refreshWorkbench(c)
+	ui.Watch(a.uiChanges, func(_, _ uint64) { a.refreshWorkbench(c) })
+	ui.Watch(func() bool { return c.Theme().Dark }, func(_, _ bool) { a.invalidate() })
+	ui.Watch(func() bool {
+		return c.WindowActive().Get() && !c.WindowHidden().Get() && !c.Preferences().ReduceMotion
+	}, func(active, _ bool) {
+		a.activity.suspended = !active
+		if active {
+			a.inputActivity(c.Now())
+		}
+		a.invalidate()
+	})
+	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill),
+		style.Background(func() style.Color {
+			a.uiChanges()
+			if a.showsSidebarVibrancy() {
+				return style.Transparent
+			}
+			return a.pal.chrome
+		})).
+		ObserveInput(func(ui.InputEvent) {
+			a.inputActivity(c.Now())
+			a.invalidate()
+		}).
+		OnPointerMove(func(_, _ float32) { a.inputActivity(c.Now()) })
+	root.Children(func() {
+		a.titleBar()
+		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+			ui.Show(func() bool { a.uiChanges(); return a.rail != nil }, func() { a.rail() })
+			ui.Show(func() bool { a.uiChanges(); return a.window.PanelOpen && a.panelSide() == "left" }, func() { a.sidePanel(false) })
+			ui.Show(func() bool { a.uiChanges(); return !a.window.SidebarClosed && !a.settings.SidebarRight }, func() { a.sidebarPane(false) })
+			main := ui.Column().Key("main").Style(style.MinWidth(0), style.Dynamic(func() style.Attr {
+				a.uiChanges()
+				if a.panelMax && a.window.PanelOpen && a.panelSide() != "bottom" {
+					return style.Of(style.Grow(0), style.Width(0))
+				}
+				left := a.rail == nil && (!a.window.PanelOpen || a.panelSide() != "left") && (a.window.SidebarClosed || a.settings.SidebarRight)
+				right := a.inspector == nil && (!a.window.PanelOpen || a.panelSide() != "right") && (a.window.SidebarClosed || !a.settings.SidebarRight)
+				return style.Of(style.Grow(1), a.cardStyle(left, right))
+			}))
+			main.Children(a.main)
+			ui.DynamicOn(func() *inspector { a.uiChanges(); return a.inspector }, func(i *inspector) {
+				if i != nil {
+					a.inspectorView(i)
+				}
+			})
+			ui.Show(func() bool { a.uiChanges(); return !a.window.SidebarClosed && a.settings.SidebarRight }, func() { a.sidebarPane(true) })
+			ui.Show(func() bool { a.uiChanges(); return a.window.PanelOpen && a.panelSide() == "right" }, func() { a.sidePanel(true) })
+		})
+		a.statusBar()
+	})
+	a.quickOpenView()
+	a.branchPickerView()
+	a.stashPickerView()
+	a.prPickerView()
+	a.prChecksView()
+	a.worktreePickerView()
+	a.repositoryPickerView()
+	a.recentPickerView()
+	a.tabSwitcherView()
+	a.pluginPickerView()
+	a.hoverView()
+	a.signatureHelpView()
+	a.themePickerView()
+	a.remotePickerView()
+	a.conflictsView()
+	a.diagramOverlayView()
+	a.drawWave2BOverlay()
+	a.promptView()
+	a.confirmView()
+	a.signinView()
+	a.shortcuts()
+	a.windowKeys()
+}
+
+func (a *app) refreshWorkbench(c *ui.Context) {
+	if a.loadsClosed {
+		return
+	}
+	if p := a.settings.Prefs; !a.font.is(p) {
+		a.font = newCodeFont(p)
+	}
 	for _, d := range a.docs {
 		if d.pastedLanguage && d.buf.Snapshot().Len() == 0 {
 			a.clearDocumentLanguage(d)
 		}
 	}
 	a.pumpChain()
-	// The key the keymap took is let go of where its release does not
-	// come: in a place with no text, or another window.
-	if a.held != nil && (a.blurred || a.keyFocus != placeEditor && a.keyFocus != placeInput && a.keyFocus != placeDiff) {
-		a.held = nil
-	}
-	// The places that take the keys say so as they are built.
-	a.keyFocus = placeNone
-	a.pal = a.applyTheme(c)
+	a.pal = a.applyTheme()
 	updateLinuxControlsTheme(a.fade.to)
 	a.themeTerminals()
 	a.fontTerminals()
 	a.copyTerminals()
-	p := a.pal
-	a.builds++
 	if now := c.Now(); now != a.frameAt {
 		a.frameAt = now
 		a.frame++
-		a.dragging, a.dragNow = a.dragNow, false
 	}
-	// Cancel a diff's pending mark before another view advances its shared history.
-	for _, col := range a.cols {
-		for _, t := range col.tabs {
-			v := t.diff
-			if v == nil || v.editing == nil || !v.editing.ed.composing {
-				continue
+	c.SetZoom(float32(math.Pow(1.2, float64(a.settings.ZoomLevel))))
+	keys := -1
+	for i, col := range a.cols {
+		if (a.zoomed == nil || col == a.zoomed) && col.body.FocusWithin() {
+			keys = i
+		}
+		if t := col.tab(); t != nil {
+			if t.ed != nil && t.ed.area.Focused() {
+				t.ed.typist = t.ed
 			}
-			if t != col.tab() || !v.pane.FocusWithin(c) {
+			if v := t.diff; v != nil && v.editing != nil && v.editing.ed.composing && !v.pane.FocusWithin() {
 				v.editing.endCompose()
 			}
 		}
 	}
-	a.copyDrop = c.Modifiers()&ui.Alt != 0
-	a.shortcuts(c)
-	c.SetZoom(float32(math.Pow(1.2, float64(a.settings.ZoomLevel))))
-	// Which pane has the keyboard focus, as the frame before left it, and
-	// which column: its editor is the one typing is of.
-	keys := -1
-	for i, col := range a.cols {
-		if col.body.FocusWithin(c) {
-			keys = i
-		}
-		if len(col.tabs) > 0 {
-			col.holds = holdNone // a tab came: the column holds the keys no more
-		}
-		switch t := col.tab(); {
-		case t == nil:
-			// A button of its welcome page focused makes it the column too.
-			if col.body.FocusWithin(c) {
-				a.focus, a.col = paneEditor, i
-			}
-			switch held := col.body.Focused(c); {
-			case held && col.holds == holdAsked:
-				col.holds = holdHeld
-			case !held && col.holds == holdHeld:
-				// Let go: no longer a stop of Tab.
-				col.holds = holdNone
-			}
-		case t.ed != nil && t.ed.vscroll.FocusWithin(c):
-			a.focus, a.col = paneEditor, i
-			t.ed.typist = t.ed
-		case t.ed != nil && t.ed.unread() && col.body.FocusWithin(c):
-			// Try Again of a file not read focused makes it the column too.
-			a.focus, a.col = paneEditor, i
-		case t.term != nil && (t.term.view.FocusWithin(c) || t.term.findInput.Focused(c)):
-			a.focus, a.col = paneEditor, i
-		case t.view != nil && t.view.pane.FocusWithin(c):
-			a.focus, a.col = paneEditor, i
-		case t.diff != nil && t.diff.pane.FocusWithin(c):
-			a.focus, a.col = paneEditor, i
-		case t.tool != nil && t.tool.pane.FocusWithin(c):
-			a.focus, a.col = paneEditor, i
-		case t.issue != nil && t.issue.pane.FocusWithin(c):
-			a.focus, a.col = paneEditor, i
-		case t.ed != nil && t.ed.preview != nil && t.ed.preview.pane.FocusWithin(c):
-			a.focus, a.col = paneEditor, i
-		}
-	}
-	if keys >= 0 && keys != a.keysCol {
+	if keys >= 0 && keys != a.keysCol && a.column().holds != holdAsked {
+		a.col = keys
 		a.keyboardTo(a.cols[keys])
 	}
 	a.keysCol = keys
-	a.autoSaveTick()
-	switch {
-	case a.panelTerm != nil && (a.panelTerm.view.FocusWithin(c) || a.panelTerm.findInput.Focused(c)):
-		a.focus = paneTerminal
-	case a.files.List.FocusWithin(c):
-		a.focus = paneFiles
+	a.findCol = a.column()
+	if a.zoomed != nil && (a.findCol != a.zoomed || len(a.cols) < 2) {
+		a.restoreZoomPane()
 	}
-	if s := &a.completion; s.ed != nil && (a.activeEditor() != s.ed || !s.ed.vscroll.Focused(c) || a.blurred) {
+	if a.crumbs.open && !a.crumbsValid() {
+		a.closeCrumbs()
+	}
+	switch {
+	case a.panelTerm != nil && (a.panelTerm.view.FocusWithin() || a.panelTerm.findInput.Focused()):
+		a.focus = paneTerminal
+	case a.filesView.FocusWithin():
+		a.focus = paneFiles
+	case a.findCol != nil && a.findCol.body.FocusWithin():
+		a.focus = paneEditor
+	}
+	if a.held != nil && (a.blurred || a.keyFocus != placeEditor && a.keyFocus != placeInput && a.keyFocus != placeDiff) {
+		a.held = nil
+	}
+	a.autoSaveTick()
+	if s := &a.completion; s.ed != nil && (a.activeEditor() != s.ed || !s.ed.area.Focused() || a.blurred) {
 		a.closeCompletion()
 	}
-	var quickFixReturningFocus *quickFixRequest
-	if q := quickFixes[a]; q != nil && q.target.ed.focusNext {
-		quickFixReturningFocus = q
-	}
-	a.followRelatedFile(c)
-
+	a.followRelatedFile()
 	a.syncSidebarVibrancy()
-	vibrant := a.showsSidebarVibrancy(c)
-	root := ui.Column(c).Fill()
-	if !vibrant {
-		root.Background(p.chrome)
+	if q := quickFixes[a]; q != nil {
+		a.followQuickFix(q)
 	}
-	a.idleFrame(c, root)
-	root.Children(func() {
-		a.titleBar(c)
-		// The panes keep their places in the tree, by keys, as the sidebar
-		// and the panel come and go, so that the editors keep their state.
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			if a.rail != nil {
-				a.rail(c)
-			}
-			s, w := a.settings, a.window
-			// The panel is at the window's edge, past the sidebar, so
-			// that with both on a side the panel is the outer one.
-			side := ""
-			if w.PanelOpen {
-				side = a.panelSide()
-			}
-			sidebar := func() {
-				if w.SidebarClosed {
-					return
-				}
-				// Its splitter is along the edge facing the editors.
-				at, dir := edgeRight, float32(1)
-				box := ui.Column(c.Key("sidebar")).Width(w.SidebarWidth).Shrink(0).BorderColor(p.seam())
-				a.grained(box)
-				if s.SidebarRight {
-					at, dir = edgeLeft, -1
-					box.BorderWidth(0, 0, 0, 1)
-				} else {
-					box.BorderWidth(0, 1, 0, 0)
-				}
-				box.Children(func() {
-					a.sidebar(c)
-					a.splitter(c, at, func(d float32) {
-						width, _ := c.Size()
-						w.SidebarWidth = clamp(w.SidebarWidth+dir*d, 160, max(width-320, 160))
-					})
-				})
-			}
-			if side == "left" {
-				a.sidePanel(c, false)
-			}
-			if !s.SidebarRight {
-				sidebar()
-			}
-			main := ui.Column(c.Key("main")).MinWidth(0)
-			if vibrant {
-				main.Background(p.chrome)
-			}
-			if (side == "left" || side == "right") && a.panelMax {
-				// A panel maximized at a side takes the row, so the
-				// editors give it theirs rather than sharing it. One at
-				// the bottom is in the editors' column, and takes theirs.
-				main.Grow(0).Width(0)
-			} else {
-				main.Grow(1)
-				// Inset from the window's edges where it meets them.
-				left := a.rail == nil && side != "left" && (w.SidebarClosed || s.SidebarRight)
-				right := a.inspector == nil && side != "right" && (w.SidebarClosed || !s.SidebarRight)
-				a.asCard(main, left, right)
-			}
-			main.Children(func() { a.main(c) })
-			if inspector := a.inspector; inspector != nil {
-				a.inspectorView(c, inspector)
-			}
-			if s.SidebarRight {
-				sidebar()
-			}
-			if side == "right" {
-				a.sidePanel(c, true)
-			}
-		})
-		a.statusBar(c)
-	})
-	a.quickOpenView(c)
-	a.branchPickerView(c)
-	a.stashPickerView(c)
-	a.prPickerView(c)
-	a.prChecksView(c)
-	a.worktreePickerView(c)
-	a.repositoryPickerView(c)
-	a.recentPickerView(c)
-	a.tabSwitcherView(c)
-	// The editor has observed any native selection changes this frame.
-	a.followQuickFix(c, quickFixReturningFocus)
-	a.pluginPickerView(c)
-	a.hoverView(c)
-	a.signatureHelpView(c)
-	a.themePickerView(c)
-	a.remotePickerView(c)
-	a.conflictsView(c)
-	a.diagramOverlayView(c)
-	a.drawWave2BOverlay(c)
-	a.promptView(c)
-	a.confirmView(c)
-	a.signinView(c)
-	a.windowKeys(c)
 	inEditor := a.keyFocus == placeEditor
 	d := a.activeEditor()
 	copyAll := inEditor && d != nil && len(d.cursors) > 0
@@ -278,7 +209,6 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.errors = a.errors[:0]
 	if len(a.notes) > 0 {
-		// The character holds up its megaphone for a while.
 		a.toldAt = c.Now()
 	}
 	for _, n := range a.notes {
@@ -290,42 +220,69 @@ func (a *app) view(c *ui.Context) {
 	}
 	clear(a.notes)
 	a.notes = a.notes[:0]
-	a.releaseInactiveLivePreviews()
 	a.pluginTick()
 	a.tick()
 }
 
-// main is the columns of editors and, below them, the panel when it is
-// at the bottom.
-func (a *app) main(c *ui.Context) {
-	p, w := a.pal, a.window
-	panel := w.PanelOpen
-	a.remoteBanner(c)
-	editor := ui.Column(c.Key("editor")).Grow(1).MinHeight(0).Background(p.editor).Clip()
-	if panel && a.panelMax {
-		// Out of sight, but built, so that the editors keep their state.
-		editor.Grow(0).Height(0).Invisible()
+func (a *app) sidebarPane(right bool) {
+	c := ui.Current()
+	w := a.window
+	at, dir := edgeRight, float32(1)
+	border := style.BorderWidth(0, 1, 0, 0)
+	if right {
+		at, dir = edgeLeft, -1
+		border = style.BorderWidth(0, 0, 0, 1)
 	}
-	editor.Children(func() { a.columns(c) })
-	if !panel || a.panelSide() != "bottom" {
-		return
-	}
-	_, h := c.Size()
-	room := h - titleBarH - statusBarH
-	height := clamp(w.PanelHeight, 80, max(room-80, 80))
-	box := ui.Column(c.Key("panel")).Shrink(0).BorderWidth(1, 0, 0, 0).BorderColor(p.border)
-	if a.panelMax {
-		box.Grow(1)
-	} else {
-		box.Height(height)
-	}
+	box := ui.Column().Key("sidebar").Style(style.Width(func() style.Length {
+		a.uiChanges()
+		return style.Length(w.SidebarWidth)
+	}), style.NoShrink(true), border, style.BorderColor(func() style.Color {
+		a.uiChanges()
+		return a.pal.seam()
+	}))
+	a.grained(box)
 	box.Children(func() {
-		a.panel(c)
-		if !a.panelMax {
-			a.splitter(c, edgeTop, func(d float32) {
-				w.PanelHeight = clamp(height-d, 80, max(room-80, 80))
+		a.sidebar()
+		a.splitter(at, func(d float32) {
+			width := c.Size().Peek().Width
+			w.SidebarWidth = clamp(w.SidebarWidth+dir*d, 160, max(width-320, 160))
+		})
+	})
+}
+
+// main holds the editor and the terminal when the panel is below it.
+func (a *app) main() {
+	c := ui.Current()
+	bottom := func() bool {
+		a.uiChanges()
+		return a.window.PanelOpen && a.panelSide() == "bottom"
+	}
+	ui.DynamicOn(func() link { a.uiChanges(); return a.link }, func(link) { a.remoteBanner() })
+	ui.Column().Key("editor").Style(style.Grow(1), style.MinHeight(0), style.Background(func() style.Color {
+		a.uiChanges()
+		return a.pal.editor
+	}), style.Overflow(style.Clip)).
+		Hidden(func() bool { return bottom() && a.panelMax }).
+		Children(a.columns)
+	ui.Show(bottom, func() {
+		room := func() float32 { return max(c.Size().Get().Height-titleBarH-statusBarH-80, 80) }
+		box := ui.Column().Key("panel").Style(style.NoShrink(true), style.BorderWidth(1, 0, 0, 0),
+			style.BorderColor(func() style.Color { a.uiChanges(); return a.pal.border }),
+			style.Dynamic(func() style.Attr {
+				a.uiChanges()
+				if a.panelMax {
+					return style.Grow(1)
+				}
+				return style.Height(clamp(a.window.PanelHeight, 80, room()))
+			}))
+		box.Children(func() {
+			a.panel()
+			ui.Show(func() bool { a.uiChanges(); return !a.panelMax }, func() {
+				a.splitter(edgeTop, func(d float32) {
+					a.window.PanelHeight = clamp(a.window.PanelHeight-d, 80, room())
+				})
 			})
-		}
+		})
 	})
 }
 
@@ -339,42 +296,41 @@ func (a *app) panelSide() string {
 	return "bottom"
 }
 
-// sidePanel is the terminal panel at a side of the window, past the
-// sidebar, its splitter along the edge facing the editors.
-func (a *app) sidePanel(c *ui.Context, right bool) {
-	p, w := a.pal, a.window
-	width, _ := c.Size()
+// sidePanel mounts the terminal panel on the outside edge of the workbench.
+func (a *app) sidePanel(right bool) {
+	c := ui.Current()
 	at, dir := edgeRight, float32(1)
-	box := ui.Column(c.Key("panel")).Shrink(0).BorderColor(p.border)
+	border := style.BorderWidth(0, 1, 0, 0)
 	if right {
 		at, dir = edgeLeft, -1
-		box.BorderWidth(0, 0, 0, 1)
-	} else {
-		box.BorderWidth(0, 1, 0, 0)
+		border = style.BorderWidth(0, 0, 0, 1)
 	}
-	// It leaves the editors 320 points beside the sidebar and the rail,
-	// as the sidebar leaves them, however narrow the window.
-	room := width - 320
-	if !w.SidebarClosed {
-		room -= w.SidebarWidth
-	}
-	if a.rail != nil {
-		room -= railW
-	}
-	room = max(room, minPanelW)
-	size := clamp(w.PanelWidth, minPanelW, room)
-	if a.panelMax {
-		box.Grow(1)
-	} else {
-		box.Width(size)
-	}
-	box.Children(func() {
-		a.panel(c)
-		if !a.panelMax {
-			a.splitter(c, at, func(d float32) {
-				w.PanelWidth = clamp(size+dir*d, minPanelW, room)
-			})
+	room := func() float32 {
+		width := c.Size().Get().Width - 320
+		if !a.window.SidebarClosed {
+			width -= a.window.SidebarWidth
 		}
+		if a.rail != nil {
+			width -= railW
+		}
+		return max(width, minPanelW)
+	}
+	box := ui.Column().Key("panel").Style(style.NoShrink(true), border,
+		style.BorderColor(func() style.Color { a.uiChanges(); return a.pal.border }),
+		style.Dynamic(func() style.Attr {
+			a.uiChanges()
+			if a.panelMax {
+				return style.Grow(1)
+			}
+			return style.Width(clamp(a.window.PanelWidth, minPanelW, room()))
+		}))
+	box.Children(func() {
+		a.panel()
+		ui.Show(func() bool { a.uiChanges(); return !a.panelMax }, func() {
+			a.splitter(at, func(d float32) {
+				a.window.PanelWidth = clamp(a.window.PanelWidth+dir*d, minPanelW, room())
+			})
+		})
 	})
 }
 
@@ -385,228 +341,208 @@ const (
 	edgeRight edge = iota // the sidebar's, on the left
 	edgeTop               // the panel's
 	edgeLeft              // a column's, after the first, or the sidebar's on the right
+	edgeBottom
 )
 
-// splitter is the handle along an edge of a pane that resizes it. drag
-// gets how far the pointer moved, across the edge.
-func (a *app) splitter(c *ui.Context, at edge, drag func(d float32)) ui.Element {
-	h := ui.Box(c).Absolute()
+// splitter is the handle along an edge of a pane. drag gets the change
+// in position along the axis that the handle resizes.
+func (a *app) splitter(at edge, drag func(float32)) ui.Element {
+	h := ui.Box().Style(style.Position(style.Absolute))
 	switch at {
 	case edgeTop:
-		h.Top(0).Left(0).Right(0).Height(5).Cursor(ui.CursorResizeNS)
+		h.Style(style.Top(0), style.Left(0), style.Right(0), style.Height(5), style.Cursor(style.CursorResizeNS))
 	case edgeLeft:
-		h.Top(0).Bottom(0).Left(0).Width(5).Cursor(ui.CursorResizeEW)
+		h.Style(style.Top(0), style.Bottom(0), style.Left(0), style.Width(5), style.Cursor(style.CursorResizeEW))
 	default:
-		h.Top(0).Bottom(0).Right(0).Width(5).Cursor(ui.CursorResizeEW)
+		h.Style(style.Top(0), style.Bottom(0), style.Right(0), style.Width(5), style.Cursor(style.CursorResizeEW))
 	}
-	// The line shows once the pointer rests on the edge, as one crossing
-	// it on its way elsewhere does not light it, and fades in and out.
-	// Held, it shows at once.
-	var lit float32
-	if h.Pressed() || h.Dragging() {
-		lit = h.Jump("lit", 1)
-	} else {
-		show := ui.Animation{Duration: motionShow}
-		if h.Hovered() {
-			show.Delay = 250 * time.Millisecond
-		}
-		lit = h.AnimateTo("lit", unit(h.Hovered()), show)
-	}
-	h.Children(func() {
-		if lit < 0.01 {
+	lit := ui.NewAnimated(float32(0), motionAnimation(motionShow))
+	var last ui.Point
+	var along float32
+	var pressed bool
+	h.OnHover(func(in bool) {
+		if pressed {
 			return
 		}
-		line := ui.Box(c).Absolute()
-		if a.pal.card > 0 {
-			// Around a card, it lights around the pointer, as Qoder's do.
-			px, py, _ := h.PointerPosition()
-			col := a.pal.accent.Alpha(lit)
-			line.Draw(func(pt *ui.Painter, r ui.Rect) {
-				if at == edgeTop {
-					drawSeamLight(pt, r, true, r.X+px, col)
-				} else {
-					drawSeamLight(pt, r, false, r.Y+py, col)
-				}
-			})
-		} else {
-			line.Background(a.pal.accentDim.Alpha(lit))
+		anim := motionAnimation(motionShow)
+		if in {
+			anim.Delay = 250 * time.Millisecond
 		}
-		switch at {
-		case edgeTop:
-			line.Top(0).Left(0).Right(0).Height(2)
-		case edgeLeft:
-			line.Top(0).Bottom(0).Left(0).Width(2)
-		default:
-			line.Top(0).Bottom(0).Right(0).Width(2)
-		}
-	})
-	dx, dy, held := h.Dragged()
-	if held && (dx != 0 || dy != 0) {
+		lit.Animate(unit(in), anim)
+	}).OnPointerMove(func(x, y float32) {
+		along = y
 		if at == edgeTop {
-			drag(dy)
+			along = x
+		}
+		h.Repaint()
+	}).OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			pressed, last = true, ev.Window
+			lit.Jump(1)
+		case ui.PointerMove:
+			if !pressed {
+				return
+			}
+			delta := ev.Window.X - last.X
+			if at == edgeTop {
+				delta = ev.Window.Y - last.Y
+			}
+			last = ev.Window
+			if delta != 0 {
+				drag(delta)
+				a.settings.Changed()
+				a.changed()
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed = false
+			lit.Animate(0, motionAnimation(motionShow))
+		}
+	})
+	ui.Effect(func() { lit.Get(); a.uiChanges(); h.Repaint() })
+	return h.Draw(func(p *ui.Painter, r ui.Rect) {
+		k := lit.Peek()
+		if k <= 0 {
+			return
+		}
+		if at == edgeTop {
+			r.H = 2
 		} else {
-			drag(dx)
+			if at == edgeRight {
+				r.X += r.W - 2
+			}
+			r.W = 2
 		}
-		a.settings.Changed()
-	}
-	return h
+		if a.pal.card > 0 {
+			start := r.Y
+			if at == edgeTop {
+				start = r.X
+			}
+			drawSeamLight(p, r, at == edgeTop, start+along, a.pal.accent.Alpha(k))
+		} else {
+			p.Fill(r, a.pal.accentDim.Alpha(k), 0)
+		}
+	})
 }
 
-func (a *app) titleBar(c *ui.Context) {
-	p := a.pal
-	bar := c.TitleBar()
-	rightPad := bar.Right + 8
-	if runtime.GOOS == "linux" && bar.Right > 0 {
-		rightPad = bar.Right - 2
-	}
-	row := ui.Row(c).Height(max(bar.Height, titleBarH)).Padding(0, rightPad, 0, bar.Left+10).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.hairline()).DragWindow()
-	if a.showsSidebarVibrancy(c) {
-		row.Background(p.chrome)
-	}
+func (a *app) titleBar() {
+	c := ui.Current()
+	row := ui.Row().Style(
+		style.Height(func() style.Length { return style.Length(max(c.TitleBar().Get().Height, titleBarH)) }),
+		style.Dynamic(func() style.Attr {
+			a.uiChanges()
+			bar := c.TitleBar().Get()
+			right := bar.Right + 8
+			if runtime.GOOS == "linux" && bar.Right > 0 {
+				right = bar.Right - 2
+			}
+			attrs := style.Of(style.Padding(0, right, 0, bar.Left+10), style.BorderColor(a.pal.hairline()))
+			if a.showsSidebarVibrancy() {
+				attrs = style.Of(attrs, style.Background(a.pal.chrome))
+			}
+			return attrs
+		}), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).DragWindow()
 	a.grained(row)
+	right := func() bool { a.uiChanges(); return a.settings.SidebarRight }
+	panelLeft := func() bool { a.uiChanges(); return a.panelSide() == "left" }
+	sidebarButton := func(isRight bool) {
+		icon := iconSidebar()
+		if isRight {
+			icon = iconSidebarRight()
+		}
+		a.iconButton(icon, a.withKey(locales.CmdViewSidebar(), "view.sidebar"), false).
+			Selected(func() bool { a.uiChanges(); return !a.window.SidebarClosed }).
+			OnClick(func() { a.toggleSidebar(); a.changed() })
+	}
+	terminalButton := func() {
+		b := a.iconButton(iconTerminal(), a.withKey(locales.CmdViewTerminal(), "view.terminal"), false).
+			Selected(func() bool { a.uiChanges(); return a.window.PanelOpen })
+		if runtime.GOOS == "linux" {
+			b.Style(style.Padding(1, 0, 0, 0))
+		}
+		b.OnClick(func() { a.togglePanel(); a.changed() })
+	}
 	row.Children(func() {
-		// The sidebar's button is on its side. The terminal's is on the
-		// panel's: at the left of the bar when the panel is at the
-		// window's left, past the sidebar's button when the sidebar is
-		// there too, as the panel lies past the sidebar; at the right
-		// otherwise.
-		right := a.settings.SidebarRight
-		panelLeft := a.panelSide() == "left"
-		sidebarButton := func() {
-			icon := iconSidebar
-			if right {
-				icon = iconSidebarRight
-			}
-			if a.iconButton(c, icon, a.withKey(locales.CmdViewSidebar(), "view.sidebar"), !a.window.SidebarClosed).Clicked() {
-				a.toggleSidebar()
-			}
-		}
-		terminalButton := func() {
-			btn := a.iconButton(c, iconTerminal, a.withKey(locales.CmdViewTerminal(), "view.terminal"), a.window.PanelOpen)
-			if runtime.GOOS == "linux" {
-				btn.Padding(1, 0, 0, 0)
-			}
-			if btn.Clicked() {
-				a.togglePanel()
-			}
-		}
-		ui.Row(c).Basis(0).Grow(1).MinWidth(56).Gap(2).Children(func() {
+		ui.Row().Style(style.Basis(0), style.Grow(1), style.MinWidth(56), style.Gap(2)).Children(func() {
 			if hostOS != "darwin" {
-				a.iconButton(c, iconMenu, locales.Menu(), false).Menu(a.appUIMenu)
+				a.iconButton(iconMenu(), locales.Menu(), false).Menu(a.appUIMenu)
 			}
-			if panelLeft {
-				terminalButton()
-			}
-			if !right {
-				sidebarButton()
-			}
+			ui.Show(panelLeft, terminalButton)
+			ui.Show(func() bool { return !right() }, func() { sidebarButton(false) })
 		})
-		ui.Row(c).Width(420).MaxWidthPercent(68).Shrink(1).MinWidth(140).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			a.commandCenter(c)
-		})
-		ui.Row(c).Basis(0).Grow(1).MinWidth(56).Justify(ui.End).Gap(2).Children(func() {
-			if !panelLeft {
-				terminalButton()
-			}
-			if right {
-				sidebarButton()
-			}
+		ui.Row().Style(style.Width(420), style.MaxWidth(style.Percent(68)), style.Shrink(1), style.MinWidth(140), style.Justify(style.Center), style.Align(style.Center)).Children(a.commandCenter)
+		ui.Row().Style(style.Basis(0), style.Grow(1), style.MinWidth(56), style.Justify(style.End), style.Gap(2)).Children(func() {
+			ui.Show(func() bool { return !panelLeft() }, terminalButton)
+			ui.Show(right, func() { sidebarButton(true) })
 		})
 	})
 }
 
-// commandCenter is the box in the middle of the title bar: it names the
-// document and the folder, and opens quick open.
-func (a *app) commandCenter(c *ui.Context) {
-	p := a.pal
-	b := ui.ButtonBase(c.Key("command-center")).Height(24).FillWidth().Padding(0, 10).Gap(8).
-		Radius(6).Justify(ui.Center).AlignItems(ui.Center).Border(1, p.border).Label(locales.QuickOpenLabel()).Tooltip(a.withKey(locales.QuickOpenLabel(), "go.quickOpen"))
-	b.Background(p.surface)
-	hovered := b.Hovered()
-	switch {
-	case b.Pressed():
-		b.Background(p.surfacePressed)
-	case hovered:
-		b.Background(p.surfaceHover).Border(1, mix(p.border, p.muted, 0.3))
-	}
-	b.Transition(hoverFade)
-	room := b.Bounds().W - 2*10 - 12 - 2*8 // its padding, the icon and the gaps
-	b.Children(func() {
-		col := p.faint
-		if hovered {
-			col = p.muted
-		}
-		ui.Icon(c, iconSearch).FontSize(12).TextColor(col)
-		name, folder := "", ""
+// commandCenter names the document and folder, and opens quick open.
+func (a *app) commandCenter() {
+	c := ui.Current()
+	b := ui.ButtonBase().Key("command-center").Style(style.Height(24), style.Width(style.Fill), style.Padding(0, 10),
+		style.Gap(8), style.Radius(6), style.Justify(style.Center), style.Align(style.Center), style.BorderWidth(1), hoverFade,
+		style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border),
+		style.Hover(style.Background(style.Palette.SurfaceHover)), style.Pressed(style.Background(style.Palette.SurfacePressed))).
+		Label(locales.QuickOpenLabel()).Tooltip(a.withKey(locales.QuickOpenLabel(), "go.quickOpen")).
+		OnClick(func() { a.openQuick(""); a.changed() })
+	name := ui.NewMemo(func() string {
+		a.uiChanges()
 		if t := a.activeTab(); t != nil {
-			name = t.name()
 			if t.ed != nil && t.ed.dirty() {
-				name = "● " + name
+				return "● " + t.name()
 			}
+			return t.name()
 		}
-		if a.root != "" {
-			folder = filepath.Base(a.root)
-			if label, ok := folderTargetLabel(a.root); ok {
-				folder = filepath.Base(hostPath(a.root)) + " [" + label + "]"
-			}
-		}
-		var nameW float32
-		if name != "" {
-			nameW, _ = c.MeasureText(0, ui.Span{Text: name, Size: 12, Weight: 550})
-		}
-		if name != "" && folder != "" && room > 0 {
-			// The folder goes before the name is cut short.
-			folderW, _ := c.MeasureText(0, ui.Span{Text: folder, Size: 12})
-			if nameW+8+folderW > room {
-				folder = ""
-			}
-		}
-		switch {
-		case name != "" && a.root != "":
-			// A short name, as a terminal's "zsh", keeps its own width
-			// rather than a gap after it.
-			ui.Text(c, name).FontSize(12).FontWeight(550).TextColor(p.text).SingleLine().Shrink(1).MinWidth(min(32, nameW)).
-				ContentTransition(ui.ContentTransition{})
-			if folder == "" {
-				break
-			}
-			ui.Text(c, folder).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(24)
-		case name != "" || folder != "":
-			ui.Text(c, name+folder).FontSize(12).FontWeight(500).TextColor(p.muted).SingleLine().Shrink(1)
-		default:
-			ui.Text(c, appName).FontSize(12).FontWeight(500).TextColor(p.muted).SingleLine()
-		}
+		return ""
 	})
-	if b.Clicked() {
-		a.openQuick("")
-	}
+	folder := ui.NewMemo(func() string {
+		a.uiChanges()
+		if a.root == "" {
+			return ""
+		}
+		if label, ok := folderTargetLabel(a.root); ok {
+			return filepath.Base(hostPath(a.root)) + " [" + label + "]"
+		}
+		return filepath.Base(a.root)
+	})
+	size := b.Size()
+	b.Children(func() {
+		ui.Icon(iconSearch()).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+		ui.Text(func() string { return cmp.Or(name.Get(), folder.Get(), appName) }).
+			Style(style.FontSize(12), style.FontWeight(550), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Shrink(1)).
+			ContentTransition(ui.ContentTransition{})
+		ui.Show(func() bool {
+			n, f := name.Get(), folder.Get()
+			if n == "" || f == "" {
+				return false
+			}
+			room := size.Get().Width - 48
+			nw := c.ShapeText(n, style.Of(style.FontSize(12), style.FontWeight(550)), 0).Width
+			return room > nw+c.ShapeText(f, style.FontSize(12), 0).Width
+		}, func() {
+			ui.Text(folder).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1))
+		})
+	})
 }
 
-// iconButton is a small square button showing an icon, its tooltip the
-// label.
-func (a *app) iconButton(c *ui.Context, icon *ui.SVG, label string, on bool) ui.Element {
-	return a.iconButtonOf(c, label, on, func(col ui.Color) { ui.Icon(c, icon).FontSize(15).TextColor(col) })
+// iconButton is a small square button showing an icon and its tooltip.
+func (a *app) iconButton(icon *ui.SVG, label string, on bool) ui.Element {
+	return a.iconButtonOf(label, on, func(col style.Color) { ui.Icon(icon).Style(style.FontSize(15), style.TextColor(col)) })
 }
 
-// iconButtonOf is iconButton with what face draws in col in place of its
-// icon, as a ring that turns while what it started runs.
-func (a *app) iconButtonOf(c *ui.Context, label string, on bool, face func(col ui.Color)) ui.Element {
-	p := a.pal
-	b := ui.ButtonBase(c).Size(26, 24).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Label(label).Tooltip(label)
-	col := p.muted
-	switch {
-	case b.Pressed():
-		b.Background(p.hover)
-		col = p.text
-	case b.Hovered():
-		b.Background(p.hover)
-		col = p.text
-	}
+func (a *app) iconButtonOf(label string, on bool, face func(col style.Color)) ui.Element {
+	b := ui.ButtonBase().Style(style.Width(26), style.Height(24), style.Radius(5), style.Justify(style.Center), style.Align(style.Center),
+		revealFade, style.Hover(style.Background(style.Palette.SurfaceHover)), style.Pressed(style.Background(style.Palette.SurfacePressed))).
+		Label(label).Tooltip(label)
+	col := style.Palette.TextMuted
 	if on {
-		col = p.text
+		col = style.Palette.Text
 	}
-	b.Transition(revealFade)
 	pressPose(b)
 	b.Children(func() { face(col) })
 	return b
@@ -622,242 +558,335 @@ const minPanelW = 160
 // strip and a few lines.
 const minColumnH = 120
 
-// columns is the editor area: its columns side by side, and some split
-// one above another.
-func (a *app) columns(c *ui.Context) {
-	a.findCol = a.column()
-	// Commands such as Split Right can focus a column out of sight.
-	// Restore the layout so the newly focused column can take focus.
-	if a.zoomed != nil && (a.findCol != a.zoomed || len(a.cols) < 2) {
-		a.restoreZoomPane()
-	}
-	a.tileView(c, a.layout, c.Key("columns"))
-}
-
-// tileView is a group of the layout, its panes side by side or one above
-// the other, which share its room by their weights, with a handle between
-// two that moves the room from one to the other.
-func (a *app) tileView(c *ui.Context, g *tile, key *ui.Context) {
-	p := a.pal
-	bounds := g.view.Bounds(c)
-	size := bounds.W
-	box := ui.Row(key)
-	if g.down {
-		size = bounds.H
-		box = ui.Column(key)
-	}
-	box.Grow(1).MinHeight(0).MinWidth(0)
-	// The panes as the frame began: a column an action of the frame takes
-	// away, from its tab strip as it draws, is let be till the next.
-	var kids []*tile
-	if a.zoomed == nil {
-		kids = slices.Clone(g.kids)
-	} else if child := projectedChild(g, a.zoomed.node); child != nil {
-		kids = []*tile{child}
-	}
-	box.Bind(&g.view).AlignItems(ui.Stretch).Children(func() {
-		var total float32
-		for _, k := range kids {
-			total += k.share()
-		}
-		shown := 0
-		for i, k := range kids {
-			if k.col != nil && !slices.Contains(a.cols, k.col) {
-				continue
-			}
-			key := c.Key(k.id)
-			if k.col != nil {
-				// A column keeps its key wherever it moves in the layout.
-				key = c.Key(k.col.id)
-			}
-			kb := ui.Column(key).Basis(0).Grow(k.share()).MinWidth(0).MinHeight(0)
-			if shown > 0 {
-				if g.down {
-					kb.BorderWidth(1, 0, 0, 0).BorderColor(p.border)
-				} else {
-					kb.BorderWidth(0, 0, 0, 1).BorderColor(p.border)
-				}
-			}
-			shown++
-			kb.Children(func() {
-				if k.col != nil {
-					a.columnView(c, k.col)
-				} else {
-					a.tileView(c, k, c.Key("tile"))
-				}
-				if i == 0 || size <= 0 {
-					return
-				}
-				prev := kids[i-1]
-				at := edgeLeft
-				if g.down {
-					at = edgeTop
-				}
-				seam := a.splitter(c, at, func(d float32) {
-					a.resizePanes(prev, k, size, total, d, false)
-				})
-				if seam.DoubleClicked() {
-					a.post(func() { a.resizePanes(prev, k, size, total, 0, true) })
-				}
-			})
+// columns mounts the current layout. Moving a tile within a group keeps
+// its element and the editor or viewer it contains.
+func (a *app) columns() {
+	ui.DynamicOn(func() *tile { a.uiChanges(); return a.layout }, func(g *tile) {
+		if g != nil {
+			a.tileView(g)
 		}
 	})
 }
 
-// columnView is a column: its tab strip, the breadcrumbs, and the editor
-// or the terminal of the tab shown, or the welcome page.
-func (a *app) columnView(c *ui.Context, col *column) {
-	if len(col.tabs) == 0 {
-		if col.locked || len(a.cols) >= 2 {
-			a.tabStrip(c, col)
-		}
-		// It takes the keyboard, as a new empty column does, for what
-		// opens next to go there.
-		body := ui.Column(c).Bind(&col.body).Grow(1).MinHeight(0).Label(locales.EmptyColumn())
-		if col.holds != holdNone {
-			body.Focusable().FocusRing(false)
-		}
-		over := a.takeFiles(body, col)
-		body.Children(func() {
-			if col.locked {
-				ui.Column(c).Fill().Center().Gap(12).Background(a.pal.editor).Children(func() {
-					ui.Text(c, locales.LockedColumn()).FontSize(14).TextColor(a.pal.muted)
-					ui.Column(c).Width(180).MaxWidthPercent(100).Children(func() {
-						a.welcomeAction(c, iconPlus, locales.CmdViewNewTerminal(), "", func() {
-							a.newTerminalTab(col, a.workDir(), true)
-						})
+func (a *app) tileView(g *tile) {
+	box := ui.Row()
+	if g.down {
+		// Direction changes only by replacing a group in the split tree.
+		box.Style(style.Direction(style.Vertical))
+	}
+	box.Key(g.id).Ref(&g.view).Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Align(style.Stretch)).
+		Children(func() {
+			ui.For(func() []*tile { a.uiChanges(); return g.kids }, func(k *tile) int { return k.id }, func(k *tile) {
+				visible := func() bool {
+					a.uiChanges()
+					return a.zoomed == nil || projectedChild(g, a.zoomed.node) == k
+				}
+				hasSeam := func() bool {
+					a.uiChanges()
+					return a.zoomed == nil && g.at(k) > 0
+				}
+				pane := ui.Column().Style(style.Basis(0), style.MinHeight(0), style.MinWidth(0),
+					style.Grow(func() float32 { a.uiChanges(); return k.share() }),
+					style.Dynamic(func() style.Attr {
+						if !hasSeam() {
+							return style.BorderWidth(0)
+						}
+						border := style.BorderWidth(0, 0, 0, 1)
+						if g.down {
+							border = style.BorderWidth(1, 0, 0, 0)
+						}
+						return style.Of(border, style.BorderColor(a.pal.border))
+					})).Hidden(func() bool { return !visible() })
+				pane.Children(func() {
+					if k.col != nil {
+						a.columnView(k.col)
+					} else {
+						a.tileView(k)
+					}
+					ui.Show(hasSeam, func() {
+						at := edgeLeft
+						if g.down {
+							at = edgeTop
+						}
+						resize := func(delta float32, equal bool) {
+							i := g.at(k)
+							if i <= 0 {
+								return
+							}
+							size := g.view.Bounds().W
+							if g.down {
+								size = g.view.Bounds().H
+							}
+							if size <= 0 {
+								return
+							}
+							var total float32
+							for _, child := range g.kids {
+								total += child.share()
+							}
+							a.resizePanes(g.kids[i-1], k, size, total, delta, equal)
+						}
+						a.splitter(at, func(d float32) { resize(d, false) }).
+							OnPointer(func(ev ui.PointerEvent) {
+								if ev.Kind == ui.PointerPress && ev.Clicks == 2 && ev.Button == 0 {
+									resize(0, true)
+									a.changed()
+								}
+							})
 					})
 				})
-			} else {
-				a.welcome(c, &col.welcome)
-			}
-			a.dropZones(c, col, over)
-		})
-		return
-	}
-	a.tabStrip(c, col)
-	shown := col.tab()
-	// A pull request's tab names it in its header.
-	if shown != nil && shown.term == nil && shown.tool == nil && shown.issue == nil && !shown.isPR() {
-		a.breadcrumbs(c, col, shown)
-	}
-	for _, t := range col.tabs {
-		if t != shown {
-			a.hideTab(t)
-		}
-	}
-	body := ui.Box(c.Key("body")).Bind(&col.body).Grow(1)
-	over := a.takeFiles(body, col)
-	body.Children(func() {
-		if shown != nil {
-			page := ui.Column(c.Key(shown.id)).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-			if ed := shown.ed; ed != nil {
-				a.modeFade(c, page, ed)
-			}
-			page.Children(func() {
-				switch {
-				case shown.hasMediaViewer() && a.hidesMedia():
-					shown.releaseMedia()
-				case shown.term != nil:
-					a.terminalView(c, shown.term)
-				case shown.view != nil:
-					a.viewerView(c, shown.view, shown.name())
-				case shown.diff != nil:
-					a.diffViewUI(c, shown.diff)
-					// A pull request's other pages have no diff to find in.
-					if col == a.findCol && (!shown.isPR() || shown.diff.commit.pr.page == prChanges) {
-						a.diffFindView(c, shown.diff)
-					} else {
-						shown.diff.find.on = false
-					}
-				case shown.merge != nil:
-					a.mergeViewUI(c, shown.merge)
-				case shown.tool != nil:
-					a.toolViewUI(c, shown.tool)
-				case shown.issue != nil:
-					a.issueViewUI(c, shown.issue)
-				case shown.ed.unread() && (shown.ed.preview == nil || shown.ed.preview.csv == nil):
-					a.hideEditor(shown.ed)
-					a.loadingView(c, col, shown.ed)
-				case shown.ed.preview != nil:
-					a.hideEditor(shown.ed)
-					v := shown.ed.preview
-					if col == a.findCol && v.markdown != nil && a.find.open {
-						a.findPreview = v.markdown
-						a.searchPreview(v.markdown)
-					}
-					a.viewerView(c, v, shown.name())
-					if col == a.findCol && v.markdown != nil {
-						a.previewFindView(c, v)
-					}
-				case shown.ed.longLine > 0:
-					a.hideEditor(shown.ed)
-					a.longLineView(c, shown.ed)
-				default:
-					if a.editorReviewView(c, shown.ed) {
-						break
-					}
-					shown.ed.areaKept = shown.ed.areaShown(a, col)
-					if ed := shown.ed; !ed.areaKept && ed.areaCol != nil && ed.areaCol != col {
-						// Moved to another column, it gets a new text area: it
-						// comes back to its place as a tab shown again does.
-						a.hideEditor(ed)
-					}
-					shown.ed.areaCol, shown.ed.areaBuild, shown.ed.seenBuild = col, a.builds, a.builds
-					if col == a.findCol {
-						// A match stepped to in the pass before, as by a find
-						// arrow, is where the editor goes in this one.
-						a.findReveal(shown.ed)
-					}
-					a.editorView(c, shown.ed)
-					a.hunkPeekView(c, shown.ed)
-					a.reviewBoxView(c, shown.ed)
-					a.agentContextView(c, shown.ed)
-					if col == a.findCol {
-						a.findView(c, shown.ed)
-					}
-					a.vimLineView(c, shown.ed)
-					a.wikiSuggestView(c, shown.ed)
-					a.completionView(c, shown.ed)
-				}
 			})
+		})
+}
+
+// columnView keeps the body while its tab strip and visible page change.
+func (a *app) columnView(col *column) {
+	ui.Show(func() bool {
+		a.uiChanges()
+		return len(col.tabs) > 0 || col.locked || len(a.cols) >= 2
+	}, func() { a.tabStrip(col) })
+	ui.DynamicOn(func() *colTab { a.uiChanges(); return col.tab() }, func(tab *colTab) {
+		if tab != nil && tab.term == nil && tab.tool == nil && tab.issue == nil && !tab.isPR() {
+			ui.DynamicOn(func() breadcrumbContent {
+				a.uiChanges()
+				return a.breadcrumbContent(tab)
+			}, func(breadcrumbContent) { a.breadcrumbs(col, tab) })
 		}
-		a.dropZones(c, col, over)
-		a.keepEditors(c, col, shown)
+	})
+	body := ui.Box().Key("body").Ref(&col.body).Style(style.Grow(1), style.MinHeight(0)).
+		TabStop(false).FocusRing(false)
+	ui.Watch(func() bool { a.uiChanges(); return col.holds == holdAsked }, func(focus, _ bool) {
+		if focus && a.carried == nil {
+			body.Focus()
+		}
+	})
+	body.OnFocus(func(focused bool) {
+		if focused && col.holds == holdAsked {
+			col.holds = holdHeld
+		} else if !focused && col.holds == holdHeld {
+			col.holds = holdNone
+		}
+		a.changed()
+	})
+	a.takeFiles(body, col)
+	body.Children(func() {
+		ui.Show(func() bool { a.uiChanges(); return len(col.tabs) == 0 }, func() {
+			ui.Column().Label(locales.EmptyColumn()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Show(func() bool { a.uiChanges(); return col.locked }, func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+						ui.Text(locales.LockedColumn()).Style(style.FontSize(14), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }))
+						ui.Column().Style(style.Width(180), style.MaxWidth(style.Percent(100))).Children(func() {
+							a.welcomeAction(iconPlus(), locales.CmdViewNewTerminal(), "", func() {
+								a.newTerminalTab(col, a.workDir(), true)
+								a.changed()
+							})
+						})
+					})
+				}, func() { a.welcome(&col.welcome) })
+			})
+		})
+		ui.For(func() []*colTab {
+			a.uiChanges()
+			shown := col.tab()
+			var cached []*colTab
+			for _, t := range col.tabs {
+				if d := t.ed; t != shown && d != nil && d.paged == nil && d.areaCol == col {
+					cached = append(cached, t)
+				}
+			}
+			if len(cached) > keepTabs {
+				slices.SortStableFunc(cached, func(x, y *colTab) int { return y.ed.seenBuild - x.ed.seenBuild })
+				cached = cached[:keepTabs]
+			}
+			if shown != nil {
+				cached = append(cached, shown)
+			}
+			return cached
+		}, func(t *colTab) int { return t.id }, func(tab *colTab) {
+			page := ui.Column().Key(tab.id).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
+				Hidden(func() bool { a.uiChanges(); return col.tab() != tab })
+			if tab.ed != nil {
+				a.modeFade(page, tab.ed)
+			}
+			page.Children(func() { a.tabPage(col, tab) })
+		})
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
+			PassThrough(true).Ref(&col.dropOverlay).Draw(func(p *ui.Painter, r ui.Rect) {
+			if !col.dropActive {
+				return
+			}
+			_, _, mark := columnDropZone(col.dropAt, r)
+			p.Fill(mark, a.pal.accent.Alpha(0.14), 0)
+			p.Border(mark, a.pal.accentDim, 1, 0)
+		})
 	})
 }
 
-// keepTabs is how many of a column's tabs out of sight keep their text
-// areas: those shown last. The others come back with a new one.
 const keepTabs = 8
 
-// keepEditors builds the text areas of a column's tabs that showed and are
-// out of sight now, hidden, where they show: they stay as they were, the
-// heights of their rows and their place among them, for when the tab comes
-// back, rather than start anew from estimates and scroll to their caret.
-// Only the keepTabs shown last do, as an area keeps the layout of its text.
-func (a *app) keepEditors(c *ui.Context, col *column, shown *colTab) {
-	kept := a.keptTabs[:0]
-	for _, t := range col.tabs {
-		if d := t.ed; t != shown && d != nil && d.paged == nil && d.areaShown(a, col) {
-			kept = append(kept, t)
+type breadcrumbContent struct {
+	path, name, root, language, mode string
+	theme                            *palette
+	headings                         string
+	scope                            [2]int
+	scopeName                        [2]string
+	hasReview                        bool
+	preview                          *viewer
+}
+
+func (a *app) breadcrumbContent(t *colTab) breadcrumbContent {
+	k := breadcrumbContent{path: t.path(), name: t.name(), root: a.root, theme: a.fade.to}
+	d := t.ed
+	if d == nil {
+		return k
+	}
+	k.language, k.mode, k.preview = d.document.language, markdownMode(d), d.preview
+	k.hasReview = a.settings.EditorAgentContext && len(a.review.notes) > 0
+	if d.preview == nil && isCode(d.document) {
+		s := d.buf.Snapshot()
+		scope := d.scopesOf(s, s.LineAt(min(d.sel[1], s.Len())))
+		for i, line := range scope[max(0, len(scope)-len(k.scope)):] {
+			k.scope[i] = line
+			k.scopeName[i] = scopeLabel(s, line)
 		}
 	}
-	if len(kept) > keepTabs {
-		slices.SortStableFunc(kept, func(x, y *colTab) int { return y.ed.seenBuild - x.ed.seenBuild })
-		kept = kept[:keepTabs]
+	if o, chain := a.headingCrumbs(d); o != nil {
+		var label strings.Builder
+		for _, n := range chain {
+			fmt.Fprintf(&label, "%d %s\n", n, o.label(n))
+		}
+		k.headings = label.String()
 	}
-	for _, t := range kept {
-		d := t.ed
-		d.areaCol, d.areaBuild = col, a.builds
-		ui.Column(c.Key(t.id)).Hidden(true).Children(func() {
-			ui.ScrollHorizontal(c).Children(func() {
-				ui.TextAreaBufferBase(c, d.buf)
-			})
+	return k
+}
+
+type editorPage struct {
+	preview *viewer
+	unread  bool
+	loading bool
+	long    bool
+}
+
+// tabContent follows replacements that happen in place, such as a file
+// identified as binary after the tab has already shown its loading page.
+func tabContent(tab *colTab) any {
+	switch {
+	case tab.term != nil:
+		return tab.term
+	case tab.view != nil:
+		return tab.view
+	case tab.diff != nil:
+		return tab.diff
+	case tab.merge != nil:
+		return tab.merge
+	case tab.tool != nil:
+		return tab.tool
+	case tab.issue != nil:
+		return tab.issue
+	case tab.ed != nil:
+		return tab.ed
+	default:
+		return nil
+	}
+}
+
+func (a *app) tabPage(col *column, tab *colTab) {
+	ui.Watch(func() bool {
+		a.uiChanges()
+		return col.tab() == tab && (a.zoomed == nil || col == a.zoomed)
+	}, func(shown, _ bool) {
+		if shown {
+			if d := tab.ed; d != nil {
+				a.builds++
+				d.seenBuild = a.builds
+				if d.area.Valid() {
+					d.areaCol, d.areaKept = col, true
+				}
+			}
+			return
+		}
+		a.hideTab(tab)
+		a.releaseInactiveLivePreviews()
+	})
+	ui.DynamicOn(func() any { a.uiChanges(); return tabContent(tab) }, func(content any) {
+		a.tabBody(col, tab, content)
+	})
+}
+
+func (a *app) editorIsShown(d *editor) bool {
+	for _, col := range a.cols {
+		if tab := col.tab(); tab != nil && tab.ed == d && (a.zoomed == nil || a.zoomed == col) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) tabBody(col *column, tab *colTab, content any) {
+	switch page := content.(type) {
+	case *session:
+		a.terminalView(page)
+	case *viewer:
+		a.viewerView(page, tab.name())
+	case *diffView:
+		a.diffViewUI(page)
+		ui.Show(func() bool {
+			a.uiChanges()
+			return col == a.findCol && (!tab.isPR() || tab.diff.commit.pr.page == prChanges)
+		},
+			func() { a.diffFindView(page) })
+	case *mergeView:
+		a.mergeViewUI(page)
+	case *toolView:
+		a.toolViewUI(page)
+	case *issueView:
+		a.issueViewUI(page)
+	case *editor:
+		d := page
+		ui.DynamicOn(func() editorPage {
+			a.uiChanges()
+			return editorPage{
+				preview: d.preview, unread: d.unread() && (d.preview == nil || d.preview.csv == nil),
+				loading: d.sync == syncLoading, long: d.longLine > 0,
+			}
+		}, func(page editorPage) {
+			switch {
+			case page.unread:
+				a.loadingView(col, d)
+			case page.preview != nil:
+				v := page.preview
+				a.viewerView(v, tab.name())
+				if v.markdown != nil {
+					ui.Watch(func() bool { a.uiChanges(); return col == a.findCol && col.tab() == tab && a.find.open }, func(find, _ bool) {
+						if find {
+							a.findPreview = v.markdown
+							a.searchPreview(v.markdown)
+						}
+					})
+					ui.Show(func() bool { a.uiChanges(); return col == a.findCol }, func() { a.previewFindView(v) })
+				}
+			case page.long:
+				a.longLineView(d)
+			default:
+				reviewing := func() bool { a.uiChanges(); return a.editorReviewActive(d) }
+				ui.Column().Style(style.Grow(1), style.MinHeight(0)).Hidden(reviewing).Children(func() {
+					d.areaKept = d.area.Valid()
+					d.areaCol, d.areaBuild = col, a.builds
+					a.editorView(d)
+					a.hunkPeekView(d)
+					a.reviewBoxView(d)
+					a.agentContextView(d)
+					ui.Show(func() bool { a.uiChanges(); return col == a.findCol && col.tab() == tab }, func() {
+						a.findView(d)
+					})
+					a.vimLineView(d)
+					a.wikiSuggestView(d)
+					a.completionView(d)
+				})
+				ui.Show(reviewing, func() { a.editorReviewView(d) })
+			}
 		})
 	}
-	clear(kept[:cap(kept)])
-	a.keptTabs = kept[:0]
 }
 
 func (a *app) hideTab(t *colTab) {
@@ -887,7 +916,7 @@ func (a *app) releaseInactiveLivePreviews() {
 
 func (a *app) hideEditor(d *editor) {
 	if !d.hidden {
-		d.hidden, d.hiddenY = true, d.vscroll.Y
+		d.hidden, d.hiddenY = true, d.vscroll.Y()
 		if d.paged != nil {
 			if err := d.flushPagedEdit(); err != nil {
 				a.fail("%s", err.Error())
@@ -899,9 +928,9 @@ func (a *app) hideEditor(d *editor) {
 		}
 		snap := d.buf.Snapshot()
 		g := a.geometry(d, snap.LineCount())
-		top := g.at(d.vscroll.Y - editorPadY)
+		top := g.at(d.vscroll.Y() - editorPadY)
 		d.hiddenAt, _ = snap.LineRange(top)
-		d.hiddenOff, d.hiddenPlaced = editorPadY+g.top(top)-d.vscroll.Y, true
+		d.hiddenOff, d.hiddenPlaced = editorPadY+g.top(top)-d.vscroll.Y(), true
 	}
 }
 
@@ -943,7 +972,7 @@ func (a *app) dropInColumn(it dragItem, col *column, at int) {
 		return
 	}
 	if from := a.carrier(it); from != nil {
-		a.takeTab(from, it.tab, col, at, a.copyDrop)
+		a.takeTab(from, it.tab, col, at, ui.Current().Modifiers()&ui.Alt != 0)
 		return
 	}
 	if !a.owns(it) {
@@ -968,7 +997,7 @@ func (a *app) dropBeside(it dragItem, col *column, after, down bool) {
 	}
 	if from := a.carrier(it); from != nil {
 		nc := a.splitTile(col.node, after, down)
-		a.takeTab(from, it.tab, nc, 0, a.copyDrop)
+		a.takeTab(from, it.tab, nc, 0, ui.Current().Modifiers()&ui.Alt != 0)
 		if len(nc.tabs) == 0 {
 			// It could not be opened.
 			a.unsplit(col, nc)
@@ -992,96 +1021,93 @@ func (a *app) dropBeside(it dragItem, col *column, after, down bool) {
 	a.dropInColumn(it, a.splitTile(col.node, after, down), 0)
 }
 
-// takeFiles makes a column's body take files dragged from another app,
-// which open in it, and reports whether they are over it.
-func (a *app) takeFiles(body ui.Element, col *column) bool {
-	if paths := body.DroppedFiles(); paths != nil {
-		paths = slices.Clone(paths)
-		a.post(func() { a.dropOnColumn(paths, col) })
+// takeFiles and the in-app drop target share one hit-tested region.
+// The pointer's location chooses the split edge and the painted preview.
+func (a *app) takeFiles(body ui.Element, col *column) {
+	move := func(at ui.Point) {
+		col.dropAt, col.dropActive = at, true
+		col.dropOverlay.Repaint()
 	}
-	return body.FileDragOver()
-}
-
-// dropZones are where a tab or files dragged over a column are dropped:
-// on a side, for a column of their own there, or between them, in this
-// one. They are there only while something is dragged over the editor,
-// a tab of another project too; over says files are over the column's
-// body.
-func (a *app) dropZones(c *ui.Context, col *column, over bool) {
-	files := over || col.filesOver
-	if !a.dragging && a.carried == nil && !files {
-		return
+	clear := func() {
+		col.dropActive = false
+		col.dropOverlay.Repaint()
 	}
-	bounds := col.body.Bounds(c)
-	w, h := bounds.W, bounds.H
-	if w <= 0 || h <= 0 {
-		return
-	}
-	side, end := min(w/4, 140), min(h/4, 80)
-	zone := func(key string, hit, mark ui.Rect, drop func(it dragItem), dropFiles func([]string)) {
-		z := ui.Box(c.Key(key)).Absolute().Top(hit.Y).Left(hit.X).Size(hit.W, hit.H)
-		_, ok := a.dragOver(z)
-		if files && z.FileDragOver() {
-			ok, over = true, true
+	body.OnDragMove(func(it dragItem, at ui.Point) {
+		if a.owns(it) || a.carrier(it) != nil {
+			move(at)
+		} else {
+			clear()
 		}
-		if ok {
-			ui.Box(c.Key(key+"-mark")).Absolute().Top(mark.Y).Left(mark.X).Size(mark.W, mark.H).PassThrough().
-				Background(a.pal.accent.Alpha(0.14)).Border(1, a.pal.accentDim)
+	}).OnDragOver(func(_ dragItem, over bool) {
+		if !over {
+			clear()
 		}
-		if it, ok := ui.Drop[dragItem](z); ok {
-			a.post(func() { drop(it) })
-		}
-		if !files {
+	}).OnDrop(func(it dragItem, at ui.Point) {
+		if !a.owns(it) && a.carrier(it) == nil {
 			return
 		}
-		if paths := z.DroppedFiles(); paths != nil {
-			paths = slices.Clone(paths)
-			a.post(func() { dropFiles(paths) })
-		}
-	}
-	edge := func(key string, hit, mark ui.Rect, after, down bool) {
-		zone(key, hit, mark, func(it dragItem) { a.dropBeside(it, col, after, down) },
-			func(paths []string) { a.dropFilesBeside(paths, col, after, down) })
-	}
-	middle := w - 2*side
-	edge("drop-before", ui.Rect{W: side, H: h}, ui.Rect{W: w / 2, H: h}, false, false)
-	edge("drop-above", ui.Rect{X: side, W: middle, H: end}, ui.Rect{W: w, H: h / 2}, false, true)
-	edge("drop-below", ui.Rect{X: side, Y: h - end, W: middle, H: end}, ui.Rect{Y: h / 2, W: w, H: h / 2}, true, true)
-	edge("drop-after", ui.Rect{X: w - side, W: side, H: h}, ui.Rect{X: w / 2, W: w / 2, H: h}, true, false)
-	zone("drop-in", ui.Rect{X: side, Y: end, W: middle, H: h - 2*end}, ui.Rect{W: w, H: h}, func(it dragItem) {
-		if it.file != nil {
-			// As files from another app: after the tab shown.
+		direction, split, _ := columnDropZone(at, body.Bounds())
+		if split {
+			a.dropBeside(it, col, direction == edgeRight || direction == edgeBottom, direction == edgeTop || direction == edgeBottom)
+		} else if it.file != nil {
 			a.dropFileOnColumn(it.file, col)
-			return
-		}
-		if it.link != nil && a.owns(it) {
-			// Into the terminal shown, or after the tab shown.
+		} else if it.link != nil {
 			a.dropLinksOnColumn(it.link, col)
-			return
+		} else {
+			a.dropInColumn(it, col, len(col.tabs))
 		}
-		a.dropInColumn(it, col, len(col.tabs))
-	},
-		func(paths []string) { a.dropOnColumn(paths, col) })
-	if col.filesOver != over {
+		clear()
+		a.changed()
+	}).OnFileDragMove(move).OnFileDragOver(func(over bool) {
 		col.filesOver = over
 		if !over {
-			// One more frame, without the zones.
-			a.invalidate()
+			clear()
 		}
+	}).OnFileDrop(func(paths []string) {
+		direction, split, _ := columnDropZone(col.dropAt, body.Bounds())
+		if split && col.dropActive {
+			a.dropFilesBeside(paths, col, direction == edgeRight || direction == edgeBottom, direction == edgeTop || direction == edgeBottom)
+		} else {
+			a.dropOnColumn(paths, col)
+		}
+		clear()
+		a.changed()
+	})
+}
+
+func columnDropZone(at ui.Point, r ui.Rect) (edge, bool, ui.Rect) {
+	x, y := at.X-r.X, at.Y-r.Y
+	side, end := min(r.W/4, 140), min(r.H/4, 80)
+	switch {
+	case x < side:
+		r.W /= 2
+		return edgeLeft, true, r
+	case x >= r.W-side:
+		r.W /= 2
+		r.X += r.W
+		return edgeRight, true, r
+	case y < end:
+		r.H /= 2
+		return edgeTop, true, r
+	case y >= r.H-end:
+		r.H /= 2
+		r.Y += r.H
+		return edgeBottom, true, r
 	}
+	return 0, false, r
 }
 
 // dropMark tints a pane that takes what is dragged over it.
-func (a *app) dropMark(c *ui.Context) {
-	ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).PassThrough().
-		Background(a.pal.accent.Alpha(0.14)).Border(1, a.pal.accentDim)
+func (a *app) dropMark() {
+	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0), style.Background(a.pal.accent.Alpha(0.14)), style.BorderWidth(1), style.BorderColor(a.pal.accentDim)).PassThrough(true)
+
 }
 
 // breadcrumbs name the file a tab of column col shows and, in an editor,
 // the blocks its caret is in. A folder of the file's path shows its files
 // in a box, as clicked. An SVG has a button there to show it as a picture
 // or as text.
-func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
+func (a *app) breadcrumbs(col *column, t *colTab) {
 	p := a.pal
 	d := t.ed
 	path := t.path()
@@ -1125,205 +1151,185 @@ func (a *app) breadcrumbs(c *ui.Context, col *column, t *colTab) {
 	if k := &a.crumbs; k.open && k.self && k.col == col && (k.tab != t || d == nil) {
 		a.closeCrumbs()
 	}
-	ui.Row(c).Height(crumbsH).Padding(0, 14).Gap(4).AlignItems(ui.Center).Background(p.editor).Clip().Children(func() {
+	ui.Row().Style(style.Height(crumbsH), style.Padding(0, 14), style.Gap(4), style.Align(style.Center), style.Background(p.editor), style.Overflow(style.Clip)).Children(func() {
 		for i, part := range parts {
 			last := i == len(parts)-1
 			if last {
 				icon, col := fileIcon(p, cmp.Or(path, part.name))
 				switch {
 				case t.diff != nil && t.diff.commit != nil && t.diff.commit.pr != nil:
-					icon, col = iconPullRequest, p.accent
+					icon, col = iconPullRequest(), p.accent
 				case t.diff != nil && t.diff.commit != nil:
-					icon, col = iconCommit, p.accent
+					icon, col = iconCommit(), p.accent
 				case t.diff != nil:
-					icon, col = iconDiff, p.changed
+					icon, col = iconDiff(), p.changed
 				}
-				iconElement(c, icon, 13, col)
+				iconElement(icon, 13, col)
 			}
 			if part.dir != "" && t.diff == nil {
 				// A folder: its files in a box below it.
-				k := &a.crumbs
-				on := k.open && k.tab == t && k.dir == part.dir
-				b := ui.ButtonBase(c.Key(col.pathCrumbs.keys[i])).Height(crumbsH-6).Padding(0, 4).Margin(0, -4).Radius(4).
-					AlignItems(ui.Center).Shrink(0).Label(col.pathCrumbs.labels[i])
-				if on || b.Hovered() {
-					b.Background(p.hover)
-				}
-				b.Transition(hoverFade)
+				b := ui.ButtonBase().Key(col.pathCrumbs.keys[i]).Style(style.Height(crumbsH-6), style.Padding(0, 4), style.Margin(0, -4), style.Radius(4), style.Align(style.Center), style.NoShrink(true)).Label(col.pathCrumbs.labels[i])
+				b.Style(style.Hover(style.Background(p.hover)))
+				b.Style(hoverFade)
 				b.Children(func() {
 					col := p.muted
-					if on || b.Hovered() {
-						col = p.text
-					}
-					ui.Text(c, part.name).FontSize(12).SingleLine().TextColor(col)
+					ui.Text(part.name).Style(style.FontSize(12), style.SingleLine(true), style.TextColor(col))
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					a.openCrumbs(col, t, part.dir)
-				}
-				if on {
-					a.crumbsBox(c, b)
-				}
+					a.changed()
+				})
+				a.crumbsBox(b, func(k *crumbsPicker) bool { return !k.heads && !k.self && k.tab == t && k.dir == part.dir })
 			} else if last && d != nil {
 				// The file itself: its symbols below it, as go to symbol
 				// lists them.
-				k := &a.crumbs
-				on := k.open && k.self && k.tab == t
 				label := ""
 				if path != "" {
 					label = col.pathCrumbs.labels[i]
 				} else {
 					label = locales.CrumbsCurrentFileTip(part.name)
 				}
-				b := ui.ButtonBase(c.Key("crumb-file")).Height(crumbsH-6).Padding(0, 5).Margin(0, -5, 0, 0).Radius(4).
-					AlignItems(ui.Center).Shrink(1).MinWidth(24).Label(label)
-				if on || b.Hovered() {
-					b.Background(p.hover)
-				}
-				b.Transition(hoverFade)
+				b := ui.ButtonBase().Key("crumb-file").Style(style.Height(crumbsH-6), style.Padding(0, 5), style.Margin(0, -5, 0, 0), style.Radius(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(24)).Label(label)
+				b.Style(style.Hover(style.Background(p.hover)))
+				b.Style(hoverFade)
 				b.Children(func() {
 					// A long name, as a commit's subject, ends in an ellipsis.
-					ui.Text(c, part.name).FontSize(12).SingleLine().TextColor(p.text).Shrink(1).MinWidth(24)
+					ui.Text(part.name).Style(style.FontSize(12), style.SingleLine(true), style.TextColor(p.text), style.Shrink(1), style.MinWidth(24))
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					a.openFileSymbols(col, t)
-				}
-				if on {
-					a.crumbsBox(c, b)
-				}
+					a.changed()
+				})
+				a.crumbsBox(b, func(k *crumbsPicker) bool { return k.self && k.tab == t })
 			} else {
-				t := ui.Text(c, part.name).FontSize(12).SingleLine().TextColor(p.muted).Shrink(0)
+				t := ui.Text(part.name).Style(style.FontSize(12), style.SingleLine(true), style.TextColor(p.muted), style.NoShrink(true))
 				if last {
 					// A long name, as a commit's subject, ends in an ellipsis.
-					t.TextColor(p.text).Shrink(1).MinWidth(24)
+					t.Style(style.TextColor(p.text), style.Shrink(1), style.MinWidth(24))
 				}
 			}
 			if !last || len(scope) > 0 {
-				ui.Icon(c, iconChevronRight).FontSize(11).TextColor(p.faint)
+				ui.Icon(iconChevronRight()).Style(style.FontSize(11), style.TextColor(p.faint))
 			}
 		}
-		a.headingCrumbsView(c, col, t, heads, chain)
+		a.headingCrumbsView(col, t, heads, chain)
 		for i, line := range scope {
 			label := scopeLabel(snap, line)
-			b := ui.ButtonBase(c.Key(fmt.Sprintf("scope:%d", i))).Height(crumbsH-6).Padding(0, 5).Radius(4).
-				AlignItems(ui.Center).Shrink(1).MinWidth(0).Label(locales.GoToScope(label))
-			if b.Hovered() {
-				b.Background(p.hover)
-			}
-			b.Transition(hoverFade)
+			b := ui.ButtonBase().Key(fmt.Sprintf("scope:%d", i)).Style(style.Height(crumbsH-6), style.Padding(0, 5), style.Radius(4), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Label(locales.GoToScope(label))
+			b.Style(style.Hover(style.Background(p.hover)))
+			b.Style(hoverFade)
 			b.Children(func() {
-				ui.Text(c, label).FontSize(12).Font(a.font.family).SingleLine().TextColor(p.muted)
+				ui.Text(label).Style(style.FontSize(12), style.Font(a.font.family), style.SingleLine(true), style.TextColor(p.muted))
 			})
-			if b.Clicked() {
+			b.OnClick(func() {
 				a.queueEdit(d, func(d *editor) { a.jumpToScope(d, line) })
-			}
+			})
 			if i < len(scope)-1 {
-				ui.Icon(c, iconChevronRight).FontSize(11).TextColor(p.faint)
+				ui.Icon(iconChevronRight()).Style(style.FontSize(11), style.TextColor(p.faint))
 			}
 		}
 		if d != nil && (canPreview(d.document) || a.settings.EditorAgentContext) {
-			ui.Spacer(c)
+			ui.Spacer()
 			if a.settings.EditorAgentContext {
-				a.reviewSendButton(c)
+				a.reviewSendButton()
 				if len(a.review.notes) > 0 {
-					b := ui.ButtonBase(c.Key("agent-context-list")).Size(26, crumbsH-6).Radius(4).
-						AlignItems(ui.Center).Justify(ui.Center).Label(locales.AgentContextList()).Tooltip(locales.AgentContextList())
-					b.Children(func() { ui.Icon(c, iconMore).FontSize(14).TextColor(p.muted) })
+					b := ui.ButtonBase().Key("agent-context-list").Style(style.Width(26), style.Height(crumbsH-6)).Style(style.Radius(4), style.Align(style.Center), style.Justify(style.Center)).Label(locales.AgentContextList()).Tooltip(locales.AgentContextList())
+					b.Children(func() {
+						ui.Icon(iconMore()).Style(style.FontSize(14), style.TextColor(p.muted))
+					})
 					b.Menu(a.reviewMenu)
 				}
 			}
 			switch {
 			case isMarkdown(d.document):
-				a.markdownModeButtons(c, t, d)
+				a.markdownModeButtons(t, d)
 			case isJSONL(d.document):
-				a.jsonlModeButtons(c, t, d)
+				a.jsonlModeButtons(t, d)
 			case isCSV(d.document):
-				a.csvModeButtons(c, t, d)
+				a.csvModeButtons(t, d)
 			case canPreview(d.document):
-				a.previewButton(c, t, d)
+				a.previewButton(t, d)
 			}
 		}
 		if t.diff != nil {
-			ui.Spacer(c)
-			a.diffButtons(c, t)
+			ui.Spacer()
+			a.diffButtons(t)
 		}
 	})
 }
 
 // previewButton switches between a document's preview and source.
-func (a *app) previewButton(c *ui.Context, t *colTab, d *editor) {
+func (a *app) previewButton(t *colTab, d *editor) {
 	p := a.pal
-	label, icon := a.withKey(locales.ShowPreview(), "view.togglePreview"), iconImage
+	label, icon := a.withKey(locales.ShowPreview(), "view.togglePreview"), iconImage()
 	if d.preview != nil {
-		label, icon = a.withKey(locales.ShowSource(), "view.togglePreview"), iconFileCode
+		label, icon = a.withKey(locales.ShowSource(), "view.togglePreview"), iconFileCode()
 	}
-	b := ui.ButtonBase(c.Key("preview")).Height(crumbsH-4).Padding(0, 6).Radius(4).Shrink(0).
-		AlignItems(ui.Center).Label(label).Tooltip(label)
-	if b.Hovered() {
-		b.Background(p.hover)
-	}
-	b.Transition(hoverFade)
+	b := ui.ButtonBase().Key("preview").Style(style.Height(crumbsH-4), style.Padding(0, 6), style.Radius(4), style.NoShrink(true), style.Align(style.Center)).Label(label).Tooltip(label)
+	b.Style(style.Hover(style.Background(p.hover)))
+	b.Style(hoverFade)
 	pressPose(b)
 	// The icon turns into the other's, the preview's or the source's.
-	b.Children(func() { ui.Icon(c, icon).FontSize(13).TextColor(p.muted).ContentTransition(ui.ContentTransition{}) })
-	if b.Clicked() {
+	b.Children(func() {
+		ui.Icon(icon).Style(style.FontSize(13), style.TextColor(p.muted)).ContentTransition(ui.ContentTransition{})
+	})
+	b.OnClick(func() {
 		a.post(func() {
 			a.setPreview(d, d.preview == nil)
 			if col, i := a.locate(t); col != nil {
 				a.activate(col, i, true)
 			}
 		})
-	}
+	})
 }
 
-func (a *app) csvModeButtons(c *ui.Context, t *colTab, d *editor) {
+func (a *app) csvModeButtons(t *colTab, d *editor) {
 	if d.preview != nil {
 		return
 	}
 	label := a.withKey(locales.JsonlShowTable(), "view.togglePreview")
-	if a.iconButton(c, iconRows, label, false).Clicked() {
+	a.iconButton(iconRows(), label, false).OnClick(func() {
 		a.post(func() {
 			if col, i := a.locate(t); col != nil {
 				a.setPreview(d, true)
 				a.activate(col, i, true)
 			}
 		})
-	}
+	})
 }
 
 // markdownModeButtons choose how a Markdown document shows: its source,
 // Live Preview or the Reading view, the one it shows marked.
-func (a *app) markdownModeButtons(c *ui.Context, t *colTab, d *editor) {
+func (a *app) markdownModeButtons(t *colTab, d *editor) {
 	p := a.pal
 	mode := markdownMode(d)
 	modes := []struct {
 		mode, label, cmd string
 		icon             *ui.SVG
 	}{
-		{"", locales.MarkdownModeSource(), "view.toggleLivePreview", iconFileCode},
-		{"live", locales.MarkdownModeLive(), "view.toggleLivePreview", iconPencil},
-		{"reading", locales.MarkdownModeReading(), "view.togglePreview", iconFileText},
+		{"", locales.MarkdownModeSource(), "view.toggleLivePreview", iconFileCode()},
+		{"live", locales.MarkdownModeLive(), "view.toggleLivePreview", iconPencil()},
+		{"reading", locales.MarkdownModeReading(), "view.togglePreview", iconFileText()},
 	}
-	ui.Row(c.Key("markdown-modes")).Height(crumbsH - 4).Padding(1).Gap(1).Radius(5).Background(p.hover.Alpha(0.5)).
-		AlignItems(ui.Center).Shrink(0).Label(locales.MarkdownModes()).Children(func() {
+	ui.Row().Key("markdown-modes").Style(style.Height(crumbsH-4), style.Padding(1), style.Gap(1), style.Radius(5), style.Background(p.hover.Alpha(0.5)), style.Align(style.Center), style.NoShrink(true)).Label(locales.MarkdownModes()).Children(func() {
 		for _, m := range modes {
 			label := a.withKey(m.label, m.cmd)
 			on := m.mode == mode
-			b := ui.ButtonBase(c.Key("mode:"+m.mode)).Height(crumbsH-6).Padding(0, 6).Radius(4).
-				AlignItems(ui.Center).Label(label).Tooltip(label).Selected(on)
+			b := ui.ButtonBase().Key("mode:"+m.mode).Style(style.Height(crumbsH-6), style.Padding(0, 6), style.Radius(4), style.Align(style.Center)).Label(label).Tooltip(label).Selected(on)
 			col := p.muted
-			switch {
-			case on:
-				// The mode shown is marked by color, not by weight, so the
-				// buttons hold still.
-				b.Background(p.editor)
+			if on {
 				col = p.text
-			case b.Hovered():
-				b.Background(p.hover)
+				b.Style(style.Background(p.editor))
 			}
-			b.Transition(hoverFade)
+			b.Style(hoverFade, style.Hover(style.Background(p.hover)))
 			pressPose(b)
-			b.Children(func() { ui.Icon(c, m.icon).FontSize(13).TextColor(col) })
-			if b.Clicked() && !on {
+			b.Children(func() {
+				ui.Icon(m.icon).Style(style.FontSize(13), style.TextColor(col))
+			})
+			b.OnClick(func() {
+				if on {
+					return
+				}
 				mode := m.mode
 				a.post(func() {
 					if col, i := a.locate(t); col != nil {
@@ -1331,7 +1337,7 @@ func (a *app) markdownModeButtons(c *ui.Context, t *colTab, d *editor) {
 					}
 					a.setMarkdownMode(mode)
 				})
-			}
+			})
 		}
 	})
 }
@@ -1387,9 +1393,9 @@ func (s *statusLabels) lineLabel(n int) string {
 // window narrows, the least needed go first, each only once the bar
 // would not hold it. The position is measured at its widest, so that the
 // parts stay as the caret moves.
-func (a *app) statusFit(c *ui.Context, width float32) statusVisibility {
+func (a *app) statusFit(width float32) statusVisibility {
 	measure := func(s string, icon bool) float32 {
-		w, _ := c.MeasureText(0, ui.Span{Text: s, Size: 11.5, Features: "tnum"})
+		w := ui.ShapeText(s, style.Of(style.FontSize(11.5), style.FontFeatures("tnum")), 0).Width
 		w += 2*6 + 2 // the item's padding, and the gap after it
 		if icon {
 			w += 12 + 5
@@ -1519,39 +1525,36 @@ func (a *app) statusFit(c *ui.Context, width float32) statusVisibility {
 
 // gitSyncStatus is separate from the branch menu so syncing needs one
 // click. The icon remains when the bar is too narrow for the counts.
-func (a *gitContext) gitSyncStatus(c *ui.Context, showCounts bool) {
+func (a *gitContext) gitSyncStatus(showCounts bool) {
 	if !a.gitSyncVisible() {
 		return
 	}
 	p, g := a.app.pal, a.git
-	label, tip, icon := locales.GitSync(), locales.GitSyncTip(g.status.Upstream), iconRefresh
+	label, tip, icon := locales.GitSync(), locales.GitSyncTip(g.status.Upstream), iconRefresh()
 	if g.status.Upstream == "" {
-		label, tip, icon = locales.ScmPublishBranch(), locales.ScmPublishBranch(), iconPush
+		label, tip, icon = locales.ScmPublishBranch(), locales.ScmPublishBranch(), iconPush()
 	}
 	if busy := g.label(); busy != "" {
 		tip = busy
 	}
-	b := ui.ButtonBase(c.Key("status:git-sync")).Height(statusBarH-6).Padding(0, 6).Gap(5).Radius(4).
-		AlignItems(ui.Center).Label(label).Tooltip(tip).Disabled(!g.canMutate())
-	if b.Hovered() {
-		b.Background(p.hover)
-	}
-	b.Transition(hoverFade)
+	b := ui.ButtonBase().Key("status:git-sync").Style(style.Height(statusBarH-6), style.Padding(0, 6), style.Gap(5), style.Radius(4), style.Align(style.Center)).Label(label).Tooltip(tip).Disabled(!g.canMutate())
+	b.Style(style.Hover(style.Background(p.hover)))
+	b.Style(hoverFade)
 	b.Children(func() {
-		ui.Icon(c, icon).FontSize(12).TextColor(p.statusFg)
+		ui.Icon(icon).Style(style.FontSize(12), style.TextColor(p.statusFg))
 		if counts := a.gitSyncLabel(); showCounts && counts != "" {
-			ui.Text(c, counts).FontSize(11.5).TextColor(p.statusFg).SingleLine()
+			ui.Text(counts).Style(style.FontSize(11.5), style.TextColor(p.statusFg), style.SingleLine(true))
 		}
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.gitSync()
-	}
+	})
 }
 
 // vimBadge shows vim mode's mode in the status bar, as a badge colored
 // by it: plain in normal mode, the accent in insert mode, and the color
 // of a change in visual mode; then the keys of a command typed so far.
-func (a *app) vimBadge(c *ui.Context, v *vimState, text func(string) ui.Element) {
+func (a *app) vimBadge(v *vimState, text func(string) ui.Element) {
 	p := a.pal
 	bg, fg := p.text.Alpha(0.09), p.statusFg
 	switch {
@@ -1560,17 +1563,16 @@ func (a *app) vimBadge(c *ui.Context, v *vimState, text func(string) ui.Element)
 	case v.mode.visual():
 		bg, fg = p.modified.Alpha(0.22), p.modifiedFg
 	}
-	row := ui.Row(c.Key("status:vim")).Height(statusBarH).Padding(0, 6).Gap(6).AlignItems(ui.Center)
+	row := ui.Row().Key("status:vim").Style(style.Height(statusBarH), style.Padding(0, 6), style.Gap(6), style.Align(style.Center))
 	row.Children(func() {
-		ui.Text(c, v.mode.String()).FontSize(10.5).FontWeight(650).LetterSpacing(0.6).TextColor(fg).SingleLine().
-			Padding(1, 6).Radius(4).Background(bg)
+		ui.Text(v.mode.String()).Style(style.FontSize(10.5), style.FontWeight(650), style.LetterSpacing(0.6), style.TextColor(fg), style.SingleLine(true), style.Padding(1, 6), style.Radius(4), style.Background(bg))
 		if a.vimRec != 0 {
 			// A register recording, as vim says: a red dot, and its name.
-			ui.Row(c.Key("status:vim-rec")).Gap(5).AlignItems(ui.Center).
-				Transition(ui.ElementTransition{Duration: motionShow, Enter: &ui.Motion{Scale: 0.8}, Exit: &ui.Motion{Scale: 0.8}}).
+			ui.Row().Key("status:vim-rec").Style(style.Gap(5), style.Align(style.Center)).
+				Style(dotPop).
 				Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(p.dangerFg)
-					ui.Text(c, locales.VimRecording(string(a.vimRec))).FontSize(11.5).TextColor(p.dangerFg).SingleLine()
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.dangerFg))
+					ui.Text(locales.VimRecording(string(a.vimRec))).Style(style.FontSize(11.5), style.TextColor(p.dangerFg), style.SingleLine(true))
 				})
 		}
 		if k := v.pending(); k != "" {
@@ -1583,240 +1585,233 @@ func (a *app) vimBadge(c *ui.Context, v *vimState, text func(string) ui.Element)
 			if m.err {
 				col = p.dangerFg
 			}
-			ui.Text(c.Key("status:vim-msg"), m.text).FontSize(11.5).TextColor(col).SingleLine().MaxWidth(420).
-				Transition(ui.ElementTransition{Duration: motionMove, Colors: true, Enter: &ui.Motion{}, Exit: &ui.Motion{}}).
+			ui.Text(m.text).Key("status:vim-msg").Style(style.FontSize(11.5), style.TextColor(col), style.SingleLine(true), style.MaxWidth(420)).
+				Style(revealFade).
 				ContentTransition(ui.ContentTransition{})
 		}
 	})
 }
 
-func (a *app) statusBar(c *ui.Context) {
+func (a *app) statusBar() {
+	c := ui.Current()
 	p := a.pal
-	repo := a.repository()
-	width, _ := c.Size()
-	visible := a.statusFit(c, width)
-	bar := ui.Row(c).Height(statusBarH).Padding(0, 6).Gap(2).AlignItems(ui.Center).Background(p.status).
-		BorderWidth(1, 0, 0, 0).BorderColor(p.hairline())
+	bar := ui.Row().Style(style.Height(statusBarH), style.Padding(0, 6), style.Gap(2), style.Align(style.Center), style.Background(p.status), style.BorderColor(p.hairline()), style.BorderWidth(1, 0, 0, 0))
 	a.grained(bar)
 	bar.Children(func() {
-		// Its digits are of one width, so that the caret's line and column,
-		// changing with each key, do not shift the items after them.
-		text := func(s string) ui.Element {
-			return ui.Text(c, s).FontSize(11.5).FontFeatures("tnum").TextColor(p.statusFg).SingleLine()
-		}
-		// item is a part of the bar, a button when it does something.
-		item := func(key, label, tip string, icon *ui.SVG, fn func()) {
-			if fn == nil {
-				// It does nothing, but tells what it is under the pointer, as
-				// the plugins' items do.
-				r := ui.Row(c.Key("status:"+key)).Height(statusBarH).Padding(0, 6).Gap(5).AlignItems(ui.Center)
-				if tip != "" {
-					r.Label(tip).Tooltip(tip)
+		ui.Dynamic(func() {
+			a.uiChanges()
+			p, repo := a.pal, a.repository()
+			visible := a.statusFit(c.Size().Get().Width)
+			// Its digits are of one width, so that the caret's line and column,
+			// changing with each key, do not shift the items after them.
+			text := func(s string) ui.Element {
+				return ui.Text(s).Style(style.FontSize(11.5), style.FontFeatures("tnum"), style.TextColor(p.statusFg), style.SingleLine(true))
+			}
+			// item is a part of the bar, a button when it does something.
+			item := func(key, label, tip string, icon *ui.SVG, fn func()) {
+				if fn == nil {
+					// It does nothing, but tells what it is under the pointer, as
+					// the plugins' items do.
+					r := ui.Row().Key("status:"+key).Style(style.Height(statusBarH), style.Padding(0, 6), style.Gap(5), style.Align(style.Center))
+					if tip != "" {
+						r.Label(tip).Tooltip(tip)
+					}
+					r.Children(func() {
+						if icon != nil {
+							ui.Icon(icon).Style(style.FontSize(12), style.TextColor(p.statusFg))
+						}
+						text(label)
+					})
+					return
 				}
-				r.Children(func() {
+				b := ui.ButtonBase().Key("status:"+key).Style(style.Height(statusBarH-6), style.Padding(0, 6), style.Gap(5), style.Radius(4), style.Align(style.Center)).Label(tip).Tooltip(tip)
+				b.Style(style.Hover(style.Background(p.hover)))
+				b.Style(hoverFade)
+				b.Children(func() {
 					if icon != nil {
-						ui.Icon(c, icon).FontSize(12).TextColor(p.statusFg)
+						ui.Icon(icon).Style(style.FontSize(12), style.TextColor(p.statusFg))
 					}
 					text(label)
 				})
-				return
+				b.OnClick(func() {
+					fn()
+				})
 			}
-			b := ui.ButtonBase(c.Key("status:"+key)).Height(statusBarH-6).Padding(0, 6).Gap(5).Radius(4).
-				AlignItems(ui.Center).Label(tip).Tooltip(tip)
-			if b.Hovered() {
-				b.Background(p.hover)
-			}
-			b.Transition(hoverFade)
-			b.Children(func() {
-				if icon != nil {
-					ui.Icon(c, icon).FontSize(12).TextColor(p.statusFg)
+			// menuItem is a part of the bar that opens a menu.
+			menuItem := func(show bool, key, label, tip string, build func(m *ui.Menu)) {
+				if !show {
+					return
 				}
-				text(label)
-			})
-			if b.Clicked() {
-				fn()
+				b := ui.ButtonBase().Key("status:"+key).Style(style.Height(statusBarH-6), style.Padding(0, 6), style.Radius(4), style.Align(style.Center)).Label(tip).Tooltip(tip)
+				b.Style(style.Hover(style.Background(p.hover)))
+				b.Style(hoverFade)
+				b.Children(func() { text(label) })
+				b.Menu(build)
 			}
-		}
-		// menuItem is a part of the bar that opens a menu.
-		menuItem := func(show bool, key, label, tip string, build func(m *ui.Menu)) {
-			if !show {
-				return
-			}
-			b := ui.ButtonBase(c.Key("status:"+key)).Height(statusBarH-6).Padding(0, 6).Radius(4).
-				AlignItems(ui.Center).Label(tip).Tooltip(tip)
-			if b.Hovered() {
-				b.Background(p.hover)
-			}
-			b.Transition(hoverFade)
-			b.Children(func() { text(label) })
-			b.Menu(build)
-		}
-		if m := a.themeMascot(); m != nil {
-			a.statusMascot(c, m)
-		} else {
-			// None shows: a repaint of the frame before, which had one,
-			// may have set it moving as the theme changed.
-			a.mascot = mascotState{}
-		}
-		a.remoteStatus(c, text)
-		a.portsStatus(c, text)
-		if b := repo.branch(); b != "" {
-			bb := ui.ButtonBase(c.Key("status:branch")).Height(statusBarH-6).Padding(0, 6).Gap(5).Radius(4).
-				AlignItems(ui.Center).Label(locales.BranchLabel(b)).Tooltip(locales.BranchStatusTip(b)).Disabled(!repo.git.canMutate())
-			if bb.Hovered() {
-				bb.Background(p.hover)
-			}
-			bb.Transition(hoverFade)
-			bb.Children(func() {
-				ui.Icon(c, iconBranch).FontSize(12).TextColor(p.statusFg)
-				if visible.branchLabel {
-					// Switched to another, the name rolls to it.
-					text(b).ContentTransition(ui.ContentTransition{})
-				}
-			})
-			if bb.Clicked() {
-				repo.openBranchPicker()
-			}
-			repo.prBadge(c, true, !visible.prDetail)
-			repo.headChecksBadge(c)
-		}
-		repo.gitSyncStatus(c, visible.gitSyncCounts)
-		a.transferStatus(c, text)
-		if busy := hcBusy(); busy != "" {
-			ui.Row(c.Key("status:hc")).Height(statusBarH).Padding(0, 6).Gap(5).AlignItems(ui.Center).Transition(revealFade).Children(func() {
-				ui.Spinner(c).Size(11, 11)
-				text(busy)
-			})
-		}
-		if busy := repo.git.label(); busy != "" && a.settings.Theme == themeClaude {
-			a.claudeSpinner(c, busy)
-		} else if busy != "" {
-			ui.Row(c.Key("status:busy")).Height(statusBarH).Padding(0, 6).Gap(5).AlignItems(ui.Center).Children(func() {
-				// In a theme with a character, it hops for it instead.
-				if a.themeMascot() == nil {
-					ui.Spinner(c).Size(11, 11)
-				}
-				text(busy)
-			})
-		}
-		if len(a.chord) > 0 {
-			item("chord", locales.ChordWaiting(strings.Join(chordCaps(a.chord), " ")), "", iconKeyboard, nil)
-		}
-		if a.root != "" && visible.folder {
-			if len(a.repositories.contexts) > 1 {
-				a.repositoryButton(c, true)
-			} else if a.conn != nil {
-				item("folder", filepath.Base(hostPath(a.root)), "", iconFolder, nil)
+			if m := a.themeMascot(); m != nil {
+				a.statusMascot(m)
 			} else {
-				item("folder", filepath.Base(a.root), revealFolderLabel(shortenHome(a.root)), iconFolder, func() { a.host.reveal(a.root) })
+				// None shows: a repaint of the frame before, which had one,
+				// may have set it moving as the theme changed.
+				a.mascot = mascotState{}
 			}
-		}
-		a.reviewStatus(c, text)
-		a.pluginStatusItems(c, false, item, text)
-		ui.Spacer(c)
-		a.pluginStatusItems(c, true, item, text)
-		// Settings sync is last, at the right, whatever shows before it,
-		// and a new version of Lidelle before it.
-		defer a.syncStatus(c)
-		if v := a.host.update(); v != "" {
-			defer item("update", v, locales.UpdateAvailable(v), iconUpdate, a.host.installUpdate)
-		}
-		if v := a.activeViewer(); v != nil {
-			a.viewerStatus(c, v, item, text)
-			return
-		}
-		if t := a.activeTab(); t != nil && t.diff != nil {
-			if s := t.diff.diffStatus(); s != "" {
-				item("diff", s, "", iconDiff, nil)
+			a.remoteStatus(text)
+			a.portsStatus(text)
+			if b := repo.branch(); b != "" {
+				bb := ui.ButtonBase().Key("status:branch").Style(style.Height(statusBarH-6), style.Padding(0, 6), style.Gap(5), style.Radius(4), style.Align(style.Center)).Label(locales.BranchLabel(b)).Tooltip(locales.BranchStatusTip(b)).Disabled(!repo.git.canMutate())
+				bb.Style(style.Hover(style.Background(p.hover)))
+				bb.Style(hoverFade)
+				bb.Children(func() {
+					ui.Icon(iconBranch()).Style(style.FontSize(12), style.TextColor(p.statusFg))
+					if visible.branchLabel {
+						// Switched to another, the name rolls to it.
+						text(b).ContentTransition(ui.ContentTransition{})
+					}
+				})
+				bb.OnClick(func() {
+					repo.openBranchPicker()
+				})
+				repo.prBadge(true, !visible.prDetail)
+				repo.headChecksBadge()
 			}
-			return
-		}
-		if t := a.activeTab(); t != nil && t.term != nil {
-			// A terminal: where its shell is, and its size in cells.
-			term := t.term.term
-			if dir := term.Dir(); dir != "" && visible.terminal {
-				item("cwd", shortenHome(dir), "", iconTerminal, nil)
+			repo.gitSyncStatus(visible.gitSyncCounts)
+			a.transferStatus(text)
+			if busy := hcBusy(); busy != "" {
+				ui.Row().Key("status:hc").Style(style.Height(statusBarH), style.Padding(0, 6), style.Gap(5), style.Align(style.Center)).Style(revealFade).Children(func() {
+					ui.Spinner().Style(style.Width(11), style.Height(11))
+					text(busy)
+				})
 			}
-			if cols, rows := term.Size(); cols > 0 && visible.terminal {
-				item("size", fmt.Sprintf("%d × %d", cols, rows), "", nil, nil)
+			if busy := repo.git.label(); busy != "" && a.settings.Theme == themeClaude {
+				a.claudeSpinner(busy)
+			} else if busy != "" {
+				ui.Row().Key("status:busy").Style(style.Height(statusBarH), style.Padding(0, 6), style.Gap(5), style.Align(style.Center)).Children(func() {
+					// In a theme with a character, it hops for it instead.
+					if a.themeMascot() == nil {
+						ui.Spinner().Style(style.Width(11), style.Height(11))
+					}
+					text(busy)
+				})
 			}
-			return
-		}
-		d := a.activeEditor()
-		if d == nil {
-			return
-		}
-		if d.diskGone {
-			ui.Row(c).Padding(0, 6).Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconTrash).FontSize(12).TextColor(p.danger)
-				text(locales.DeletedOnDisk()).TextColor(p.dangerFg)
+			if len(a.chord) > 0 {
+				item("chord", locales.ChordWaiting(strings.Join(chordCaps(a.chord), " ")), "", iconKeyboard(), nil)
+			}
+			if a.root != "" && visible.folder {
+				if len(a.repositories.contexts) > 1 {
+					a.repositoryButton(true)
+				} else if a.conn != nil {
+					item("folder", filepath.Base(hostPath(a.root)), "", iconFolder(), nil)
+				} else {
+					item("folder", filepath.Base(a.root), revealFolderLabel(shortenHome(a.root)), iconFolder(), func() { a.host.reveal(a.root) })
+				}
+			}
+			a.reviewStatus(text)
+			a.pluginStatusItems(false, item, text)
+			ui.Spacer()
+			a.pluginStatusItems(true, item, text)
+			// Settings sync is last, at the right, whatever shows before it,
+			// and a new version of Lidelle before it.
+			if v := a.host.update(); v != "" {
+				defer item("update", v, locales.UpdateAvailable(v), iconUpdate(), a.host.installUpdate)
+			}
+			if v := a.activeViewer(); v != nil {
+				a.viewerStatus(v, item, text)
+				return
+			}
+			if t := a.activeTab(); t != nil && t.diff != nil {
+				if s := t.diff.diffStatus(); s != "" {
+					item("diff", s, "", iconDiff(), nil)
+				}
+				return
+			}
+			if t := a.activeTab(); t != nil && t.term != nil {
+				// A terminal: where its shell is, and its size in cells.
+				term := t.term.term
+				if dir := term.Dir(); dir != "" && visible.terminal {
+					item("cwd", shortenHome(dir), "", iconTerminal(), nil)
+				}
+				if cols, rows := term.Size(); cols > 0 && visible.terminal {
+					item("size", fmt.Sprintf("%d × %d", cols, rows), "", nil, nil)
+				}
+				return
+			}
+			d := a.activeEditor()
+			if d == nil {
+				return
+			}
+			if d.diskGone {
+				ui.Row().Style(style.Padding(0, 6), style.Gap(5), style.Align(style.Center)).Children(func() {
+					ui.Icon(iconTrash()).Style(style.FontSize(12), style.TextColor(p.danger))
+					text(locales.DeletedOnDisk()).Style(style.TextColor(p.dangerFg))
+				})
+			}
+			snap := d.buf.Snapshot()
+			lineBase, columnBase, lineCount := 0, 0, snap.LineCount()
+			if s := d.pageView; s != nil {
+				snap = s.buf.Snapshot()
+				lineBase, columnBase = s.line, s.column
+				lineCount = max(lineBase+snap.LineCount(), d.pagedLineCount())
+			}
+			caret := min(d.caret, snap.Len())
+			if d.paged == nil && a.prefs().Vim && d.vim.mode.visual() {
+				caret = vimCursor(d, snap)
+			}
+			line := snap.LineAt(caret)
+			s, _ := snap.LineRange(line)
+			col := d.indent.columns(snap.Slice(s, caret))
+			if line == 0 {
+				col += columnBase
+			}
+			pos := locales.StatusPos(lineBase+line+1, col+1)
+			if len(d.cursors) > 0 {
+				pos += locales.StatusSelections(len(d.cursors) + 1)
+			} else if n := abs(d.sel[1] - d.sel[0]); n > 0 {
+				pos += locales.StatusSelected(n)
+			}
+			if d.paged == nil && a.prefs().Vim {
+				a.vimBadge(&d.vim, text)
+			}
+			item("pos", pos, a.withKey(locales.GoToLineLabel(), "go.line"), nil, func() { a.openQuick(":") })
+			if visible.lines {
+				item("lines", a.status.lineLabel(lineCount), "", nil, nil)
+			}
+			menuItem(visible.indent, "indent", d.indent.String(), locales.Indentation(), func(m *ui.Menu) {
+				m.Item(locales.CmdSelIndentTabs()).Checked(d.indent.tabs).OnClick(func() {
+					d.setIndentStyle(indentStyle{tabs: true})
+				})
+				for _, n := range []int{2, 4, 8} {
+					m.Item(locales.CmdSelIndentSpaces(n)).Checked(!d.indent.tabs && d.indent.size == n).OnClick(func() {
+						d.setIndentStyle(indentStyle{size: n})
+					})
+				}
+				m.Separator()
+				m.Item(locales.ConvertToTabs()).OnClick(func() {
+					a.editActive(func(d *editor) { reindent(d, indentStyle{tabs: true}) })()
+				})
+				m.Item(locales.ConvertToSpaces()).OnClick(func() {
+					size := d.indent.cols()
+					a.editActive(func(d *editor) { reindent(d, indentStyle{size: size}) })()
+				})
 			})
-		}
-		snap := d.buf.Snapshot()
-		lineBase, columnBase, lineCount := 0, 0, snap.LineCount()
-		if s := d.pageView; s != nil {
-			snap = s.buf.Snapshot()
-			lineBase, columnBase = s.line, s.column
-			lineCount = max(lineBase+snap.LineCount(), d.pagedLineCount())
-		}
-		caret := min(d.caret, snap.Len())
-		if d.paged == nil && a.prefs().Vim && d.vim.mode.visual() {
-			caret = vimCursor(d, snap)
-		}
-		line := snap.LineAt(caret)
-		s, _ := snap.LineRange(line)
-		col := d.indent.columns(snap.Slice(s, caret))
-		if line == 0 {
-			col += columnBase
-		}
-		pos := locales.StatusPos(lineBase+line+1, col+1)
-		if len(d.cursors) > 0 {
-			pos += locales.StatusSelections(len(d.cursors) + 1)
-		} else if n := abs(d.sel[1] - d.sel[0]); n > 0 {
-			pos += locales.StatusSelected(n)
-		}
-		if d.paged == nil && a.prefs().Vim {
-			a.vimBadge(c, &d.vim, text)
-		}
-		item("pos", pos, a.withKey(locales.GoToLineLabel(), "go.line"), nil, func() { a.openQuick(":") })
-		if visible.lines {
-			item("lines", a.status.lineLabel(lineCount), "", nil, nil)
-		}
-		menuItem(visible.indent, "indent", d.indent.String(), locales.Indentation(), func(m *ui.Menu) {
-			if m.Item(locales.CmdSelIndentTabs()).Checked(d.indent.tabs).Chosen() {
-				d.setIndentStyle(indentStyle{tabs: true})
+			if visible.encoding {
+				item("enc", d.encoding.label(), "", nil, nil)
 			}
-			for _, n := range []int{2, 4, 8} {
-				if m.Item(locales.CmdSelIndentSpaces(n)).Checked(!d.indent.tabs && d.indent.size == n).Chosen() {
-					d.setIndentStyle(indentStyle{size: n})
+			eol := lineEndingLabel(d.ending)
+			menuItem(visible.eol, "eol", eol, locales.LineEndings(), func(m *ui.Menu) {
+				for _, ending := range []kerneltext.LineEnding{kerneltext.LF, kerneltext.CRLF, kerneltext.CR} {
+					if d.paged != nil && ending == kerneltext.CR {
+						continue
+					}
+					m.Item(lineEndingLabel(ending)).Checked(d.ending == ending).OnClick(func() {
+						d.ending = ending
+					})
 				}
-			}
-			m.Separator()
-			if m.Item(locales.ConvertToTabs()).Chosen() {
-				a.editActive(func(d *editor) { reindent(d, indentStyle{tabs: true}) })()
-			}
-			if m.Item(locales.ConvertToSpaces()).Chosen() {
-				size := d.indent.cols()
-				a.editActive(func(d *editor) { reindent(d, indentStyle{size: size}) })()
+			})
+			if visible.language {
+				item("lang", documentLanguageName(d.document), locales.CmdEditorChangeLanguage(), nil, a.openLanguagePicker)
 			}
 		})
-		if visible.encoding {
-			item("enc", d.encoding.label(), "", nil, nil)
-		}
-		eol := lineEndingLabel(d.ending)
-		menuItem(visible.eol, "eol", eol, locales.LineEndings(), func(m *ui.Menu) {
-			for _, ending := range []kerneltext.LineEnding{kerneltext.LF, kerneltext.CRLF, kerneltext.CR} {
-				if d.paged != nil && ending == kerneltext.CR {
-					continue
-				}
-				if m.Item(lineEndingLabel(ending)).Checked(d.ending == ending).Chosen() {
-					d.ending = ending
-				}
-			}
-		})
-		if visible.language {
-			item("lang", documentLanguageName(d.document), locales.CmdEditorChangeLanguage(), nil, a.openLanguagePicker)
-		}
+		a.syncStatus()
 	})
 }
 
@@ -1835,112 +1830,149 @@ var logo = sync.OnceValue(func() *ui.Bitmap {
 	if err != nil {
 		panic(err)
 	}
-	art.ReleasePixels()
 	return art
 })
+
+var releaseWelcomePixels = sync.OnceFunc(func() { logo().ReleasePixels() })
+
+func (a *app) welcomeArtwork() {
+	c := ui.Current()
+	art := logo()
+	shown := false
+	ui.Box().Style(style.Width(52), style.Height(52), style.Radius(52.0*185/824), style.Overflow(style.Clip)).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Image(art, r, ui.FillBox)
+			if !shown {
+				shown = true
+				c.Post(releaseWelcomePixels)
+			}
+		})
+}
 
 // welcome shows while no file is open: what to start with, and the
 // folders opened last.
 // scroll is where it scrolls, the empty column's own.
-func (a *app) welcome(c *ui.Context, scroll *ui.Handle) {
+func (a *app) welcome(scroll *ui.Element) {
+	c := ui.Current()
 	p := a.pal
+
 	// Centered in the view, and scrolled when the window is too short.
-	view := scroll.Bounds(c)
-	page := ui.Scroll(c.Key("welcome")).Bind(scroll).Fill().Background(p.editor)
-	if a.settings.Theme == themeMatrix {
-		still := a.blurred || c.Preferences().ReduceMotion
-		page.Draw(func(pt *ui.Painter, r ui.Rect) { a.drawRain(pt, r, still) })
-	}
+	page := ui.ScrollView().Key("welcome").Ref(scroll).Style(style.Width(style.Fill), style.Height(style.Fill),
+		style.Background(func() style.Color { a.uiChanges(); return a.pal.editor }))
+	page.Draw(func(pt *ui.Painter, r ui.Rect) {
+		if a.settings.Theme == themeMatrix {
+			a.drawRain(pt, r, a.blurred || c.Preferences().ReduceMotion)
+		}
+	})
+	size := page.Size()
 	page.Children(func() {
-		ui.Column(c).FillWidth().MinHeight(view.H).Center().Padding(40, 24, 64).Children(func() {
-			content := ui.Column(c).Width(380).MaxWidthPercent(100).Gap(32)
-			if a.settings.Theme == themeMatrix {
-				// Over the rain, which would run through the words.
-				content.Width(380+2*24).Padding(24).Radius(12).Background(p.editor.Alpha(0.88)).Border(1, p.border)
-			}
+		ui.Column().Style(style.Width(style.Fill), style.MinHeight(func() style.Length { return style.Length(size.Get().Height) }), style.Align(style.Center), style.Justify(style.Center)).Style(style.Padding(40, 24, 64)).Children(func() {
+			content := ui.Column().Style(style.Width(380), style.MaxWidth(style.Percent(100)), style.Gap(32))
+			// The Matrix theme puts a card between the text and the rain.
+			content.Style(style.Dynamic(func() style.Attr {
+				a.uiChanges()
+				if a.settings.Theme != themeMatrix {
+					return style.Of()
+				}
+				return style.Of(style.Width(380+2*24), style.Padding(24), style.Radius(12), style.Background(a.pal.editor.Alpha(0.88)), style.BorderWidth(1), style.BorderColor(a.pal.border))
+			}))
 			content.Children(func() {
 				// Inset as the rows below, so the logo lines up with their icons.
-				riseIn(ui.Row(c.Key("welcome:head")).Padding(0, 10).Gap(16).AlignItems(ui.Center), 0).Children(func() {
-					if m := a.themeMascot(); m != nil {
-						a.welcomeMascot(c, m)
-					} else {
-						// Keep the welcome artwork in a rounded tile.
-						ui.Column(c).Size(52, 52).Radius(52.0 * 185 / 824).Clip().Children(func() {
-							ui.Image(c, logo()).Size(52, 52)
+				riseIn(ui.Row().Key("welcome:head").Style(style.Padding(0, 10), style.Gap(16), style.Align(style.Center)), 0).Children(func() {
+					ui.DynamicOn(func() *mascot { a.uiChanges(); return a.themeMascot() }, func(m *mascot) {
+						if m == nil {
+							a.welcomeArtwork()
+						} else {
+							a.welcomeMascot(m)
+						}
+					})
+					ui.Column().Style(style.Gap(3)).Children(func() {
+						ui.Text(appName).Style(style.FontSize(26), style.FontWeight(600), style.LetterSpacing(-0.3),
+							style.TextColor(func() style.Color { a.uiChanges(); return a.pal.text }))
+						ui.Text(locales.WelcomeTagline()).Style(style.FontSize(13),
+							style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }))
+					})
+				})
+				ui.DynamicOn(func() string { a.uiChanges(); return a.host.update() }, func(version string) {
+					if version != "" {
+						a.welcomeSection(locales.WelcomeUpdate(), 30*time.Millisecond, func() {
+							a.welcomeAction(iconUpdate(), locales.UpdateAvailable(version), "", a.host.installUpdate)
 						})
 					}
-					ui.Column(c).Gap(3).Children(func() {
-						ui.Text(c, appName).FontSize(26).FontWeight(600).LetterSpacing(-0.3).TextColor(p.text)
-						ui.Text(c, locales.WelcomeTagline()).FontSize(13).TextColor(p.muted)
-					})
 				})
-				if v := a.host.update(); v != "" {
-					a.welcomeSection(c, locales.WelcomeUpdate(), 30*time.Millisecond, func() {
-						a.welcomeAction(c, iconUpdate, locales.UpdateAvailable(v), "", a.host.installUpdate)
-					})
-				}
-				a.welcomeSection(c, locales.WelcomeStart(), 60*time.Millisecond, func() {
-					if a.root == "" {
-						a.welcomeAction(c, iconFolderOpen, locales.CmdFileOpenFolder(), a.keyHint("file.openFolder"), a.chooseFolder)
+				a.welcomeSection(locales.WelcomeStart(), 60*time.Millisecond, func() {
+					ui.Show(func() bool { a.uiChanges(); return a.root == "" }, func() {
+						a.welcomeAction(iconFolderOpen(), locales.CmdFileOpenFolder(), a.keyHint("file.openFolder"), a.chooseFolder)
 						if remoteSupported {
-							a.welcomeAction(c, iconServer, locales.CmdRemoteConnect(), a.keyHint("remote.connect"), a.openRemotePicker)
+							a.welcomeAction(iconServer(), locales.CmdRemoteConnect(), a.keyHint("remote.connect"), a.openRemotePicker)
 						}
-						if wslAvailable() {
-							a.welcomeAction(c, iconTerminal, locales.CmdWSLOpenFolder(), "", a.openWSLPicker)
-						}
-					} else {
-						a.welcomeAction(c, iconFileSearch, locales.CmdGoQuickOpen(), a.keyHint("go.quickOpen"), func() { a.openQuick("") })
-						a.welcomeAction(c, iconSearch, locales.CmdEditFindInFiles(), a.keyHint("edit.findInFiles"), func() { a.showSearch(false) })
-					}
-					a.welcomeAction(c, iconCommand, locales.CmdGoCommands(), a.keyHint("go.commands"), func() { a.openQuick(">") })
-					a.welcomeAction(c, iconFilePlus, locales.CmdFileNew(), a.keyHint("file.new"), a.newFile)
-					a.welcomeAction(c, iconTerminal, locales.CmdViewTerminal(), a.keyHint("view.terminal"), a.togglePanel)
-					a.welcomeAction(c, iconSidebar, locales.CmdViewSidebar(), a.keyHint("view.sidebar"), a.toggleSidebar)
-					a.welcomeAction(c, iconSparkles, locales.CmdViewSelectTheme(), a.keyHint("view.selectTheme"), a.openThemePicker)
-					if a.host.account() == "" && a.settings.Path() != "" {
-						a.welcomeAction(c, iconCloud, locales.CmdAccountSignIn(), "", func() { a.host.signIn() })
-					}
+						ui.Show(func() bool { a.uiChanges(); return wslAvailable() }, func() {
+							a.welcomeAction(iconTerminal(), locales.CmdWSLOpenFolder(), "", a.openWSLPicker)
+						})
+					}, func() {
+						a.welcomeAction(iconFileSearch(), locales.CmdGoQuickOpen(), a.keyHint("go.quickOpen"), func() { a.openQuick("") })
+						a.welcomeAction(iconSearch(), locales.CmdEditFindInFiles(), a.keyHint("edit.findInFiles"), func() { a.showSearch(false) })
+					})
+					a.welcomeAction(iconCommand(), locales.CmdGoCommands(), a.keyHint("go.commands"), func() { a.openQuick(">") })
+					a.welcomeAction(iconFilePlus(), locales.CmdFileNew(), a.keyHint("file.new"), a.newFile)
+					a.welcomeAction(iconTerminal(), locales.CmdViewTerminal(), a.keyHint("view.terminal"), a.togglePanel)
+					a.welcomeAction(iconSidebar(), locales.CmdViewSidebar(), a.keyHint("view.sidebar"), a.toggleSidebar)
+					a.welcomeAction(iconSparkles(), locales.CmdViewSelectTheme(), a.keyHint("view.selectTheme"), a.openThemePicker)
+					ui.Show(func() bool {
+						a.uiChanges()
+						return a.host.account() == "" && a.settings.Path() != ""
+					}, func() {
+						a.welcomeAction(iconCloud(), locales.CmdAccountSignIn(), "", func() { a.host.signIn() })
+					})
 				})
-				var recent []string
-				if a.root == "" {
-					recent = a.settings.RecentExcept("")
+				const recentLimit = 6
+				type recentContent struct {
+					folders [recentLimit]string
+					count   int
 				}
-				if len(recent) > 0 {
-					a.welcomeSection(c, locales.WelcomeRecent(), 120*time.Millisecond, func() {
-						for _, dir := range recent[:min(6, len(recent))] {
-							r := ui.ButtonBase(c.Key("recent:"+dir)).FillWidth().Height(welcomeRowH).Padding(0, 10).Radius(6).Gap(10).
-								Justify(ui.Start).AlignItems(ui.Center).Label(locales.RecentOpenLabel(dir)).Tooltip(shortenHome(dir))
-							if r.Hovered() {
-								r.Background(p.hover)
-							}
-							r.Transition(hoverFade)
+				ui.DynamicOn(func() recentContent {
+					a.uiChanges()
+					var content recentContent
+					if a.root == "" {
+						recent := a.settings.RecentExcept("")
+						copy(content.folders[:], recent)
+						content.count = len(recent)
+					}
+					return content
+				}, func(recent recentContent) {
+					if recent.count == 0 {
+						return
+					}
+					a.welcomeSection(locales.WelcomeRecent(), 120*time.Millisecond, func() {
+						for _, dir := range recent.folders[:min(recentLimit, recent.count)] {
+							r := ui.ButtonBase().Key("recent:"+dir).Style(style.Width(style.Fill), style.Height(welcomeRowH), style.Padding(0, 10), style.Radius(6), style.Gap(10), style.Justify(style.Start), style.Align(style.Center)).Label(locales.RecentOpenLabel(dir)).Tooltip(shortenHome(dir))
+							r.Style(style.Hover(style.Background(p.hover)))
+							r.Style(hoverFade)
 							r.Children(func() {
-								icon := iconFolder
+								icon := iconFolder()
 								if remote.Is(dir) {
-									icon = iconServer
+									icon = iconServer()
 								}
-								ui.Icon(c, icon).FontSize(15).TextColor(p.accent)
-								ui.Text(c, filepath.Base(dir)).FontSize(13).TextColor(p.text).SingleLine().Shrink(0)
-								ui.Text(c, shortenHome(filepath.Dir(dir))).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1)
+								ui.Icon(icon).Style(style.FontSize(15), style.TextColor(p.accent))
+								ui.Text(filepath.Base(dir)).Style(style.FontSize(13), style.TextColor(p.text), style.SingleLine(true), style.NoShrink(true))
+								ui.Text(shortenHome(filepath.Dir(dir))).Style(style.FontSize(12), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1))
 							})
 							// With Cmd, in a window of its own.
-							switch {
-							case r.Focused() && c.Shortcut(ui.Cmd, ui.KeyEnter):
-								a.host.newWindow(dir)
-							case r.Clicked():
-								if r.ClickModifiers()&ui.Cmd != 0 {
+							r.OnShortcut(ui.Cmd, ui.KeyEnter, func() { a.host.newWindow(dir) }).OnClick(func() {
+								if c.Modifiers()&ui.Cmd != 0 {
 									a.host.newWindow(dir)
 								} else {
 									a.switchFolder(dir)
+									a.changed()
 								}
-							}
+							})
 						}
 						// The rest, in Open Recent's picker.
-						if len(recent) > 6 {
-							a.welcomeAction(c, iconMore, locales.MenuOpenRecentMore(), a.keyHint("file.openRecent"), a.openRecentPicker)
+						if recent.count > recentLimit {
+							a.welcomeAction(iconMore(), locales.MenuOpenRecentMore(), a.keyHint("file.openRecent"), a.openRecentPicker)
 						}
 					})
-				}
+				})
 			})
 		})
 	})
@@ -1952,43 +1984,35 @@ const welcomeRowH = 30
 
 // welcomeSection is a titled group of the welcome page.
 // It rises in after delay as the page shows.
-func (a *app) welcomeSection(c *ui.Context, title string, delay time.Duration, rows func()) {
-	p := a.pal
-	riseIn(ui.Column(c.Key("welcome:"+title)).Gap(2), delay).Children(func() {
+func (a *app) welcomeSection(title string, delay time.Duration, rows func()) {
+	riseIn(ui.Column().Key("welcome:"+title).Style(style.Gap(2)), delay).Children(func() {
 		// As the sidebar titles its views.
-		ui.Text(c, strings.ToUpper(title)).FontSize(11).FontWeight(600).LetterSpacing(0.7).TextColor(p.muted).Padding(0, 10, 6)
+		ui.Text(strings.ToUpper(title)).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.7),
+			style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }), style.Padding(0, 10, 6))
 		rows()
 	})
 }
 
 // welcomeAction is a row of the welcome page that runs a command: its
 // icon, its name and its keys.
-func (a *app) welcomeAction(c *ui.Context, icon *ui.SVG, label, keys string, fn func()) {
-	p := a.pal
-	r := ui.ButtonBase(c.Key("action:"+label)).FillWidth().Height(welcomeRowH).Padding(0, 10).Radius(6).Gap(10).
-		Justify(ui.Start).AlignItems(ui.Center).Label(label)
-	hovered := r.Hovered()
-	if hovered {
-		r.Background(p.hover)
-	}
-	r.Transition(hoverFade)
-	col := p.muted
-	if hovered {
-		col = p.accent
-	}
-	col = r.AnimateColor("icon", col, ui.Animation{Duration: hoverFade.Duration})
+func (a *app) welcomeAction(icon *ui.SVG, label, keys string, fn func()) {
+	r := ui.ButtonBase().Key("action:"+label).Style(style.Width(style.Fill), style.Height(welcomeRowH), style.Padding(0, 10), style.Radius(6), style.Gap(10), style.Justify(style.Start), style.Align(style.Center)).Label(label)
+	r.Style(hoverFade, style.Dynamic(func() style.Attr {
+		a.uiChanges()
+		return style.Hover(style.Background(a.pal.hover))
+	}))
 	r.Children(func() {
-		ui.Icon(c, icon).FontSize(15).TextColor(col)
-		ui.Text(c, label).FontSize(13).TextColor(p.text).Grow(1).SingleLine()
-		a.keycaps(c, keys)
+		ui.Icon(icon).Style(style.FontSize(15), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }))
+		ui.Text(label).Style(style.FontSize(13), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.text }), style.Grow(1), style.SingleLine(true))
+		a.keycaps(keys)
 	})
-	if r.Clicked() {
+	r.OnClick(func() {
 		fn()
-	}
+	})
 }
 
 // keycaps shows keys as the caps of a keyboard.
-func (a *app) keycaps(c *ui.Context, keys string) { a.caps(c, splitCaps(keys)) }
+func (a *app) keycaps(keys string) { a.caps(splitCaps(keys)) }
 
 // splitCaps splits keys as keyText writes them into their caps: those of
 // "Ctrl+Shift+P" at the pluses, those of "⇧⌘P" a symbol each, with a
@@ -2029,12 +2053,11 @@ func splitCaps(keys string) []string {
 }
 
 // caps shows keys as the caps of a keyboard.
-func (a *app) caps(c *ui.Context, caps []string) {
+func (a *app) caps(caps []string) {
 	p := a.pal
-	ui.Row(c).Gap(3).Shrink(0).Children(func() {
+	ui.Row().Style(style.Gap(3), style.NoShrink(true)).Children(func() {
 		for _, k := range caps {
-			ui.Text(c, k).FontSize(11).TextColor(p.muted).TextAlign(ui.Center).
-				MinWidth(18).Height(18).Padding(1, 4, 0).Radius(4).Background(p.hover).Border(1, p.border)
+			ui.Text(k).Style(style.FontSize(11), style.TextColor(p.muted), style.TextAlign(style.Center), style.MinWidth(18), style.Height(18), style.Radius(4), style.Background(p.hover), style.BorderWidth(1), style.BorderColor(p.border)).Style(style.Padding(1, 4, 0))
 		}
 	})
 }

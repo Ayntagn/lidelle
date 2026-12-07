@@ -171,9 +171,9 @@ func TestPluginDetail(t *testing.T) {
 	pg.confirm = ""
 	ph.pt.SetSize(940, 520)
 	ph.frames()
-	pg.listScroll.Y = 160
+	pg.listScroll.ScrollTo(0, 160)
 	ph.frames()
-	scrolled := pg.listScroll.Y
+	scrolled := pg.listScroll.Y()
 	if scrolled == 0 {
 		t.Fatal("the list does not scroll")
 	}
@@ -190,8 +190,8 @@ func TestPluginDetail(t *testing.T) {
 	if pg.detail != "" {
 		t.Fatal("Esc left the details")
 	}
-	if pg.listScroll.Y != scrolled {
-		t.Errorf("the list came back scrolled to %v, not %v", pg.listScroll.Y, scrolled)
+	if pg.listScroll.Y() != scrolled {
+		t.Errorf("the list came back scrolled to %v, not %v", pg.listScroll.Y(), scrolled)
 	}
 
 	ph.w.openDetail("prettier")

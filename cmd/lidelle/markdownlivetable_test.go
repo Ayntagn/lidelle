@@ -47,14 +47,14 @@ func wheelTo(hs *harness, d *editor, x, y float32, down bool, each func()) {
 		dy = -dy
 	}
 	for range 400 {
-		was := d.vscroll.Y
+		was := d.vscroll.Y()
 		hs.tt.Scroll(x, y, 0, dy)
 		step(hs.tt)
 		step(hs.tt)
 		if each != nil {
 			each()
 		}
-		if d.vscroll.Y == was {
+		if d.vscroll.Y() == was {
 			return
 		}
 	}
@@ -105,7 +105,7 @@ func TestLiveTableLong(t *testing.T) {
 	if len(lv.built) > rows/4 || hs.tt.HasText("item 399") {
 		t.Fatalf("the table built %d of its %d rows", len(lv.built), rows+1)
 	}
-	height, top := lv.at.H, lv.at.Y+d.vscroll.Y
+	height, top := lv.at.H, lv.at.Y+d.vscroll.Y()
 	sum := float32(0)
 	for _, r := range lv.rows {
 		sum += r.h
@@ -124,11 +124,11 @@ func TestLiveTableLong(t *testing.T) {
 	x, y := view.X+view.W/2, view.Y+view.H/2
 	tall := lv.height
 	wheelTo(hs, d, x, y, true, func() {
-		if math.Abs(float64(lv.at.H-height)) > 0.5 || math.Abs(float64(lv.at.Y+d.vscroll.Y-top)) > 0.5 {
-			t.Fatalf("scrolled to %v, the table is %v high at %v, not %v at %v", d.vscroll.Y, lv.at.H, lv.at.Y+d.vscroll.Y, height, top)
+		if math.Abs(float64(lv.at.H-height)) > 0.5 || math.Abs(float64(lv.at.Y+d.vscroll.Y()-top)) > 0.5 {
+			t.Fatalf("scrolled to %v, the table is %v high at %v, not %v at %v", d.vscroll.Y(), lv.at.H, lv.at.Y+d.vscroll.Y(), height, top)
 		}
 		if got := lv.v.markdown.tables[0]; !slices.Equal(got, cols) {
-			t.Fatalf("scrolled to %v, the columns are %v, not %v", d.vscroll.Y, got, cols)
+			t.Fatalf("scrolled to %v, the columns are %v, not %v", d.vscroll.Y(), got, cols)
 		}
 		// Not even by a fraction of a pixel: a height taken anew asks for
 		// a frame more, and lays the table's lines out again.
@@ -140,14 +140,14 @@ func TestLiveTableLong(t *testing.T) {
 			short = min(short, r.h)
 		}
 		if most := int(view.H*(1+2*liveRowsShown)/short) + 3; len(lv.built) > most {
-			t.Fatalf("scrolled to %v, the table built %d rows, more than the %d the view holds", d.vscroll.Y, len(lv.built), most)
+			t.Fatalf("scrolled to %v, the table built %d rows, more than the %d the view holds", d.vscroll.Y(), len(lv.built), most)
 		}
 		if lv.height != tall {
-			t.Fatalf("scrolled to %v, the table's height went from %v to %v", d.vscroll.Y, tall, lv.height)
+			t.Fatalf("scrolled to %v, the table's height went from %v to %v", d.vscroll.Y(), tall, lv.height)
 		}
 		for i, r := range lv.rows {
 			if r.h != heights[i] {
-				t.Fatalf("scrolled to %v, row %d is %v high, not %v", d.vscroll.Y, i, r.h, heights[i])
+				t.Fatalf("scrolled to %v, row %d is %v high, not %v", d.vscroll.Y(), i, r.h, heights[i])
 			}
 		}
 	})
@@ -189,15 +189,15 @@ func TestLiveTableLong(t *testing.T) {
 	if !cell.on || cell.row != 0 || !cellShown(hs, d, "long.md") {
 		t.Fatalf("Up from the first row went to %+v", *cell)
 	}
-	was := d.vscroll.Y
+	was := d.vscroll.Y()
 	for i := range 40 {
 		hs.key(0, ui.KeyEnter)
 		if cell.row != i+1 || !cellShown(hs, d, "long.md") || !cellFocused(hs, d) {
 			t.Fatalf("Return went to %+v, shown %v", *cell, cellShown(hs, d, "long.md"))
 		}
 	}
-	if d.vscroll.Y <= was {
-		t.Fatalf("the view stayed at %v as the cell went down", d.vscroll.Y)
+	if d.vscroll.Y() <= was {
+		t.Fatalf("the view stayed at %v as the cell went down", d.vscroll.Y())
 	}
 	for range 3 {
 		hs.key(0, ui.KeyTab)
@@ -259,8 +259,8 @@ func TestLiveTableLong(t *testing.T) {
 	if !right.liveCell.on || right.liveCell.row != rows || d.liveCell.on {
 		t.Fatalf("the click in the right column edits %+v there, %+v in the left", right.liveCell, d.liveCell)
 	}
-	if left := tableView(d); left.frame != a.frame || slices.Contains(left.built, rows) || d.vscroll.Y != 0 {
-		t.Fatalf("the left column at %v built %d rows, the last among them", d.vscroll.Y, len(left.built))
+	if left := tableView(d); left.frame != a.frame || slices.Contains(left.built, rows) || d.vscroll.Y() != 0 {
+		t.Fatalf("the left column at %v built %d rows, the last among them", d.vscroll.Y(), len(left.built))
 	}
 }
 
@@ -279,14 +279,14 @@ func TestLiveTableWheel(t *testing.T) {
 	}
 	src.WriteString(strings.Repeat("\nA paragraph of text below the table.\n", 12))
 	d := openLive(t, hs, "wheel.md", src.String(), 1)
-	d.vscroll.Y = 300
+	d.vscroll.ScrollTo(d.vscroll.X(), 300)
 	hs.settle()
 	wheel := func(what string, r ui.Rect, x, dx, dy float32, want float32) {
 		t.Helper()
-		was := d.vscroll.Y
+		was := d.vscroll.Y()
 		hs.tt.Scroll(x, r.Y+r.H/2, dx, dy)
 		hs.settle()
-		if got := d.vscroll.Y - was; math.Abs(float64(got-want)) > 0.5 {
+		if got := d.vscroll.Y() - was; math.Abs(float64(got-want)) > 0.5 {
 			t.Fatalf("the wheel over %s at %v scrolled the text by %v, not %v", what, r, got, want)
 		}
 	}

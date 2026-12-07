@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -192,19 +193,19 @@ func (a *app) goToSymbol(d *editor, sym symbols.Symbol) {
 }
 
 // symbolIcon is the mark of a kind of symbol, and its color.
-func (a *app) symbolIcon(kind string) (*ui.SVG, ui.Color) {
+func (a *app) symbolIcon(kind string) (*ui.SVG, style.Color) {
 	p := a.pal
 	switch kind {
 	case "function", "method":
-		return iconFunction, p.syntax[highlight.Function]
+		return iconFunction(), p.syntax[highlight.Function]
 	case "class":
-		return iconBox, p.syntax[highlight.Type]
+		return iconBox(), p.syntax[highlight.Type]
 	case "interface":
-		return iconBraces, p.syntax[highlight.Type]
+		return iconBraces(), p.syntax[highlight.Type]
 	case "type", "enum":
-		return iconType, p.syntax[highlight.Type]
+		return iconType(), p.syntax[highlight.Type]
 	case "heading":
-		return iconHash, p.syntax[highlight.Heading]
+		return iconHash(), p.syntax[highlight.Heading]
 	}
-	return iconHash, p.muted
+	return iconHash(), p.muted
 }

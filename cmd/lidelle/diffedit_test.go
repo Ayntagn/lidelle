@@ -292,7 +292,7 @@ func TestDiffEditMovesTheCaret(t *testing.T) {
 		t.Fatalf("selected %q", text)
 	}
 	a.diffInput(v, ui.InputEvent{Kind: ui.InputCommand, Text: "copy"})
-	if got := a.services.ReadClipboard(); got != "line two\nl" {
+	if got := a.services.Clipboard().Text(); got != "line two\nl" {
 		t.Fatalf("copied %q", got)
 	}
 	// Paste puts what was copied in at the caret, which the left key
@@ -308,7 +308,7 @@ func TestDiffEditMovesTheCaret(t *testing.T) {
 	if text := e.diffEditedText(); text != "" || !strings.Contains(e.doc.buf.Snapshot().String(), "ine 3") {
 		t.Fatalf("cut: %q", e.diffEditedText())
 	}
-	if got := a.services.ReadClipboard(); got != "l" {
+	if got := a.services.Clipboard().Text(); got != "l" {
 		t.Fatalf("cut holds %q", got)
 	}
 	// Select all takes the document.
@@ -433,7 +433,7 @@ func TestDiffEditKeepsItsPlaceAsTheDiffCatchesUp(t *testing.T) {
 	}
 	line := snapLineOf(e)
 	// Scroll away, and type a rune: no line was added or taken.
-	v.scroll.Y = 100
+	v.scroll.ScrollTo(v.scroll.X(), 100)
 	a.diffInput(v, ui.InputEvent{Kind: ui.InputText, Text: "X"})
 	// The diff is behind: its changes are not applied over the typing.
 	f, hks := v.hunksAt(v.starts[0])
@@ -444,8 +444,8 @@ func TestDiffEditKeepsItsPlaceAsTheDiffCatchesUp(t *testing.T) {
 	a.errors = nil
 	// Caught up, the scroll is where it was, and the caret on its line.
 	hs.settleDiff(v)
-	if v.scroll.Y != 100 {
-		t.Errorf("the scroll moved to %v", v.scroll.Y)
+	if v.scroll.Y() != 100 {
+		t.Errorf("the scroll moved to %v", v.scroll.Y())
 	}
 	if snapLineOf(e) != line {
 		t.Errorf("the caret moved to line %d", snapLineOf(e))
@@ -532,9 +532,9 @@ func TestDiffEditPlacesTheCaretByClicking(t *testing.T) {
 	if row < 0 {
 		t.Fatal("no row of line 25")
 	}
-	v.scroll.Y = max(0, editorPadY+float32(v.tops[row])*a.font.lineH-300)
+	v.scroll.ScrollTo(v.scroll.X(), max(0, editorPadY+float32(v.tops[row])*a.font.lineH-300))
 	hs.settle()
-	y := titleBarH + tabStripH + crumbsH + editorPadY + float32(v.tops[row])*a.font.lineH - v.scroll.Y + a.font.lineH/2
+	y := titleBarH + tabStripH + crumbsH + editorPadY + float32(v.tops[row])*a.font.lineH - v.scroll.Y() + a.font.lineH/2
 	x := a.window.SidebarWidth + l.textX + 3*a.font.charW
 	hs.tt.ClickAt(x, y)
 	hs.settle()
@@ -586,7 +586,7 @@ func TestDiffEditBeginsByTheKey(t *testing.T) {
 	if !a.diffInput(v, ui.InputEvent{Kind: ui.InputCommand, Text: "copy"}) {
 		t.Fatal("the diff did not copy the line")
 	}
-	if got := a.services.ReadClipboard(); got != "line twenty-five" {
+	if got := a.services.Clipboard().Text(); got != "line twenty-five" {
 		t.Fatalf("copied %q", got)
 	}
 }

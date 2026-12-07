@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/highlight"
@@ -210,7 +211,7 @@ func (a *app) stickyRows(d *editor, snap ui.TextSnapshot, lines []int) []stickyR
 		// Split the text after the indent at the tokens' bounds.
 		runes := []rune(text)
 		at := utf8.RuneCountInString(lead)
-		span := func(from, to int, c ui.Color) {
+		span := func(from, to int, c style.Color) {
 			if to > from {
 				txt := strings.ReplaceAll(string(runes[from:to]), "\t", strings.Repeat(" ", f.tabSize))
 				row.spans = append(row.spans, f.span(txt, c))
@@ -255,7 +256,7 @@ func (sc *stickyCache) rows(a *app, d *editor, snap ui.TextSnapshot, lines []int
 
 type tokenSpan struct {
 	start, end int
-	color      ui.Color
+	color      style.Color
 }
 
 // scopeLabel is how the breadcrumbs name a block by the line opening it.

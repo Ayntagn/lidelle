@@ -302,10 +302,10 @@ func TestWindowsSSHRetryInSameTab(t *testing.T) {
 		t.Fatal("terminal did not reconnect in its original tab")
 	}
 	output := s.term.Text()
-	if uint32(first.ExitCode()) != 0xffffffff {
-		t.Fatalf("SSH fixture exited with %d", first.ExitCode())
+	if uint32(s.exitCode) != 0xffffffff {
+		t.Fatalf("SSH fixture exited with %d", s.exitCode)
 	}
-	for _, want := range []string{"before-disconnect", fmt.Sprintf("[Process exited with code %d]", first.ExitCode())} {
+	for _, want := range []string{"before-disconnect", fmt.Sprintf("[Process exited with code %d]", s.exitCode)} {
 		if !strings.Contains(output, want) {
 			t.Errorf("missing %q after reconnect: %q", want, output)
 		}

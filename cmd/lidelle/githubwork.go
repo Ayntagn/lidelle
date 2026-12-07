@@ -10,7 +10,9 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"lidelle/internal/agents"
 	"lidelle/internal/bg"
 	"lidelle/internal/git"
 	"lidelle/locales"
@@ -203,34 +205,44 @@ func (a *app) sendIssue(ctx *gitContext, n int) {
 // terminalPrompt hands a terminal's prompt to the agent once one runs in
 // it; until then, a card over the terminal says it waits, with buttons
 // that paste it now, copy it, or drop it.
-func (a *app) terminalPrompt(c *ui.Context, s *session) {
-	if s.prompt == "" {
-		return
+func (a *app) terminalPrompt(s *session) {
+	type pending struct {
+		text, source string
+		agent        agents.Harness
 	}
-	if agent, ok := termAgent(s); ok {
-		s.term.Paste(s.prompt + "\n")
-		a.tell(note{message: locales.GhPromptSent(s.promptOf, agent.Name())})
-		s.prompt, s.promptOf = "", ""
-		return
+	prompt := func() pending {
+		a.uiChanges()
+		agent, _ := termAgent(s)
+		return pending{s.prompt, s.promptOf, agent}
 	}
-	p := a.pal
-	card := a.floating(c, ui.Row(c.Key("term-prompt")).Absolute().Top(8).Right(12).MaxWidth(520).Padding(8, 8, 8, 12).Gap(8).
-		Radius(8).AlignItems(ui.Center), false).Transition(revealFade)
-	card.Children(func() {
-		ui.Icon(c, iconAgent).FontSize(14).TextColor(p.accent).Shrink(0)
-		ui.Text(c, locales.GhPromptWaiting(s.promptOf)).FontSize(12).TextColor(p.text).Shrink(1).MinWidth(0).LineHeight(1.35)
-		if ui.Button(c.Key("prompt-paste"), locales.GhPasteNow()).Shrink(0).Clicked() {
-			text := s.prompt
+	ui.Watch(prompt, func(next, _ pending) {
+		if next.text != "" && next.agent != "" && s.term != nil && s.prompt == next.text {
 			s.prompt, s.promptOf = "", ""
-			a.post(func() { s.term.Paste(text + "\n"); s.view.Focus() })
+			s.term.Paste(next.text + "\n")
+			a.tell(note{message: locales.GhPromptSent(next.source, next.agent.Name())})
+			a.changed()
 		}
-		if a.smallButton(c, iconCopy, locales.GhCopyPrompt()) {
-			a.services.WriteClipboard(s.prompt)
-			a.tell(note{message: locales.GhPromptCopied(s.promptOf)})
-		}
-		if a.smallButton(c, iconX, locales.GhDropPrompt()) {
-			s.prompt, s.promptOf = "", ""
-		}
+	})
+	ui.Show(func() bool { p := prompt(); return p.text != "" && p.agent == "" }, func() {
+		card := a.floating(ui.Row().Key("term-prompt").Style(style.Position(style.Absolute), style.Top(8), style.Right(12), style.MaxWidth(520), style.Padding(8, 8, 8, 12), style.Gap(8), style.Radius(8), style.Align(style.Center)), false).Style(revealFade)
+		card.Children(func() {
+			ui.Icon(iconAgent()).Style(style.FontSize(14), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.accent }), style.NoShrink(true))
+			ui.Text(func() string { return locales.GhPromptWaiting(prompt().source) }).Style(style.FontSize(12), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.text }), style.Shrink(1), style.MinWidth(0), style.LineHeight(1.35))
+			ui.Button(locales.GhPasteNow()).Key("prompt-paste").Style(style.NoShrink(true)).OnClick(func() {
+				text := s.prompt
+				s.prompt, s.promptOf = "", ""
+				a.changed()
+				a.post(func() { s.term.Paste(text + "\n"); s.view.Focus() })
+			})
+			a.smallButton(iconCopy(), locales.GhCopyPrompt()).OnClick(func() {
+				a.services.WriteClipboard(s.prompt)
+				a.tell(note{message: locales.GhPromptCopied(s.promptOf)})
+			})
+			a.smallButton(iconX(), locales.GhDropPrompt()).OnClick(func() {
+				s.prompt, s.promptOf = "", ""
+				a.changed()
+			})
+		})
 	})
 }
 

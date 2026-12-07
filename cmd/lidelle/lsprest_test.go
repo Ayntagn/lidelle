@@ -240,8 +240,8 @@ func TestRestHoverCard(t *testing.T) {
 	}
 	hs.tt.Scroll(cx, cy, 0, 120)
 	hs.settle()
-	if a.hover != h || h.scroll.Y <= 0 || d.vscroll.Y != 0 {
-		t.Fatalf("scrolled the card %v, the editor %v, card kept %v", h.scroll.Y, d.vscroll.Y, a.hover == h)
+	if a.hover != h || h.scroll.Y() <= 0 || d.vscroll.Y() != 0 {
+		t.Fatalf("scrolled the card %v, the editor %v, card kept %v", h.scroll.Y(), d.vscroll.Y(), a.hover == h)
 	}
 	// Out of the card, onto lines past their end.
 	hs.tt.Move(r.X+r.W+60, cy)
@@ -390,7 +390,7 @@ func TestRestHoverGeometry(t *testing.T) {
 
 	hs.place(d, at("w100 ", 0), at("w100 ", 0))
 	hs.settle()
-	if d.hscroll.X <= 0 {
+	if d.hscroll.X() <= 0 {
 		t.Fatal("the editor did not scroll sideways")
 	}
 	check("scrolled sideways", d, at("w97 ", 1))

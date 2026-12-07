@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -166,8 +167,8 @@ func (a *app) showSignatureHelp(d *editor) {
 // signatureHelpInput runs after the text area has applied typing and updated
 // its selection. Observe the inserted runes, not an old trigger uncovered by
 // deleting text or moving the caret. Marked IME text never sends a request.
-func (a *app) signatureHelpInput(c *ui.Context, d *editor, before ui.TextSnapshot, was [2]int, wasComposing bool) {
-	if a.root == "" || d.composing || !d.vscroll.Focused(c) || a.activeEditor() != d || a.blurred || d.locked() ||
+func (a *app) signatureHelpInput(d *editor, before ui.TextSnapshot, was [2]int, wasComposing bool) {
+	if a.root == "" || d.composing || !d.area.Focused() || a.activeEditor() != d || a.blurred || d.locked() ||
 		d.sel[0] != d.sel[1] || len(d.cursors) > 0 || !wave2aCodeEditor(d) || a.prefs().Vim && d.vim.mode != vimInsert {
 		return
 	}
@@ -320,13 +321,18 @@ func (a *app) signatureHelpKey(d *editor, ev ui.InputEvent) bool {
 	return true
 }
 
-func (a *app) signatureHelpView(c *ui.Context) {
+func (a *app) signatureHelpView() {
+	ui.Dynamic(func() { a.uiChanges(); a.signatureHelpContent() })
+}
+
+func (a *app) signatureHelpContent() {
+	c := ui.Current()
 	s := signatureHelps[a]
 	if s == nil {
 		return
 	}
 	d := s.target.ed
-	if !s.target.current(a) || len(d.cursors) > 0 || !d.vscroll.Focused(c) {
+	if !s.target.current(a) || len(d.cursors) > 0 || !d.area.Focused() {
 		a.closeSignatureHelp()
 		return
 	}
@@ -337,7 +343,8 @@ func (a *app) signatureHelpView(c *ui.Context) {
 	if !visible {
 		return
 	}
-	w, h := c.Size()
+	ws := c.Size().Get()
+	w, h := ws.Width, ws.Height
 	view := d.lastView
 	x, width, edge, height, above := hoverPlace(at, view, w, 0)
 	if menu := &a.completion; menu.ed == d && len(menu.items) > 0 {
@@ -353,24 +360,23 @@ func (a *app) signatureHelpView(c *ui.Context) {
 	if height < 20 {
 		return
 	}
-	ui.Overlay(c, func() {
-		box := a.floating(c, ui.Column(c.Key("signature-help")).Absolute().Left(x).MaxWidth(width).
-			MaxHeight(height).Padding(6, 10).Gap(4).Radius(8).Clip(), false).
+	ui.Overlay(func() {
+		box := a.floating(ui.Column().Key("signature-help").Style(style.Position(style.Absolute), style.Left(x), style.MaxWidth(width), style.MaxHeight(height), style.Padding(6, 10), style.Gap(4), style.Radius(8), style.Overflow(style.Clip)), false).
 			Role(ui.RoleTooltip).Label(locales.Wave2A(locales.SignatureHelp))
 		if above {
-			box.Bottom(h - edge)
+			box.Style(style.Bottom(h - edge))
 		} else {
-			box.Top(edge)
+			box.Style(style.Top(edge))
 		}
 		box.Children(func() {
 			if len(s.help.Signatures) > 1 {
-				ui.Text(c, locales.Wave2A(locales.SignatureHelpOverload, s.help.ActiveSignature+1, len(s.help.Signatures))).
-					FontSize(11).TextColor(a.pal.muted)
+				ui.Text(locales.Wave2A(locales.SignatureHelpOverload, s.help.ActiveSignature+1, len(s.help.Signatures))).
+					Style(style.FontSize(11), style.TextColor(a.pal.muted))
 			}
 			font, p := a.font.family, a.pal
-			active := ui.Span{Text: s.label[s.start:s.end], Color: p.accent, Background: p.accent.Alpha(0.16), Radius: 2}
-			ui.RichText(c, ui.Span{Text: s.label[:s.start], Color: p.text}, active, ui.Span{Text: s.label[s.end:], Color: p.text}).
-				Font(font).FontSize(a.font.size)
+			active := ui.Span{Text: s.label[s.start:s.end], Style: style.Of(style.TextColor(p.accent), style.Background(p.accent.Alpha(0.16)), style.Radius(2))}
+			ui.Spans([]ui.Span{{Text: s.label[:s.start], Style: style.TextColor(p.text)}, active, {Text: s.label[s.end:], Style: style.TextColor(p.text)}}).
+				Style(style.Font(font), style.FontSize(a.font.size))
 		})
 	})
 }

@@ -67,7 +67,7 @@ func TestRemoteMarkdownPreviewOfflineRestore(t *testing.T) {
 			for range 2 {
 				a := newApp(&fakeHost{folder: hs.root}, s, w)
 				t.Cleanup(a.shutdown)
-				bh := &harness{t: t, a: a, root: hs.root, tt: ui.NewTester(a.view, 1200, 760)}
+				bh := &harness{t: t, a: a, root: hs.root, tt: newUITester(a.view, 1200, 760)}
 				bh.until("offline restored tab", func() bool {
 					d := a.activeEditor()
 					return d != nil && errors.Is(d.loadErr, remote.ErrOffline)
@@ -255,7 +255,7 @@ git init -q && git -c user.email=t@t -c user.name=t add -A && git -c user.email=
 	h := &fakeHost{}
 	a := newApp(h, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	hs := &harness{t: t, a: a, h: h, tt: tt, root: root}
 	hs.until("the remote tree", func() bool { return tt.HasText("main.go") && tt.HasText("src") })
 	t.Cleanup(a.shutdown)
@@ -277,7 +277,7 @@ func TestRemoteEntries(t *testing.T) {
 	s := settings.Default()
 	a := newApp(&fakeHost{}, s, s.NewWindow())
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	for range 12 {
 		step(tt)
 	}
@@ -417,7 +417,7 @@ func TestRemoteFolder(t *testing.T) {
 	w := *a.window
 	a2 := newApp(&fakeHost{}, a.settings, &w)
 	t.Cleanup(a2.shutdown)
-	tt2 := ui.NewTester(a2.view, 1200, 760)
+	tt2 := newUITester(a2.view, 1200, 760)
 	t.Cleanup(a2.shutdown)
 	hs2 := &harness{t: t, a: a2, h: &fakeHost{}, tt: tt2, root: hs.root}
 	hs2.until("the tab of the last session", func() bool {

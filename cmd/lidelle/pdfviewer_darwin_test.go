@@ -31,7 +31,7 @@ func openPDFTab(t *testing.T, hs *harness, path string) (*colTab, *pdfViewer) {
 	return tab, p
 }
 
-func clickPDFControl(t *testing.T, tt *ui.Tester, label string) {
+func clickPDFControl(t *testing.T, tt *appTester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
 		t.Fatal(err)

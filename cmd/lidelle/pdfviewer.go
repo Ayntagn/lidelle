@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -52,7 +54,8 @@ type pdfViewer struct {
 	prefetch     context.CancelFunc
 
 	query     string
-	findInput ui.Handle
+	findInput *ui.TextInputElement
+	wantFind  bool
 	search    context.CancelFunc
 	searching bool
 	searchErr bool
@@ -102,7 +105,6 @@ func (p *pdfViewer) release() {
 		p.search()
 	}
 	p.cancel()
-	p.findInput.CancelFocus()
 	*p = pdfViewer{path: p.path, page: p.page, zoom: p.zoom, panX: p.panX, panY: p.panY, lease: p.lease, hit: -1}
 }
 
@@ -207,9 +209,15 @@ func (p *pdfViewer) open(a *app) {
 func (p *pdfViewer) ready() bool { return p.info.PageCount > 0 && !p.info.Locked }
 
 func (p *pdfViewer) focusFind() {
-	if p.ready() {
-		p.findInput.SelectAll()
+	if !p.ready() {
+		return
 	}
+	if p.findInput == nil || !p.findInput.Valid() {
+		p.wantFind = true
+		return
+	}
+	p.findInput.Focus()
+	p.findInput.SetTextSelection(0, utf8.RuneCountInString(p.query))
 }
 
 func (p *pdfViewer) unlock(a *app) {
@@ -446,135 +454,227 @@ func (p *pdfViewer) stepMatch(by int) {
 	p.revealHit = true
 }
 
-func (a *app) pdfView(c *ui.Context, v *viewer) {
+func (a *app) pdfView(v *viewer) {
 	p := v.pdf
-	p.open(a)
-	ui.Column(c.Key("pdf-viewer")).Fill().Background(a.pal.editor).Children(func() {
-		if p.ready() {
-			a.pdfToolbar(c, v)
-			ui.Divider(c)
-		}
-		a.pdfCanvas(c, v)
+	wide := ui.NewSignal(false)
+	ui.Column().Key("pdf-viewer").Style(style.Width(style.Fill), style.Height(style.Fill),
+		style.Background(func() style.Color { a.uiChanges(); return a.pal.editor }),
+	).Children(func() {
+		ui.Show(func() bool { a.uiChanges(); return p.ready() }, func() {
+			a.pdfToolbar(v, wide)
+			ui.Divider()
+		})
+		a.pdfCanvas(v, wide)
 	})
 }
 
-func (a *app) pdfToolbar(c *ui.Context, v *viewer) {
+func (a *app) pdfToolbar(v *viewer, wide *ui.Signal[bool]) {
 	p := v.pdf
-	bar := ui.Column(c.Key("pdf-toolbar")).FillWidth().Background(a.pal.chrome).
-		Role(ui.RoleToolbar).Label(locales.PdfLabel(v.name())).Clip()
-	bar.Children(func() {
-		wide := p.viewW >= 490
-		ui.Row(c.Key("pdf-nav")).Height(32).Padding(0, 6).Gap(3).AlignItems(ui.Center).Children(func() {
-			a.pdfPageControls(c, p)
-			if wide {
-				a.pdfFindControls(c, v)
+	ui.Box().Key("pdf-toolbar").Style(
+		style.Width(style.Fill), style.Overflow(style.Clip), style.Padding(0, 6),
+		style.Background(func() style.Color { a.uiChanges(); return a.pal.chrome }),
+		style.Columns(func() style.TrackList {
+			if wide.Get() {
+				return style.Tracks(style.FitContent(), style.Fr(1))
 			}
+			return style.Tracks(style.Fr(1))
+		}),
+		style.Rows(func() style.TrackList {
+			if wide.Get() {
+				return style.Tracks(style.Fixed(32))
+			}
+			return style.Tracks(style.Fixed(32), style.Fixed(30))
+		}),
+	).Role(ui.RoleToolbar).Label(locales.PdfLabel(v.name())).Children(func() {
+		ui.Row().Key("pdf-nav").Style(style.Height(32), style.Gap(3), style.Align(style.Center), style.ColumnStart(1), style.RowStart(1)).Children(func() {
+			a.pdfPageControls(p)
 		})
-		if !wide {
-			ui.Row(c.Key("pdf-find-row")).Height(30).Padding(0, 6, 2).AlignItems(ui.Center).Children(func() {
-				a.pdfFindControls(c, v)
+		// Move the same field between the two rows so typing, selection and
+		// focus survive changes to the pane width.
+		ui.Row().Key("pdf-find-row").Style(style.Align(style.Center), style.MinWidth(0),
+			style.ColumnStart(func() int {
+				if wide.Get() {
+					return 2
+				}
+				return 1
+			}),
+			style.RowStart(func() int {
+				if wide.Get() {
+					return 1
+				}
+				return 2
+			}),
+			style.Dynamic(func() style.Attr {
+				if wide.Get() {
+					return style.Padding(0, 0, 0, 3)
+				}
+				return style.Padding(0, 0, 2, 0)
+			}),
+		).Children(func() { a.pdfFindControls(v) })
+	})
+}
+
+func (a *app) pdfPageControls(p *pdfViewer) {
+	a.iconButton(iconChevronLeft(), locales.PdfPreviousPage(), false).
+		Disabled(func() bool { a.uiChanges(); return p.page == 0 }).
+		OnClick(func() { p.goPage(p.page - 1); a.changed() })
+	ui.Text(func() string {
+		a.uiChanges()
+		return fmt.Sprintf("%d / %d", p.page+1, p.info.PageCount)
+	}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), style.TextAlign(style.Center), style.MinWidth(30), style.Padding(0, 3),
+		style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }),
+	)
+	a.iconButton(iconChevronRight(), locales.PdfNextPage(), false).
+		Disabled(func() bool { a.uiChanges(); return p.page+1 >= p.info.PageCount }).
+		OnClick(func() { p.goPage(p.page + 1); a.changed() })
+	a.iconButton(iconMinus(), locales.PdfZoomOut(), false).OnClick(func() { p.zoomBy(-1); a.changed() })
+	a.barButton("pdf-fit", locales.PdfFit()).Tooltip(locales.FitToView()).OnClick(func() { p.zoomBy(0); a.changed() })
+	a.iconButton(iconPlus(), locales.PdfZoomIn(), false).OnClick(func() { p.zoomBy(1); a.changed() })
+}
+
+func (a *app) pdfFindControls(v *viewer) {
+	p := v.pdf
+	step := func(by int) { p.stepMatch(by); a.changed() }
+	ui.Row().Key("pdf-find-controls").Style(style.Grow(1), style.MinWidth(0), style.Gap(2), style.Align(style.Center)).Children(func() {
+		var input ui.Element
+		a.mediaField(func() bool { return input.Focused() }, 4).Children(func() {
+			query := ui.NewSignal(p.query)
+			in := ui.TextInputBase(query).Placeholder(locales.PdfFind())
+			p.findInput = in
+			input = a.textKeys(in.Element).Key("pdf-find").Style(style.Grow(1), style.MinWidth(12), style.FontSize(12.5)).Label(locales.PdfFind())
+			if p.wantFind {
+				p.wantFind = false
+				input.AutoFocus()
+				in.SetTextSelection(0, utf8.RuneCountInString(p.query))
+			}
+			ui.OnCleanup(func() {
+				if p.findInput == in {
+					p.findInput = nil
+				}
 			})
-		}
-	})
-}
-
-func (a *app) pdfPageControls(c *ui.Context, p *pdfViewer) {
-	if a.iconButton(c, iconChevronLeft, locales.PdfPreviousPage(), false).Disabled(p.page == 0).Clicked() {
-		p.goPage(p.page - 1)
-	}
-	ui.Text(c, fmt.Sprintf("%d / %d", p.page+1, p.info.PageCount)).FontSize(12).FontFeatures("tnum").
-		TextColor(a.pal.muted).SingleLine().TextAlign(ui.Center).MinWidth(30).Padding(0, 3)
-	if a.iconButton(c, iconChevronRight, locales.PdfNextPage(), false).Disabled(p.page+1 >= p.info.PageCount).Clicked() {
-		p.goPage(p.page + 1)
-	}
-	if a.iconButton(c, iconMinus, locales.PdfZoomOut(), false).Clicked() {
-		p.zoomBy(-1)
-	}
-	if a.barButton(c, "pdf-fit", locales.PdfFit()).Tooltip(locales.FitToView()).Clicked() {
-		p.zoomBy(0)
-	}
-	if a.iconButton(c, iconPlus, locales.PdfZoomIn(), false).Clicked() {
-		p.zoomBy(1)
-	}
-}
-
-func (a *app) pdfFindControls(c *ui.Context, v *viewer) {
-	p := v.pdf
-	ui.Row(c.Key("pdf-find-controls")).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.Center).Children(func() {
-		field := ui.Row(c).Grow(1).MinWidth(0).Height(26).Padding(0, 4, 0, 8).Gap(4).AlignItems(ui.Center).
-			Radius(5).Background(a.pal.editor).Border(1, a.pal.border).Transition(fieldFocus)
-		field.Children(func() {
-			in := a.textKeys(ui.TextInputBase(c.Key("pdf-find"), &p.query)).Bind(&p.findInput).Grow(1).MinWidth(12).
-				FontSize(12.5).Placeholder(locales.PdfFind()).Label(locales.PdfFind())
-			if in.Focused() {
-				field.Border(1, a.pal.accentDim)
-			}
-			if in.Changed() {
+			in.OnChange(func() {
+				p.query = query.Peek()
 				p.find(a)
-			}
-			if in.Submitted() {
-				p.stepMatch(enterStep(in))
-			}
-			if in.Shortcut(0, ui.KeyEscape) {
-				p.query = ""
-				p.find(a)
-				v.pane.Focus()
-			}
-			label, col := "", a.pal.muted
-			switch {
-			case p.searching:
-				label = locales.Loading()
-			case p.searchErr:
-				label, col = locales.PdfSearchError(), a.pal.dangerFg
-			case p.query != "" && len(p.results.pages) == 0:
-				label = locales.FindNoResults()
-			case len(p.results.pages) > 0:
-				label = locales.FindCount(p.hit+1, len(p.results.pages))
-			}
-			if label != "" {
-				ui.Text(c, label).FontSize(11).FontFeatures("tnum").TextColor(col).SingleLine().MaxWidth(96)
-			}
+				a.changed()
+			}).OnTextKey(func(k ui.TextKey) bool {
+				switch k.Key {
+				case ui.KeyEnter:
+					step(enterStepMods(k.Mods))
+				case ui.KeyEscape:
+					query.Set("")
+					p.query = ""
+					p.find(a)
+					v.focus()
+					a.changed()
+				default:
+					return false
+				}
+				return true
+			})
+			ui.Text(func() string {
+				a.uiChanges()
+				switch {
+				case p.searching:
+					return locales.Loading()
+				case p.searchErr:
+					return locales.PdfSearchError()
+				case p.query != "" && len(p.results.pages) == 0:
+					return locales.FindNoResults()
+				case len(p.results.pages) > 0:
+					return locales.FindCount(p.hit+1, len(p.results.pages))
+				}
+				return ""
+			}).Style(style.FontSize(11), style.FontFeatures("tnum"), style.SingleLine(true), style.MaxWidth(96),
+				style.TextColor(func() style.Color {
+					a.uiChanges()
+					if p.searchErr {
+						return a.pal.dangerFg
+					}
+					return a.pal.muted
+				}),
+			)
 		})
-		if a.iconButton(c, iconArrowUp, locales.FindPrevMatch(keyText("Shift+Enter")), false).
-			Disabled(len(p.results.pages) == 0).Clicked() {
-			p.stepMatch(-1)
-		}
-		if a.iconButton(c, iconArrowDown, locales.FindNextMatch(), false).Disabled(len(p.results.pages) == 0).Clicked() {
-			p.stepMatch(1)
-		}
+		noMatches := func() bool { a.uiChanges(); return len(p.results.pages) == 0 }
+		a.iconButton(iconArrowUp(), locales.FindPrevMatch(keyText("Shift+Enter")), false).Disabled(noMatches).OnClick(func() { step(-1) })
+		a.iconButton(iconArrowDown(), locales.FindNextMatch(), false).Disabled(noMatches).OnClick(func() { step(1) })
 	})
 }
 
-func (a *app) pdfCanvas(c *ui.Context, v *viewer) {
-	p, pal := v.pdf, a.pal
-	canvas := ui.Box(c.Key("pdf-canvas")).Bind(&v.pane).Grow(1).FillWidth().MinHeight(0).Clip().
-		Label(locales.PdfLabel(v.name())).Focusable().FocusRing(false)
-	a.takeKeys(canvas, placeViewer, p.input)
-	if p.dragging {
-		canvas.Cursor(ui.CursorGrabbing)
-	} else if p.zoom > 0 {
-		canvas.Cursor(ui.CursorGrab)
+func (a *app) pdfCanvas(v *viewer, wide *ui.Signal[bool]) {
+	p := v.pdf
+	canvas := ui.Box().Key("pdf-canvas").Style(
+		style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Overflow(style.Clip),
+		style.Cursor(func() style.CursorShape {
+			a.uiChanges()
+			switch {
+			case p.dragging:
+				return style.CursorGrabbing
+			case p.zoom > 0:
+				return style.CursorGrab
+			}
+			return style.CursorDefault
+		}),
+	).Label(locales.PdfLabel(v.name())).Focusable().FocusRing(false)
+	v.retainPane(canvas)
+	a.takeKeys(canvas, placeViewer, func(ev ui.InputEvent) bool {
+		if p.input(ev) {
+			a.changed()
+			return true
+		}
+		return false
+	})
+	canvas.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress {
+			canvas.Focus()
+		}
+		if p.pointer(ev) {
+			a.changed()
+		}
+	}).OnScroll(func(ev ui.ScrollEvent) bool {
+		if p.scroll(ev) {
+			a.changed()
+			return true
+		}
+		return false
+	}).OnPinch(func(ev ui.Pinch) {
+		if p.hasPicture() {
+			p.zoomAt(p.drawScale(float64(p.viewW), float64(p.viewH))*float64(ev.Scale), ev.X, ev.Y)
+			a.changed()
+		}
+	})
+	type layout struct {
+		size     ui.Size
+		revision uint64
 	}
-	canvas.Draw(func(pt *ui.Painter, area ui.Rect) {
-		p.viewW, p.viewH = area.W, area.H
-		p.wantRaster(a)
-		p.paint(pt, area, pal)
-	})
-	canvas.Children(func() {
-		switch {
-		case p.openErr != nil:
-			a.pdfOpenError(c, p)
-		case p.info.Locked:
-			a.pdfUnlockForm(c, v)
-		case p.session != nil && p.info.PageCount == 0:
-			a.viewEmpty(c, "file-text", locales.PdfNoPages())
-		case p.renderErr:
-			a.viewEmpty(c, "file-text", locales.PdfRenderError())
+	size := canvas.Size()
+	ui.Watch(func() layout {
+		return layout{size.Get(), a.uiChanges()}
+	}, func(next, _ layout) {
+		if a.hidesMedia() {
+			p.release()
+			canvas.Repaint()
+			return
 		}
+		p.open(a)
+		p.viewW, p.viewH = next.size.Width, next.size.Height
+		wide.Set(p.viewW >= 490)
+		p.wantRaster(a)
+		canvas.Repaint()
+	})
+	ui.OnCleanup(func() { p.dragging = false })
+	canvas.Draw(func(pt *ui.Painter, area ui.Rect) { p.paint(pt, area, a.pal) })
+	canvas.Children(func() {
+		ui.Show(func() bool { a.uiChanges(); return p.openErr != nil }, func() { a.pdfOpenError(p) })
+		ui.Show(func() bool { a.uiChanges(); return p.info.Locked }, func() { a.pdfUnlockForm(v) })
+		ui.Show(func() bool {
+			a.uiChanges()
+			return p.session != nil && !p.info.Locked && p.info.PageCount == 0
+		}, func() { a.viewEmpty("file-text", locales.PdfNoPages()) })
+		ui.Show(func() bool { a.uiChanges(); return p.renderErr }, func() { a.viewEmpty("file-text", locales.PdfRenderError()) })
 	})
 }
 
-func (a *app) pdfOpenError(c *ui.Context, p *pdfViewer) {
+func (a *app) pdfOpenError(p *pdfViewer) {
 	label, actionLabel := locales.PdfReadError(), ""
 	var action func()
 	switch {
@@ -590,43 +690,61 @@ func (a *app) pdfOpenError(c *ui.Context, p *pdfViewer) {
 			}
 		}
 	}
-	ui.Column(c).Fill().Center().Gap(8).Padding(16).Children(func() {
-		ui.Text(c, label).FontSize(13).TextColor(a.pal.muted).TextAlign(ui.Center)
-		if action != nil && a.barButton(c, "pdf-open-external", actionLabel).Clicked() {
-			action()
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(16)).Children(func() {
+		ui.Text(label).Style(style.FontSize(13), style.TextColor(a.pal.muted), style.TextAlign(style.Center))
+		if action != nil {
+			a.barButton("pdf-open-external", actionLabel).OnClick(action)
 		}
 	})
 }
 
-func (a *app) pdfUnlockForm(c *ui.Context, v *viewer) {
-	p, pal := v.pdf, a.pal
-	ui.Column(c).Fill().Center().Padding(16).Children(func() {
-		ui.Column(c).Width(280).MaxWidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconLock).FontSize(20).TextColor(pal.muted)
-			ui.Text(c, locales.PdfLocked()).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
-			field := ui.Row(c).FillWidth().Height(26).Padding(0, 8).AlignItems(ui.Center).Radius(5).
-				Background(pal.editor).Border(1, pal.border).Transition(fieldFocus)
-			field.Children(func() {
-				in := a.textKeys(ui.TextInputBase(c.Key("pdf-password"), &p.password)).
-					Password().Grow(1).MinWidth(0).Disabled(p.unlocking).FontSize(12.5).
-					Label(locales.PdfPassword()).Placeholder(locales.PdfPassword())
-				if in.Focused() {
-					field.Border(1, pal.accentDim)
-				}
-				if in.Submitted() {
-					p.unlock(a)
-				}
+func (a *app) pdfUnlockForm(v *viewer) {
+	p := v.pdf
+	password := ui.NewSignal("")
+	submit := func() {
+		p.password = password.Peek()
+		password.Set("")
+		p.unlock(a)
+		a.changed()
+	}
+	busy := func() bool { a.uiChanges(); return p.unlocking }
+	muted := func() style.Color { a.uiChanges(); return a.pal.muted }
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
+		ui.Column().Style(style.Width(280), style.MaxWidth(style.Percent(100)), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Icon(iconLock()).Style(style.FontSize(20), style.TextColor(muted))
+			ui.Text(locales.PdfLocked()).Style(style.FontSize(13), style.TextColor(muted), style.TextAlign(style.Center))
+			var input ui.Element
+			a.mediaField(func() bool { return input.Focused() }, 8).Style(style.Width(style.Fill)).Children(func() {
+				in := ui.TextInputBase(password).Password(true).Placeholder(locales.PdfPassword()).OnSubmit(submit)
+				input = a.textKeys(in.Element).Key("pdf-password").
+					Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5)).
+					Disabled(busy).Label(locales.PdfPassword())
 			})
-			if a.barButton(c, "pdf-unlock", locales.PdfUnlock()).Disabled(p.unlocking).Clicked() {
-				p.unlock(a)
-			}
-			if p.unlockErr != nil {
-				message := locales.PdfReadError()
-				if errors.Is(p.unlockErr, macos.ErrPassword) {
-					message = locales.PdfWrongPassword()
-				}
-				ui.Text(c, message).FontSize(12).TextColor(pal.dangerFg).TextAlign(ui.Center)
-			}
+			a.barButton("pdf-unlock", locales.PdfUnlock()).Disabled(busy).OnClick(submit)
+			ui.Show(func() bool { a.uiChanges(); return p.unlockErr != nil }, func() {
+				ui.Text(func() string {
+					a.uiChanges()
+					if errors.Is(p.unlockErr, macos.ErrPassword) {
+						return locales.PdfWrongPassword()
+					}
+					return locales.PdfReadError()
+				}).Style(style.FontSize(12), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.dangerFg }), style.TextAlign(style.Center))
+			})
 		})
 	})
+}
+
+// mediaField is the shared chrome for the text controls above a media viewer.
+func (a *app) mediaField(focused func() bool, right float32) ui.Element {
+	return ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Height(26), style.Padding(0, right, 0, 8), style.Gap(4), style.Align(style.Center), style.Radius(5), style.BorderWidth(1),
+		style.Background(func() style.Color { a.uiChanges(); return a.pal.editor }),
+		style.BorderColor(func() style.Color {
+			a.uiChanges()
+			if focused() {
+				return a.pal.accentDim
+			}
+			return a.pal.border
+		}),
+		fieldFocus,
+	)
 }

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
-
 	"lidelle/internal/bg"
 	"lidelle/internal/lsp"
 	"lidelle/locales"
@@ -106,12 +104,12 @@ func (a *app) closeQuickFix() {
 	}
 }
 
-func (a *app) followQuickFix(c *ui.Context, returningFocus *quickFixRequest) {
+func (a *app) followQuickFix(returningFocus *quickFixRequest) {
 	q := quickFixes[a]
 	if q == nil {
 		return
 	}
-	if !q.current(a) || q.picker == 0 && q != returningFocus && !q.target.ed.focusNext && !q.target.ed.vscroll.Focused(c) {
+	if !q.current(a) || q.picker == 0 && q != returningFocus && !q.target.ed.focusNext && !q.target.ed.area.Focused() {
 		a.closeQuickFix()
 		return
 	}

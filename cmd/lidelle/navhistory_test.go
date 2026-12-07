@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -427,7 +428,7 @@ func TestCmdPointerOverName(t *testing.T) {
 	hs.settle()
 	hand := func(want bool, what string) {
 		t.Helper()
-		if got := hs.tt.Cursor() == ui.CursorPointer; got != want {
+		if got := hs.tt.Cursor() == style.CursorPointer; got != want {
 			t.Errorf("%s: the pointer is %v", what, hs.tt.Cursor())
 		}
 	}

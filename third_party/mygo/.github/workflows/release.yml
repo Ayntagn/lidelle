@@ -23,6 +23,8 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -50,8 +52,4 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             exit 0
           fi
-          flags=()
-          if [[ $GITHUB_REF_NAME == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "MyGo ${GITHUB_REF_NAME#v}" "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "MyGo ${GITHUB_REF_NAME#v}" --latest

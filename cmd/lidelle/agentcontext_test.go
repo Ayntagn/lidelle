@@ -389,7 +389,7 @@ func TestAgentContextHorizontalScroll(t *testing.T) {
 			x, y := area.X+area.W/2, area.Y+editorPadY+a.font.lineH/2
 			tt.Scroll(x, y, 120, 0)
 			hs.settle()
-			initialX := d.hscroll.X
+			initialX := d.hscroll.X()
 			if !wrap && initialX <= 0 {
 				t.Fatal("source did not scroll horizontally")
 			}
@@ -399,8 +399,8 @@ func TestAgentContextHorizontalScroll(t *testing.T) {
 			if v == nil {
 				t.Fatal("no inline source layout")
 			}
-			if v.scroll.X != initialX {
-				t.Fatalf("draft lost source horizontal offset: %v -> %v", initialX, v.scroll.X)
+			if v.scroll.X() != initialX {
+				t.Fatalf("draft lost source horizontal offset: %v -> %v", initialX, v.scroll.X())
 			}
 			card, ok := tt.Find(locales.ReviewCommentLabel())
 			if !ok {
@@ -421,10 +421,10 @@ func TestAgentContextHorizontalScroll(t *testing.T) {
 			tt.Scroll(x, y, 120, 0)
 			hs.settle()
 			if wrap {
-				if v.scroll.X != 0 || v.scroll.MaxX != 0 {
+				if v.scroll.X() != 0 || v.scroll.MaxX() != 0 {
 					t.Fatalf("wrapped source scrolls sideways: %+v", v.scroll)
 				}
-			} else if v.scroll.MaxX <= 0 || v.scroll.X <= initialX {
+			} else if v.scroll.MaxX() <= 0 || v.scroll.X() <= initialX {
 				t.Fatalf("draft source cannot scroll sideways: %+v", v.scroll)
 			}
 			if gutter() != beforeGutter {
@@ -435,8 +435,8 @@ func TestAgentContextHorizontalScroll(t *testing.T) {
 				t.Fatalf("horizontal scrolling moved the card: %+v -> %+v", card, after)
 			}
 			hs.key(0, ui.KeyEscape)
-			if d.hscroll.X != initialX {
-				t.Fatalf("returning to source lost its horizontal offset: %v -> %v", initialX, d.hscroll.X)
+			if d.hscroll.X() != initialX {
+				t.Fatalf("returning to source lost its horizontal offset: %v -> %v", initialX, d.hscroll.X())
 			}
 		})
 	}

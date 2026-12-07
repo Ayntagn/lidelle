@@ -14,12 +14,13 @@ import (
 // work tree. Shared editor services are reached explicitly through app;
 // no window Git commands can be promoted onto a repository controller.
 type gitContext struct {
-	app       *app
-	git       *gitState
-	identity  *git.Repo
-	scm       *scmState
-	expanded  *bool // nil uses the default: expand repositories with changes
-	changesUI *scmState
+	app         *app
+	git         *gitState
+	identity    *git.Repo
+	scm         *scmState
+	expanded    *bool // nil uses the default: expand repositories with changes
+	changesUI   *scmState
+	changesView *gitContext
 }
 
 type repositoryState struct {
@@ -30,7 +31,7 @@ type repositoryState struct {
 	scan    bg.Refresher[repoScan]
 	scans   int
 	picker  repositoryPicker
-	changes ui.ListState
+	changes *ui.ListElement[repositoryChangeRow, string]
 	row     int
 	cursor  string // pending row key when a diff chooses a changed file
 }
@@ -295,14 +296,16 @@ func (a *gitContext) relativeRoot() string {
 	return rel
 }
 
-func (a *app) branchPickerView(c *ui.Context) {
-	ctx := a.repositoryForRoot(a.branches.repoRoot)
-	ctx.branchPickerView(c)
+func (a *app) branchPickerView() {
+	ui.Show(func() bool { a.uiChanges(); return a.branches.open }, func() {
+		a.repositoryForRoot(a.branches.repoRoot).branchPickerView()
+	})
 }
 
-func (a *app) worktreePickerView(c *ui.Context) {
-	ctx := a.repositoryForRoot(a.worktrees.repoRoot)
-	ctx.worktreePickerView(c)
+func (a *app) worktreePickerView() {
+	ui.Show(func() bool { a.uiChanges(); return a.worktrees.open }, func() {
+		a.repositoryForRoot(a.worktrees.repoRoot).worktreePickerView()
+	})
 }
 
 // Diff tabs and their actions retain their repository when the history

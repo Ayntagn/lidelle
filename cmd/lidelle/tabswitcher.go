@@ -4,17 +4,17 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
 )
 
 type tabSwitcher struct {
-	tabs       []*colTab
-	selected   int
-	control    bool
-	revealNext bool
-	scroll     ui.ScrollState
+	tabs     []*colTab
+	selected int
+	control  bool
+	scroll   *ui.ScrollState
 }
 
 func (a *app) usedTab(t *colTab) {
@@ -40,11 +40,10 @@ func (a *app) switchRecentTab(by int) {
 		if at < 0 && by < 0 {
 			at = 0
 		}
-		a.tabSwitch = &tabSwitcher{tabs: tabs, selected: at}
+		a.tabSwitch = &tabSwitcher{tabs: tabs, selected: at, scroll: ui.NewScrollState()}
 	}
 	s := a.tabSwitch
 	s.selected = (s.selected + by + len(s.tabs)) % len(s.tabs)
-	s.revealNext = true
 	a.invalidate()
 }
 
@@ -58,64 +57,70 @@ func (a *app) chooseRecentTab(t *colTab) {
 	a.invalidate()
 }
 
-func (a *app) tabSwitcherView(c *ui.Context) {
-	s := a.tabSwitch
-	if s == nil {
-		return
-	}
-	selected := s.tabs[s.selected]
-	if s.control && c.Modifiers()&ui.Ctrl == 0 {
-		a.post(func() { a.chooseRecentTab(selected) })
-		return
-	}
-	s.control = s.control || c.Modifiers()&ui.Ctrl != 0
-	p := a.pal
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
-		back.Children(func() {
-			box := a.floating(c, ui.Column(c.Key("recent-tabs")).Width(440).MaxWidthPercent(92).
-				Margin(titleBarH+8, 0, 0, 0).Radius(10), true).Clip().Role(ui.RoleDialog).Label(locales.RecentTabs())
-			a.takeKeys(box.Focusable().FocusRing(false).AutoFocus(), placeNone, nil)
-			box.Children(func() {
-				ui.Text(c, locales.RecentTabs()).FontSize(12).FontWeight(600).TextColor(p.muted).Padding(8, 12)
-				ui.Scroll(c.Key("tab-switch-rows")).TrackScroll(&s.scroll).MaxHeight(280).Padding(4, 6, 6, 6).Children(func() {
-					for i, t := range s.tabs {
-						row := ui.ButtonBase(c.Key(t.id)).Height(26).Padding(0, 8).Radius(5).AlignItems(ui.Center).
-							Justify(ui.Start).Gap(8).Label(t.name()).Selected(i == s.selected).Transition(hoverFade)
-						if i == s.selected {
-							row.Background(p.active)
-							if s.revealNext {
-								row.ScrollIntoView()
-							}
-						} else if row.Hovered() {
-							row.Background(p.hover)
-						}
-						if row.Clicked() {
-							a.post(func() { a.chooseRecentTab(t) })
-						}
-						row.Children(func() {
-							a.pickMark(c, i == s.selected)
-							ui.Text(c, t.name()).FontSize(13).SingleLine().Shrink(0).TextColor(p.text)
-							if path := t.path(); path != "" {
-								ui.Text(c, a.relOrPath(path)).FontSize(11).SingleLine().TextColor(p.muted)
-							}
-						})
-					}
-					s.revealNext = false
-				})
+func (a *app) tabSwitcherView() {
+	ui.DynamicOn(func() *tabSwitcher { a.uiChanges(); return a.tabSwitch }, func(s *tabSwitcher) {
+		if s != nil {
+			a.tabSwitcherSheet(s)
+		}
+	})
+}
+
+func (a *app) tabSwitcherSheet(s *tabSwitcher) {
+	c, p := ui.Current(), a.pal
+	ui.Watch(func() bool { return c.Modifiers()&ui.Ctrl != 0 }, func(held, _ bool) {
+		if s.control && !held {
+			a.post(func() {
+				if a.tabSwitch == s {
+					a.chooseRecentTab(s.tabs[s.selected])
+				}
 			})
-			next := !a.keyBound(ui.Ctrl, ui.KeyTab) && !a.keys.Removes(commandNames("go.mruNext")...) && back.OverlayShortcut(ui.Ctrl, ui.KeyTab)
-			prev := !a.keyBound(ui.Ctrl|ui.Shift, ui.KeyTab) && !a.keys.Removes(commandNames("go.mruPrevious")...) && back.OverlayShortcut(ui.Ctrl|ui.Shift, ui.KeyTab)
-			switch {
-			case box.PressedOutside(), back.OverlayShortcut(0, ui.KeyEscape):
-				a.post(func() { a.chooseRecentTab(nil) })
-			case back.OverlayShortcut(0, ui.KeyEnter):
-				a.post(func() { a.chooseRecentTab(selected) })
-			case next, back.OverlayShortcut(0, ui.KeyDown):
-				a.switchRecentTab(1)
-			case prev, back.OverlayShortcut(0, ui.KeyUp):
-				a.switchRecentTab(-1)
+		}
+		s.control = held
+	})
+	choose := func(t *colTab) { a.chooseRecentTab(t); a.changed() }
+	a.modalSheet(func() bool { choose(nil); return true }, func(box ui.Element) {
+		box.Key("recent-tabs").Style(style.Width(440), style.Overflow(style.Clip)).Label(locales.RecentTabs()).Focusable().FocusRing(false).AutoFocus()
+		a.takeKeys(box, placeNone, func(ev ui.InputEvent) bool {
+			if ev.Kind != ui.InputKeyDown {
+				return false
 			}
+			switch {
+			case ev.Key == ui.KeyEnter && ev.Mods == 0:
+				choose(s.tabs[s.selected])
+			case ev.Key == ui.KeyDown && ev.Mods == 0:
+				a.switchRecentTab(1)
+			case ev.Key == ui.KeyUp && ev.Mods == 0:
+				a.switchRecentTab(-1)
+			case ev.Key == ui.KeyTab && ev.Mods == ui.Ctrl && !a.keyBound(ev.Mods, ev.Key) && !a.keys.Removes(commandNames("go.mruNext")...):
+				a.switchRecentTab(1)
+			case ev.Key == ui.KeyTab && ev.Mods == ui.Ctrl|ui.Shift && !a.keyBound(ev.Mods, ev.Key) && !a.keys.Removes(commandNames("go.mruPrevious")...):
+				a.switchRecentTab(-1)
+			default:
+				return false
+			}
+			a.changed()
+			return true
+		})
+		box.Children(func() {
+			ui.Text(locales.RecentTabs()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.muted), style.Padding(8, 12))
+			ui.ScrollView().Key("tab-switch-rows").TrackScroll(s.scroll).Style(style.MaxHeight(280), style.Padding(4, 6, 6, 6)).Children(func() {
+				for i, t := range s.tabs {
+					on := func() bool { a.uiChanges(); return s.selected == i }
+					a.pickerOption(t.id, t.name(), on, func(_ ui.Modifiers) { choose(t) }, func() {
+						ui.Text(t.name()).Style(style.FontSize(13), style.SingleLine(true), style.NoShrink(true), style.TextColor(p.text))
+						if path := t.path(); path != "" {
+							ui.Text(a.relOrPath(path)).Style(style.FontSize(11), style.SingleLine(true), style.TextColor(p.muted))
+						}
+					}).Style(style.Height(26), style.Padding(0, 8), style.Gap(8), style.Radius(5),
+						style.Dynamic(func() style.Attr {
+							if on() {
+								return style.Background(p.active)
+							}
+							return style.Of()
+						}),
+					).Selected(on)
+				}
+			})
 		})
 	})
 }

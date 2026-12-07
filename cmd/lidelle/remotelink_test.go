@@ -8,8 +8,6 @@ import (
 	"lidelle/internal/remote"
 	"lidelle/internal/settings"
 	"lidelle/locales"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // TestRemoteLinkShows: the banner and the status bar of a remote folder
@@ -82,7 +80,7 @@ func TestRemoteRefusedShows(t *testing.T) {
 	w.Folder = remote.Path("refused.invalid", "/srv/app")
 	a := newApp(&fakeHost{}, s, w)
 	t.Cleanup(a.shutdown)
-	hs := &harness{t: t, a: a, h: &fakeHost{}, tt: ui.NewTester(a.view, 1200, 760), root: w.Folder}
+	hs := &harness{t: t, a: a, h: &fakeHost{}, tt: newUITester(a.view, 1200, 760), root: w.Folder}
 	hs.until("the refusal", func() bool { return a.link.why != nil })
 	hs.settle()
 	for _, s := range []string{locales.RemoteRefused("refused.invalid"), locales.RemoteTryAgain(), locales.RemoteDisconnectedTip("refused.invalid")} {

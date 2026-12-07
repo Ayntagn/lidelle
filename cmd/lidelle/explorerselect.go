@@ -11,13 +11,8 @@ import (
 
 // explorerRowOf returns the row of the explorer showing path, -1 for none.
 func (a *app) explorerRowOf(path string) int {
-	if path == "" {
-		return -1
-	}
-	for i := range a.files.Rows() {
-		if a.files.Item(i) == path {
-			return i
-		}
+	if i, ok := a.files.indices[path]; ok {
+		return i
 	}
 	return -1
 }
@@ -32,7 +27,7 @@ func (a *app) selectExplorerRow(i int, mods ui.Modifiers) {
 	if i < 0 || i >= a.files.Rows() {
 		return
 	}
-	sel, path, cur := &a.explorerSel, a.files.Item(i), a.explorerChoice()
+	sel, path, cur := a.explorerSel, a.files.Item(i), a.explorerChoice()
 	anchor := -1
 	if sel.Len() > 0 {
 		anchor = a.explorerRowOf(a.explorerAnchor)
@@ -58,7 +53,7 @@ func (a *app) selectExplorerRow(i int, mods ui.Modifiers) {
 		}
 		// Taken out, the choice stays, or goes to the nearest row still
 		// chosen.
-		sel.Remove(path)
+		sel.Delete(path)
 		from := i
 		i = -1
 		if sel.Has(cur) {
@@ -90,7 +85,7 @@ func (a *app) selectExplorerRow(i int, mods ui.Modifiers) {
 // still shows, as folders close, files go, and a compact row takes another
 // last folder; fewer than two left, the row chosen is chosen alone.
 func (a *app) pruneExplorerSelection(view explorerTree) {
-	sel := &a.explorerSel
+	sel := a.explorerSel
 	if sel.Len() == 0 {
 		return
 	}
@@ -119,7 +114,7 @@ func (a *app) pruneExplorerSelection(view explorerTree) {
 		return ""
 	}
 	var keep []string
-	for path := range sel.All() {
+	for _, path := range sel.PeekKeys() {
 		if row := shown(path); row != "" {
 			keep = append(keep, row)
 		} else if a.tree.Loading(remote.Dir(path)) {
@@ -128,10 +123,7 @@ func (a *app) pruneExplorerSelection(view explorerTree) {
 			keep = append(keep, path)
 		}
 	}
-	sel.Clear()
-	for _, path := range keep {
-		sel.Add(path)
-	}
+	sel.Replace(keep...)
 	a.explorerAnchor = shown(a.explorerAnchor)
 	if sel.Len() < 2 {
 		sel.Clear()
@@ -140,7 +132,7 @@ func (a *app) pruneExplorerSelection(view explorerTree) {
 	if !sel.Has(a.files.Item(a.fileRow)) {
 		// The row chosen closed or went: the last row chosen takes its place.
 		last := -1
-		for path := range sel.All() {
+		for _, path := range sel.PeekKeys() {
 			if i, ok := rows[path]; ok {
 				last = max(last, i)
 			}
@@ -186,13 +178,10 @@ func (a *app) explorerSelectionMoved(path, to string) {
 		return
 	}
 	var moved []string
-	for p := range a.explorerSel.All() {
+	for _, p := range a.explorerSel.PeekKeys() {
 		moved = append(moved, movedPath(p, path, to))
 	}
-	a.explorerSel.Clear()
-	for _, p := range moved {
-		a.explorerSel.Add(p)
-	}
+	a.explorerSel.Replace(moved...)
 	a.explorerAnchor = movedPath(a.explorerAnchor, path, to)
 }
 
@@ -209,60 +198,27 @@ func movedPath(p, path, to string) string {
 	return p
 }
 
-// explorerSelectionDraw paints a row chosen with others as the list
-// paints the row chosen, across the row's arrow and indentation, which r,
-// the box of the row's content depth deep, leaves out.
-func (a *app) explorerSelectionDraw(pt *ui.Painter, r ui.Rect, depth int) {
-	th := pt.Theme()
-	arrow, gap, pad := th.Space(4), th.Space(1), th.Space(2)
-	left := r.X - arrow - gap
-	if depth > 0 {
-		left -= float32(depth)*treeStep + gap
+func (a *app) shiftExplorerChoice(key ui.Key) bool {
+	n, to := a.files.Rows(), a.fileRow
+	switch key {
+	case ui.KeyUp:
+		to--
+	case ui.KeyDown:
+		to++
+	case ui.KeyHome:
+		to = 0
+	case ui.KeyEnd:
+		to = n - 1
+	default:
+		return false
 	}
-	left -= pad
-	pt.Fill(ui.Rect{X: left, Y: r.Y - gap, W: r.X + r.W + pad - left, H: r.H + 2*gap}, a.pal.active, th.Radius)
-}
-
-// explorerSelectionInput takes what chooses several rows in a frame of the
-// explorer: a row Shift or Cmd clicked, with mods, which gives the tree
-// the keyboard; Shift with Up, Down, Home and End, from the anchor; and a
-// row dragged, which alone moves, and so is chosen alone. The list's own
-// keys and a plain click choose a row alone.
-func (a *app) explorerSelectionInput(out ui.Element, view explorerTree, picked string, mods ui.Modifiers, dragged string) {
-	if out.Changed() {
-		a.clearExplorerSelection()
+	if to = max(0, min(to, n-1)); to != a.fileRow || a.fileRow < 0 {
+		a.selectExplorerRow(to, ui.Shift)
+		a.files.choice.Set(a.explorerChoice())
+		a.files.List.ScrollTo(to, 0)
+		a.changed()
 	}
-	if picked != "" {
-		a.selectExplorerRow(a.explorerRowOf(picked), mods)
-		a.filesView.Focus()
-	}
-	for _, k := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd} {
-		if !out.Shortcut(ui.Shift, k) {
-			continue
-		}
-		n, to := a.files.Rows(), a.fileRow
-		switch k {
-		case ui.KeyUp:
-			to--
-		case ui.KeyDown:
-			to++
-		case ui.KeyHome:
-			to = 0
-		case ui.KeyEnd:
-			to = n - 1
-		}
-		if to = max(0, min(to, n-1)); to != a.fileRow || a.fileRow < 0 {
-			a.selectExplorerRow(to, ui.Shift)
-			a.files.List.ScrollIntoView(to)
-		}
-	}
-	if dragged != "" && a.explorerSel.Len() > 0 {
-		a.clearExplorerSelection()
-		if i := a.explorerRowOf(dragged); i >= 0 {
-			a.fileRow = i
-		}
-	}
-	a.pruneExplorerSelection(view)
+	return true
 }
 
 // joinPaths is each of paths as as says, one a line.

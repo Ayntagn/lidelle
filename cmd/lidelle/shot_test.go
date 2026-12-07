@@ -48,7 +48,7 @@ func TestShotSticky(t *testing.T) {
 		i := strings.Index(string(src), "for _, w := range deco.words")
 		at := len([]rune(string(src)[:i]))
 		hs.place(d, at, at)
-		d.vscroll.Y = editorPadY + float32(d.buf.Snapshot().LineAt(at)-8)*hs.a.font.lineH
+		d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+float32(d.buf.Snapshot().LineAt(at)-8)*hs.a.font.lineH)
 		hs.settle()
 		name := "sticky-light"
 		if dark {
@@ -122,13 +122,13 @@ func TestShotSelectionShape(t *testing.T) {
 		hs.a.openFile(hs.path("editor.go"), true)
 		hs.settle()
 		d := hs.a.activeEditor()
-		d.vscroll.Focus()
+		d.area.Focus()
 		i := strings.Index(string(src), "func (f codeFont) width")
 		j := strings.Index(string(src), "// afterTab returns")
 		a0 := len([]rune(string(src)[:i])) + 5
 		a1 := len([]rune(string(src)[:j])) + 12
 		hs.place(d, a0, a1)
-		d.vscroll.Y = editorPadY + float32(d.buf.Snapshot().LineAt(a0)-12)*hs.a.font.lineH
+		d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+float32(d.buf.Snapshot().LineAt(a0)-12)*hs.a.font.lineH)
 		hs.settle()
 		name := "selection-shape-light"
 		if dark {

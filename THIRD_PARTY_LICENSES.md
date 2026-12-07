@@ -1,7 +1,7 @@
 # Third-party licenses
 
 - The editor is based on code by chencheng. [Original MIT notice](LICENSE)
-- MyGo provides the native UI and build tools. This build pins the sorrycc fork at `d676998a08e6`. [MyGo LICENSE](https://github.com/sorrycc/mygo/blob/d676998a08e6/LICENSE)
+- MyGo v1.0.0-beta.2 provides the native UI and build tools. Lidelle's pseudo-terminal adapter and program status tracking derive from MyGo. [MyGo LICENSE](https://github.com/egoist/mygo/blob/5a4a5d184b8baa1fe4917e4c28d6000d839cf873/LICENSE)
 - Mojian inspired the Zoom Pane interaction. [Mojian LICENSE](https://github.com/ox0pine/mojian/blob/538bce0edf80ddc756aaad5c64d81deb15874b0b/LICENSE)
 - Lidelle's interface uses Lucide icons, including icons derived from Feather. [Lucide LICENSE](https://github.com/lucide-icons/lucide/blob/main/LICENSE) · [Feather LICENSE](https://github.com/feathericons/feather/blob/master/LICENSE)
 

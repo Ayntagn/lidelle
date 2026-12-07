@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/keymap"
@@ -24,7 +25,7 @@ type prefsHarness struct {
 	*harness
 	m  *lidelle
 	w  *prefsWindow
-	pt *ui.Tester
+	pt *appTester
 	// c is the window's Context, for its handles.
 	c *ui.Context
 }
@@ -55,9 +56,10 @@ func prefsOn(hs *harness) *prefsHarness {
 	w := newPrefsWindow(m)
 	m.prefs = w
 	ph := &prefsHarness{harness: hs, m: m, w: w}
-	ph.pt = ui.NewTester(func(c *ui.Context) {
+	ph.pt = newUITester(func() {
+		c := ui.Current()
 		ph.c = c
-		w.view(c)
+		w.view()
 	}, 940, 680)
 	ph.pt.SetDark(hs.dark)
 	ph.frames()
@@ -66,6 +68,7 @@ func prefsOn(hs *harness) *prefsHarness {
 
 // frames draws the settings window as long as its palette takes to fade.
 func (ph *prefsHarness) frames() {
+	ph.w.changed()
 	for range 20 {
 		step(ph.pt)
 	}
@@ -172,11 +175,14 @@ func TestPrefsSet(t *testing.T) {
 	if ph.m.s.Vim {
 		t.Error("the menu left vim on")
 	}
-	ph.w.set("wordWrap", json.RawMessage(`"x"`))
-	if len(ph.w.errors) == 0 {
-		t.Error("set a value of the wrong type")
-	}
+	bad := json.RawMessage(`"x"`)
+	expected := settings.Default().Prefs
+	err := expected.Set("wordWrap", bad)
+	ph.w.set("wordWrap", bad)
 	ph.frames()
+	if err == nil || !ph.pt.HasText(err.Error()) {
+		t.Error("the invalid preference did not report its error")
+	}
 }
 
 // A folder's .lidelle/settings.json chooses for its window, over the
@@ -385,15 +391,12 @@ func TestPrefsRecordDialog(t *testing.T) {
 	for range 2 {
 		k.record(save)
 		step(ph.pt)
-		if !k.shown {
-			t.Fatal("the dialog did not show")
-		}
 		if _, ok := ph.pt.Find("Keys for Save"); !ok {
 			t.Fatal("no dialog")
 		}
 		ph.pt.Key(0, ui.KeyEscape)
 		ph.frames()
-		if k.recording != nil || k.shown {
+		if k.recording != nil || ph.pt.HasText("Keys for Save") {
 			t.Fatal("Escape left the dialog")
 		}
 	}
@@ -436,7 +439,10 @@ func TestPrefsResetUndo(t *testing.T) {
 	if ph.a.folderPrefs.f.Has("vim") {
 		t.Fatal("the folder still chooses vim")
 	}
-	w.notes[len(w.notes)-1].OnAction()
+	ph.frames()
+	if err := ph.pt.Click("Undo"); err != nil {
+		t.Fatal(err)
+	}
 	if !ph.a.folderPrefs.f.Has("vim") || string(ph.a.folderPrefs.f.Raw("vim")) != "true" {
 		t.Errorf("the folder chooses %s", ph.a.folderPrefs.f.Raw("vim"))
 	}
@@ -681,7 +687,7 @@ func TestPrefsKeysKeyboard(t *testing.T) {
 	ph.frames()
 	ph.pt.Key(0, ui.KeyDown)
 	ph.frames()
-	if !k.listH.Focused(ph.c) {
+	if !k.listH.Focused() {
 		t.Fatal("Down left the list")
 	}
 	ph.pt.Key(0, ui.KeyDown)
@@ -696,7 +702,7 @@ func TestPrefsKeysKeyboard(t *testing.T) {
 	}
 	ph.pt.Key(0, ui.KeyEscape)
 	ph.frames()
-	if !k.listH.Focused(ph.c) {
+	if !k.listH.Focused() {
 		t.Fatal("the list did not take the keyboard back")
 	}
 	ph.pt.Key(0, ui.KeyBackspace)
@@ -711,7 +717,7 @@ func TestPrefsKeysKeyboard(t *testing.T) {
 	}
 	ph.pt.Key(0, ui.KeyLeft)
 	ph.frames()
-	if !w.sectionsH.Focused(ph.c) {
+	if !w.sectionsH.Focused() {
 		t.Fatal("Left left the sections")
 	}
 	ph.pt.Key(0, ui.KeyUp)
@@ -723,7 +729,7 @@ func TestPrefsKeysKeyboard(t *testing.T) {
 	// search.
 	ph.pt.Key(0, ui.KeyRight)
 	ph.frames()
-	if w.sectionsH.Focused(ph.c) {
+	if w.sectionsH.Focused() {
 		t.Error("Right stayed in the sections")
 	}
 	ph.m.run("edit.find", w.win)
@@ -768,7 +774,8 @@ func TestPrefsFontPicker(t *testing.T) {
 		t.Fatalf("chose %q", ph.m.s.FontFamily)
 	}
 	// Typing filters the fonts, and applies as Enter is pressed.
-	w.firstH.SelectAll()
+	w.firstH.Focus()
+	ph.pt.Key(ui.Cmd, ui.KeyA)
 	ph.frames()
 	ph.pt.Type("Iosevka, mono")
 	ph.frames()
@@ -780,7 +787,8 @@ func TestPrefsFontPicker(t *testing.T) {
 	if ph.m.s.FontFamily != "Iosevka, mono" {
 		t.Errorf("Enter applied %q", ph.m.s.FontFamily)
 	}
-	w.firstH.SelectAll()
+	w.firstH.Focus()
+	ph.pt.Key(ui.Cmd, ui.KeyA)
 	ph.frames()
 	ph.pt.Type("studio")
 	ph.frames()
@@ -793,7 +801,8 @@ func TestPrefsFontPicker(t *testing.T) {
 	}
 	// A font chosen after some typing is the one that stays, as the page
 	// goes.
-	w.firstH.SelectAll()
+	w.firstH.Focus()
+	ph.pt.Key(ui.Cmd, ui.KeyA)
 	ph.frames()
 	ph.pt.Type("Mon")
 	ph.frames()
@@ -831,7 +840,7 @@ func TestPrefsFontPickerMonospacedOnly(t *testing.T) {
 				{Name: "Sample Serif"},
 			})
 			ph.frames()
-			w.firstH.Focus(ph.c)
+			w.firstH.Focus()
 			ph.frames()
 			key := func(mods ui.Modifiers, k ui.Key) {
 				ph.pt.Key(mods, k)
@@ -855,7 +864,8 @@ func TestPrefsFontPickerMonospacedOnly(t *testing.T) {
 			if !w.monospacedFontsOnly || ph.pt.HasText(sample) || !ph.pt.HasText("Sample Mono") {
 				t.Fatalf("incorrect filtered list: %q", ph.pt.Texts())
 			}
-			w.firstH.SelectAll()
+			w.firstH.Focus()
+			ph.pt.Key(ui.Cmd, ui.KeyA)
 			ph.frames()
 			ph.pt.Type("studio")
 			ph.frames()
@@ -894,7 +904,7 @@ func TestPrefsFontPickerLongList(t *testing.T) {
 	}
 	w.families = visibleFontNames(families)
 	ph.frames()
-	w.firstH.Focus(ph.c)
+	w.firstH.Focus()
 	ph.frames()
 	ph.pt.Key(0, ui.KeyUp)
 	ph.frames()
@@ -991,15 +1001,16 @@ func TestPrefsIdle(t *testing.T) {
 		ph.pt.SetPreferences(ui.Preferences{ReduceMotion: reduce})
 		for _, sec := range append(slices.Clone(settings.Categories), prefsShortcuts) {
 			ph.w.section = sec
+			ph.w.changed()
 			step(ph.pt)
-			if !reduce && !ph.pt.FramePending() {
+			if !reduce && !ph.pt.FrameRequested() {
 				t.Errorf("%s rose in without frames", sec)
 			}
 			for range 60 {
 				step(ph.pt)
 			}
-			if ph.pt.FramePending() {
-				t.Errorf("%s keeps drawing (less motion %v)", sec, reduce)
+			if ph.pt.FrameRequested() {
+				t.Errorf("%s keeps drawing (less motion %v, animating %v, timers %d)", sec, reduce, ph.pt.Animating(), ph.pt.Timers())
 			}
 		}
 	}
@@ -1112,11 +1123,11 @@ func TestPrefsResetHoldsStill(t *testing.T) {
 // The search marks the words it looks for in what it finds, whatever
 // their case, and a search that finds nothing offers to clear it.
 func TestPrefsSearchMarks(t *testing.T) {
-	col, hit := ui.RGB(1, 1, 1), ui.RGB(2, 2, 2)
+	col, hit := style.RGB(1, 1, 1), style.RGB(2, 2, 2)
 	texts := func(spans []ui.Span) (out []string) {
 		for _, sp := range spans {
 			mark := ""
-			if sp.Background == hit {
+			if style.Resolve(sp.Style).Background() == hit {
 				mark = "*"
 			}
 			out = append(out, mark+sp.Text)
@@ -1179,15 +1190,16 @@ func TestPrefsJumpGlows(t *testing.T) {
 		ph.pt.SetPreferences(ui.Preferences{ReduceMotion: reduce})
 		ph.w.jump, ph.w.jumpAt = "fontSize", ph.pt.Now()
 		ph.w.section = settings.CatFonts
+		ph.w.changed()
 		step(ph.pt)
-		if ph.w.jump == "" || !ph.pt.FramePending() {
+		if ph.w.jump == "" || !ph.pt.FrameRequested() {
 			t.Errorf("the row does not glow (less motion %v)", reduce)
 		}
 		ph.pt.Advance(motionGlow)
 		for range 30 {
 			step(ph.pt)
 		}
-		if ph.w.jump != "" || ph.pt.FramePending() {
+		if ph.w.jump != "" || ph.pt.FrameRequested() {
 			t.Errorf("the row glows on (less motion %v)", reduce)
 		}
 	}
@@ -1208,14 +1220,14 @@ func TestPrefsEscapeToSidebar(t *testing.T) {
 	} {
 		w.section, w.query = tc.section, tc.query
 		ph.frames()
-		w.firstH.Focus(ph.c)
+		w.firstH.Focus()
 		ph.frames()
-		if !w.firstH.Focused(ph.c) {
+		if !w.firstH.Focused() {
 			t.Fatalf("%s %q: the first control did not take the keyboard", tc.section, tc.query)
 		}
 		ph.pt.Key(0, ui.KeyEscape)
 		ph.frames()
-		if tc.query == "" && !w.sectionsH.Focused(ph.c) {
+		if tc.query == "" && !w.sectionsH.Focused() {
 			t.Errorf("%s: Escape left the sections without the keyboard", tc.section)
 		}
 		if tc.query != "" && (!ph.pt.Focused(locales.PrefsSearch()) || w.query != tc.query) {

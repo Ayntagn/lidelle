@@ -33,8 +33,8 @@ import (
 // typed functions for the keys of an app's catalog, which register it
 // (Register), so that an app rarely uses a Catalog itself.
 //
-// A Catalog reads the file of a language on first use and parses messages
-// as they are requested. It is safe for concurrent use.
+// A Catalog reads the file of a language when it first formats a message
+// in it, and keeps it. It is safe for concurrent use.
 type Catalog struct {
 	source    string
 	namespace string // of a library's catalog
@@ -68,8 +68,7 @@ type langMsgs struct {
 	fsys fs.FS
 	file string
 	once sync.Once
-	raw  map[string]string
-	msgs sync.Map // message key to *Message, including nil for invalid messages
+	msgs map[string]*Message
 }
 
 // langs returns the languages of the catalog, source first.
@@ -90,11 +89,12 @@ type candidates struct {
 // a file that does not, is left out, and its keys fall back as missing ones
 // do: `mygo generate` and `mygo i18n check` report them.
 func NewCatalog(fsys fs.FS, source string) (*Catalog, error) {
-	linkTimes()
+	linkFormats()
 	return newCatalog(fsys, source)
 }
 
-// newCatalog is NewCatalog without linking the formatting of dates.
+// newCatalog is NewCatalog without linking the formatting of dates and
+// amounts.
 func newCatalog(fsys fs.FS, source string) (*Catalog, error) {
 	src := Normalize(source)
 	if src == "" || IsPseudo(src) {
@@ -198,12 +198,13 @@ func (c *Catalog) Add(fsys fs.FS) error {
 // app, then to the library's. A library's catalog is not registered: the
 // languages an app ships are its own.
 func NewLibraryCatalog(fsys fs.FS, source, namespace string) (*Catalog, error) {
-	linkTimes()
+	linkFormats()
 	return newLibraryCatalog(fsys, source, namespace)
 }
 
 // newLibraryCatalog is NewLibraryCatalog without linking the formatting
-// of dates, for MyGo's own strings (internal/i18nlink), which have none.
+// of dates and amounts, for MyGo's own strings (internal/i18nlink), which
+// have none.
 func newLibraryCatalog(fsys fs.FS, source, namespace string) (*Catalog, error) {
 	if namespace == "" || strings.ContainsAny(namespace, ".@ ") {
 		return nil, fmt.Errorf("i18n: %q is not a namespace", namespace)
@@ -282,11 +283,7 @@ func (c *Catalog) Message(locale, key string) (m *Message, lang string, ok bool)
 // lookup finds the message of key for locale among the catalog's and,
 // for a library's, the overrides of the registered catalogs.
 func (c *Catalog) lookup(locale, key string) (*Message, string, bool) {
-	local := [...]lookupSource{{c, ""}}
-	sources := local[:]
-	if c.namespace != "" {
-		sources = c.sources()
-	}
+	sources := c.sources()
 	for _, tag := range c.candidates(locale, sources) {
 		for _, s := range sources {
 			if m := s.catalog.message(tag, s.prefix+key); m != nil {
@@ -307,6 +304,9 @@ type lookupSource struct {
 // sources returns the catalogs a key of c is looked up in: c, after the
 // registered catalogs for a library's.
 func (c *Catalog) sources() []lookupSource {
+	if c.namespace == "" {
+		return []lookupSource{{c, ""}}
+	}
 	var out []lookupSource
 	for _, r := range registered() {
 		out = append(out, lookupSource{r, c.namespace + "."})
@@ -372,22 +372,13 @@ func (c *Catalog) message(tag, key string) *Message {
 	if l == nil {
 		return nil
 	}
-	l.once.Do(func() { l.raw = l.load() })
-	if m, ok := l.msgs.Load(key); ok {
-		return m.(*Message)
-	}
-	source, ok := l.raw[key]
-	if !ok {
-		return nil
-	}
-	m, _ := parseMessage(source)
-	cached, _ := l.msgs.LoadOrStore(key, m)
-	return cached.(*Message)
+	l.once.Do(func() { l.msgs = l.load() })
+	return l.msgs[key]
 }
 
-// load keeps the sources of messages in a language. Metadata and the JSON
-// parse buffers can go as soon as the file has been read.
-func (l *langMsgs) load() map[string]string {
+// load reads the messages of a language. A message that does not parse is
+// left out, as mygo generate reports it: its key falls back.
+func (l *langMsgs) load() map[string]*Message {
 	data, err := fs.ReadFile(l.fsys, path.Clean(l.file))
 	if err != nil {
 		return nil
@@ -396,7 +387,7 @@ func (l *langMsgs) load() map[string]string {
 	if json.Unmarshal(data, &raw) != nil {
 		return nil
 	}
-	msgs := make(map[string]string)
+	msgs := make(map[string]*Message, len(raw))
 	for key, v := range raw {
 		if strings.HasPrefix(key, "@") {
 			continue
@@ -405,7 +396,9 @@ func (l *langMsgs) load() map[string]string {
 		if json.Unmarshal(v, &s) != nil {
 			continue
 		}
-		msgs[key] = s
+		if m, err := parseMessage(s); err == nil {
+			msgs[key] = m
+		}
 	}
 	return msgs
 }
@@ -462,12 +455,33 @@ func SetLocaleFunc(f func() string) {
 
 // Locale returns the language the app shows, as the function SetLocaleFunc
 // set returns it, or "" before it is set, which catalogs read as their
-// source language.
+// source language. In a binding of native UI (package ui), what reads it,
+// as the functions `mygo generate` writes do, is said again as the
+// language changes. While a ui.Tester shows a language of its own
+// (Tester.SetLocale), it returns that one.
 func Locale() string {
+	i18nlink.LocaleReads.Add(1)
+	if l := i18nlink.TesterLocale.Load(); l != nil {
+		return *l
+	}
 	if f := localeFunc.Load(); f != nil {
 		return (*f)()
 	}
 	return ""
+}
+
+// Say returns what say says in the language the app shows (Locale): the
+// functions `mygo generate` writes say their messages with it. In native
+// UI (package ui), a message a view's body says this way and shows as it
+// is, as ui.Text(locales.Title()), is said again in place as the language
+// changes, as a binding saying it is. say must be safe to call from any
+// goroutine, and say the same message again given another language.
+func Say(say func(locale string) string) string {
+	s := say(Locale())
+	if h := i18nlink.Said.Load(); h != nil {
+		(*h)(s, i18nlink.LocaleReads.Load(), say)
+	}
+	return s
 }
 
 func init() {

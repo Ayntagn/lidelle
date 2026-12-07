@@ -111,7 +111,7 @@ func skippedVersion() string {
 // offerNativeBuild recommends the native build when the Intel build runs
 // under Rosetta.
 func (m *lidelle) offerNativeBuild(h *desktop) {
-	if !mygo.App.IsTranslated() {
+	if !isTranslated() {
 		return
 	}
 	h.do(func() {

@@ -648,7 +648,7 @@ func TestHCRestoreDoesNotShareTerminalsWithPreviousFolder(t *testing.T) {
 			a := newApp(&fakeHost{}, s, w)
 			t.Cleanup(a.shutdown)
 			t.Cleanup(a.closeTerminals)
-			tt := ui.NewTester(a.view, 1200, 760)
+			tt := newUITester(a.view, 1200, 760)
 			step(tt)
 			useFakeHC(t, func(args []string) ([]byte, error) {
 				return []byte(`{"terminals":[{"address":"t-panel","state":"live"},{"address":"t-tab","state":"live"}]}`), nil

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -27,10 +28,9 @@ func columnGuideFrame(hs *harness, columns []int) *image.RGBA {
 // boundary from the editor's cell-width formula.
 func columnGuideTextWidth(t *testing.T, f codeFont, column int) float32 {
 	t.Helper()
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).AlignItems(ui.Start).Children(func() {
-			ui.Text(c, strings.Repeat("0", column)).Font(f.family).FontSize(f.size).FontWeight(f.weight).
-				FontFeatures(f.featureList()...).SingleLine().Label("column-boundary")
+	tt := newUITester(func() {
+		ui.Column().Style(s.Align(s.Start)).Children(func() {
+			ui.Text(strings.Repeat("0", column)).Style(s.Font(f.family), s.FontSize(f.size), s.FontWeight(s.Weight(f.weight)), s.SingleLine(true)).Style(s.FontFeatures(f.features)).Label("column-boundary")
 		})
 	}, 4000, 100)
 	r, ok := tt.Find("column-boundary")
@@ -51,7 +51,7 @@ func assertColumnGuideRow(t *testing.T, hs *harness, d *editor, off, on *image.R
 	left, right := (v.X+d.textX)*zs, (v.X+columnGuidesRight(hs, d, v))*zs
 	var want []float32
 	for _, column := range columns {
-		x := (v.X + d.textX - d.hscroll.X + columnGuideTextWidth(t, hs.a.font, column)) * zs
+		x := (v.X + d.textX - d.hscroll.X() + columnGuideTextWidth(t, hs.a.font, column)) * zs
 		if x >= left && x < right {
 			want = append(want, x)
 		}
@@ -67,7 +67,7 @@ func assertColumnGuideRow(t *testing.T, hs *harness, d *editor, off, on *image.R
 		matched := false
 		for i, at := range want {
 			if float32(x) >= at-1 && float32(x) <= at+zs+1 {
-				seen[i] = max(seen[i], contrast(ui.RGBA(before.R, before.G, before.B, 1), ui.RGBA(after.R, after.G, after.B, 1)))
+				seen[i] = max(seen[i], contrast(s.RGBA(before.R, before.G, before.B, 1), s.RGBA(after.R, after.G, after.B, 1)))
 				matched = true
 			}
 		}
@@ -92,7 +92,7 @@ func columnGuidesRight(hs *harness, d *editor, v ui.Rect) float32 {
 	if hs.a.wraps(d) {
 		return v.W - textPadR
 	}
-	if d.vscroll.MaxY > 0 {
+	if d.vscroll.MaxY() > 0 {
 		return v.W - scrollbarWidth - barInset
 	}
 	return v.W
@@ -124,7 +124,8 @@ func TestColumnGuidesRender(t *testing.T) {
 			p.FontSize, p.ZoomLevel, p.WordWrap = tc.font, tc.zoom, tc.wrap
 			hs.a.settings.SetPrefs(p)
 			hs.settle()
-			d.hscroll.X, d.vscroll.Y = tc.x, tc.y
+			d.hscroll.ScrollTo(tc.x, d.hscroll.Y())
+			d.vscroll.ScrollTo(d.vscroll.X(), tc.y)
 			off := columnGuideFrame(hs, nil)
 			before := columnGuideState(hs.a, d)
 			on := columnGuideFrame(hs, tc.columns)
@@ -149,7 +150,7 @@ type guideEditorState struct {
 func columnGuideState(a *app, d *editor) guideEditorState {
 	snap := d.buf.Snapshot()
 	return guideEditorState{snap.Version(), d.dirty(), d.sel, len(d.hist.undo), len(d.hist.redo), d.widest,
-		[4]float32{d.hscroll.X, d.hscroll.MaxX, d.vscroll.Y, d.vscroll.MaxY}, a.geometry(d, snap.LineCount()).height()}
+		[4]float32{d.hscroll.X(), d.hscroll.MaxX(), d.vscroll.Y(), d.vscroll.MaxY()}, a.geometry(d, snap.LineCount()).height()}
 }
 
 func TestColumnGuidesSplitAndTabs(t *testing.T) {
@@ -224,7 +225,7 @@ func BenchmarkColumnGuidesIdleFrame(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			hs := benchDoc(b)
 			hs.a.settings.ColumnGuides = tc.columns
-			hs.a.activeEditor().vscroll.Y = 4000
+			hs.a.activeEditor().vscroll.ScrollTo(hs.a.activeEditor().vscroll.X(), 4000)
 			hs.settle()
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -266,29 +267,29 @@ func TestColumnGuidesNoWrapEdge(t *testing.T) {
 	hs.tt.SetSize(1200, 760)
 	hs.settle()
 	v := d.lastView
-	if d.vscroll.MaxY <= 0 || hs.a.wraps(d) {
+	if d.vscroll.MaxY() <= 0 || hs.a.wraps(d) {
 		t.Fatal("no vertical scroll bar in an unwrapped view")
 	}
 	// Scroll the text sideways until column 200 is 20 DIPs from the right
 	// of the view: in the text's right padding, left of the scroll bar.
 	w := columnGuideTextWidth(t, hs.a.font, 200)
-	d.hscroll.X = d.textX + w - (v.W - 20)
+	d.hscroll.ScrollTo(d.textX+w-(v.W-20), d.hscroll.Y())
 	cw := hs.a.font.charW
-	if d.hscroll.X <= 0 || d.hscroll.X > d.hscroll.MaxX || cw >= 10 || 2*cw <= 10 {
-		t.Fatalf("the layout does not reach the edge: scroll %v of %v, cell %v", d.hscroll.X, d.hscroll.MaxX, cw)
+	if d.hscroll.X() <= 0 || d.hscroll.X() > d.hscroll.MaxX() || cw >= 10 || 2*cw <= 10 {
+		t.Fatalf("the layout does not reach the edge: scroll %v of %v, cell %v", d.hscroll.X(), d.hscroll.MaxX(), cw)
 	}
 	columns := []int{200, 201, 202}
 	off := columnGuideFrame(hs, nil)
 	before := columnGuideState(hs.a, d)
 	on := columnGuideFrame(hs, columns)
-	if d.hscroll.X != before.scroll[0] {
-		t.Fatalf("guides moved the view sideways: %v", d.hscroll.X)
+	if d.hscroll.X() != before.scroll[0] {
+		t.Fatalf("guides moved the view sideways: %v", d.hscroll.X())
 	}
 	// 200 and 201 are in the padding and show; 202 is under the scroll bar.
 	right := columnGuidesRight(hs, d, v)
 	var shown int
 	for _, column := range columns {
-		x := d.textX - d.hscroll.X + columnGuideTextWidth(t, hs.a.font, column)
+		x := d.textX - d.hscroll.X() + columnGuideTextWidth(t, hs.a.font, column)
 		if x > v.W-textPadR && x < right {
 			shown++
 		}

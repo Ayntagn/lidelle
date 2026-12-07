@@ -109,7 +109,7 @@ func (a *gitContext) setHistory(paths []string, follow bool) {
 	g.historyOf = ""
 	s.collapsed[groupCommits] = false
 	s.row = -1
-	s.selection.Clear()
+	s.selectedRows().Clear()
 	s.anchor = ""
 	s.revealScope = len(paths) > 0
 	a.app.invalidate()
@@ -201,9 +201,9 @@ func (a *gitContext) historyTip() string {
 func (a *gitContext) historyIcon() *ui.SVG {
 	switch {
 	case a.git.historyFollow:
-		return iconFile
+		return iconFile()
 	case len(a.git.historyPaths) > 1:
-		return iconFiles
+		return iconFiles()
 	}
-	return iconFolder
+	return iconFolder()
 }

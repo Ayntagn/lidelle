@@ -76,9 +76,6 @@ func checkLines(t *testing.T, text Text, s string) {
 		if text.LineStart(i) != off || text.LineEnd(i) != off+len(l) || text.Line(i) != l {
 			t.Fatalf("line %d: start %d end %d %q, want %d %d %q", i, text.LineStart(i), text.LineEnd(i), text.Line(i), off, off+len(l), l)
 		}
-		if PrefixRunes(text.Root(), off) != Prefix(text.Root(), off).Runes {
-			t.Fatalf("PrefixRunes(%d) = %d, want %d", off, PrefixRunes(text.Root(), off), Prefix(text.Root(), off).Runes)
-		}
 		if text.LineOf(off) != i || text.LineOf(off+len(l)) != i {
 			t.Fatalf("LineOf(%d) = %d, want %d", off, text.LineOf(off), i)
 		}
@@ -179,5 +176,27 @@ func TestChunks(t *testing.T) {
 	var w strings.Builder
 	if _, err := WriteTo(text.Root(), &w); err != nil || w.String() != s {
 		t.Fatalf("WriteTo differs from the string: %v", err)
+	}
+}
+
+func TestByteAfterRunes(t *testing.T) {
+	s := sample()
+	n := New(s).Root()
+	starts := []int{} // the byte each rune starts at, and the end
+	for i := range s {
+		starts = append(starts, i)
+	}
+	starts = append(starts, len(s))
+	r := rand.New(rand.NewPCG(5, 6))
+	for range 2000 {
+		from := r.IntN(len(starts))
+		count := r.IntN(3*ChunkBytes) - 2
+		want := starts[min(max(from+count, from), len(starts)-1)]
+		if got := ByteAfterRunes(n, starts[from], count); got != want {
+			t.Fatalf("ByteAfterRunes(%d, %d) = %d, want %d", starts[from], count, got, want)
+		}
+	}
+	if got := ByteAfterRunes(nil, 0, 3); got != 0 {
+		t.Fatalf("ByteAfterRunes of the empty text = %d", got)
 	}
 }

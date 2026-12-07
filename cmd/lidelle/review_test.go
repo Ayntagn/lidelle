@@ -191,7 +191,7 @@ func TestReviewDiff(t *testing.T) {
 	if !ok {
 		t.Fatal("no diff")
 	}
-	v.scroll.Y = 0
+	v.scroll.ScrollTo(v.scroll.X(), 0)
 	hs.settle()
 	rowY := func(i int) float32 { return pane.Y + editorPadY + (float32(v.tops[i])+0.5)*a.font.lineH }
 	first := slices.IndexFunc(v.rows, func(r diffRow) bool { return r.kind == rowLine })
@@ -289,7 +289,7 @@ func TestShotReview(t *testing.T) {
 		hs.settle()
 		pane, _ := tt.Find("Diff of the Changes")
 		rowY := func(i int) float32 {
-			return pane.Y + editorPadY + (float32(v.tops[i])+0.5)*a.font.lineH - v.scroll.Y
+			return pane.Y + editorPadY + (float32(v.tops[i])+0.5)*a.font.lineH - v.scroll.Y()
 		}
 		added := slices.IndexFunc(v.rows, func(r diffRow) bool { return r.kind == rowLine && r.new == 2 && r.old < 0 })
 		tt.Move(pane.X+200, rowY(added))
@@ -422,7 +422,7 @@ func TestReviewLineButton(t *testing.T) {
 	// The header of the card, its inside in the middle of it.
 	cardH := float32(v.rows[card].h)*a.font.lineH - 2*noteInset
 	inside := a.noteHeight(a.review.notes[1], false, "", noteTextW(noteW)) - 2*notePadY
-	y := pane.Y + editorPadY + float32(v.tops[card])*a.font.lineH - v.scroll.Y + noteInset + (cardH-inside)/2 + noteHeadH/2
+	y := pane.Y + editorPadY + float32(v.tops[card])*a.font.lineH - v.scroll.Y() + noteInset + (cardH-inside)/2 + noteHeadH/2
 	tt.ClickAt(pane.X+noteX+noteW-notePadX-10, y)
 	hs.settle()
 	if len(a.review.notes) != 1 || a.review.notes[0] != first {
@@ -507,7 +507,7 @@ func TestReviewKept(t *testing.T) {
 	os.WriteFile(hs.path("t.txt"), append([]byte("new\nnew\n"), text...), 0o644)
 	b := newApp(&fakeHost{folder: hs.root}, a.settings, a.window)
 	t.Cleanup(b.shutdown)
-	tt := ui.NewTester(b.view, 1200, 760)
+	tt := newUITester(b.view, 1200, 760)
 	// The file reopens in the background: a note is found again only in
 	// its text as read.
 	loaded := func() bool {

@@ -49,7 +49,8 @@ check() {
     fi
 }
 
-files="$(gofmt -l .)"
+# Preserve upstream formatting in the pinned MyGo source tree.
+files="$(find . \( -path './.git' -o -path './third_party/mygo' \) -prune -o -type f -name '*.go' -exec gofmt -l {} +)"
 if [ -n "$files" ]; then
     echo "lint: not formatted with gofmt (run gofmt -w on them):" >&2
     echo "$files" >&2

@@ -72,12 +72,12 @@ func (a *app) toggleMergeWrap(v *mergeView) {
 // them out, as it wraps them or as it folds them.
 type geometry struct {
 	gaps  map[int]float32
-	lines *ui.TextLines // nil while the editor does not wrap
+	lines editorLineLayout // nil while the editor does not wrap
 	lineH float32
 	n     int // the lines
 	// folds is where the area laid out the lines of an editor that does
 	// not wrap while it folds some, and runs the lines hidden.
-	folds *ui.TextLines
+	folds editorLineLayout
 	runs  []hiddenRun
 }
 
@@ -104,7 +104,7 @@ func (a *app) geometry(d *editor, n int) geometry {
 
 // laid returns where the area laid out the lines, nil where they are all
 // lineH apart.
-func (g geometry) laid() *ui.TextLines {
+func (g geometry) laid() editorLineLayout {
 	if g.lines != nil {
 		return g.lines
 	}
@@ -203,6 +203,16 @@ func (g geometry) measureDown(i int, room float32) {
 		return
 	}
 	for ; i < g.n && room > 0; i++ {
+		g.lines.Rows(i)
+		room -= g.top(i+1) - g.top(i)
+	}
+}
+
+func (g geometry) measureUp(i int, room float32) {
+	if g.lines == nil {
+		return
+	}
+	for ; i >= 0 && room > 0; i-- {
 		g.lines.Rows(i)
 		room -= g.top(i+1) - g.top(i)
 	}

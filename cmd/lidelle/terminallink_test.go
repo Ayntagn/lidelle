@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/plugin"
@@ -101,7 +102,7 @@ func testTerminalCommandClickFile(t *testing.T, rel string) {
 	}
 	t.Cleanup(func() { term.Close() })
 	s.term = term
-	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill() }, 800, 200)
+	tt := newUITester(func() { terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 200)
 	tt.Frame()
 	cwd := (&url.URL{Scheme: "file", Host: "localhost", Path: filepath.ToSlash(hs.root)}).String()
 	term.Feed([]byte("\x1b]7;" + cwd + "\x07write(" + rel + ")\r\n"))
@@ -114,7 +115,7 @@ func testTerminalCommandClickFile(t *testing.T, rel string) {
 	}
 	tt.Move(x, y)
 	tt.HoldModifiers(ui.Cmd)
-	if link, path, at := term.HoveredLink(); link != rel || !path || !at.Contains(x, y) {
+	if link, path, at := term.HoveredLink(); link != rel || !path || !at.Contains(ui.Point{X: x, Y: y}) {
 		t.Fatalf("file path did not become an underlined link on hover: %q, %v, %+v", link, path, at)
 	}
 	tt.ClickAtWith(ui.Cmd, x, y)
@@ -227,7 +228,7 @@ func TestTerminalClickGivesPluginShellDir(t *testing.T) {
 	type shell struct {
 		s    *session
 		term *terminal.Terminal
-		tt   *ui.Tester
+		tt   *appTester
 	}
 	start := func() shell {
 		s := &session{dir: hs.root}
@@ -243,7 +244,7 @@ func TestTerminalClickGivesPluginShellDir(t *testing.T) {
 		}
 		t.Cleanup(func() { term.Close() })
 		s.term = term
-		tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill() }, 800, 200)
+		tt := newUITester(func() { terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 200)
 		tt.Frame()
 		return shell{s, term, tt}
 	}

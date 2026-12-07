@@ -99,7 +99,7 @@ func featHarness(t *testing.T, dark bool, o featOpts) *harness {
 	if o.w == 0 {
 		o.w, o.h = featW, featH
 	}
-	tt := ui.NewTester(a.view, o.w, o.h)
+	tt := newUITester(a.view, o.w, o.h)
 	tt.SetDark(dark)
 	tt.SetScale(2)
 	hs := &harness{t: t, a: a, h: h, tt: tt, root: root}
@@ -140,7 +140,7 @@ func (hs *harness) scrollTo(d *editor, what string, above int) {
 	s := d.buf.String()
 	i := strings.Index(s, what)
 	line := d.buf.Snapshot().LineAt(len([]rune(s[:i])))
-	d.vscroll.Y = editorPadY + float32(max(line-above, 0))*hs.a.font.lineH
+	d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+float32(max(line-above, 0))*hs.a.font.lineH)
 	hs.settle()
 }
 
@@ -372,7 +372,7 @@ func TestFeatSourceControl(t *testing.T) {
 		if v := a.activeTab().diff; v != nil {
 			for i, r := range v.rows {
 				if r.changed() && v.files[r.file].path == hs.path("cmd/lidelle/wrap.go") {
-					y := titleBarH + tabStripH + crumbsH + editorPadY + float32(v.tops[i])*a.font.lineH - v.scroll.Y + a.font.lineH/2
+					y := titleBarH + tabStripH + crumbsH + editorPadY + float32(v.tops[i])*a.font.lineH - v.scroll.Y() + a.font.lineH/2
 					hs.tt.Move(a.window.SidebarWidth+400, y)
 					break
 				}
@@ -651,7 +651,7 @@ func TestFeatProjectTabs(t *testing.T) {
 	featBoth(t, func(t *testing.T, dark bool) {
 		dirs := featProjects(t)
 		f, hs, _ := railFixture(t, dirs...)
-		tt := ui.NewTester(f.view, featW, featH)
+		tt := newUITester(f.view, featW, featH)
 		tt.SetDark(dark)
 		tt.SetScale(2)
 		a := hs[0].a
@@ -752,7 +752,7 @@ func TestFeatRemoteWindow(t *testing.T) {
 		w.Expanded = []string{"cmd", "internal"}
 		a := newApp(&fakeHost{}, s, w)
 		t.Cleanup(a.shutdown)
-		tt := ui.NewTester(a.view, featW, featH)
+		tt := newUITester(a.view, featW, featH)
 		tt.SetDark(dark)
 		tt.SetScale(2)
 		hs := &harness{t: t, a: a, h: &fakeHost{}, tt: tt, root: w.Folder}
@@ -1001,7 +1001,7 @@ func TestFeatLivePreviewDetails(t *testing.T) {
 		link := len([]rune(featLiveDetailsMD[:strings.Index(featLiveDetailsMD, "a link")])) + 1
 		if _, y, h, ok := d.lines.Caret(link); ok {
 			hs.tt.HoldModifiers(ui.Cmd)
-			y = d.liveAt.Y + editorPadY + y + h/2 - d.vscroll.Y
+			y = d.liveAt.Y + editorPadY + y + h/2 - d.vscroll.Y()
 			for x := d.liveAt.X; x < d.liveAt.X+1000 && d.liveHover != link; x += 6 {
 				hs.tt.Move(x, y)
 				step(hs.tt)

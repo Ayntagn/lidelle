@@ -417,7 +417,7 @@ func vimRune(ev ui.InputEvent, allCtrl bool) (rune, bool) {
 	if k == ui.KeyUnknown {
 		// A layout of another script, as Cyrillic: the key where a US
 		// keyboard has it, as vim's commands are learnt.
-		k = ev.PhysicalKey
+		k = ev.Physical
 	}
 	if m&(ui.Alt|ui.Super) != 0 {
 		return 0, false
@@ -502,9 +502,9 @@ var vimPunct = map[ui.Key]string{
 // vimTakesKeys reports whether the editor with the keyboard takes its
 // keys as vim's commands, rather than as typing: Control's keys go to it
 // before the view's shortcuts.
-func (a *app) vimTakesKeys(c *ui.Context) bool {
+func (a *app) vimTakesKeys() bool {
 	d := a.activeEditor()
-	return a.prefs().Vim && d != nil && d.preview == nil && d.vim.mode != vimInsert && d.vscroll.Focused(c)
+	return a.prefs().Vim && d != nil && d.preview == nil && d.vim.mode != vimInsert && d.area.Focused()
 }
 
 // vimKey takes the keys of an editor in vim mode, reporting whether it
@@ -1356,7 +1356,7 @@ func (a *app) vimYank(d *editor, snap ui.TextSnapshot, r vimRange, del bool) {
 // vimClip is the clipboard's text, and whether it pastes as lines: as
 // vim mode yanked it, or when it ends with a newline.
 func (a *app) vimClip() (string, bool) {
-	text := strings.ReplaceAll(a.services.ReadClipboard(), "\r\n", "\n")
+	text := strings.ReplaceAll(a.services.Clipboard().Text(), "\r\n", "\n")
 	if text == a.vimReg.text {
 		return text, a.vimReg.linewise
 	}
@@ -1857,9 +1857,9 @@ func (a *app) vimScroll(d *editor, snap ui.TextSnapshot, cur int, key string, co
 	case "\x19":
 		by = -max(count, 1)
 	}
-	d.vscroll.Y = max(0, d.vscroll.Y+float32(by)*lineH)
-	if d.vscroll.MaxY > 0 {
-		d.vscroll.Y = min(d.vscroll.Y, d.vscroll.MaxY)
+	d.vscroll.ScrollTo(d.vscroll.X(), max(0, d.vscroll.Y()+float32(by)*lineH))
+	if d.vscroll.MaxY() > 0 {
+		d.vscroll.ScrollTo(d.vscroll.X(), min(d.vscroll.Y(), d.vscroll.MaxY()))
 	}
 	if key == "\x05" || key == "\x19" {
 		return
@@ -1896,10 +1896,10 @@ func (a *app) vimScrollTo(d *editor, snap ui.TextSnapshot, line int, key string)
 		y = top + h + editorPadY - d.vim.viewH
 	}
 	y = max(0, y)
-	if d.vscroll.MaxY > 0 {
-		y = min(y, d.vscroll.MaxY)
+	if d.vscroll.MaxY() > 0 {
+		y = min(y, d.vscroll.MaxY())
 	}
-	d.vscroll.Y = y
+	d.vscroll.ScrollTo(d.vscroll.X(), y)
 	a.invalidate()
 }
 
@@ -1910,12 +1910,12 @@ func (a *app) vimLinesInView(d *editor, snap ui.TextSnapshot) (top, bottom int) 
 	if a.font.lineH <= 0 || d.vim.viewH <= 0 {
 		return 0, vimLast(snap)
 	}
-	top, bottom = a.linesInView(g, d.vscroll.Y, d.vim.viewH)
+	top, bottom = a.linesInView(g, d.vscroll.Y(), d.vim.viewH)
 	stuck := float32(len(d.sticky)) * a.font.lineH
-	for top < bottom && editorPadY+g.top(top) < d.vscroll.Y+stuck {
+	for top < bottom && editorPadY+g.top(top) < d.vscroll.Y()+stuck {
 		top++ // under the lines that stick, or cut at the top
 	}
-	for bottom > top && editorPadY+g.top(bottom+1) > d.vscroll.Y+d.vim.viewH {
+	for bottom > top && editorPadY+g.top(bottom+1) > d.vscroll.Y()+d.vim.viewH {
 		bottom-- // cut at the bottom
 	}
 	return top, min(bottom, vimLast(snap))

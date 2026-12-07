@@ -70,12 +70,12 @@ func (a *app) rememberClosed(t *colTab) {
 		if v.commit != nil {
 			c.commit = v.commit.key()
 		}
-		c.y, c.wrap, c.wrapGen = v.scroll.Y, v.wrap, v.wrapGen
+		c.y, c.wrap, c.wrapGen = v.scroll.Y(), v.wrap, v.wrapGen
 	}
-	if ed := t.ed; ed != nil {
+	if ed := t.ed; ed != nil && ed.hscroll != nil && ed.vscroll != nil {
 		c.preview = ed.preview != nil
 		c.sel, c.caret = ed.sel, ed.caret
-		c.x, c.y = ed.hscroll.X, ed.vscroll.Y
+		c.x, c.y = ed.hscroll.X(), ed.vscroll.Y()
 		c.wrap, c.wrapGen = ed.wrap, ed.wrapGen
 	}
 	a.closed = append(a.closed, c)
@@ -138,7 +138,8 @@ func (a *app) reopenClosed() {
 			if c.commit != "" {
 				v = newCommitView(c.layout, c.commit, git.Commit{})
 			}
-			v.scroll.Y, v.full, v.wrap, v.wrapGen = c.y, c.full, c.wrap, c.wrapGen
+			v.scroll.ScrollTo(0, c.y)
+			v.full, v.wrap, v.wrapGen = c.full, c.wrap, c.wrapGen
 			at := min(max(c.at, 0), len(col.tabs))
 			at = a.addTab(col, at, &colTab{diff: v})
 			a.activate(col, at, true)
@@ -178,7 +179,8 @@ func (a *app) reopenClosed() {
 		if ed := col.tab().ed; ed != nil {
 			restore := func(ed *editor) {
 				ed.sel, ed.caret = c.sel, c.caret
-				ed.vscroll.Y, ed.hscroll.X = c.y, c.x
+				ed.vscroll.ScrollTo(0, c.y)
+				ed.hscroll.ScrollTo(c.x, 0)
 				if ed.hidden {
 					ed.hiddenY, ed.hiddenPlaced = c.y, false
 				}

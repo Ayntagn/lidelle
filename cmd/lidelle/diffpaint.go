@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -84,7 +85,7 @@ func (a *app) diffGeometry(v *diffView, split bool, viewW float32) diffGeometry 
 // content, x and y: on the right half of a split diff whose sides do not
 // scroll together, the row the right side shows there.
 func (a *app) rowUnder(v *diffView, x, y float32, l diffGeometry) int {
-	right := v.split && l.onRight(x-v.scroll.X)
+	right := v.split && l.onRight(x-v.scroll.X())
 	if right {
 		y -= a.rightShift(v)
 	}
@@ -100,29 +101,256 @@ func (a *app) rowUnder(v *diffView, x, y float32, l diffGeometry) int {
 // ways, keeping the line numbers in place, or down only as its lines wrap.
 // While its writable side is edited, the edits run first, as a frame is
 // built.
-func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
+type diffPaneState struct {
+	width, height    *ui.Signal[style.Length]
+	frame            *ui.Signal[uint64]
+	pointer          ui.Point
+	over             bool
+	hit              func(ui.PointerEvent)
+	scroll           func(ui.ScrollEvent) bool
+	draw             func(*ui.Painter, ui.Rect)
+	overlay          func()
+	layout           diffGeometry
+	hot, previousHot int
+	hotAt            time.Time
+}
+
+func (a *app) diffPaneUI(v *diffView) {
+	if v.scroll == nil {
+		v.scroll = ui.NewScrollState()
+	}
+	c := ui.Current()
+	s := &diffPaneState{width: ui.NewSignal(style.Fill), height: ui.NewSignal(style.Fill), frame: ui.NewSignal(uint64(0)), hot: -1, previousHot: -1}
+	pane := ui.ScrollView().Key("diff").Ref(&v.pane).TrackScroll(v.scroll).
+		Style(style.Overflow(style.ScrollBoth), style.Width(style.Fill), style.Height(style.Fill),
+			style.Background(func() style.Color { a.uiChanges(); return a.pal.editor })).
+		Focusable().FocusRing(false).Label(locales.DiffPaneLabel()).
+		TextInputClient(&diffTextClient{a: a, v: v})
+	a.takeKeys(pane, placeDiff, func(ev ui.InputEvent) bool {
+		taken := a.diffInput(v, ev)
+		if taken {
+			a.invalidate()
+		}
+		return taken
+	})
+	pane.OnHover(func(in bool) { s.over = in; a.invalidate() }).
+		OnPointerMove(func(x, y float32) {
+			s.pointer = ui.Point{X: x, Y: y}
+			a.invalidate()
+		}).OnPointer(func(ev ui.PointerEvent) {
+		s.pointer = ui.Point{X: ev.X, Y: ev.Y}
+		v.pane.Focus(ui.FocusOptions{PreventScroll: true})
+		if !a.diffInput(v, pointerInput(ev)) && s.hit != nil {
+			s.hit(ev)
+		}
+		a.invalidate()
+	}).OnScroll(func(ev ui.ScrollEvent) bool { return s.scroll != nil && s.scroll(ev) })
+	pane.Children(func() {
+		box := ui.Box().Style(style.Width(s.width), style.Height(s.height), style.NoShrink(true)).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				if s.draw != nil {
+					s.draw(p, r)
+				}
+			})
+		box.Children(func() {
+			ui.DynamicOn(s.frame.Get, func(uint64) {
+				if s.overlay != nil {
+					s.overlay()
+				}
+			})
+			ui.Show(func() bool { s.frame.Get(); return v.split && len(v.rows) > 0 }, func() {
+				a.splitter(edgeLeft, func(dx float32) {
+					l := s.layout
+					w := max(l.viewW-l.mid, 1)
+					least := min(l.textX+14+8*a.font.charW, w/2)
+					ratio := v.splitRatio
+					if ratio == 0 {
+						ratio = 0.5
+					}
+					v.splitRatio = clamp(w*ratio+dx, least, w-least) / w
+					a.invalidate()
+				}).Style(style.Left(func() float32 { s.frame.Get(); return s.layout.half - 2 })).Label(locales.DiffResizeSides())
+			})
+		})
+		type paneUpdate struct {
+			revision        uint64
+			size            ui.Size
+			x, y            float32
+			moving, focused bool
+			mods            ui.Modifiers
+		}
+		size := pane.Size()
+		ui.Watch(func() paneUpdate {
+			return paneUpdate{a.uiChanges(), size.Get(), v.scroll.X(), v.scroll.Y(), v.scroll.Scrolling(), pane.FocusWithin(), c.Modifiers()}
+		}, func(_, _ paneUpdate) {
+			if v.stopped {
+				return
+			}
+			s.overlay, s.draw, s.hit, s.scroll = nil, nil, nil, nil
+			a.refreshDiffPane(v, s)
+			s.frame.Set(s.frame.Peek() + 1)
+			box.Repaint()
+		})
+	})
+}
+
+type diffTextClient struct {
+	a *app
+	v *diffView
+}
+
+func (c *diffTextClient) NoInputMethod() bool { return c.a.chording() }
+func (c *diffTextClient) ReadOnly() bool {
+	return c.v.editing == nil || c.v.editing.doc.locked() || c.a.chording()
+}
+
+func (c *diffTextClient) snapshot() ui.TextSnapshot {
+	if e := c.v.editing; e != nil {
+		return e.doc.buf.Snapshot()
+	}
+	return ui.TextSnapshot{}
+}
+
+func (c *diffTextClient) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) {
+	return c.snapshot().TextForRange(r)
+}
+
+func (c *diffTextClient) Selection() ui.TextInputSelection {
+	if e := c.v.editing; e != nil {
+		snap := c.snapshot()
+		a, b := snap.UTF16Offset(e.ed.sel[0]), snap.UTF16Offset(e.ed.sel[1])
+		return ui.TextInputSelection{Range: ui.TextInputRange{Start: min(a, b), End: max(a, b)}, Reversed: b < a}
+	}
+	return ui.TextInputSelection{}
+}
+
+func (c *diffTextClient) MarkedRange() (ui.TextInputRange, bool) {
+	if e := c.v.editing; e != nil && e.compose != "" {
+		at := c.snapshot().UTF16Offset(e.composeAt)
+		return ui.TextInputRange{Start: at, End: at + ui.UTF16Len(e.compose)}, true
+	}
+	return ui.TextInputRange{}, false
+}
+
+func (c *diffTextClient) setReplacement(r *ui.TextInputRange) {
+	if e := c.v.editing; r != nil && e != nil && e.compose == "" {
+		snap := c.snapshot()
+		e.ed.sel = [2]int{snap.RuneOffset(r.Start), snap.RuneOffset(r.End)}
+	}
+}
+
+func (c *diffTextClient) ReplaceText(r *ui.TextInputRange, text string) {
+	if c.ReadOnly() {
+		return
+	}
+	c.setReplacement(r)
+	c.a.diffEditInput(c.v, ui.InputEvent{Kind: ui.InputText, Text: text})
+}
+
+func (c *diffTextClient) SetMarkedText(r *ui.TextInputRange, text string, sel ui.TextInputRange) {
+	if c.ReadOnly() {
+		return
+	}
+	c.setReplacement(r)
+	c.a.diffEditInput(c.v, ui.InputEvent{Kind: ui.InputCompose, Text: text})
+	if e := c.v.editing; e != nil && e.compose != "" {
+		at := c.snapshot().UTF16Offset(e.composeAt)
+		snap := c.snapshot()
+		e.ed.sel = [2]int{snap.RuneOffset(at + sel.Start), snap.RuneOffset(at + sel.End)}
+	}
+}
+
+func (c *diffTextClient) UnmarkText() {
+	if e := c.v.editing; e != nil && e.compose != "" {
+		e.commitCompose(e.compose)
+		c.a.invalidate()
+	}
+}
+
+func (c *diffTextClient) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
+	e := c.v.editing
+	if e == nil {
+		return ui.Rect{}, ui.TextInputRange{}, false
+	}
+	snap := c.snapshot()
+	at := snap.RuneOffset(r.Start)
+	l := c.a.diffGeometry(c.v, c.v.split, c.v.viewW)
+	box, ok := c.a.diffRectAt(c.v, e, l, at)
+	box.X -= c.v.scroll.X()
+	box.Y -= c.v.scroll.Y()
+	if !ok || box.Y+box.H < 0 || box.Y > c.v.viewH {
+		return ui.Rect{}, ui.TextInputRange{}, false
+	}
+	start := snap.UTF16Offset(at)
+	return box, ui.TextInputRange{Start: start, End: start}, true
+}
+
+func (c *diffTextClient) IndexForPoint(p ui.Point) (int, bool) {
+	e := c.v.editing
+	if e == nil {
+		return 0, false
+	}
+	l := c.a.diffGeometry(c.v, c.v.split, c.v.viewW)
+	x, y := p.X+c.v.scroll.X(), p.Y+c.v.scroll.Y()
+	row := c.a.rowUnder(c.v, x, y, l)
+	if row < 0 || row >= len(c.v.rows) || c.v.split && l.onRight(x) != (e.side == 1) {
+		return 0, false
+	}
+	r := c.v.rows[row]
+	if r.kind != rowLine || r.file >= len(c.v.files) || c.v.files[r.file] != e.f || r.sideLine(e.side) < 0 {
+		return 0, false
+	}
+	return c.snapshot().UTF16Offset(c.a.diffOffsetAtPoint(c.v, e, l, row, p.X, p.Y)), true
+}
+
+func (c *diffTextClient) SetTextSelection(r ui.TextInputRange) {
+	c.UnmarkText()
+	c.setReplacement(&r)
+	c.a.invalidate()
+}
+
+func (c *diffTextClient) Command(name string, run bool) bool {
+	switch name {
+	case "copy", "cut", "paste", "selectAll", "undo", "redo", "delete":
+		if c.v.editing == nil && name != "copy" && name != "undo" && name != "redo" {
+			return false
+		}
+		if run {
+			return c.a.diffInput(c.v, ui.InputEvent{Kind: ui.InputCommand, Text: name})
+		}
+		return true
+	}
+	return false
+}
+
+func (a *app) refreshDiffPane(v *diffView, s *diffPaneState) {
+	c := ui.Current()
 	p, f := a.pal, a.font
 	a.refreshDiff(v)
-	a.runDiffEdits(v, v.pane.FocusWithin(c))
+	a.runDiffEdits(v, v.pane.FocusWithin())
 	message := func(msg string) {
-		ui.Column(c).Fill().Background(p.editor).Center().Children(func() {
-			ui.Text(c, msg).FontSize(13).TextColor(p.muted)
-		})
+		s.overlay = func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(msg).Style(style.FontSize(13), style.TextColor(p.muted))
+			})
+		}
 	}
 	// clean says the work tree has nothing to show, as source control does.
 	clean := func() {
-		ui.Column(c).Fill().Background(p.editor).Center().Gap(6).Children(func() {
-			ui.Box(c).Size(52, 52).Radius(26).Background(p.added.Alpha(0.13)).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconCheck).FontSize(24).TextColor(p.added)
+		s.overlay = func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor), style.Align(style.Center), style.Justify(style.Center), style.Gap(6)).Children(func() {
+				ui.Box().Style(style.Width(52), style.Height(52)).Style(style.Radius(26), style.Background(p.added.Alpha(0.13)), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+					ui.Icon(iconCheck()).Style(style.FontSize(24), style.TextColor(p.added))
+				})
+				ui.Text(locales.DiffNoChanges()).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(p.text), style.Margin(8, 0, 0, 0))
+				ui.Text(locales.DiffTreeMatches()).Style(style.FontSize(12.5), style.TextColor(p.muted))
 			})
-			ui.Text(c, locales.DiffNoChanges()).FontSize(14).FontWeight(600).TextColor(p.text).Margin(8, 0, 0, 0)
-			ui.Text(c, locales.DiffTreeMatches()).FontSize(12.5).TextColor(p.muted)
-		})
+		}
 	}
 	if cm := v.commit; cm != nil && len(v.files) == 0 {
 		switch {
 		case !cm.loaded:
-			ui.Box(c).Fill().Background(p.editor)
+			s.overlay = func() { ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor)) }
 		case cm.err != "":
 			message(cm.err)
 		case cm.rng != nil:
@@ -141,12 +369,12 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 		case a.diffContext(v).git.status != nil:
 			clean()
 		default:
-			ui.Box(c).Fill().Background(p.editor)
+			s.overlay = func() { ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor)) }
 		}
 		return
 	}
 	lineH, charW := f.lineH, f.charW
-	view := v.pane.Bounds(c)
+	view := v.pane.Bounds()
 	if view.W > 0 {
 		v.viewW, v.viewH = view.W, view.H
 	}
@@ -154,7 +382,7 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 	l := a.diffGeometry(v, v.split, v.viewW)
 	var card *commitCard
 	if v.commit != nil && v.commit.pr == nil {
-		card = a.layOutCommitCard(c, v, cardWidth(v.viewW))
+		card = a.layOutCommitCard(v, cardWidth(v.viewW))
 		v.commit.lines = card.lines
 	}
 	a.layoutRows(v, l)
@@ -171,7 +399,10 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 		contentW = view.W + max(0, textW-(min(l.half, view.W-l.right())-l.textX))
 	}
 	if wrap {
-		contentW, v.scroll.X = view.W, 0
+		contentW = view.W
+		if v.scroll.X() != 0 {
+			v.scroll.ScrollTo(0, v.scroll.Y())
+		}
 	}
 	contentH := 2*editorPadY + float32(v.tops[len(rows)])*lineH
 	switch {
@@ -185,7 +416,7 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 		if j < len(rows) {
 			y := editorPadY + float32(v.tops[j])*lineH
 			h := float32(rows[j].h) * lineH
-			top := v.scroll.Y
+			top := v.scroll.Y()
 			switch v.jumpTo {
 			case jumpTop:
 				top = y
@@ -204,17 +435,17 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 			// Going to a change, a file or a note glides there when it
 			// is near, as an editor's going to a line does; revealing a
 			// row as the keys move along does not, nor does a long way.
-			if d := top - v.scroll.Y; v.glide && d != 0 && max(d, -d) < 3*view.H {
-				v.scroll.ScrollTo(v.scroll.X, top, ui.Animation{Duration: motionMove, Ease: ui.EaseOut})
+			if d := top - v.scroll.Y(); v.glide && d != 0 && max(d, -d) < 3*view.H {
+				v.scroll.ScrollTo(v.scroll.X(), top, ui.Animation{Duration: motionMove, Ease: ui.EaseOut})
 				v.glideY = top
 			} else {
-				v.scroll.Y = top
+				v.scroll.ScrollTo(v.scroll.X(), top)
 			}
 		}
 	}
 	// While the view glides, the rows painted are those of the way it
 	// goes, as it is drawn on the way.
-	lo, hi := v.scroll.Y, v.scroll.Y
+	lo, hi := v.scroll.Y(), v.scroll.Y()
 	if v.scroll.Scrolling() {
 		lo, hi = min(lo, v.glideY), max(hi, v.glideY)
 	}
@@ -226,7 +457,7 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 	// scroll together or stand in streams of their own.
 	paintFirst, paintLast := first, last
 	if streams := a.streams(v); v.split && (streams || !a.settings.DiffSyncScroll) && len(rows) > 0 {
-		for side, top := range [2]float32{v.scroll.Y, v.sideY} {
+		for side, top := range [2]float32{v.scroll.Y(), v.sideY} {
 			lo, hi := v.rowAt(top, lineH), v.rowAt(top+view.H, lineH)
 			if streams {
 				lo, hi = v.rowAtStream(v.sideTops[side], top, lineH), v.rowAtStream(v.sideTops[side], top+view.H, lineH)
@@ -278,512 +509,483 @@ func (a *app) diffPaneUI(c *ui.Context, v *diffView) {
 		}
 	}
 	sticky, stickyY := v.stickyHeader(lineH)
-	focused := v.pane.FocusWithin(c)
-	pane := ui.ScrollBoth(c.Key("diff")).TrackScroll(&v.scroll).Bind(&v.pane).Fill().Background(p.editor).
-		Focusable().FocusRing(false).Label(locales.DiffPaneLabel())
-	// While the working tree side is edited, the input methods type for
-	// the caret the diff paints.
-	if e := v.editing; e != nil && !a.chording() {
-		rc, ok := a.diffCaretRect(v, e, l)
-		if !ok {
-			// EOF and a pending diff refresh may have no row; typing stays active.
-			rc = ui.Rect{X: l.textX, Y: editorPadY, W: 3, H: lineH}
-			if v.split && e.side == 1 {
-				rc.X += l.right()
-			}
-		}
-		pane.TextCaret(rc)
-	}
-	a.takeKeys(pane, placeDiff, func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputScroll && v.split && !a.settings.DiffSyncScroll && l.onRight(ev.X) {
-			// The right side scrolls on its own.
+	focused := v.pane.FocusWithin()
+	s.width.Set(style.Px(max(1, contentW)))
+	s.height.Set(style.Px(max(view.H, contentH)))
+	s.layout = l
+	s.scroll = func(ev ui.ScrollEvent) bool {
+		if v.split && !a.settings.DiffSyncScroll && l.onRight(ev.X) {
 			v.sideY = clamp(v.sideY+ev.DY, 0, max(0, contentH-v.viewH))
+			a.invalidate()
 			return true
 		}
-		return a.diffInput(v, ev)
-	}).Children(func() {
-		box := ui.Box(c).Width(contentW).Height(contentH)
-		// The buttons of the file's header under the pointer, or chosen.
-		onSticky := func(y float32) bool { return sticky >= 0 && y >= stickyY && y < stickyY+lineH }
-		hovered, hoverRight := -1, false
-		var pointerX, pointerY float32
-		pointerOK := false
-		if box.Hovered() {
-			if x, y, ok := box.PointerPosition(); ok {
-				pointerX, pointerY, pointerOK = x, y, true
-				hovered = a.rowUnder(v, x, y, l)
-				hoverRight = v.split && l.onRight(x-v.scroll.X)
-				if onSticky(y) {
-					hovered = sticky
-				}
-			}
+		return false
+	}
+	onSticky := func(y float32) bool { return sticky >= 0 && y >= stickyY && y < stickyY+lineH }
+	hovered, hoverRight := -1, false
+	pointerX, pointerY, pointerOK := s.pointer.X+v.scroll.X(), s.pointer.Y+v.scroll.Y(), s.over
+	if pointerOK {
+		hovered = a.rowUnder(v, pointerX, pointerY, l)
+		hoverRight = v.split && l.onRight(s.pointer.X)
+		if onSticky(pointerY) {
+			hovered = sticky
 		}
-		var buttons, hunkButtons, cardRect, commentButton ui.Rect
-		buttonRow := -1
-		buttonSpace := func(row int) float32 {
-			if row == buttonRow {
-				return buttons.W + 10
-			}
-			return 0
+	}
+	v.pointer, v.pointerOver = ui.Point{X: pointerX, Y: pointerY}, pointerOK
+	var buttons, hunkButtons, cardRect, commentButton ui.Rect
+	buttonRow := -1
+	buttonSpace := func(row int) float32 {
+		if row == buttonRow {
+			return buttons.W + 10
 		}
-		var arrowRects, viewedRects []ui.Rect
-		glow := map[int]float32{}
-		box.Children(func() {
-			if card != nil && first == 0 && rows[0].kind == rowCommit {
-				cardRect = ui.Rect{X: v.scroll.X, Y: editorPadY + float32(v.tops[0])*lineH, W: view.W, H: float32(rows[0].h) * lineH}
-				a.commitCardUI(c, v, card, cardRect.X, cardRect.Y, cardRect.W, cardRect.H)
+		return 0
+	}
+	var arrowRects, viewedRects []ui.Rect
+	glow := map[int]float32{}
+	s.overlay = func() {
+		if card != nil && first == 0 && rows[0].kind == rowCommit {
+			cardRect = ui.Rect{X: v.scroll.X(), Y: editorPadY + float32(v.tops[0])*lineH, W: view.W, H: float32(rows[0].h) * lineH}
+			a.commitCardUI(v, card, cardRect.X, cardRect.Y, cardRect.W, cardRect.H)
+		}
+		for _, i := range []int{hovered, v.cursor} {
+			if i != sticky && (i < first || i > last) || i < 0 || rows[i].kind != rowFile || buttons.W > 0 {
+				continue
 			}
-			for _, i := range []int{hovered, v.cursor} {
-				if i != sticky && (i < first || i > last) || i < 0 || rows[i].kind != rowFile || buttons.W > 0 {
-					continue
-				}
+			y := editorPadY + float32(v.tops[i])*lineH
+			if i == sticky {
+				y = stickyY
+			}
+			buttons = a.fileButtons(v, v.files[rows[i].file], v.scroll.X()+view.W, y)
+			buttonRow = i
+		}
+		viewedRects = a.viewedMarks(v, first, last, sticky, stickyY, v.scroll.X()+view.W)
+		// The cards of the notes in view.
+		for i := first; i <= last; i++ {
+			if rows[i].kind != rowComment {
+				continue
+			}
+			if n := a.review.noteAt(rows[i].n); n != nil {
 				y := editorPadY + float32(v.tops[i])*lineH
-				if i == sticky {
-					y = stickyY
-				}
-				buttons = a.fileButtons(c, v, v.files[rows[i].file], v.scroll.X+view.W, y)
-				buttonRow = i
+				noteX, noteW := noteGeometry(l, v.split, n.oldSide)
+				card := a.noteCardBox(fmt.Sprintf("note:%p", n), v.scroll.X()+noteX, y+noteInset, noteW, float32(rows[i].h)*lineH-2*noteInset)
+				card.Children(func() { a.noteCard(n, nil, noteTextW(noteW)) })
+			} else if th := v.threadAt(rows[i].n); th != nil {
+				y := editorPadY + float32(v.tops[i])*lineH
+				noteX, noteW := noteGeometry(l, v.split, th.OldSide)
+				card := a.noteCardBox("thread:"+th.ID, v.scroll.X()+noteX, y+noteInset, noteW, float32(rows[i].h)*lineH-2*noteInset)
+				card.Children(func() { a.threadCard(v, th, noteTextW(noteW)) })
 			}
-			viewedRects = a.viewedMarks(c, v, first, last, sticky, stickyY, v.scroll.X+view.W)
-			// The cards of the notes in view.
-			for i := first; i <= last; i++ {
-				if rows[i].kind != rowComment {
-					continue
+		}
+		// A button by the line under the pointer comments on it, unless
+		// the pointer chooses rows.
+		if hovered >= first && hovered <= last && hovered != sticky && rows[hovered].kind == rowLine && !v.dragged {
+			row := rows[hovered]
+			x := diffRailW + 2*l.numW + 3
+			y := editorPadY + float32(v.tops[hovered])*lineH
+			if v.split {
+				x = diffRailW + l.numW + 3
+				side := btoi(row.new >= 0 && (row.old < 0 || hoverRight))
+				if side == 1 {
+					x += l.right()
 				}
-				if n := a.review.noteAt(rows[i].n); n != nil {
-					y := editorPadY + float32(v.tops[i])*lineH
-					noteX, noteW := noteGeometry(l, v.split, n.oldSide)
-					card := a.noteCardBox(c, fmt.Sprintf("note:%p", n), v.scroll.X+noteX, y+noteInset, noteW, float32(rows[i].h)*lineH-2*noteInset)
-					card.Children(func() { a.noteCard(c, n, nil, noteTextW(noteW)) })
-				} else if th := v.threadAt(rows[i].n); th != nil {
-					y := editorPadY + float32(v.tops[i])*lineH
-					noteX, noteW := noteGeometry(l, v.split, th.OldSide)
-					card := a.noteCardBox(c, "thread:"+th.ID, v.scroll.X+noteX, y+noteInset, noteW, float32(rows[i].h)*lineH-2*noteInset)
-					card.Children(func() { a.threadCard(c, v, th, noteTextW(noteW)) })
-				}
+				y, _ = a.sideRowY(v, side, hovered)
 			}
-			// A button by the line under the pointer comments on it, unless
-			// the pointer chooses rows.
-			if hovered >= first && hovered <= last && hovered != sticky && rows[hovered].kind == rowLine && !v.dragged {
-				row := rows[hovered]
-				x := diffRailW + 2*l.numW + 3
-				y := editorPadY + float32(v.tops[hovered])*lineH
-				if v.split {
-					x = diffRailW + l.numW + 3
-					side := btoi(row.new >= 0 && (row.old < 0 || hoverRight))
-					if side == 1 {
-						x += l.right()
-					}
-					y, _ = a.sideRowY(v, side, hovered)
-				}
-				y += (lineH - lineCommentSize) / 2
-				commentButton = a.lineCommentButton(c, v, hovered, v.scroll.X+x, y)
+			y += (lineH - lineCommentSize) / 2
+			commentButton = a.lineCommentButton(v, hovered, v.scroll.X()+x, y)
+		}
+		// The buttons of the run of changes under the pointer, or chosen.
+		for _, i := range []int{hovered, v.cursor} {
+			h := v.hunkHead(i)
+			if h < first || h > last || hunkButtons.W > 0 {
+				continue
 			}
-			// The buttons of the run of changes under the pointer, or chosen.
-			for _, i := range []int{hovered, v.cursor} {
-				h := v.hunkHead(i)
-				if h < first || h > last || hunkButtons.W > 0 {
-					continue
-				}
-				// Not under the header that sticks at the top.
-				if y := editorPadY + float32(v.tops[h])*lineH; sticky >= 0 && y < stickyY+lineH {
-					continue
-				}
-				hunkButtons = a.hunkButtons(c, v, h, v.scroll.X+view.W, contentW, editorPadY+float32(v.tops[h])*lineH)
+			// Not under the header that sticks at the top.
+			if y := editorPadY + float32(v.tops[h])*lineH; sticky >= 0 && y < stickyY+lineH {
+				continue
 			}
-			// The arrow of every change in view that can be applied: the
-			// lines of one of its sides put in place of its lines of the
-			// other.
-			hot := -1
-			inLo, inHi := v.startsIn(paintFirst, paintLast)
-			for k := inLo; k < inHi; k++ {
-				if r, on := a.hunkArrowUI(c, v, k, paintFirst, paintLast, l); r.W > 0 {
-					arrowRects = append(arrowRects, r)
-					if on {
-						hot = k
-					}
+			hunkButtons = a.hunkButtons(v, h, v.scroll.X()+view.W, contentW, editorPadY+float32(v.tops[h])*lineH)
+		}
+		// The arrow of every change in view that can be applied: the
+		// lines of one of its sides put in place of its lines of the
+		// other.
+		hot := -1
+		inLo, inHi := v.startsIn(paintFirst, paintLast)
+		for k := inLo; k < inHi; k++ {
+			if r, on := a.hunkArrowUI(v, k, paintFirst, paintLast, l); r.W > 0 {
+				arrowRects = append(arrowRects, r)
+				if on {
+					hot = k
 				}
 			}
-			// The change whose arrow the pointer is on glows, to show what
-			// the arrow takes, and fades as it leaves.
-			for k := inLo; k < inHi; k++ {
-				if _, to := v.hunkRows(k); v.starts[k] <= paintLast && to > paintFirst {
-					if g := box.Animate(hunkGlow{k}, unit(k == hot), 140*time.Millisecond); g > 0 {
-						glow[k] = g
-					}
-				}
-			}
-		})
+		}
+		if s.hot != hot {
+			s.previousHot, s.hot, s.hotAt = s.hot, hot, c.Now()
+		}
 		v.controls = append(v.controls[:0], buttons, hunkButtons, cardRect, commentButton)
 		v.controls = append(append(v.controls, arrowRects...), viewedRects...)
-		// Dragging from a row chooses the rows to the one under the pointer.
-		if box.Pressed() {
-			if _, y, ok := box.PointerPosition(); ok && len(rows) > 0 && !onSticky(y) {
-				i := v.rowAt(y, lineH)
-				switch {
-				case v.press < 0:
-					v.press, v.dragged = i, false
-				case i != v.press || v.dragged:
-					if v.press < len(rows) && rows[v.press].kind == rowLine && i != v.cursor {
-						v.dragged = true
-						v.anchor = v.press
-						v.setCursor(i)
-						v.jumpRow(i, jumpReveal)
-					}
-				}
-			}
-		} else {
+	}
+	s.hit = func(ev ui.PointerEvent) {
+		if ev.Button != 0 || len(rows) == 0 {
+			return
+		}
+		x, y := ev.X+v.scroll.X(), ev.Y+v.scroll.Y()
+		if ev.Kind == ui.PointerCancel {
 			v.press = -1
+			v.dragged = false
+			return
 		}
-		// A click chooses a row, and opens a gap or folds a file; a double
-		// click opens the file at a line, unless its first click did that.
-		// Shift chooses the rows from the one chosen to it.
-		arrowed := func(x, y float32) bool {
-			in := func(r ui.Rect) bool { return r.Contains(x, y) }
-			return slices.ContainsFunc(arrowRects, in) || slices.ContainsFunc(viewedRects, in)
-		}
-		if clicked, double := box.Clicked(), box.DoubleClicked(); clicked || double {
-			if x, y, ok := box.PointerPosition(); ok && len(rows) > 0 && !buttons.Contains(x, y) && !hunkButtons.Contains(x, y) && !cardRect.Contains(x, y) &&
-				!commentButton.Contains(x, y) && !arrowed(x, y) {
-				i := a.rowUnder(v, x, y, l)
-				stuck := onSticky(y)
-				if stuck {
-					i = sticky
+		switch ev.Kind {
+		case ui.PointerPress:
+			if onSticky(y) {
+				v.press = -1
+				return
+			}
+			v.press, v.dragged = v.rowAt(y, lineH), false
+		case ui.PointerMove:
+			if v.press < 0 || v.press >= len(rows) || rows[v.press].kind != rowLine || onSticky(y) {
+				return
+			}
+			i := v.rowAt(y, lineH)
+			if i != v.press && i != v.cursor {
+				v.dragged = true
+				v.anchor = v.press
+				v.setCursor(i)
+				v.jumpRow(i, jumpReveal)
+			}
+		case ui.PointerRelease:
+			if slices.ContainsFunc(v.controls, func(r ui.Rect) bool { return r.Contains(ui.Point{X: x, Y: y}) }) {
+				v.press = -1
+				return
+			}
+			i := a.rowUnder(v, x, y, l)
+			stuck := onSticky(y)
+			if stuck {
+				i = sticky
+			}
+			double, shift := ev.Clicks >= 2, ev.Mods&ui.Shift != 0
+			dragged := v.dragged
+			v.press, v.dragged = -1, false
+			if i < 0 || i >= len(v.rows) || !stuck && v.rows[i].kind == rowComment {
+				return
+			}
+			if !shift {
+				v.clearTextSel()
+			}
+			if dragged {
+				return
+			}
+			if shift && !stuck && !double {
+				at := v.anchor
+				if at < 0 {
+					at = max(v.cursor, 0)
 				}
-				shift := box.ClickModifiers()&ui.Shift != 0
-				dragged := v.dragged
-				v.dragged = false
-				a.post(func() {
-					if i >= len(v.rows) || !stuck && v.rows[i].kind == rowComment {
-						return
-					}
-					v.pane.Focus()
-					if !shift {
-						v.clearTextSel()
-					}
-					if dragged {
-						return
-					}
-					if shift && !stuck && !double {
-						at := v.anchor
-						if at < 0 {
-							at = max(v.cursor, 0)
-						}
-						v.setCursor(i)
-						v.anchor = at
-						return
-					}
-					v.anchor = -1
-					if stuck {
-						// The file folds under its header, which shows at the top.
-						v.setCursor(i)
-						v.acted = true
-						a.activateRow(v, i, false)
-						v.jumpRow(i, jumpTop)
-						return
-					}
-					if double {
-						if !v.acted {
-							a.activateRow(v, i, true)
-						}
-						return
-					}
-					v.setCursor(i)
-					v.acted = v.rows[i].kind != rowLine && v.rows[i].kind != rowHunk
-					a.activateRow(v, i, false)
-				})
+				v.setCursor(i)
+				v.anchor = at
+				return
+			}
+			v.anchor = -1
+			if stuck {
+				v.setCursor(i)
+				v.acted = true
+				a.activateRow(v, i, false)
+				v.jumpRow(i, jumpTop)
+				return
+			}
+			if double {
+				if !v.acted {
+					a.activateRow(v, i, true)
+				}
+				return
+			}
+			v.setCursor(i)
+			v.acted = v.rows[i].kind != rowLine && v.rows[i].kind != rowHunk
+			a.activateRow(v, i, false)
+		}
+	}
+
+	s.draw = func(pt *ui.Painter, r ui.Rect) {
+		clear(glow)
+		k := clamp(float32(pt.Now().Sub(s.hotAt))/float32(motionHover), 0, 1)
+		if s.hot >= 0 {
+			glow[s.hot] = k
+		}
+		if s.previousHot >= 0 && k < 1 {
+			glow[s.previousHot] = 1 - k
+		}
+		if k < 1 && (s.hot >= 0 || s.previousHot >= 0) {
+			pt.RepaintNext()
+		}
+		vx, vy := r.X+v.scroll.X(), r.Y+v.scroll.Y() // the view's corner
+		_, numH := measureEditorText(pt.Theme(), 0, f.span("0", style.Color{}))
+		mid := (lineH - numH) / 2
+		txt := func(x, y float32, s string, col style.Color) float32 {
+			span := f.span(s, col)
+			w, _ := measureEditorText(pt.Theme(), 0, span)
+			pt.RichText(x, y+mid, 0, span)
+			return w
+		}
+		number := func(n int, right, y float32, col style.Color) {
+			label := strconv.Itoa(n + 1)
+			txt(right-float32(len(label))*charW, y, label, col)
+		}
+		rail := func(x, y, h float32, col style.Color) {
+			pt.Fill(ui.Rect{X: x, Y: y, W: diffRailW, H: h}, col, 0)
+		}
+		dim := func(col style.Color) style.Color { return col.Mix(p.editor, 0.55) }
+		neutral := p.gutter.Alpha(0.45)
+		// Highlight None leaves the lines changed untinted: their
+		// rails, marks and numbers still say so.
+		tinted := a.diffHighlightOf() != highlightNone
+		// A bar by the rail along the lines of each note.
+		notes := a.diffNotes(v)
+		noted := func(x, y, h float32, row diffRow, old bool) {
+			if notedLine(v, notes, row, old) {
+				pt.Fill(ui.Rect{X: x + diffRailW + 1, Y: y, W: 2, H: h}, p.accent, 0)
 			}
 		}
-		box.Draw(func(pt *ui.Painter, r ui.Rect) {
-			vx, vy := r.X+v.scroll.X, r.Y+v.scroll.Y // the view's corner
-			_, numH := pt.MeasureText(0, f.span("0", ui.Color{}))
-			mid := (lineH - numH) / 2
-			txt := func(x, y float32, s string, col ui.Color) float32 {
-				span := f.span(s, col)
-				w, _ := pt.MeasureText(0, span)
-				pt.RichText(x, y+mid, 0, span)
-				return w
-			}
-			number := func(n int, right, y float32, col ui.Color) {
-				label := strconv.Itoa(n + 1)
-				txt(right-float32(len(label))*charW, y, label, col)
-			}
-			rail := func(x, y, h float32, col ui.Color) {
-				pt.Fill(ui.Rect{X: x, Y: y, W: diffRailW, H: h}, col, 0)
-			}
-			dim := func(col ui.Color) ui.Color { return col.Mix(p.editor, 0.55) }
-			neutral := p.gutter.Alpha(0.45)
-			// Highlight None leaves the lines changed untinted: their
-			// rails, marks and numbers still say so.
-			tinted := a.diffHighlightOf() != highlightNone
-			// A bar by the rail along the lines of each note.
-			notes := a.diffNotes(v)
-			noted := func(x, y, h float32, row diffRow, old bool) {
-				if notedLine(v, notes, row, old) {
-					pt.Fill(ui.Rect{X: x + diffRailW + 1, Y: y, W: 2, H: h}, p.accent, 0)
+		for i := paintFirst; i <= paintLast; i++ {
+			row := &rows[i]
+			file := v.files[row.file]
+			y := r.Y + editorPadY + float32(v.tops[i])*lineH
+			h := float32(row.h) * lineH
+			full := ui.Rect{X: vx, Y: y, W: view.W, H: h}
+			switch row.kind {
+			case rowSpace:
+				continue
+			case rowComment:
+				rail(vx, y, h, neutral)
+				if i == v.cursor {
+					pt.Fill(ui.Rect{X: vx, Y: y, W: diffRailW, H: h}, p.accent, 0)
 				}
-			}
-			for i := paintFirst; i <= paintLast; i++ {
-				row := &rows[i]
-				file := v.files[row.file]
-				y := r.Y + editorPadY + float32(v.tops[i])*lineH
-				h := float32(row.h) * lineH
-				full := ui.Rect{X: vx, Y: y, W: view.W, H: h}
-				switch row.kind {
-				case rowSpace:
-					continue
-				case rowComment:
-					rail(vx, y, h, neutral)
-					if i == v.cursor {
-						pt.Fill(ui.Rect{X: vx, Y: y, W: diffRailW, H: h}, p.accent, 0)
-					}
-					if v.split {
-						// The sides go on past the card, under one of them.
-						rail(vx+l.right(), y, h, neutral)
-						a.paintDiffMid(pt, vx, y, h, l)
-					}
-				case rowCommit:
-					a.paintCommitCard(pt, full)
-				case rowFile:
-					a.paintFileHeader(pt, file, full, i == hovered, buttonSpace(i), txt)
-				case rowSection:
-					a.paintSection(pt, file.base, v.sections[btoi(file.base == diffStaged)], full)
-				case rowNote:
-					// Said of the file, not a line of it: in the window's font.
-					uiText(pt, vx+l.textX, y, lineH, row.label, 12.5, 400, p.faint)
-				case rowImage:
-					a.paintDiffPictures(pt, v, file, ui.Rect{X: vx, Y: y, W: view.W, H: h}, r.X+pointerX, r.Y+pointerY, pointerOK)
-				case rowHunk:
-					pt.Fill(full, p.text.Alpha(0.035), 0)
-					rail(vx, y, h, neutral)
-					at := vx + diffRailW + 10
-					head, scope := row.label, ""
-					if k := strings.Index(row.label[min(3, len(row.label)):], " @@"); k >= 0 {
-						head, scope = row.label[:k+6], row.label[k+6:]
-					}
-					at += txt(at, y, head, p.faint)
-					txt(at, y, scope, p.muted)
-				case rowGap:
-					bg := p.text.Alpha(0.025)
-					if i == hovered {
-						bg = p.accent.Alpha(0.08)
-					}
-					pt.Fill(full, bg, 0)
-					rail(vx, y, h, neutral)
-					col := p.muted
-					if i == hovered {
-						col = p.text
-					}
-					at := vx + diffRailW + 10
-					pt.Icon(iconUnfold, ui.Rect{X: at, Y: y + h/2 - 6, W: 12, H: 12}, col)
-					uiText(pt, at+18, y, h, locales.DiffShowUnchanged(row.n), headerFontSize, 400, col)
-				case rowLine:
-					if v.split {
-						for side := range 2 {
-							x0 := vx + float32(side)*l.right()
-							w := l.half
-							if side == 1 {
-								w = view.W - l.right()
+				if v.split {
+					// The sides go on past the card, under one of them.
+					rail(vx+l.right(), y, h, neutral)
+					a.paintDiffMid(pt, vx, y, h, l)
+				}
+			case rowCommit:
+				a.paintCommitCard(pt, full)
+			case rowFile:
+				a.paintFileHeader(pt, file, full, i == hovered, buttonSpace(i), txt)
+			case rowSection:
+				a.paintSection(pt, file.base, v.sections[btoi(file.base == diffStaged)], full)
+			case rowNote:
+				// Said of the file, not a line of it: in the window's font.
+				uiText(pt, vx+l.textX, y, lineH, row.label, 12.5, 400, p.faint)
+			case rowImage:
+				a.paintDiffPictures(pt, v, file, ui.Rect{X: vx, Y: y, W: view.W, H: h}, r.X+pointerX, r.Y+pointerY, pointerOK)
+			case rowHunk:
+				pt.Fill(full, p.text.Alpha(0.035), 0)
+				rail(vx, y, h, neutral)
+				at := vx + diffRailW + 10
+				head, scope := row.label, ""
+				if k := strings.Index(row.label[min(3, len(row.label)):], " @@"); k >= 0 {
+					head, scope = row.label[:k+6], row.label[k+6:]
+				}
+				at += txt(at, y, head, p.faint)
+				txt(at, y, scope, p.muted)
+			case rowGap:
+				bg := p.text.Alpha(0.025)
+				if i == hovered {
+					bg = p.accent.Alpha(0.08)
+				}
+				pt.Fill(full, bg, 0)
+				rail(vx, y, h, neutral)
+				col := p.muted
+				if i == hovered {
+					col = p.text
+				}
+				at := vx + diffRailW + 10
+				pt.Icon(iconUnfold(), ui.Rect{X: at, Y: y + h/2 - 6, W: 12, H: 12}, col)
+				uiText(pt, at+18, y, h, locales.DiffShowUnchanged(row.n), headerFontSize, 400, col)
+			case rowLine:
+				if v.split {
+					for side := range 2 {
+						x0 := vx + float32(side)*l.right()
+						w := l.half
+						if side == 1 {
+							w = view.W - l.right()
+						}
+						n, tint := row.old, p.removed
+						if side == 1 {
+							n, tint = row.new, p.added
+						}
+						ys, hs := a.sideRowY(v, side, i)
+						ys += r.Y
+						if n < 0 && a.streams(v) {
+							// Where the rows do not align, the side has
+							// none of this row's lines: it closes up,
+							// rather than show filler.
+							continue
+						}
+						clip := a.runClip(v, i, ui.Rect{X: x0, Y: vy - r.Y, W: w, H: view.H})
+						clip.Y += r.Y
+						pt.Clip(clip, 0, func() {
+							if n < 0 {
+								a.paintFiller(pt, ui.Rect{X: x0, Y: ys, W: w, H: hs})
+								return
 							}
-							n, tint := row.old, p.removed
-							if side == 1 {
-								n, tint = row.new, p.added
+							changed := row.hunk >= 0
+							if changed && tinted {
+								pt.Fill(ui.Rect{X: x0, Y: ys, W: w, H: hs}, tint.Alpha(0.16), 0)
 							}
-							ys, hs := a.sideRowY(v, side, i)
-							ys += r.Y
-							if n < 0 && a.streams(v) {
-								// Where the rows do not align, the side has
-								// none of this row's lines: it closes up,
-								// rather than show filler.
-								continue
+							peer := -1
+							if changed && row.old >= 0 && row.new >= 0 {
+								peer = row.new
+								if side == 1 {
+									peer = row.old
+								}
 							}
-							clip := a.runClip(v, i, ui.Rect{X: x0, Y: vy - r.Y, W: w, H: view.H})
-							clip.Y += r.Y
-							pt.Clip(clip, 0, func() {
-								if n < 0 {
-									a.paintFiller(pt, ui.Rect{X: x0, Y: ys, W: w, H: hs})
-									return
-								}
-								changed := row.hunk >= 0
-								if changed && tinted {
-									pt.Fill(ui.Rect{X: x0, Y: ys, W: w, H: hs}, tint.Alpha(0.16), 0)
-								}
-								peer := -1
-								if changed && row.old >= 0 && row.new >= 0 {
-									peer = row.new
-									if side == 1 {
-										peer = row.old
-									}
-								}
-								pt.Clip(ui.Rect{X: x0 + l.textX - 4, Y: vy, W: w - l.textX + 4, H: view.H}, 0, func() {
-									tx := r.X + float32(side)*l.right() + l.textX
-									a.paintDiffSel(pt, v, i, side, tx, ys, l.cols[side], focused)
-									a.paintDiffHits(pt, v, file, row, side, tx, ys, l.cols[side])
-									a.paintDiffLine(pt, file, side == 1, n, peer, tx, ys, tint, l.cols[side], wrap)
-								})
-								numCol := p.gutter
-								switch {
-								case changed && v.inCurrent(row):
-									rail(x0, ys, hs, tint)
-									numCol = tint
-								case changed:
-									rail(x0, ys, hs, dim(tint))
-									numCol = tint
-								default:
-									rail(x0, ys, hs, neutral)
-								}
-								number(n, x0+diffRailW+l.numW, ys, numCol)
-								noted(x0, ys, hs, *row, side == 0)
-								if changed {
-									mark := "-"
-									if side == 1 {
-										mark = "+"
-									}
-									txt(x0+diffRailW+l.numW+8, ys, mark, tint)
-								}
+							pt.Clip(ui.Rect{X: x0 + l.textX - 4, Y: vy, W: w - l.textX + 4, H: view.H}, 0, func() {
+								tx := r.X + float32(side)*l.right() + l.textX
+								a.paintDiffSel(pt, v, i, side, tx, ys, l.cols[side], focused)
+								a.paintDiffHits(pt, v, file, row, side, tx, ys, l.cols[side])
+								a.paintDiffLine(pt, file, side == 1, n, peer, tx, ys, tint, l.cols[side], wrap)
 							})
-						}
-						a.paintDiffMid(pt, vx, y, h, l)
-						break
+							numCol := p.gutter
+							switch {
+							case changed && v.inCurrent(row):
+								rail(x0, ys, hs, tint)
+								numCol = tint
+							case changed:
+								rail(x0, ys, hs, dim(tint))
+								numCol = tint
+							default:
+								rail(x0, ys, hs, neutral)
+							}
+							number(n, x0+diffRailW+l.numW, ys, numCol)
+							noted(x0, ys, hs, *row, side == 0)
+							if changed {
+								mark := "-"
+								if side == 1 {
+									mark = "+"
+								}
+								txt(x0+diffRailW+l.numW+8, ys, mark, tint)
+							}
+						})
 					}
-					changed := row.hunk >= 0
-					tint := p.added
+					a.paintDiffMid(pt, vx, y, h, l)
+					break
+				}
+				changed := row.hunk >= 0
+				tint := p.added
+				if row.new < 0 {
+					tint = p.removed
+				}
+				if changed && tinted {
+					pt.Fill(ui.Rect{X: r.X, Y: y, W: max(r.W, view.W), H: h}, tint.Alpha(0.16), 0)
+				}
+				n, newSide := row.line()
+				pt.Clip(ui.Rect{X: vx + l.textX - 4, Y: vy, W: view.W - l.textX + 4, H: view.H}, 0, func() {
+					a.paintDiffSel(pt, v, i, -1, r.X+l.textX, y, l.cols[0], focused)
+					a.paintDiffHits(pt, v, file, row, -1, r.X+l.textX, y, l.cols[0])
+					a.paintDiffLine(pt, file, newSide, n, row.peer, r.X+l.textX, y, tint, l.cols[0], wrap)
+				})
+				// The gutter, which stays as the text scrolls sideways.
+				gut := ui.Rect{X: vx, Y: y, W: l.textX - 4, H: h}
+				pt.Fill(gut, p.editor, 0)
+				numCol := p.gutter
+				switch {
+				case changed:
+					pt.Fill(gut, tint.Alpha(0.16), 0)
+					numCol = tint
+					if v.inCurrent(row) {
+						rail(vx, y, h, tint)
+					} else {
+						rail(vx, y, h, dim(tint))
+					}
+				default:
+					rail(vx, y, h, neutral)
+				}
+				noted(vx, y, h, *row, row.new < 0)
+				if row.old >= 0 {
+					number(row.old, vx+diffRailW+l.numW, y, numCol)
+				}
+				if row.new >= 0 {
+					number(row.new, vx+diffRailW+2*l.numW, y, numCol)
+				}
+				if changed {
+					mark := "+"
 					if row.new < 0 {
-						tint = p.removed
+						mark = "-"
 					}
-					if changed && tinted {
-						pt.Fill(ui.Rect{X: r.X, Y: y, W: max(r.W, view.W), H: h}, tint.Alpha(0.16), 0)
-					}
-					n, newSide := row.line()
-					pt.Clip(ui.Rect{X: vx + l.textX - 4, Y: vy, W: view.W - l.textX + 4, H: view.H}, 0, func() {
-						a.paintDiffSel(pt, v, i, -1, r.X+l.textX, y, l.cols[0], focused)
-						a.paintDiffHits(pt, v, file, row, -1, r.X+l.textX, y, l.cols[0])
-						a.paintDiffLine(pt, file, newSide, n, row.peer, r.X+l.textX, y, tint, l.cols[0], wrap)
-					})
-					// The gutter, which stays as the text scrolls sideways.
-					gut := ui.Rect{X: vx, Y: y, W: l.textX - 4, H: h}
-					pt.Fill(gut, p.editor, 0)
-					numCol := p.gutter
-					switch {
-					case changed:
-						pt.Fill(gut, tint.Alpha(0.16), 0)
-						numCol = tint
-						if v.inCurrent(row) {
-							rail(vx, y, h, tint)
-						} else {
-							rail(vx, y, h, dim(tint))
-						}
-					default:
-						rail(vx, y, h, neutral)
-					}
-					noted(vx, y, h, *row, row.new < 0)
-					if row.old >= 0 {
-						number(row.old, vx+diffRailW+l.numW, y, numCol)
-					}
-					if row.new >= 0 {
-						number(row.new, vx+diffRailW+2*l.numW, y, numCol)
-					}
-					if changed {
-						mark := "+"
-						if row.new < 0 {
-							mark = "-"
-						}
-						txt(vx+diffRailW+2*l.numW+8, y, mark, tint)
-					}
-				}
-				if v.selected(i) && row.kind != rowComment {
-					pt.Fill(full, p.accent.Alpha(0.12), 0)
-					pt.Fill(ui.Rect{X: vx, Y: y, W: diffRailW, H: h}, p.accent.Alpha(0.6), 0)
-				}
-				if i == v.cursor && row.kind != rowComment {
-					col := p.text.Alpha(0.05)
-					if focused {
-						col = p.text.Alpha(0.09)
-					}
-					left, right := full, ui.Rect{}
-					if v.split && (a.rightShift(v) != 0 || a.streams(v)) && row.kind == rowLine {
-						// The row shows where each side has it.
-						ly, lh := a.sideRowY(v, 0, i)
-						ry, rh := a.sideRowY(v, 1, i)
-						left = ui.Rect{X: vx, Y: r.Y + ly, W: l.half, H: lh}
-						right = ui.Rect{X: vx + l.right(), Y: r.Y + ry, W: view.W - l.right(), H: rh}
-					}
-					pt.Fill(left, col, 0)
-					if right.W > 0 {
-						pt.Fill(right, col, 0)
-					}
-					pt.Fill(ui.Rect{X: vx, Y: left.Y, W: diffRailW, H: left.H}, p.accent, 0)
+					txt(vx+diffRailW+2*l.numW+8, y, mark, tint)
 				}
 			}
-			if v.split {
-				a.paintDiffBands(pt, v, l, r, view, paintFirst, paintLast, glow)
+			if v.selected(i) && row.kind != rowComment {
+				pt.Fill(full, p.accent.Alpha(0.12), 0)
+				pt.Fill(ui.Rect{X: vx, Y: y, W: diffRailW, H: h}, p.accent.Alpha(0.6), 0)
 			}
-			a.paintDiffGlow(pt, v, l, r, view, paintFirst, paintLast, glow)
-			a.paintDiffFlash(pt, v, l, r, view, paintFirst, paintLast)
-			// The selection and the caret of the side being edited.
-			if e := v.editing; e != nil {
-				a.paintDiffEdit(pt, v, e, l, first, last, r, focused)
+			if i == v.cursor && row.kind != rowComment {
+				col := p.text.Alpha(0.05)
+				if focused {
+					col = p.text.Alpha(0.09)
+				}
+				left, right := full, ui.Rect{}
+				if v.split && (a.rightShift(v) != 0 || a.streams(v)) && row.kind == rowLine {
+					// The row shows where each side has it.
+					ly, lh := a.sideRowY(v, 0, i)
+					ry, rh := a.sideRowY(v, 1, i)
+					left = ui.Rect{X: vx, Y: r.Y + ly, W: l.half, H: lh}
+					right = ui.Rect{X: vx + l.right(), Y: r.Y + ry, W: view.W - l.right(), H: rh}
+				}
+				pt.Fill(left, col, 0)
+				if right.W > 0 {
+					pt.Fill(right, col, 0)
+				}
+				pt.Fill(ui.Rect{X: vx, Y: left.Y, W: diffRailW, H: left.H}, p.accent, 0)
 			}
-			// The header of the file at the top, over its lines.
-			if sticky >= 0 {
-				head := ui.Rect{X: vx, Y: r.Y + stickyY, W: view.W, H: lineH}
-				pt.Shadow(head, 0, 0, 2, 6, 0, p.shadow)
-				a.paintFileHeader(pt, v.files[rows[sticky].file], head, hovered == sticky, buttonSpace(sticky), txt)
-				if v.cursor == sticky {
-					col := p.text.Alpha(0.05)
-					if focused {
-						col = p.text.Alpha(0.09)
-					}
-					pt.Fill(head, col, 0)
-					pt.Fill(ui.Rect{X: vx, Y: head.Y, W: diffRailW, H: lineH}, p.accent, 0)
-				}
-			}
-			// Along the right edge, the hunks of every file.
-			if total := v.tops[len(rows)]; total > 1 {
-				right := vx + view.W - 10
-				for _, at := range v.starts {
-					s := rows[at]
-					end := at
-					for end < len(rows) && rows[end].changed() && rows[end].hunk == s.hunk && rows[end].file == s.file {
-						end++
-					}
-					hk := v.files[s.file].hunks[s.hunk]
-					y0 := vy + float32(v.tops[at])/float32(total)*view.H
-					hh := max(float32(v.tops[end]-v.tops[at])/float32(total)*view.H, 2)
-					col := p.changed
-					switch {
-					case hk.ALen == 0:
-						col = p.added
-					case hk.BLen == 0:
-						col = p.removed
-					}
-					pt.Fill(ui.Rect{X: right, Y: y0, W: 3, H: hh}, col, 0)
-				}
-				// And the cards of the notes.
-				for _, at := range v.cards {
-					y0 := vy + float32(v.tops[at])/float32(total)*view.H
-					pt.Fill(ui.Rect{X: right + 4, Y: y0 - 1, W: 5, H: 3}, p.accent, 1)
-				}
-			}
-		})
-		if v.split {
-			// The handle stays on the seam as the diff scrolls in either direction.
-			a.splitter(c.Key("diff-splitter"), edgeLeft, func(d float32) {
-				width := max(l.viewW-l.mid, 1)
-				least := min(l.textX+14+8*a.font.charW, width/2)
-				ratio := v.splitRatio
-				if ratio == 0 {
-					ratio = 0.5
-				}
-				// Preserve subpixel movement instead of feeding back the rounded painted width.
-				v.splitRatio = clamp(width*ratio+d, least, width-least) / width
-			}).Left(l.half - 2).
-				Label(locales.DiffResizeSides()).HandleInput(func(ui.InputEvent) bool {
-				// Leave the gesture to the splitter, bypassing the pane's text selection.
-				return false
-			})
 		}
-	})
+		if v.split {
+			a.paintDiffBands(pt, v, l, r, view, paintFirst, paintLast, glow)
+		}
+		a.paintDiffGlow(pt, v, l, r, view, paintFirst, paintLast, glow)
+		a.paintDiffFlash(pt, v, l, r, view, paintFirst, paintLast)
+		// The selection and the caret of the side being edited.
+		if e := v.editing; e != nil {
+			a.paintDiffEdit(pt, v, e, l, first, last, r, focused)
+		}
+		// The header of the file at the top, over its lines.
+		if sticky >= 0 {
+			head := ui.Rect{X: vx, Y: r.Y + stickyY, W: view.W, H: lineH}
+			pt.Shadow(head, 0, 0, 2, 6, 0, p.shadow)
+			a.paintFileHeader(pt, v.files[rows[sticky].file], head, hovered == sticky, buttonSpace(sticky), txt)
+			if v.cursor == sticky {
+				col := p.text.Alpha(0.05)
+				if focused {
+					col = p.text.Alpha(0.09)
+				}
+				pt.Fill(head, col, 0)
+				pt.Fill(ui.Rect{X: vx, Y: head.Y, W: diffRailW, H: lineH}, p.accent, 0)
+			}
+		}
+		// Along the right edge, the hunks of every file.
+		if total := v.tops[len(rows)]; total > 1 {
+			right := vx + view.W - 10
+			for _, at := range v.starts {
+				s := rows[at]
+				end := at
+				for end < len(rows) && rows[end].changed() && rows[end].hunk == s.hunk && rows[end].file == s.file {
+					end++
+				}
+				hk := v.files[s.file].hunks[s.hunk]
+				y0 := vy + float32(v.tops[at])/float32(total)*view.H
+				hh := max(float32(v.tops[end]-v.tops[at])/float32(total)*view.H, 2)
+				col := p.changed
+				switch {
+				case hk.ALen == 0:
+					col = p.added
+				case hk.BLen == 0:
+					col = p.removed
+				}
+				pt.Fill(ui.Rect{X: right, Y: y0, W: 3, H: hh}, col, 0)
+			}
+			// And the cards of the notes.
+			for _, at := range v.cards {
+				y0 := vy + float32(v.tops[at])/float32(total)*view.H
+				pt.Fill(ui.Rect{X: right + 4, Y: y0 - 1, W: 5, H: 3}, p.accent, 1)
+			}
+		}
+	}
 }
 
 // statusWord names a letter of Git's, as a file's header says it.
@@ -816,9 +1018,9 @@ const headerFontSize = 12
 
 // uiText paints s in the window's font at x, centered in a row y and h
 // tall, and returns its width.
-func uiText(pt *ui.Painter, x, y, h float32, s string, size float32, weight int, col ui.Color) float32 {
-	span := ui.Span{Text: s, Size: size, Weight: weight, Color: col}
-	w, th := pt.MeasureText(0, span)
+func uiText(pt *ui.Painter, x, y, h float32, s string, size float32, weight int, col style.Color) float32 {
+	span := ui.Span{Text: s, Style: style.Of(style.FontSize(size), style.FontWeight(style.Weight(weight)), style.TextColor(col))}
+	w, th := measureEditorText(pt.Theme(), 0, span)
 	pt.RichText(x, y+(h-th)/2, 0, span)
 	return w
 }
@@ -842,14 +1044,15 @@ func (a *app) fileHeaderRight(f *diffFile) float32 {
 // request's diff, rows first to last and the header that sticks at the
 // top, which mark a file viewed on GitHub; their right is at right. It
 // returns where they are.
-func (a *app) viewedMarks(c *ui.Context, v *diffView, first, last, sticky int, stickyY, right float32) []ui.Rect {
+func (a *app) viewedMarks(v *diffView, first, last, sticky int, stickyY, right float32) []ui.Rect {
+	c := ui.Current()
 	pr := v.commit
 	if pr == nil || pr.pr == nil {
 		return nil
 	}
 	p, lineH := a.pal, a.font.lineH
 	label := locales.PrViewed()
-	tw, _ := c.MeasureText(0, ui.Span{Text: label, Size: 11.5})
+	tw, _ := measureEditorText(c.Theme(), 0, ui.Span{Text: label, Style: style.FontSize(11.5)})
 	// The box, its label and its padding, and the gap before the counts.
 	a.viewedW = 12 + 5 + tw + 2*6 + 8
 	var rects []ui.Rect
@@ -863,31 +1066,32 @@ func (a *app) viewedMarks(c *ui.Context, v *diffView, first, last, sticky int, s
 		w := a.viewedW - 8
 		r := ui.Rect{X: right - 18 - w, Y: y, W: w, H: lineH}
 		rects = append(rects, r)
-		b := ui.ButtonBase(c.Key("viewed:"+f.path)).Absolute().Left(r.X).Top(y+(lineH-20)/2).Width(w).Height(20).
-			Padding(0, 6).Gap(5).Radius(4).AlignItems(ui.Center).Role(ui.RoleCheckBox).Label(label).Checked(on).Disabled(!ok)
-		if b.Hovered() && ok {
-			b.Background(p.hover)
+		b := ui.ButtonBase().Key("viewed:"+f.path).Style(style.Position(style.Absolute), style.Left(r.X), style.Top(y+(lineH-20)/2), style.Width(w), style.Height(20), style.Padding(0, 6), style.Gap(5), style.Radius(4), style.Align(style.Center)).Role(ui.RoleCheckBox).Label(label).Checked(on).Disabled(!ok)
+		if ok {
+			b.Style(style.Hover(style.Background(p.hover)))
 		}
-		b.Transition(hoverFade)
+		b.Style(hoverFade)
 		b.Children(func() {
-			box := ui.Box(c).Size(12, 12).Radius(3).BorderWidth(1, 1, 1, 1).BorderColor(p.muted).Justify(ui.Center).AlignItems(ui.Center).Shrink(0)
+			box := ui.Box().Style(style.Width(12), style.Height(12)).Style(style.Radius(3), style.BorderColor(p.muted), style.Justify(style.Center), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(1, 1, 1, 1))
 			if on {
-				box.Background(p.fill).BorderColor(p.fill)
+				box.Style(style.Background(p.fill), style.BorderColor(p.fill))
 			}
 			box.Children(func() {
 				if on {
-					ui.Icon(c, iconCheck).FontSize(10).TextColor(p.fillText)
+					ui.Icon(iconCheck()).Style(style.FontSize(10), style.TextColor(p.fillText))
 				}
 			})
 			col := p.muted
 			if on {
 				col = p.text
 			}
-			ui.Text(c, label).FontSize(11.5).TextColor(col).SingleLine()
+			ui.Text(label).Style(style.FontSize(11.5), style.TextColor(col), style.SingleLine(true))
 		})
-		if b.Clicked() && ok {
-			a.post(func() { a.toggleViewed(v, f) })
-		}
+		b.OnClick(func() {
+			if ok {
+				a.post(func() { a.toggleViewed(v, f) })
+			}
+		})
 	}
 	for i := max(first, 0); i <= last && i < len(rows); i++ {
 		y := editorPadY + float32(v.tops[i])*lineH
@@ -905,7 +1109,7 @@ func (a *app) viewedMarks(c *ui.Context, v *diffView, first, last, sticky int, s
 // paintFileHeader paints the header of a file in the diff of every file:
 // whether its lines show, its icon, path and state, and the lines its
 // changes add and remove, in numbers and in a bar.
-func (a *app) paintFileHeader(pt *ui.Painter, f *diffFile, r ui.Rect, hovered bool, buttonSpace float32, txt func(x, y float32, s string, col ui.Color) float32) {
+func (a *app) paintFileHeader(pt *ui.Painter, f *diffFile, r ui.Rect, hovered bool, buttonSpace float32, txt func(x, y float32, s string, col style.Color) float32) {
 	p := a.pal
 	bg := p.chrome
 	if hovered {
@@ -916,9 +1120,9 @@ func (a *app) paintFileHeader(pt *ui.Painter, f *diffFile, r ui.Rect, hovered bo
 	pt.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, p.border, 0)
 	mid := r.Y + r.H/2
 	x := r.X + diffRailW + 8
-	chevron := iconChevronDown
+	chevron := iconChevronDown()
 	if f.folded {
-		chevron = iconChevronRight
+		chevron = iconChevronRight()
 	}
 	pt.Icon(chevron, ui.Rect{X: x, Y: mid - 6, W: 12, H: 12}, p.muted)
 	x += 18
@@ -947,36 +1151,36 @@ func (a *app) paintFileHeader(pt *ui.Painter, f *diffFile, r ui.Rect, hovered bo
 	// its beginning; none of them may cross that edge.
 	right := r.X + r.W - a.fileHeaderRight(f) - buttonSpace - 10
 	room := max(float32(0), right-x)
-	nameSpan := fitHeaderSpan(pt, ui.Span{Text: rel, Size: headerFontSize, Weight: 600, Color: nameCol}, room, false)
-	nameW, _ := pt.MeasureText(0, nameSpan)
+	nameSpan := fitHeaderSpan(pt, ui.Span{Text: rel, Style: style.Of(style.FontSize(headerFontSize), style.FontWeight(600), style.TextColor(nameCol))}, room, false)
+	nameW, _ := measureEditorText(pt.Theme(), 0, nameSpan)
 	var pill ui.Span
 	pillW := float32(0)
 	if word := statusWord(f.letter); word != "" {
-		pill = ui.Span{Text: word, Size: 10.5, Weight: 600, Color: gitColor(p, f.letter)}
-		if w, _ := pt.MeasureText(0, pill); nameSpan.Text == rel && nameW+w+20 <= room {
+		pill = ui.Span{Text: word, Style: style.Of(style.FontSize(10.5), style.FontWeight(600), style.TextColor(gitColor(p, f.letter)))}
+		if w, _ := measureEditorText(pt.Theme(), 0, pill); nameSpan.Text == rel && nameW+w+20 <= room {
 			pillW = w + 20
 		}
 	}
-	dirSpan := fitHeaderSpan(pt, ui.Span{Text: dir, Size: headerFontSize, Weight: 400, Color: p.muted}, max(float32(0), room-nameW-pillW), true)
+	dirSpan := fitHeaderSpan(pt, ui.Span{Text: dir, Style: style.Of(style.FontSize(headerFontSize), style.FontWeight(400), style.TextColor(p.muted))}, max(float32(0), room-nameW-pillW), true)
 	spans := []ui.Span{dirSpan, nameSpan}
 	// A rename's arrow stays faint, wherever the directory was cut.
 	if k := strings.LastIndex(dirSpan.Text, " → "); k >= 0 && f.entry.Orig != "" {
 		from, arrow, to := dirSpan, dirSpan, dirSpan
 		from.Text, arrow.Text, to.Text = dirSpan.Text[:k], " → ", dirSpan.Text[k+len(" → "):]
-		arrow.Color = p.faint
+		arrow.Style = style.Of(arrow.Style, style.TextColor(p.faint))
 		spans = []ui.Span{from, arrow, to, nameSpan}
 	}
 	if room > 0 {
 		pt.Clip(ui.Rect{X: x, Y: r.Y, W: room, H: r.H}, 0, func() {
-			textW, h := pt.MeasureText(0, spans...)
+			textW, h := measureEditorText(pt.Theme(), 0, spans...)
 			pt.RichText(x, r.Y+(r.H-h)/2, 0, spans...)
 			x += textW
 		})
 	}
 	if pillW > 0 {
-		w, th := pt.MeasureText(0, pill)
+		w, th := measureEditorText(pt.Theme(), 0, pill)
 		box := ui.Rect{X: x + 8, Y: mid - 8, W: w + 12, H: 16}
-		pt.Fill(box, pill.Color.Alpha(0.14), 8)
+		pt.Fill(box, gitColor(p, f.letter).Alpha(0.14), 8)
 		pt.RichText(box.X+6, mid-th/2, 0, pill)
 	}
 	if !f.loaded || f.binary {
@@ -1024,7 +1228,7 @@ func (a *app) paintFileHeader(pt *ui.Painter, f *diffFile, r ui.Rect, hovered bo
 // painter. A directory loses its beginning; a filename loses the end of
 // its stem, keeping its extension while that fits.
 func fitHeaderSpan(pt *ui.Painter, span ui.Span, width float32, tail bool) ui.Span {
-	if w, _ := pt.MeasureText(0, span); w <= width {
+	if w, _ := measureEditorText(pt.Theme(), 0, span); w <= width {
 		return span
 	}
 	text, ext := span.Text, ""
@@ -1040,7 +1244,7 @@ func fitHeaderSpan(pt *ui.Painter, span ui.Span, width float32, tail bool) ui.Sp
 	}
 	fits := func(n int) bool {
 		span.Text = cut(n)
-		w, _ := pt.MeasureText(0, span)
+		w, _ := measureEditorText(pt.Theme(), 0, span)
 		return w <= width
 	}
 	if !fits(0) && ext != "" {
@@ -1111,14 +1315,15 @@ func cardWidth(w float32) float32 {
 
 // layOutCommitCard lays out the card at the top of a commit's diff, its
 // text w wide.
-func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCard {
+func (a *app) layOutCommitCard(v *diffView, w float32) *commitCard {
+	c := ui.Current()
 	p := a.pal
 	cm := v.commit
 	info := cm.info
 	k := &commitCard{w: w}
 	lineOf := func(s ui.Span) float32 {
 		s.Text = "M"
-		_, h := c.MeasureText(0, s)
+		_, h := measureEditorText(c.Theme(), 0, s)
 		return h
 	}
 	subject := info.Subject
@@ -1128,37 +1333,34 @@ func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCar
 	case cm.from != "":
 		subject = locales.ChangesFromTo(a.diffContext(v).revisionLabel(cm.from), a.diffContext(v).revisionLabel(cm.hash))
 	}
-	k.subject = ui.Span{Text: subject, Size: 15, Weight: 600, Color: p.text}
-	_, k.subjectH = c.MeasureText(w, k.subject)
+	k.subject = ui.Span{Text: subject, Style: style.Of(style.FontSize(15), style.FontWeight(600), style.TextColor(p.text))}
+	_, k.subjectH = measureEditorText(c.Theme(), w, k.subject)
 	if one := lineOf(k.subject); k.subjectH > maxCardSubject*one+0.5 {
 		k.subjectH, k.cut = maxCardSubject*one, true
 	}
 	// Who, when, which: in pieces that wrap to the next line.
 	measure := func(s ui.Span) float32 {
-		w, _ := c.MeasureText(0, s)
+		w, _ := measureEditorText(c.Theme(), 0, s)
 		return w
 	}
-	label := func(s string, weight int, col ui.Color) ui.Span {
-		return ui.Span{Text: s, Size: headerFontSize, Weight: weight, Color: col}
+	label := func(s string, weight int, col style.Color) ui.Span {
+		return ui.Span{Text: s, Style: style.Of(style.FontSize(headerFontSize), style.FontWeight(style.Weight(weight)), style.TextColor(col))}
 	}
 	text := func(s ui.Span, dot bool) cardPiece {
 		return cardPiece{w: measure(s), dot: dot, show: func() {
-			ui.RichText(c, s).SingleLine().Shrink(1).MinWidth(0)
+			ui.Spans([]ui.Span{s}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		}}
 	}
 	hashChip := func(h string, dot bool) cardPiece {
-		hash := ui.Span{Text: git.ShortHash(h), Font: a.font.family, Size: a.font.size - 1, Color: p.accent}
+		hash := ui.Span{Text: git.ShortHash(h), Style: style.Of(style.Font(a.font.family), style.FontSize(a.font.size-1), style.TextColor(p.accent))}
 		return cardPiece{w: measure(hash) + 12, dot: dot, show: func() {
-			b := ui.ButtonBase(c.Key("card-hash:"+h)).Height(18).Padding(0, 6).Radius(5).AlignItems(ui.Center).
-				Background(p.accent.Alpha(0.1)).Label(locales.CopyCommitHash()).Tooltip(locales.CopyCommitHash())
-			if b.Hovered() {
-				b.Background(p.accent.Alpha(0.2))
-			}
-			if b.Clicked() {
+			b := ui.ButtonBase().Key("card-hash:"+h).Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Align(style.Center), style.Background(p.accent.Alpha(0.1))).Label(locales.CopyCommitHash()).Tooltip(locales.CopyCommitHash())
+			b.Style(style.Hover(style.Background(p.accent.Alpha(0.2))))
+			b.OnClick(func() {
 				a.post(func() { a.copyCommitHash(h) })
-			}
-			b.Transition(hoverFade)
-			b.Children(func() { ui.RichText(c, hash).SingleLine() })
+			})
+			b.Style(hoverFade)
+			b.Children(func() { ui.Spans([]ui.Span{hash}).Style(style.SingleLine(true)) })
 		}}
 	}
 	var pieces []cardPiece
@@ -1166,13 +1368,13 @@ func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCar
 		// A range: the commits at its ends, and what changed in it.
 		pieces = append(pieces, hashChip(cm.rng.first, false), text(label("→", 400, p.muted), false), hashChip(cm.hash, false),
 			text(label(locales.CardFilesChanged(len(v.files)), 400, p.muted), true))
-		return a.finishCommitCard(c, v, k, w, pieces)
+		return a.finishCommitCard(v, k, w, pieces)
 	}
 	if cm.from != "" {
 		// A comparison: its two commits, and what changed between them.
 		pieces = append(pieces, hashChip(cm.from, false), text(label("→", 400, p.muted), false), hashChip(cm.hash, false),
 			text(label(locales.CardFilesChanged(len(v.files)), 400, p.muted), true))
-		return a.finishCommitCard(c, v, k, w, pieces)
+		return a.finishCommitCard(v, k, w, pieces)
 	}
 	author := label(info.Author, 600, p.text)
 	aw := 18 + 6 + measure(author)
@@ -1189,14 +1391,14 @@ func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCar
 	}
 	aw += past
 	pieces = append(pieces, cardPiece{w: aw, show: func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
-			a.commitAvatar(c, info.Author, info.Email, info.CoAuthors, 18, p.editor)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			a.commitAvatar(info.Author, info.Email, info.CoAuthors, 18, p.editor)
 			if past > 0 {
-				ui.Box(c).Width(0).Shrink(0) // a gap more, past the mark
+				ui.Box().Style(style.Width(0), style.NoShrink(true)) // a gap more, past the mark
 			}
-			ui.RichText(c, author).SingleLine().Shrink(1).MinWidth(0)
+			ui.Spans([]ui.Span{author}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			if with.Text != "" {
-				ui.RichText(c, with).SingleLine().Shrink(1).MinWidth(0)
+				ui.Spans([]ui.Span{with}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			}
 		})
 	}})
@@ -1212,7 +1414,7 @@ func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCar
 	if ctx := a.diffContext(v); ctx.git.repo != nil && !ctx.git.unpushed[cm.hash] {
 		ctx.wantChecks(cm.hash)
 		if st, ok := ctx.checksOf(cm.hash); ok {
-			pieces = append(pieces, a.checksPiece(c, ctx, cm.hash, st, label, measure))
+			pieces = append(pieces, a.checksPiece(ctx, cm.hash, st, label, measure))
 		}
 	}
 	for i, b := range refBadges(info.Refs) {
@@ -1228,13 +1430,13 @@ func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCar
 			weight = 700
 		}
 		s := label(b.label(), weight, fg)
-		s.Size = headerFontSize - 0.5
+		s.Style = style.Of(s.Style, style.FontSize(headerFontSize-0.5))
 		if b.Kind == git.RefTag {
 			s.Text = "◆ " + s.Text
 		}
 		pieces = append(pieces, cardPiece{w: measure(s) + 12, dot: i == 0, show: func() {
-			ui.Row(c).Height(18).Padding(0, 6).Radius(5).AlignItems(ui.Center).Background(bg).Shrink(1).MinWidth(0).Children(func() {
-				ui.RichText(c, s).SingleLine().Shrink(1).MinWidth(0)
+			ui.Row().Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Align(style.Center), style.Background(bg), style.Shrink(1), style.MinWidth(0)).Children(func() {
+				ui.Spans([]ui.Span{s}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			})
 		}})
 	}
@@ -1242,44 +1444,43 @@ func (a *app) layOutCommitCard(c *ui.Context, v *diffView, w float32) *commitCar
 		pieces = append(pieces, text(label(locales.CardMergeOf(len(info.Parents)), 400, p.muted), true))
 	}
 	pieces = append(pieces, text(label(locales.CardFilesChanged(len(v.files)), 400, p.muted), true))
-	return a.finishCommitCard(c, v, k, w, pieces)
+	return a.finishCommitCard(v, k, w, pieces)
 }
 
 // checksPiece is the piece of a commit's card that says how its checks
 // went, which a click lists.
-func (a *app) checksPiece(c *ui.Context, ctx *gitContext, hash string, st git.CommitStatus, label func(string, int, ui.Color) ui.Span, measure func(ui.Span) float32) cardPiece {
+func (a *app) checksPiece(ctx *gitContext, hash string, st git.CommitStatus, label func(string, int, style.Color) ui.Span, measure func(ui.Span) float32) cardPiece {
 	p := a.pal
 	icon, col := prChecksIcon(p, st.Checks)
 	span := label(checksSummary(st), 500, p.muted)
 	return cardPiece{w: measure(span) + 11 + 5 + 12, dot: true, show: func() {
-		b := ui.ButtonBase(c.Key("card-checks:"+hash)).Height(18).Padding(0, 6).Gap(5).Radius(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).
+		b := ui.ButtonBase().Key("card-checks:"+hash).Style(style.Height(18), style.Padding(0, 6), style.Gap(5), style.Radius(5), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).
 			Label(locales.PrShowChecks()).Tooltip(locales.PrShowChecks())
-		if b.Hovered() {
-			b.Background(p.hover)
-		}
-		if b.Clicked() {
+		b.Style(style.Hover(style.Background(p.hover)))
+		b.OnClick(func() {
 			a.post(func() { ctx.openCommitChecks(hash) })
-		}
-		b.Transition(hoverFade)
+		})
+		b.Style(hoverFade)
 		b.Children(func() {
-			ui.Icon(c, icon).FontSize(11).TextColor(col).Shrink(0)
-			ui.RichText(c, span).SingleLine().Shrink(1).MinWidth(0)
+			ui.Icon(icon).Style(style.FontSize(11), style.TextColor(col), style.NoShrink(true))
+			ui.Spans([]ui.Span{span}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		})
 	}}
 }
 
 // finishCommitCard wraps the pieces of a card's lines to its width w,
 // lays out the rest of its message, and works out how tall it is.
-func (a *app) finishCommitCard(c *ui.Context, v *diffView, k *commitCard, w float32, pieces []cardPiece) *commitCard {
+func (a *app) finishCommitCard(v *diffView, k *commitCard, w float32, pieces []cardPiece) *commitCard {
+	c := ui.Current()
 	p := a.pal
 	cm := v.commit
 	info := cm.info
 	lineOf := func(s ui.Span) float32 {
 		s.Text = "M"
-		_, h := c.MeasureText(0, s)
+		_, h := measureEditorText(c.Theme(), 0, s)
 		return h
 	}
-	dot, _ := c.MeasureText(0, ui.Span{Text: "·", Size: headerFontSize, Color: p.faint})
+	dot, _ := measureEditorText(c.Theme(), 0, ui.Span{Text: "·", Style: style.Of(style.FontSize(headerFontSize), style.TextColor(p.faint))})
 	dotW := dot
 	var line []cardPiece
 	lineW := float32(0)
@@ -1306,8 +1507,8 @@ func (a *app) finishCommitCard(c *ui.Context, v *diffView, k *commitCard, w floa
 		body = withoutCoAuthorLines(body)
 	}
 	if body = strings.TrimRight(body, "\n"); body != "" {
-		k.body = ui.Span{Text: body, Font: a.font.family, Size: a.font.size - 1, Color: p.muted}
-		_, k.bodyH = c.MeasureText(w, k.body)
+		k.body = ui.Span{Text: body, Style: style.Of(style.Font(a.font.family), style.FontSize(a.font.size-1), style.TextColor(p.muted))}
+		_, k.bodyH = measureEditorText(c.Theme(), w, k.body)
 		if one := lineOf(k.body); k.bodyH > maxCardBody*one+0.5 {
 			k.folds = true
 			if !cm.unfolded {
@@ -1332,29 +1533,28 @@ func (a *gitContext) revisionLabel(hash string) string {
 
 // copyCommitHash puts the hash of a commit on the clipboard.
 func (a *app) copyCommitHash(hash string) {
-	a.services.WriteClipboard(hash)
+	a.services.Clipboard().SetText(hash)
 	a.tell(note{message: locales.CopiedText(git.ShortHash(hash))})
 }
 
 // commitCardUI shows the card at the top of a commit's diff at (x, y), w
 // wide and h tall, its text selectable: its subject, who made it and
 // when, its hash, which copies, and the rest of its message, which unfolds.
-func (a *app) commitCardUI(c *ui.Context, v *diffView, k *commitCard, x, y, w, h float32) {
+func (a *app) commitCardUI(v *diffView, k *commitCard, x, y, w, h float32) {
 	p := a.pal
 	cm := v.commit
-	ui.Column(c.Key("commit-card")).Absolute().Left(x).Top(y).Width(w).Height(h).Clip().
-		Padding(cardPadY, cardPadX, cardPadY, diffRailW+cardPadX).Justify(ui.Center).AlignItems(ui.Start).Selectable().Children(func() {
-		subject := ui.RichText(c, k.subject).Width(k.w).MaxLines(maxCardSubject).Shrink(0)
+	ui.Column().Key("commit-card").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Overflow(style.Clip), style.Padding(cardPadY, cardPadX, cardPadY, diffRailW+cardPadX), style.Justify(style.Center), style.Align(style.Start)).Selectable().Children(func() {
+		subject := ui.Spans([]ui.Span{k.subject}).Style(style.Width(k.w), style.MaxLines(maxCardSubject), style.NoShrink(true))
 		if k.cut {
 			subject.Tooltip(k.subject.Text)
 		}
-		ui.Box(c).Height(cardGap).Shrink(0)
-		dot := ui.Span{Text: "·", Size: headerFontSize, Color: p.faint}
+		ui.Box().Style(style.Height(cardGap), style.NoShrink(true))
+		dot := ui.Span{Text: "·", Style: style.Of(style.FontSize(headerFontSize), style.TextColor(p.faint))}
 		for _, line := range k.meta {
-			ui.Row(c).Width(k.w).Height(cardMetaH).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row().Style(style.Width(k.w), style.Height(cardMetaH), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				for i, pc := range line {
 					if i > 0 && pc.dot {
-						ui.RichText(c, dot).SingleLine().Shrink(0)
+						ui.Spans([]ui.Span{dot}).Style(style.SingleLine(true), style.NoShrink(true))
 					}
 					pc.show()
 				}
@@ -1363,10 +1563,10 @@ func (a *app) commitCardUI(c *ui.Context, v *diffView, k *commitCard, x, y, w, h
 		if k.body.Text == "" {
 			return
 		}
-		ui.Box(c).Height(cardBodyGap).Shrink(0)
-		body := ui.RichText(c, k.body).Width(k.w).Shrink(0)
+		ui.Box().Style(style.Height(cardBodyGap), style.NoShrink(true))
+		body := ui.Spans([]ui.Span{k.body}).Style(style.Width(k.w), style.NoShrink(true))
 		if k.folds && !cm.unfolded {
-			body.MaxLines(maxCardBody)
+			body.Style(style.MaxLines(maxCardBody))
 		}
 		if !k.folds {
 			return
@@ -1375,43 +1575,42 @@ func (a *app) commitCardUI(c *ui.Context, v *diffView, k *commitCard, x, y, w, h
 		if cm.unfolded {
 			label = locales.ShowLess()
 		}
-		b := ui.ButtonBase(c.Key("card-more")).Height(cardMoreH).AlignItems(ui.Center).Shrink(0).Label(label)
-		col := p.accent
-		if b.Hovered() {
-			col = mix(p.accent, p.text, 0.3)
-		}
-		if b.Clicked() {
+		b := ui.ButtonBase().Key("card-more").Style(style.Height(cardMoreH), style.Align(style.Center), style.NoShrink(true)).Label(label)
+
+		b.OnClick(func() {
 			a.post(func() {
 				cm.unfolded = !cm.unfolded
 				v.changed()
 			})
-		}
-		b.Children(func() { ui.Text(c, label).FontSize(headerFontSize).TextColor(col).SingleLine() })
+		})
+		b.Children(func() {
+			ui.Text(label).Style(style.FontSize(headerFontSize), style.TextColor(p.accent), style.GroupHover(style.TextColor(mix(p.accent, p.text, 0.3))), style.SingleLine(true))
+		})
 	})
 }
 
 // avatarColor is the color of the circle of an author's initials, the
 // same for each author.
-func avatarColor(p *palette, who string) ui.Color {
+func avatarColor(p *palette, who string) style.Color {
 	h := uint32(2166136261)
 	for i := 0; i < len(who); i++ {
 		h = (h ^ uint32(who[i])) * 16777619
 	}
-	cols := []ui.Color{p.accent, p.added, p.changed, p.modified, p.removed, p.syntax[highlight.Type]}
+	cols := []style.Color{p.accent, p.added, p.changed, p.modified, p.removed, p.syntax[highlight.Type]}
 	return cols[h%uint32(len(cols))]
 }
 
 // paintInitials paints the initials of who in the middle of b, in a
 // bold font of size. It shapes them in their own font: RichText lays a
 // small span on a line of the theme's font, whose baseline sits too low.
-func paintInitials(pt *ui.Painter, b ui.Rect, who string, size float32, col ui.Color) {
+func paintInitials(pt *ui.Painter, b ui.Rect, who string, size float32, col style.Color) {
 	paintLabel(pt, b, initials(who), size, col)
 }
 
 // paintLabel paints s in the middle of b, as paintInitials paints
 // initials.
-func paintLabel(pt *ui.Painter, b ui.Rect, s string, size float32, col ui.Color) {
-	l := labelShape(s, size)
+func paintLabel(pt *ui.Painter, b ui.Rect, s string, size float32, col style.Color) {
+	l := labelShape(s, size, ui.Current().TextSystem().Generation())
 	pt.Glyphs(l.glyphs, b.X+(b.W-l.w)/2, b.Y+b.H/2+l.mid, col)
 }
 
@@ -1430,9 +1629,8 @@ type shapedLabel struct {
 	w, mid float32
 }
 
-// labels keeps the labels paintLabel shaped, which every frame paints
-// again, until the text system lets go of their fonts (labelsGen).
-// Windows may paint at once, so labelsMu guards them.
+// labels keeps the labels paintLabel shapes. Windows may paint at once,
+// so labelsMu guards them.
 var (
 	labelsMu  sync.Mutex
 	labels    = map[labelKey]shapedLabel{}
@@ -1443,12 +1641,12 @@ var (
 const maxLabels = 256
 
 // labelShape returns s shaped in a bold font of size, from labels.
-func labelShape(s string, size float32) shapedLabel {
+func labelShape(s string, size float32, generation uint64) shapedLabel {
 	labelsMu.Lock()
 	defer labelsMu.Unlock()
-	if gen := ui.TextGeneration(); gen != labelsGen || len(labels) >= maxLabels {
+	if generation != labelsGen || len(labels) >= maxLabels {
 		clear(labels)
-		labelsGen = gen
+		labelsGen = generation
 	}
 	k := labelKey{s, size}
 	if l, ok := labels[k]; ok {
@@ -1500,12 +1698,12 @@ func (a *app) paintSection(pt *ui.Painter, base diffBase, files int, r ui.Rect) 
 	}
 	old, new := base.sides()
 	x := r.X + diffRailW + 8
-	span := ui.Span{Text: label, Size: 11, Weight: 600, Color: p.muted, LetterSpacing: 0.5}
-	w, th := pt.MeasureText(0, span)
+	span := ui.Span{Text: label, Style: style.Of(style.FontSize(11), style.FontWeight(600), style.TextColor(p.muted), style.LetterSpacing(0.5))}
+	w, th := measureEditorText(pt.Theme(), 0, span)
 	pt.RichText(x, r.Y+(r.H-th)/2, 0, span)
 	x += w + 8
-	count := ui.Span{Text: fmt.Sprint(files), Size: 10.5, Weight: 600, Color: p.muted}
-	cw, ch := pt.MeasureText(0, count)
+	count := ui.Span{Text: fmt.Sprint(files), Style: style.Of(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.muted))}
+	cw, ch := measureEditorText(pt.Theme(), 0, count)
 	pill := ui.Rect{X: x, Y: r.Y + r.H/2 - 8, W: max(cw+10, 18), H: 16}
 	pt.Fill(pill, p.text.Alpha(0.07), 8)
 	pt.RichText(pill.X+(pill.W-cw)/2, r.Y+(r.H-ch)/2, 0, count)
@@ -1557,7 +1755,7 @@ func (a *app) hunkSides(v *diffView, k int) (lt, lb, rt, rb float32) {
 // pointer is on.
 func (a *app) paintDiffBands(pt *ui.Painter, v *diffView, l diffGeometry, r ui.Rect, view ui.Rect, first, last int, glow map[int]float32) {
 	p := a.pal
-	vx, vy := r.X+v.scroll.X, r.Y+v.scroll.Y
+	vx, vy := r.X+v.scroll.X(), r.Y+v.scroll.Y()
 	xL, xR := vx+l.half+1, vx+l.right()-1
 	cx := (xL + xR) / 2
 	pt.Clip(ui.Rect{X: xL, Y: vy, W: xR - xL, H: view.H}, 0, func() {
@@ -1604,14 +1802,11 @@ func (a *app) paintDiffBands(pt *ui.Painter, v *diffView, l diffGeometry, r ui.R
 	})
 }
 
-// hunkGlow keys the glow of the kth change of a diff.
-type hunkGlow struct{ k int }
-
 // paintDiffGlow lights the rows of the changes in view as glow says, as
 // the pointer is on an arrow of theirs: what the arrow takes.
 func (a *app) paintDiffGlow(pt *ui.Painter, v *diffView, l diffGeometry, r ui.Rect, view ui.Rect, first, last int, glow map[int]float32) {
 	p := a.pal
-	vx := r.X + v.scroll.X
+	vx := r.X + v.scroll.X()
 	for k, g := range glow {
 		from, to := v.hunkRows(k)
 		for i := max(from, first); i < to && i <= last; i++ {
@@ -1668,7 +1863,7 @@ func (a *app) paintDiffFlash(pt *ui.Painter, v *diffView, l diffGeometry, r ui.R
 	}
 	k := (1 - t) * (1 - t)
 	col := a.pal.accent.Alpha(0.30 * k)
-	vx := r.X + v.scroll.X
+	vx := r.X + v.scroll.X()
 	for i := first; i <= last && i < len(v.rows); i++ {
 		row := v.rows[i]
 		if row.kind != rowLine || v.files[row.file].path != fl.path {
@@ -1693,7 +1888,7 @@ func (a *app) paintDiffFlash(pt *ui.Painter, v *diffView, l diffGeometry, r ui.R
 		}
 		pt.Fill(ui.Rect{X: x, Y: r.Y + y, W: w, H: h}, col, 0)
 	}
-	pt.AnimationFrame()
+	pt.RepaintNext()
 }
 
 // diffSpanKey is a pair of lines a diff compares, and whether it keeps
@@ -1740,7 +1935,7 @@ func diffSpans(file *diffFile, newSide bool, n, peer int, h diffHighlight) []lin
 // paintDiffLine paints line n of a side of a file of a diff at x, y: its
 // words that changed from the line peer of the other side, then its text
 // in the colors of its tokens, on rows cols wide as it wraps.
-func (a *app) paintDiffLine(pt *ui.Painter, file *diffFile, newSide bool, n, peer int, x, y float32, tint ui.Color, cols int, wrap bool) {
+func (a *app) paintDiffLine(pt *ui.Painter, file *diffFile, newSide bool, n, peer int, x, y float32, tint style.Color, cols int, wrap bool) {
 	f, p := a.font, a.pal
 	s := file.side(newSide)
 	if n < 0 || n >= len(s.lines) {
@@ -1822,7 +2017,7 @@ func (a *app) paintDiffLine(pt *ui.Painter, file *diffFile, newSide bool, n, pee
 			}
 		}
 		if len(spans) > 0 {
-			_, h := pt.MeasureText(0, spans[0])
+			_, h := measureEditorText(pt.Theme(), 0, spans[0])
 			pt.RichText(x, y+float32(k)*f.lineH+(f.lineH-h)/2, 0, spans...)
 		}
 	}
@@ -1832,7 +2027,7 @@ func (a *app) paintDiffLine(pt *ui.Painter, file *diffFile, newSide bool, n, pee
 // diffRun is a run of a line of a diff in the color of its token.
 type diffRun struct {
 	from, to int
-	col      ui.Color
+	col      style.Color
 }
 
 // diffLineScratch holds the slices paintDiffLine fills for each line it
@@ -1869,7 +2064,7 @@ func (file *diffFile) lineWords(newSide bool, n, peer int) []linediff.Span {
 // fileButtons are the buttons of a file's header, whose right is at right
 // and top at y in the diff's content: opening the file, staging or
 // unstaging it, and discarding its changes. It returns where they are.
-func (a *app) fileButtons(c *ui.Context, v *diffView, f *diffFile, right, y float32) ui.Rect {
+func (a *app) fileButtons(v *diffView, f *diffFile, right, y float32) ui.Rect {
 	ctx := a.diffContext(v)
 	e := f.entry
 	type button struct {
@@ -1887,43 +2082,43 @@ func (a *app) fileButtons(c *ui.Context, v *diffView, f *diffFile, right, y floa
 			if side == 1 {
 				label = locales.DiffOpenRight()
 			}
-			bs = append(bs, button{iconOpenFile, label, func() { a.openBufferSource(id, 0) }})
+			bs = append(bs, button{iconOpenFile(), label, func() { a.openBufferSource(id, 0) }})
 		}
 	} else if f.base == diffLocal {
 		bs = append(bs,
-			button{iconOpenFile, locales.DiffOpenLeft(), func() { a.openFileAt(f.path, 0, true) }},
-			button{iconOpenFile, locales.DiffOpenRight(), func() { a.openFileAt(f.peerPath, 0, true) }},
+			button{iconOpenFile(), locales.DiffOpenLeft(), func() { a.openFileAt(f.path, 0, true) }},
+			button{iconOpenFile(), locales.DiffOpenRight(), func() { a.openFileAt(f.peerPath, 0, true) }},
 		)
 	} else if f.letter != 'D' || f.base == diffStaged {
-		bs = append(bs, button{iconOpenFile, openLabel(e), func() { a.openFileAt(f.path, 0, true) }})
+		bs = append(bs, button{iconOpenFile(), openLabel(e), func() { a.openFileAt(f.path, 0, true) }})
 	}
 	switch {
 	case f.base == diffLocal || f.base == diffBuffers:
 	case f.base == diffCommit:
 	case f.base == diffStaged:
-		bs = append(bs, button{iconMinus, locales.UnstageChanges(), func() { ctx.unstage(entryPaths(e, true)...) }})
+		bs = append(bs, button{iconMinus(), locales.UnstageChanges(), func() { ctx.unstage(entryPaths(e, true)...) }})
 	default:
 		if !e.Submodule() {
 			if f.letter == 'D' && !e.Untracked() {
-				bs = append(bs, button{iconUndo, locales.DiffRestoreFile(), func() { a.restoreDeletedFile(e) }})
+				bs = append(bs, button{iconUndo(), locales.DiffRestoreFile(), func() { a.restoreDeletedFile(e) }})
 			} else if e.Untracked() {
-				bs = append(bs, button{iconUndo, locales.DiffRemoveFile(), func() { ctx.discard(e) }})
+				bs = append(bs, button{iconUndo(), locales.DiffRemoveFile(), func() { ctx.discard(e) }})
 			} else {
-				bs = append(bs, button{iconUndo, locales.DiscardChangesEllipsis(), func() { ctx.discard(e) }})
+				bs = append(bs, button{iconUndo(), locales.DiscardChangesEllipsis(), func() { ctx.discard(e) }})
 			}
 		}
-		bs = append(bs, button{iconPlus, locales.StageChanges(), func() { ctx.stage(e.Path) }})
+		bs = append(bs, button{iconPlus(), locales.StageChanges(), func() { ctx.stage(e.Path) }})
 	}
 	if len(bs) == 0 {
 		return ui.Rect{}
 	}
 	w := float32(len(bs)) * 22
 	r := ui.Rect{X: right - a.fileHeaderRight(f) - 10 - w, Y: y, W: w, H: a.font.lineH}
-	ui.Row(c.Key("file-buttons")).Absolute().Left(r.X).Top(y + (a.font.lineH-20)/2).Gap(2).Children(func() {
+	ui.Row().Key("file-buttons").Style(style.Position(style.Absolute), style.Left(r.X), style.Top(y+(a.font.lineH-20)/2), style.Gap(2)).Children(func() {
 		for _, b := range bs {
-			if a.smallButton(c, b.icon, b.label) {
+			a.smallButton(b.icon, b.label).OnClick(func() {
 				a.post(b.fn)
-			}
+			})
 		}
 	})
 	return r

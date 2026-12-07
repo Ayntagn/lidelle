@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/agents"
 	"lidelle/internal/bg"
+	"lidelle/internal/termstatus"
 	"lidelle/locales"
 )
 
@@ -72,23 +74,23 @@ func termWait(s *session) string {
 
 // progStatus returns the record of a terminal's programs most in need of
 // the user, and whether there is one that is not idle.
-func progStatus(s *session) (terminal.StatusRecord, bool) {
+func progStatus(s *session) (termstatus.StatusRecord, bool) {
 	if s == nil {
-		return terminal.StatusRecord{}, false
+		return termstatus.StatusRecord{}, false
 	}
 	r, ok := s.status.Top()
-	return r, ok && r.State != terminal.StatusIdle
+	return r, ok && r.State != termstatus.StatusIdle
 }
 
 // progColor is the color of a program's state.
-func (a *app) progColor(st terminal.StatusState) ui.Color {
+func (a *app) progColor(st termstatus.StatusState) style.Color {
 	p := a.pal
 	switch st {
-	case terminal.StatusBlocked:
+	case termstatus.StatusBlocked:
 		return p.modifiedFg
-	case terminal.StatusDone:
+	case termstatus.StatusDone:
 		return p.addedFg
-	case terminal.StatusError:
+	case termstatus.StatusError:
 		return p.dangerFg
 	}
 	return p.accent
@@ -97,26 +99,26 @@ func (a *app) progColor(st terminal.StatusState) ui.Color {
 // progParts is what a record says, for people, in two parts: who, the
 // program's label or name, "" when it gives neither, and what, its
 // message on one line, or its state when it gives none.
-func progParts(r terminal.StatusRecord) (who, what string) {
+func progParts(r termstatus.StatusRecord) (who, what string) {
 	what = strings.Join(strings.Fields(r.Message), " ")
 	if what == "" {
 		switch r.State {
-		case terminal.StatusWorking:
+		case termstatus.StatusWorking:
 			what = locales.ProgWorking()
-		case terminal.StatusBlocked:
+		case termstatus.StatusBlocked:
 			switch r.Kind {
-			case terminal.KindPermission:
+			case termstatus.KindPermission:
 				what = locales.ProgApproval()
-			case terminal.KindQuestion:
+			case termstatus.KindQuestion:
 				what = locales.ProgAnswer()
-			case terminal.KindAuth:
+			case termstatus.KindAuth:
 				what = locales.ProgSignIn()
 			default:
 				what = locales.ProgBlocked()
 			}
-		case terminal.StatusDone:
+		case termstatus.StatusDone:
 			what = locales.ProgDone()
-		case terminal.StatusError:
+		case termstatus.StatusError:
 			what = locales.ProgFailed()
 		default:
 			what = locales.ProgIdle()
@@ -131,7 +133,7 @@ func progParts(r terminal.StatusRecord) (who, what string) {
 
 // progLine is what a record says, for people, on one line: who, then
 // what.
-func progLine(r terminal.StatusRecord) string {
+func progLine(r termstatus.StatusRecord) string {
 	who, what := progParts(r)
 	if who == "" {
 		return what
@@ -141,10 +143,10 @@ func progLine(r terminal.StatusRecord) string {
 
 // progOthers is how many records of a terminal's programs besides the
 // one shown are not idle.
-func progOthers(st terminal.ProgramStatus) int {
+func progOthers(st termstatus.ProgramStatus) int {
 	n := 0
 	for _, r := range st.Records {
-		if r.State != terminal.StatusIdle {
+		if r.State != termstatus.StatusIdle {
 			n++
 		}
 	}
@@ -157,7 +159,7 @@ const progTipMax = 6
 // progTip is the tooltip of a terminal's icon: what each of its programs
 // not idle says, the one most in need of the user first, and how many
 // more there are past progTipMax.
-func progTip(st terminal.ProgramStatus) string {
+func progTip(st termstatus.ProgramStatus) string {
 	top, ok := st.Top()
 	if !ok {
 		return ""
@@ -165,7 +167,7 @@ func progTip(st terminal.ProgramStatus) string {
 	lines := []string{progLine(top)}
 	more := 0
 	for _, r := range st.Records {
-		if r.State == terminal.StatusIdle || r.ID == top.ID {
+		if r.State == termstatus.StatusIdle || r.ID == top.ID {
 			continue
 		}
 		if len(lines) == progTipMax {
@@ -187,25 +189,25 @@ const progFlashFor = 1800 * time.Millisecond
 // progPilled returns the record the pill over a terminal shows: one
 // working or waiting for the user, or for a moment one that finished or
 // failed as it did.
-func progPilled(s *session) (terminal.StatusRecord, bool) {
+func progPilled(s *session) (termstatus.StatusRecord, bool) {
 	r, busy := progStatus(s)
 	switch {
 	case !busy:
 		return r, false
-	case r.State == terminal.StatusWorking, r.State == terminal.StatusBlocked:
+	case r.State == termstatus.StatusWorking, r.State == termstatus.StatusBlocked:
 		return r, true
 	}
 	return r, progShown(s.statusFrom) && time.Since(s.statusSince) < progFlashFor
 }
 
 // progShown reports whether the pill shows a record in state st.
-func progShown(st terminal.StatusState) bool {
-	return st == terminal.StatusWorking || st == terminal.StatusBlocked
+func progShown(st termstatus.StatusState) bool {
+	return st == termstatus.StatusWorking || st == termstatus.StatusBlocked
 }
 
 // terminalBusy returns the record of a terminal's program that works or
 // waits for the user, which closing the terminal would stop.
-func terminalBusy(s *session) (terminal.StatusRecord, bool) {
+func terminalBusy(s *session) (termstatus.StatusRecord, bool) {
 	r, ok := progStatus(s)
 	return r, ok && progShown(r.State)
 }
@@ -242,13 +244,13 @@ func (a *app) killTerminalAsking(s *session) {
 // times a frame has the view built once for it.
 type statusIn struct {
 	mu  sync.Mutex
-	st  terminal.ProgramStatus
+	st  termstatus.ProgramStatus
 	set bool
 }
 
 // put keeps st in place of any that waits, and reports whether none did,
 // when taking it has to be posted.
-func (q *statusIn) put(st terminal.ProgramStatus) bool {
+func (q *statusIn) put(st termstatus.ProgramStatus) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	first := !q.set
@@ -257,11 +259,11 @@ func (q *statusIn) put(st terminal.ProgramStatus) bool {
 }
 
 // take returns the status that waits, and whether one did.
-func (q *statusIn) take() (terminal.ProgramStatus, bool) {
+func (q *statusIn) take() (termstatus.ProgramStatus, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	st, ok := q.st, q.set
-	q.st, q.set = terminal.ProgramStatus{}, false
+	q.st, q.set = termstatus.ProgramStatus{}, false
 	return st, ok
 }
 
@@ -270,7 +272,7 @@ func (q *statusIn) take() (terminal.ProgramStatus, bool) {
 // comes to finish or fail, the project's square on the rail is marked,
 // with what it says; one that waits marks it for as long as it waits, as
 // projectWork tells.
-func (a *app) programStatus(s *session, term *terminal.Terminal, st terminal.ProgramStatus) {
+func (a *app) programStatus(s *session, term *terminal.Terminal, st termstatus.ProgramStatus) {
 	if s.term != term {
 		return
 	}
@@ -280,15 +282,15 @@ func (a *app) programStatus(s *session, term *terminal.Terminal, st terminal.Pro
 	if !ok || had && old.ID == r.ID && old.State == r.State {
 		return
 	}
-	s.statusSince, s.statusFrom = time.Now(), terminal.StatusIdle
+	s.statusSince, s.statusFrom = time.Now(), termstatus.StatusIdle
 	if had {
 		s.statusFrom = old.State
 	}
 	switch r.State {
-	case terminal.StatusBlocked:
+	case termstatus.StatusBlocked:
 		// The view again once the badge stops calling.
 		bg.AfterFunc(pulseFor, func() { a.post(func() {}) })
-	case terminal.StatusDone, terminal.StatusError:
+	case termstatus.StatusDone, termstatus.StatusError:
 		if progShown(s.statusFrom) {
 			// The view again once the pill stops saying so.
 			bg.AfterFunc(progFlashFor, func() { a.post(func() {}) })
@@ -303,7 +305,7 @@ func (a *app) programStatus(s *session, term *terminal.Terminal, st terminal.Pro
 // the user waits began to, and how far along the work is, from 0 to 1,
 // while each record that works says, -1 otherwise.
 type railWork struct {
-	working, blocked []terminal.StatusRecord
+	working, blocked []termstatus.StatusRecord
 	blockedSince     time.Time
 	progress         float32
 }
@@ -319,13 +321,13 @@ func projectWork(a *app) railWork {
 		}
 		for _, r := range s.status.Records {
 			switch r.State {
-			case terminal.StatusWorking:
+			case termstatus.StatusWorking:
 				w.working = append(w.working, r)
-			case terminal.StatusBlocked:
+			case termstatus.StatusBlocked:
 				w.blocked = append(w.blocked, r)
 			}
 		}
-		if r, ok := s.status.Top(); ok && r.State == terminal.StatusBlocked && s.statusSince.After(w.blockedSince) {
+		if r, ok := s.status.Top(); ok && r.State == termstatus.StatusBlocked && s.statusSince.After(w.blockedSince) {
 			w.blockedSince = s.statusSince
 		}
 	}
@@ -336,7 +338,7 @@ func projectWork(a *app) railWork {
 // workProgress is how far along the records that work are together, the
 // mean of what they say from 0 to 1, or -1 when there are none or one
 // does not say.
-func workProgress(rs []terminal.StatusRecord) float32 {
+func workProgress(rs []termstatus.StatusRecord) float32 {
 	if len(rs) == 0 {
 		return -1
 	}
@@ -364,7 +366,7 @@ const (
 // and, from the top, done of it, while done says how far the work is, or
 // an arc that turns, growing and shrinking as it does. It stays still for
 // those who ask for less motion.
-func workRing(pt *ui.Painter, cx, cy, r float32, col ui.Color, done float32, calm bool) {
+func workRing(pt *ui.Painter, cx, cy, r float32, col style.Color, done float32, calm bool) {
 	var track ui.Path
 	track.Circle(cx, cy, r)
 	pt.StrokePath(&track, 1.75, col.Alpha(0.25))
@@ -388,7 +390,7 @@ func workRing(pt *ui.Painter, cx, cy, r float32, col ui.Color, done float32, cal
 // workArc strokes length of the circle of radius r around cx, cy from
 // from, as fractions of it, in two where it goes past where the circle
 // starts.
-func workArc(pt *ui.Painter, cx, cy, r float32, col ui.Color, from, length float32) {
+func workArc(pt *ui.Painter, cx, cy, r float32, col style.Color, from, length float32) {
 	if length <= 0.005 {
 		return
 	}
@@ -407,11 +409,8 @@ func workArc(pt *ui.Painter, cx, cy, r float32, col ui.Color, from, length float
 // seeProgramStatus tells a terminal that the user, typing in it, saw the
 // work of its programs that finished or failed.
 func (a *app) seeProgramStatus(s *session) {
-	for _, r := range s.status.Records {
-		if r.State == terminal.StatusDone || r.State == terminal.StatusError {
-			s.term.SeeProgramStatus()
-			return
-		}
+	if s.observer != nil {
+		s.observer.Seen()
 	}
 }
 
@@ -451,14 +450,15 @@ func hcJustReady(s *session) bool {
 // sending out rings while it starts or waits, and once as it gets there.
 // The badge grows in and shrinks away as the state comes and goes, and
 // its color follows the state.
-func (a *app) termIcon(c *ui.Context, s *session, size float32, tint, bg ui.Color) {
+func (a *app) termIcon(s *session, size float32, tint, bg style.Color) {
+	c := ui.Current()
 	p := a.pal
 	st := termStatus(s)
 	prog, busy := progStatus(s)
 	// Starting or waiting for its shell comes first: the program's
 	// status is old while it does.
 	busy = busy && st != termStarting && st != termWaiting
-	box := ui.Box(c).Size(size, size).Shrink(0)
+	box := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.NoShrink(true))
 	switch {
 	case busy:
 		box.Tooltip(progTip(s.status)).Label(progLine(prog))
@@ -468,11 +468,11 @@ func (a *app) termIcon(c *ui.Context, s *session, size float32, tint, bg ui.Colo
 		box.Tooltip(termWait(s)).Label(termWait(s))
 	}
 	box.Children(func() {
-		icon := iconTerminal
+		icon := iconTerminal()
 		if h, ok := termAgent(s); ok {
 			icon, tint = agentIcon(p, h)
 		}
-		ui.Icon(c, icon).FontSize(size).TextColor(tint)
+		ui.Icon(icon).Style(style.FontSize(size), style.TextColor(tint))
 		if st == termHere && !busy {
 			return
 		}
@@ -486,9 +486,7 @@ func (a *app) termIcon(c *ui.Context, s *session, size float32, tint, bg ui.Colo
 			col = p.modifiedFg
 		}
 		const d, cut = float32(6), float32(1.5)
-		badge := ui.Box(c.Key("dot")).Absolute().Right(-2-cut).Bottom(-1-cut).Size(d+2*cut, d+2*cut).Transition(dotPop)
-		col = badge.AnimateColor("col", col, ui.Smooth)
-		bg = badge.AnimateColor("bg", bg, ui.Animation{Duration: hoverFade.Duration})
+		badge := ui.Box().Key("dot").Style(style.Position(style.Absolute), style.Right(-2-cut), style.Bottom(-1-cut)).Style(style.Width(d+2*cut), style.Height(d+2*cut)).Style(dotPop)
 		// The rings stay still for those who ask for less motion.
 		calm := c.Preferences().ReduceMotion
 		var pulse time.Time
@@ -496,7 +494,7 @@ func (a *app) termIcon(c *ui.Context, s *session, size float32, tint, bg ui.Colo
 		case calm:
 		case busy:
 			// A program that waits for the user calls for a while.
-			if prog.State == terminal.StatusBlocked && time.Since(s.statusSince) < pulseFor {
+			if prog.State == termstatus.StatusBlocked && time.Since(s.statusSince) < pulseFor {
 				pulse = s.statusSince
 			}
 		case (st == termStarting || st == termWaiting) && !waitedLong(s):
@@ -528,13 +526,13 @@ func termAgent(s *session) (agents.Harness, bool) {
 // fade, as a beacon, at 30 frames a second; a moment after ready, one
 // ring does, quicker and at 60, as the shell gets there. The window
 // paints them without building the view.
-func statusDot(pt *ui.Painter, r ui.Rect, cut float32, col, bg ui.Color, pulse, ready time.Time) {
+func statusDot(pt *ui.Painter, r ui.Rect, cut float32, col, bg style.Color, pulse, ready time.Time) {
 	dot := ui.Rect{X: r.X + cut, Y: r.Y + cut, W: r.W - 2*cut, H: r.H - 2*cut}
 	switch since := pt.Now().Sub(ready); {
 	case beacon(pt, dot, col, pulse, 0.9, 0.45):
 	case !ready.IsZero() && since < hcBurst:
 		ring(pt, dot, col, float32(since)/float32(hcBurst), 1.3, 0.6)
-		pt.AnimationFrameRate(60)
+		pt.RepaintNext()
 	}
 	pt.Fill(r, bg, r.W/2)
 	pt.Fill(dot, col, dot.W/2)
@@ -544,19 +542,19 @@ func statusDot(pt *ui.Painter, r ui.Rect, cut float32, col, bg ui.Color, pulse, 
 // that swells from dot and fades every pulseBeat, at 30 frames a second,
 // and reports whether it did. The badge of a terminal and the icon of its
 // pill beat together, as they go by the same time.
-func beacon(pt *ui.Painter, dot ui.Rect, col ui.Color, pulse time.Time, reach, alpha float32) bool {
+func beacon(pt *ui.Painter, dot ui.Rect, col style.Color, pulse time.Time, reach, alpha float32) bool {
 	waited := pt.Now().Sub(pulse)
 	if pulse.IsZero() || waited >= pulseFor {
 		return false
 	}
 	ring(pt, dot, col, float32(waited%pulseBeat)/float32(pulseBeat), reach, alpha)
-	pt.AnimationFrameRate(30)
+	pt.RepaintNext()
 	return true
 }
 
 // ring paints a ring of col swollen from dot by reach of its width, t of
 // the way, fading as it goes.
-func ring(pt *ui.Painter, dot ui.Rect, col ui.Color, t, reach, alpha float32) {
+func ring(pt *ui.Painter, dot ui.Rect, col style.Color, t, reach, alpha float32) {
 	grow := dot.W * reach * easeOutCubic(t)
 	o := ui.Rect{X: dot.X - grow, Y: dot.Y - grow, W: dot.W + 2*grow, H: dot.H + 2*grow}
 	pt.Fill(o, col.Alpha(alpha*(1-t)), o.W/2)
@@ -576,18 +574,19 @@ func (a *app) hcMenu(m *ui.Menu, s *session) {
 	if s.hc == "" {
 		return
 	}
-	if m.Item(locales.TermCopyHC()).Chosen() {
+	m.Item(locales.TermCopyHC()).OnClick(func() {
 		addr := s.hc
-		a.post(func() {
-			a.services.WriteClipboard(addr)
-			a.tell(note{message: locales.CopiedText(addr)})
-		})
-	}
+		a.services.Clipboard().SetText(addr)
+		a.tell(note{message: locales.CopiedText(addr)})
+	})
 }
 
 // pillMotion is how the pill over a terminal comes, changes and goes: it
 // drops in, its width follows what it says, and it rises away.
-var pillMotion = ui.ElementTransition{Duration: motionShow, Colors: true, Size: true, Enter: &ui.Motion{Y: -6}, Exit: &ui.Motion{Y: -4}}
+var pillMotion = style.Of(
+	ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Colors: true, Size: true}),
+	style.Enter(style.Translate(0, -6)), style.Exit(style.Translate(0, -4)),
+)
 
 // waitPill is the pill over a terminal that waits, at its upper right:
 // a spinner in the color of its badge and what it waits for, which turns
@@ -595,111 +594,152 @@ var pillMotion = ui.ElementTransition{Duration: motionShow, Colors: true, Size: 
 // shell in herdr-core gets there, the spinner turns into a check and the
 // pill says so for a moment, then rises away. While the terminal waits
 // for nothing, the pill says what its programs do.
-func (a *app) waitPill(c *ui.Context, s *session) {
-	msg, ready := termWait(s), hcJustReady(s)
-	if msg == "" && !ready {
-		a.progPill(c, s)
+func (a *app) waitPill(s *session) {
+	type state struct {
+		message     string
+		wait        termState
+		ready, slow bool
+	}
+	look := ui.NewMemo(func() state {
+		a.uiChanges()
+		if hcJustReady(s) {
+			return state{message: locales.HcReady(), ready: true}
+		}
+		return state{message: termWait(s), wait: termStatus(s), slow: waitedLong(s)}
+	})
+	ui.Show(func() bool { return look.Get().message != "" }, func() {
+		color := func() style.Color {
+			a.uiChanges()
+			st := look.Get()
+			switch {
+			case st.ready:
+				return a.pal.addedFg
+			case st.wait == termWaiting:
+				return a.pal.modifiedFg
+			default:
+				return a.pal.accent
+			}
+		}
+		message := func() string { return look.Get().message }
+		box := ui.Row().Key("term-wait").Style(style.Position(style.Absolute), style.Top(8), style.Right(14), style.Padding(4, 10, 4, 8), style.Gap(7), style.Radius(11), style.Align(style.Center), style.Overflow(style.Clip), pillMotion).Label(message)
+		a.floating(box, false).Children(func() {
+			mark := func() *ui.SVG {
+				st := look.Get()
+				switch {
+				case st.ready:
+					return iconCheck()
+				case st.slow && st.wait == termWaiting:
+					return iconWifiOff()
+				case st.slow:
+					return iconClock()
+				}
+				return nil
+			}
+			ui.DynamicOn(mark, func(icon *ui.SVG) { termPillIcon(icon, color) })
+			ui.Text(message).Style(style.FontSize(11.5), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.muted }), style.SingleLine(true), style.MaxWidth(320)).ContentTransition(pillText)
+		})
+	}, func() { a.progPill(s) })
+}
+
+func termPillIcon(icon *ui.SVG, color func() style.Color) {
+	if icon == nil {
+		ui.Spinner().Style(style.Width(11), style.Height(11), style.NoShrink(true), style.TextColor(color), dotPop)
 		return
 	}
-	p := a.pal
-	col := p.accent
-	switch {
-	case ready:
-		msg, col = locales.HcReady(), p.addedFg
-	case termStatus(s) == termWaiting:
-		col = p.modifiedFg
-	}
-	box := ui.Row(c.Key("term-wait")).Absolute().Top(8).Right(14).Padding(4, 10, 4, 8).Gap(7).Radius(11).AlignItems(ui.Center).Clip().Label(msg)
-	a.floating(c, box, false).Transition(pillMotion).Children(func() {
-		ui.Box(c).Size(11, 11).Shrink(0).Children(func() {
-			switch {
-			case ready:
-				ui.Icon(c.Key("ok"), iconCheck).FontSize(11).TextColor(col).Transition(dotPop)
-			case waitedLong(s) && termStatus(s) == termWaiting:
-				// Still after a while, as the badge, for a machine away
-				// for long.
-				ui.Icon(c.Key("away"), iconWifiOff).FontSize(11).TextColor(col).Transition(dotPop)
-			case waitedLong(s):
-				ui.Icon(c.Key("slow"), iconClock).FontSize(11).TextColor(col).Transition(dotPop)
-			default:
-				ui.Spinner(c.Key("spin")).Size(11, 11).TextColor(col).Transition(dotPop)
-			}
-		})
-		ui.Text(c, msg).FontSize(11.5).TextColor(p.muted).SingleLine().MaxWidth(320).ContentTransition(pillText)
-	})
+	ui.Icon(icon).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(color), dotPop)
 }
 
 // pillText is how what the pill over a terminal says changes: it fades
 // across.
-var pillText = ui.ContentTransition{Animation: &ui.Animation{Duration: motionShow}}
+var pillText = ui.ContentTransition{Animation: motionAnimation(motionShow)}
 
 // progBar is how the bar of the pill over a terminal follows the
 // progress of the work it shows.
 const progBar = 180 * time.Millisecond
 
-// progPill is the pill over a terminal whose program works or waits for
-// the user, in the place of waitPill's: the icon of its state, who says
-// so and what, cut to fit, its progress in figures and as a bar along
-// the pill's foot, and how many more of its records are not idle. One
-// that waits for the user is ringed in its color, and its icon calls as
-// the badge does. As the work finishes or fails, the pill says so for a
-// moment, then rises away.
-func (a *app) progPill(c *ui.Context, s *session) {
-	r, ok := progPilled(s)
-	if !ok {
-		return
+// progPill shows what a program is doing while it works or waits.
+func (a *app) progPill(s *session) {
+	type state struct {
+		record termstatus.StatusRecord
+		show   bool
+		others int
 	}
-	p := a.pal
-	col := a.progColor(r.State)
-	who, what := progParts(r)
-	box := ui.Row(c.Key("term-wait")).Absolute().Top(8).Right(14).Padding(4, 10, 4, 8).Gap(6).Radius(11).AlignItems(ui.Center).Clip().Label(progLine(r))
-	a.floating(c, box, false)
-	var pulse time.Time
-	if r.State == terminal.StatusBlocked {
-		box.Border(1, col.Alpha(0.55))
-		if !c.Preferences().ReduceMotion {
-			pulse = s.statusSince
-		}
-	}
-	box.Transition(pillMotion).Children(func() {
-		mark := ui.Box(c.Key("mark")).Size(11, 11).Shrink(0)
-		mark.Draw(func(pt *ui.Painter, b ui.Rect) {
-			const d = 5
-			beacon(pt, ui.Rect{X: b.X + (b.W-d)/2, Y: b.Y + (b.H-d)/2, W: d, H: d}, col, pulse, 1.4, 0.35)
-		})
-		mark.Children(func() {
-			switch {
-			case r.State == terminal.StatusBlocked && r.Kind == terminal.KindAuth:
-				ui.Icon(c.Key("auth"), iconLock).FontSize(11).TextColor(col).Transition(dotPop)
-			case r.State == terminal.StatusBlocked:
-				ui.Icon(c.Key("ask"), iconMessageAlert).FontSize(11).TextColor(col).Transition(dotPop)
-			case r.State == terminal.StatusDone:
-				ui.Icon(c.Key("ok"), iconCheck).FontSize(11).TextColor(col).Transition(dotPop)
-			case r.State == terminal.StatusError:
-				ui.Icon(c.Key("fail"), iconX).FontSize(11).TextColor(col).Transition(dotPop)
-			default:
-				ui.Spinner(c.Key("spin")).Size(11, 11).TextColor(col).Transition(dotPop)
+	c := ui.Current()
+	look := ui.NewMemo(func() state {
+		a.uiChanges()
+		record, show := progPilled(s)
+		return state{record, show, progOthers(s.status)}
+	})
+	ui.Show(func() bool { return look.Get().show }, func() {
+		color := func() style.Color { a.uiChanges(); return a.progColor(look.Get().record.State) }
+		box := ui.Row().Key("term-wait").Style(style.Position(style.Absolute), style.Top(8), style.Right(14), style.Padding(4, 10, 4, 8), style.Gap(6), style.Radius(11), style.Align(style.Center), style.Overflow(style.Clip), pillMotion).
+			Label(func() string { return progLine(look.Get().record) })
+		a.floating(box, false).Style(style.Dynamic(func() style.Attr {
+			if look.Get().record.State == termstatus.StatusBlocked {
+				return style.Of(style.BorderWidth(1), style.BorderColor(color().Alpha(0.55)))
 			}
-		})
-		if who != "" {
-			ui.Text(c.Key("who"), who).FontSize(11.5).FontWeight(600).TextColor(p.text).SingleLine().MaxWidth(120)
-		}
-		ui.Text(c.Key("what"), what).FontSize(11.5).TextColor(p.muted).SingleLine().MaxWidth(220).ContentTransition(pillText)
-		if r.Progress >= 0 {
-			ui.Text(c.Key("pct"), fmt.Sprintf("%d%%", r.Progress)).FontSize(11).FontFeatures("tnum").TextColor(p.faint).SingleLine().Shrink(0)
-		}
-		if n := progOthers(s.status); n > 0 {
-			ui.Text(c.Key("more"), fmt.Sprintf("+%d", n)).FontSize(10.5).FontWeight(600).FontFeatures("tnum").TextColor(p.muted).
-				Padding(0, 5, 0, 5).Radius(7).Background(p.faint.Alpha(0.18)).SingleLine().Shrink(0).Transition(dotPop)
-		}
-		if r.Progress >= 0 {
-			bar := ui.Box(c.Key("bar")).Absolute().Left(0).Right(0).Bottom(0).Height(2).Transition(ui.ElementTransition{Duration: progBar})
-			done := bar.Animate("done", float32(r.Progress)/100, progBar)
-			bar.Draw(func(pt *ui.Painter, b ui.Rect) {
-				pt.Fill(b, col.Alpha(0.16), 0)
-				pt.Fill(ui.Rect{X: b.X, Y: b.Y, W: b.W * done, H: b.H}, col, 0)
+			return style.Of()
+		}))
+		box.Children(func() {
+			mark := ui.Box().Key("mark").Style(style.Width(11), style.Height(11), style.NoShrink(true))
+			type paintState struct {
+				col   style.Color
+				pulse time.Time
+			}
+			var paint paintState
+			ui.Watch(func() paintState {
+				p := paintState{col: color()}
+				if look.Get().record.State == termstatus.StatusBlocked && !c.Preferences().ReduceMotion {
+					p.pulse = s.statusSince
+				}
+				return p
+			}, func(next, _ paintState) {
+				paint = next
+				mark.Repaint()
 			})
-		}
+			mark.Draw(func(pt *ui.Painter, b ui.Rect) {
+				const d = 5
+				beacon(pt, ui.Rect{X: b.X + (b.W-d)/2, Y: b.Y + (b.H-d)/2, W: d, H: d}, paint.col, paint.pulse, 1.4, 0.35)
+			})
+			mark.Children(func() {
+				ui.DynamicOn(func() *ui.SVG {
+					r := look.Get().record
+					switch {
+					case r.State == termstatus.StatusBlocked && r.Kind == termstatus.KindAuth:
+						return iconLock()
+					case r.State == termstatus.StatusBlocked:
+						return iconMessageAlert()
+					case r.State == termstatus.StatusDone:
+						return iconCheck()
+					case r.State == termstatus.StatusError:
+						return iconX()
+					}
+					return nil
+				}, func(icon *ui.SVG) { termPillIcon(icon, color) })
+			})
+			who := func() string { text, _ := progParts(look.Get().record); return text }
+			what := func() string { _, text := progParts(look.Get().record); return text }
+			ui.Show(func() bool { return who() != "" }, func() {
+				ui.Text(who).Key("who").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.text }), style.SingleLine(true), style.MaxWidth(120))
+			})
+			muted := func() style.Color { a.uiChanges(); return a.pal.muted }
+			ui.Text(what).Key("what").Style(style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true), style.MaxWidth(220)).ContentTransition(pillText)
+			progress := func() int { return look.Get().record.Progress }
+			ui.Show(func() bool { return progress() >= 0 }, func() {
+				ui.Text(func() string { return fmt.Sprintf("%d%%", progress()) }).Key("pct").Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(func() style.Color { a.uiChanges(); return a.pal.faint }), style.SingleLine(true), style.NoShrink(true))
+				done := ui.AnimateTo(func() float32 { return float32(progress()) }, motionAnimation(progBar))
+				ui.Box().Key("bar").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(2),
+					style.Background(func() style.Color { return color().Alpha(0.16) }),
+				).Children(func() {
+					ui.Box().Style(style.Width(func() style.Length { return style.Percent(done.Get()) }), style.Height(style.Fill), style.Background(color))
+				})
+			})
+			ui.Show(func() bool { return look.Get().others > 0 }, func() {
+				ui.Text(func() string { return fmt.Sprintf("+%d", look.Get().others) }).Key("more").Style(style.FontSize(10.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(muted), style.Padding(0, 5), style.Radius(7),
+					style.Background(func() style.Color { a.uiChanges(); return a.pal.faint.Alpha(0.18) }), style.SingleLine(true), style.NoShrink(true), dotPop,
+				)
+			})
+		})
 	})
 }
 

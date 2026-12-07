@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -367,27 +368,32 @@ func (a *app) showPullRequest(info *git.PRInfo, from string, viewed map[string]b
 
 // prActivity is the line over a pull request's tab, moving while it is
 // read.
-func (a *app) prActivity(c *ui.Context, v *diffView) {
-	if pr := v.commit.pr; pr.opening || pr.viewing && pr.view == nil {
-		ui.Progress(c.Key("pr-activity"), -1).Height(2).Radius(0).Label(locales.GhReadingIssue(v.name()))
-		return
-	}
-	ui.Box(c.Key("pr-activity")).Height(2)
+func (a *app) prActivity(v *diffView) {
+	pr := v.commit.pr
+	ui.Show(func() bool {
+		a.uiChanges()
+		return pr.opening || pr.viewing && pr.view == nil
+	}, func() {
+		ui.ProgressBar(-1).Key("pr-activity").Style(style.Height(2), style.Radius(0)).Label(func() string {
+			a.uiChanges()
+			return locales.GhReadingIssue(v.name())
+		})
+	}, func() { ui.Box().Key("pr-activity").Style(style.Height(2)) })
 }
 
 // prSkeleton is the shapes of a pull request's changes while it is read:
 // its card, then a file's lines.
-func (a *app) prSkeleton(c *ui.Context) {
-	bar := a.pal.text.Alpha(0.07)
-	ui.Column(c.Key("pr-skeleton")).FillWidth().Padding(16, cardPadX+diffRailW, 16, cardPadX+diffRailW).Gap(12).Children(func() {
-		ui.Box(c).WidthPercent(55).Height(16).Radius(5).Background(bar)
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(48, 14).Radius(5).Background(bar)
-			ui.Box(c).WidthPercent(30).Height(8).Radius(4).Background(bar)
+func (a *app) prSkeleton() {
+	bar := func() style.Color { a.uiChanges(); return a.pal.text.Alpha(0.07) }
+	ui.Column().Key("pr-skeleton").Style(style.Width(style.Fill), style.Padding(16, cardPadX+diffRailW, 16, cardPadX+diffRailW), style.Gap(12)).Children(func() {
+		ui.Box().Style(style.Width(style.Percent(55)), style.Height(16), style.Radius(5), style.Background(bar))
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(48), style.Height(14)).Style(style.Radius(5), style.Background(bar))
+			ui.Box().Style(style.Width(style.Percent(30)), style.Height(8), style.Radius(4), style.Background(bar))
 		})
-		ui.Box(c).FillWidth().Height(22).Radius(6).Background(bar).Margin(12, 0, 0, 0)
+		ui.Box().Style(style.Width(style.Fill), style.Height(22), style.Radius(6), style.Background(bar), style.Margin(12, 0, 0, 0))
 		for _, w := range []float32{62, 45, 80, 38, 70, 52} {
-			ui.Box(c).WidthPercent(w).Height(8).Radius(4).Background(bar)
+			ui.Box().Style(style.Width(style.Percent(w)), style.Height(8), style.Radius(4), style.Background(bar))
 		}
 	})
 }

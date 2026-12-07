@@ -11,6 +11,7 @@ import (
 	"lidelle/locales"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,7 +106,7 @@ func (a *app) blameCommit(d *editor, copyHash bool) {
 		case hash == "":
 			a.tell(note{message: locales.GitBlameUncommitted()})
 		case copyHash:
-			a.services.WriteClipboard(hash)
+			a.services.Clipboard().SetText(hash)
 		default:
 			g.showCommit(git.Commit{Hash: hash}, true)
 		}
@@ -139,33 +140,35 @@ func (a *app) blameMenu(m *ui.Menu, d *editor) {
 		return
 	}
 	m.Separator()
-	if m.Item(locales.CmdGitBlameCommit()).Chosen() {
+	m.Item(locales.CmdGitBlameCommit()).OnClick(func() {
 		a.post(func() { a.blameCommit(d, false) })
-	}
-	if m.Item(locales.CmdGitCopyBlameHash()).Chosen() {
+	})
+	m.Item(locales.CmdGitCopyBlameHash()).OnClick(func() {
 		a.post(func() { a.blameCommit(d, true) })
-	}
+	})
 }
 
 // blameTip shows all of a blame the view cuts short, over the part it
 // shows, as the pointer rests there. It hangs from marker, which takes no
 // pointer; area, which takes it, keeps the I-beam, the clicks and the
 // drags the tip is for.
-func (a *app) blameTip(c *ui.Context, area, marker ui.Element, text string) {
+func (a *app) blameTip(area ui.Element, text string) {
+	c := ui.Current()
 	t := c.Theme()
-	fill, fg := t.Inverse, t.InverseText
-	if fill == ui.Transparent {
-		fill = t.Text
+	fill, fg := style.Palette.Inverse, style.Palette.InverseText
+	if fill == style.Transparent {
+		fill = style.Palette.Text
 	}
-	if fg == ui.Transparent {
-		fg = t.Background
+	if fg == style.Transparent {
+		fg = style.Palette.Background
 	}
-	ui.TooltipBase(c, area, func(tip ui.Element) {
-		tip.MaxWidth(t.Space(80)).Padding(t.Space(1.25), t.Space(2)).Radius(t.Space(1.25)).
-			Background(fill).TextColor(fg).FontSize(t.FontSize - 1)
-		tip.Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.2))
-		tip.Children(func() { ui.Text(c, text) })
-		tip.AttachTo(marker, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, t.Space(1.5), 0)
+	ui.TooltipBase(area, text, func(tip ui.Element) {
+		tip.Style(style.MaxWidth(t.Space(80)), style.Padding(t.Space(1.25), t.Space(2)),
+			style.Radius(t.Space(1.25)), style.Background(fill), style.TextColor(fg), style.FontSize(t.FontSize-1),
+			style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, 0.2)}),
+			style.Attach(style.AnchorTop, style.AnchorBottom),
+			style.Margin(0, 0, t.Space(1.5), 0))
+		tip.Children(func() { ui.Text(text) })
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
@@ -19,7 +20,7 @@ var iconExplorerFilter = lucide(`<path d="M4 7h16M7 12h10M10 17h4"/>`)
 // selection and scroll anchor cannot move the ordinary Explorer's.
 type explorerFilter struct {
 	query             string
-	field             ui.Handle
+	focus             bool
 	previous          *explorerFilterSnapshot
 	normalized        string
 	indexGen, treeGen int
@@ -27,11 +28,10 @@ type explorerFilter struct {
 }
 
 type explorerFilterSnapshot struct {
-	files        ui.OutlineState[string]
-	filesView    ui.Handle
+	files        *explorerFiles
 	explorer     explorerTree
 	row          int
-	selected     ui.Selection[string]
+	selected     *ui.Set[string]
 	anchor       string
 	selectInTree string
 }
@@ -119,7 +119,7 @@ func (a *app) syncExplorerFilter() {
 	query := strings.ToLower(strings.Join(strings.Fields(f.query), " "))
 	if query == "" {
 		if saved := f.previous; saved != nil {
-			a.files, a.filesView, a.explorer = saved.files, saved.filesView, saved.explorer
+			a.files, a.explorer = saved.files, saved.explorer
 			a.fileRow, a.explorerSel, a.explorerAnchor = saved.row, saved.selected, saved.anchor
 			a.selectInTree = saved.selectInTree
 			a.treeOpening = treeOpening{}
@@ -141,13 +141,12 @@ func (a *app) syncExplorerFilter() {
 	chosen := a.explorerChoice()
 	if f.previous == nil {
 		f.previous = &explorerFilterSnapshot{
-			files: a.files, filesView: a.filesView, explorer: a.explorer, row: a.fileRow,
+			files: a.files, explorer: a.explorer, row: a.fileRow,
 			selected: a.explorerSel, anchor: a.explorerAnchor, selectInTree: a.selectInTree,
 		}
-		a.files = ui.OutlineState[string]{Indent: treeStep}
-		a.files.List.Selected = &a.fileRow
-		a.filesView, a.explorer = ui.Handle{}, explorerTree{}
-		a.fileRow, a.explorerSel, a.explorerAnchor = -1, ui.Selection[string]{}, ""
+		a.files = newExplorerFiles()
+		a.explorer = explorerTree{}
+		a.fileRow, a.explorerSel, a.explorerAnchor = -1, ui.NewSet[string](), ""
 		a.treeOpening = treeOpening{}
 	}
 	f.normalized, f.indexGen, f.treeGen = query, a.indexGen, gen
@@ -164,11 +163,11 @@ func (a *app) syncExplorerFilter() {
 	}
 }
 
-func (a *app) explorerOpenForSession() *ui.Selection[string] {
+func (a *app) explorerOpenForSession() *ui.Set[string] {
 	if saved := a.filter.previous; saved != nil {
-		return &saved.files.Open
+		return saved.files.Open
 	}
-	return &a.files.Open
+	return a.files.Open
 }
 
 func (a *app) explorerIsDir(path string) bool {
@@ -179,33 +178,51 @@ func (a *app) focusExplorerFilter() {
 	if a.root == "" {
 		return
 	}
-	a.showExplorer()
-	a.focusFiles = false
-	a.filter.field.Focus()
+	a.focusFiles, a.filter.focus = false, true
+	a.openExplorerPane()
 }
 
-func (a *app) explorerFilterFooter(c *ui.Context) {
+func (a *app) explorerFilterFooter() {
 	f := &a.filter
-	ui.Column(c.Key("explorer-filter")).Padding(4, 6, 6, 6).Shrink(0).Children(func() {
-		in := a.searchField(c, "explorer-filter-input", &f.query, locales.ExplorerFilterFiles(), &f.field, func() {
-			if f.query == "" {
-				label := a.withKey(locales.CmdViewFilterExplorer(), "view.filterExplorer")
-				if a.iconButton(c, iconExplorerFilter, label, false).Clicked() {
-					f.field.Focus()
-				}
-			} else if a.iconButton(c, iconX, locales.ExplorerClearFilter(), false).Clicked() {
-				f.query = ""
-				f.field.Focus()
-				a.invalidate()
+	query := ui.NewSignal(f.query)
+	ui.Watch(query.Get, func(value, _ string) {
+		if value != f.query {
+			f.query = value
+			a.changed()
+		}
+	})
+	ui.Watch(func() string {
+		a.uiChanges()
+		return f.query
+	}, func(value, _ string) { query.Set(value) })
+	ui.Row().Key("explorer-filter").Style(s.Padding(4, 6, 6, 6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+		in := ui.SearchField(query).Placeholder(locales.ExplorerFilterFiles())
+		el := in.Key("explorer-filter-input").Style(s.Grow(1), s.MinWidth(0))
+		el.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 || ev.Key != ui.KeyEscape {
+				return false
+			}
+			f.query = ""
+			query.Set("")
+			a.focusFiles = true
+			a.changed()
+			return true
+		})
+		a.textKeys(el)
+		ui.Watch(a.uiChanges, func(_, _ uint64) {
+			if f.focus {
+				f.focus = false
+				el.AutoFocus()
 			}
 		})
-		if in.Changed() {
-			a.invalidate()
-		}
-		if in.Shortcut(0, ui.KeyEscape) {
-			f.query = ""
-			a.focusFiles = true
-			a.invalidate()
-		}
+		ui.Show(func() bool { return query.Get() == "" }, func() {
+			label := a.withKey(locales.CmdViewFilterExplorer(), "view.filterExplorer")
+			a.iconButton(iconExplorerFilter(), label, false).OnClick(func() { el.Focus() })
+		}, func() {
+			a.iconButton(iconX(), locales.ExplorerClearFilter(), false).OnClick(func() {
+				query.Set("")
+				el.Focus()
+			})
+		})
 	})
 }

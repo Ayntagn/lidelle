@@ -11,12 +11,29 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+func TestPreloadAllFrames(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/", Page: PageOptions{PreloadScript: "window.sniff = 1", PreloadAllFrames: all}})
+		fw := fakeWindow(w)
+		i := slices.IndexFunc(fw.Opts.UserScripts, func(s platform.UserScript) bool { return s.Source == "window.sniff = 1" })
+		if i < 0 || fw.Opts.UserScripts[i].AllFrames != all {
+			t.Errorf("PreloadAllFrames %v: scripts %+v", all, fw.Opts.UserScripts)
+		}
+		for _, s := range fw.Opts.UserScripts[:max(i, 0)] {
+			if s.AllFrames {
+				t.Errorf("PreloadAllFrames %v: the bridge runs in iframes", all)
+			}
+		}
+		w.Destroy()
+	}
+}
+
 func TestPage(t *testing.T) {
 	w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/a", Page: PageOptions{
 		PreloadScript: "window.preloaded = true", UserAgent: "agent", UserAgentSuffix: " MyApp/1.2 ", ZoomFactor: 1.5, DevTools: DevToolsEnabled,
 	}})
 	t.Cleanup(w.Destroy)
-	fw := fb.Windows()[len(fb.Windows())-1]
+	fw := fakeWindow(w)
 	p := w.Page()
 	if p == nil || p.Window() != w {
 		t.Fatalf("Page %v", p)
@@ -39,6 +56,13 @@ func TestPage(t *testing.T) {
 	if got := p.ProcessID(); got != 4242 {
 		t.Errorf("ProcessID %d, want 4242", got)
 	}
+	if got := p.GPUProcessID(); got != 0 {
+		t.Errorf("GPUProcessID before the backend knows one: %d", got)
+	}
+	fw.SetGPUProcessID(4343)
+	if got := p.GPUProcessID(); got != 4343 {
+		t.Errorf("GPUProcessID %d, want 4343", got)
+	}
 	if _, err := EvalAs[int]((*Page)(nil), "1"); !errors.Is(err, errNoPage) {
 		t.Errorf("EvalAs of no page: %v", err)
 	}
@@ -46,14 +70,21 @@ func TestPage(t *testing.T) {
 
 func TestPageProcessIDAfterClose(t *testing.T) {
 	w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/"})
-	fb.Windows()[len(fb.Windows())-1].SetProcessID(7)
+	fakeWindow(w).SetProcessID(7)
+	fakeWindow(w).SetGPUProcessID(8)
 	p := w.Page()
 	if got := p.ProcessID(); got != 7 {
 		t.Fatalf("ProcessID %d, want 7", got)
 	}
+	if got := p.GPUProcessID(); got != 8 {
+		t.Fatalf("GPUProcessID %d, want 8", got)
+	}
 	w.Destroy()
 	if got := p.ProcessID(); got != 0 {
 		t.Errorf("ProcessID of a closed window's page: %d", got)
+	}
+	if got := p.GPUProcessID(); got != 0 {
+		t.Errorf("GPUProcessID of a closed window's page: %d", got)
 	}
 }
 
@@ -128,8 +159,6 @@ func TestPageThemeColor(t *testing.T) {
 	}
 }
 
-// Only the page's bridge tells the theme color, not another frame, which
-// lacks its secret.
 func TestPageThemeColorNeedsSecret(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Hidden: true})
 	onMain(func() { fw.H.Message(`{"t":"theme-color","v":"#ff0000ff"}`) })
@@ -182,4 +211,158 @@ func TestPageAudio(t *testing.T) {
 		t.Errorf("a closed window's page: IsAudible %v, IsAudioMuted %v", p.IsAudible(), p.IsAudioMuted())
 	}
 	p.SetAudioMuted(false) // does nothing
+}
+
+func TestPageCapture(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{Hidden: true})
+	p := w.Page()
+	type change struct {
+		kind  CaptureKind
+		state CaptureState
+	}
+	var changes []change // listeners run on the main thread, as SetCapture does
+	off := p.OnCaptureStateChanged(func(kind CaptureKind, state CaptureState) {
+		changes = append(changes, change{kind, state})
+	})
+	expect := func(what string, camera, microphone, display CaptureState, want ...change) {
+		t.Helper()
+		for kind, s := range map[CaptureKind]CaptureState{CaptureCamera: camera, CaptureMicrophone: microphone, CaptureDisplay: display} {
+			if got := p.CaptureState(kind); got != s {
+				t.Errorf("%s: CaptureState(%d) %d, want %d", what, kind, got, s)
+			}
+		}
+		if !slices.Equal(changes, want) {
+			t.Errorf("%s: changes %v, want %v", what, changes, want)
+		}
+		changes = nil
+	}
+	expect("a new page", CaptureNone, CaptureNone, CaptureNone)
+
+	// The page muted nothing: setting does nothing either.
+	p.SetCaptureState(CaptureMicrophone, CaptureMuted)
+	expect("muting a microphone the page doesn't capture", CaptureNone, CaptureNone, CaptureNone)
+
+	onMain(func() {
+		fw.SetCapture(platform.CaptureCamera, platform.CaptureActive)
+		fw.SetCapture(platform.CaptureMicrophone, platform.CaptureActive)
+	})
+	expect("a call", CaptureActive, CaptureActive, CaptureNone,
+		change{CaptureCamera, CaptureActive}, change{CaptureMicrophone, CaptureActive})
+	onMain(func() { fw.SetCapture(platform.CaptureCamera, platform.CaptureActive) })
+	expect("the camera again", CaptureActive, CaptureActive, CaptureNone) // told only when it changes
+
+	p.SetCaptureState(CaptureMicrophone, CaptureMuted)
+	expect("the microphone muted", CaptureActive, CaptureMuted, CaptureNone, change{CaptureMicrophone, CaptureMuted})
+	p.SetCaptureState(CaptureMicrophone, CaptureActive)
+	expect("the microphone unmuted", CaptureActive, CaptureActive, CaptureNone, change{CaptureMicrophone, CaptureActive})
+	p.SetCaptureState(CaptureCamera, CaptureNone)
+	expect("the camera stopped", CaptureNone, CaptureActive, CaptureNone, change{CaptureCamera, CaptureNone})
+	onMain(func() { fw.SetCapture(platform.CaptureDisplay, platform.CaptureActive) })
+	expect("sharing the screen", CaptureNone, CaptureActive, CaptureActive, change{CaptureDisplay, CaptureActive})
+
+	// Unknown kinds and states.
+	p.SetCaptureState(CaptureKind(3), CaptureMuted)
+	p.SetCaptureState(CaptureKind(-1), CaptureMuted)
+	p.SetCaptureState(CaptureMicrophone, CaptureState(3))
+	p.SetCaptureState(CaptureMicrophone, CaptureState(-1))
+	if got := p.CaptureState(CaptureKind(3)); got != CaptureNone {
+		t.Errorf("CaptureState of an unknown kind: %d", got)
+	}
+	onMain(func() { fw.H.CaptureStateChanged(platform.CaptureKind(3), platform.CaptureActive) })
+	expect("unknown kinds and states", CaptureNone, CaptureActive, CaptureActive)
+
+	off()
+	onMain(func() { fw.SetCapture(platform.CaptureDisplay, platform.CaptureNone) })
+	expect("after off", CaptureNone, CaptureActive, CaptureNone)
+
+	w.Destroy()
+	if got := p.CaptureState(CaptureMicrophone); got != CaptureNone {
+		t.Errorf("a closed window's page: CaptureState %d", got)
+	}
+	p.SetCaptureState(CaptureMicrophone, CaptureMuted) // does nothing
+}
+
+func TestPagePictureInPicture(t *testing.T) {
+	w, fw := testWindow(t, WindowOptions{Hidden: true, Page: PageOptions{PictureInPicture: true}})
+	if !fw.Opts.PictureInPicture {
+		t.Error("PictureInPicture not passed to the backend")
+	}
+	if _, plain := testWindow(t, WindowOptions{Hidden: true}); plain.Opts.PictureInPicture {
+		t.Error("picture in picture on by default")
+	}
+	p := w.Page()
+	if p.IsPictureInPictureActive() {
+		t.Error("a new page's video in picture in picture")
+	}
+	p.TogglePictureInPicture()
+	if !p.IsPictureInPictureActive() {
+		t.Error("TogglePictureInPicture did not move the video out")
+	}
+	// From the main thread, as an event listener asks.
+	if !onMainValue(p.IsPictureInPictureActive) {
+		t.Error("IsPictureInPictureActive on the main thread: false")
+	}
+	p.TogglePictureInPicture()
+	if p.IsPictureInPictureActive() {
+		t.Error("TogglePictureInPicture again did not move the video back")
+	}
+
+	p.TogglePictureInPicture()
+	w.Destroy()
+	if p.IsPictureInPictureActive() {
+		t.Error("a closed window's page: IsPictureInPictureActive true")
+	}
+	p.TogglePictureInPicture() // does nothing
+}
+
+// TestPageAutoplay passes Autoplay to the platform, for a window's page and
+// a web view's: AutoplayUserGesture, the zero value, leaves the page to
+// the web view's policy.
+func TestPageAutoplay(t *testing.T) {
+	for _, tt := range []struct {
+		autoplay Autoplay
+		allow    bool
+	}{{AutoplayUserGesture, false}, {AutoplayAllow, true}} {
+		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{Autoplay: tt.autoplay}})
+		fw := fakeWindow(w)
+		if got := fw.Opts.Autoplay; got != tt.allow {
+			t.Errorf("window with autoplay %d: Autoplay %v, want %v", tt.autoplay, got, tt.allow)
+		}
+		w.Destroy()
+	}
+	w, _, s := contentWindow(t, func() {})
+	for _, autoplay := range []Autoplay{AutoplayAllow, AutoplayUserGesture} {
+		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{Autoplay: autoplay}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.Autoplay || views[1].Opts.Autoplay {
+		t.Errorf("web views %d: Autoplay not applied", len(views))
+	}
+}
+
+// TestPageBackgroundThrottling passes BackgroundThrottling to the platform,
+// for a window's page and a web view's: ThrottlingOn, the zero value,
+// leaves the page to the web view.
+func TestPageBackgroundThrottling(t *testing.T) {
+	for _, tt := range []struct {
+		throttling BackgroundThrottling
+		off        bool
+	}{{ThrottlingOn, false}, {ThrottlingOff, true}} {
+		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{BackgroundThrottling: tt.throttling}})
+		fw := fakeWindow(w)
+		if got := fw.Opts.NoBackgroundThrottling; got != tt.off {
+			t.Errorf("window with throttling %d: NoBackgroundThrottling %v, want %v", tt.throttling, got, tt.off)
+		}
+		w.Destroy()
+	}
+	w, _, s := contentWindow(t, func() {})
+	for _, throttling := range []BackgroundThrottling{ThrottlingOff, ThrottlingOn} {
+		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{BackgroundThrottling: throttling}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.NoBackgroundThrottling || views[1].Opts.NoBackgroundThrottling {
+		t.Errorf("web views %d: BackgroundThrottling not applied", len(views))
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -129,7 +130,8 @@ func (a *app) threadsBuilt(v *diffView, w float32) int {
 // wide: where it is and how it stands, with buttons to answer it, resolve
 // it or add it to the review items, then what its people said, and while
 // it is answered, the box to answer in.
-func (a *app) threadCard(c *ui.Context, v *diffView, th *git.GHThread, w float32) {
+func (a *app) threadCard(v *diffView, th *git.GHThread, w float32) {
+	c := ui.Current()
 	p := a.pal
 	pr := v.commit.pr
 	now := c.Now()
@@ -139,95 +141,101 @@ func (a *app) threadCard(c *ui.Context, v *diffView, th *git.GHThread, w float32
 	}
 	replying := pr.replyTo == th.ID
 	id := th.ID
-	ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(noteStripe).Background(col)
-	ui.Row(c).Height(noteHeadH).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Row(c).Size(20, 20).Radius(6).Justify(ui.Center).AlignItems(ui.Center).Background(col.Alpha(0.15)).Shrink(0).
-			Children(func() { ui.Icon(c, iconGitHub).FontSize(11).TextColor(col) })
+	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(noteStripe), s.Background(col))
+	ui.Row().Style(s.Height(noteHeadH), s.Gap(7), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Width(20), s.Height(20)).Style(s.Radius(6), s.Justify(s.Center), s.Align(s.Center), s.Background(col.Alpha(0.15)), s.NoShrink(true)).
+			Children(func() {
+				ui.Icon(iconGitHub()).Style(s.FontSize(11), s.TextColor(col))
+			})
 		where := filepath.Base(th.Path) + ":" + strconv.Itoa(th.Line)
 		if th.StartLine > 0 && th.StartLine < th.Line {
 			where = filepath.Base(th.Path) + ":" + strconv.Itoa(th.StartLine) + "–" + strconv.Itoa(th.Line)
 		}
-		ui.Text(c, where).FontSize(12).FontWeight(600).TextColor(p.text).SingleLine().Shrink(0)
-		ui.Text(c, locales.GhComments(len(th.Comments))).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(where).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.text), s.SingleLine(true), s.NoShrink(true))
+		ui.Text(locales.GhComments(len(th.Comments))).Style(s.FontSize(12), s.TextColor(p.muted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		if th.Resolved {
-			notePill(c, locales.PrResolvedPill(), "", p.muted)
+			notePill(locales.PrResolvedPill(), "", p.muted)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if replying {
 			return
 		}
-		if a.smallButton(c, iconComment, locales.PrReply()) {
+		a.smallButton(iconComment(), locales.PrReply()).OnClick(func() {
 			a.post(func() { pr.replyTo, pr.reply = id, ""; pr.threadGen++; v.changed() })
-		}
+		})
 		if pr.resolving[id] {
-			spinRing(c, "resolving", 12, p.muted)
+			spinRing("resolving", 12, p.muted)
 		} else if th.Resolved {
-			if a.smallButton(c, iconUndo, locales.PrUnresolve()) {
+			a.smallButton(iconUndo(), locales.PrUnresolve()).OnClick(func() {
 				a.post(func() { a.resolvePRThread(v, id, false) })
-			}
-		} else if a.smallButton(c, iconCircleCheck, locales.GhResolveThread()) {
-			a.post(func() { a.resolvePRThread(v, id, true) })
+			})
+		} else {
+			a.smallButton(iconCircleCheck(), locales.GhResolveThread()).OnClick(func() {
+				a.post(func() { a.resolvePRThread(v, id, true) })
+			})
 		}
-		if !th.Resolved && a.smallButton(c, iconClipboardList, locales.PrAddToReview()) {
-			t := *th
-			a.post(func() { a.addThreadToReview(v, t) })
+		if !th.Resolved {
+			a.smallButton(iconClipboardList(), locales.PrAddToReview()).OnClick(func() {
+				t := *th
+				a.post(func() { a.addThreadToReview(v, t) })
+			})
 		}
-		if link := th.Comments[0].URL; link != "" && a.smallButton(c, iconExternal, locales.PrOpenOnGitHub()) {
-			a.services.OpenURL(link)
+		if link := th.Comments[0].URL; link != "" {
+			a.smallButton(iconExternal(), locales.PrOpenOnGitHub()).OnClick(func() {
+				a.services.OpenURL(link)
+			})
 		}
 	})
-	ui.Box(c).Height(2).Shrink(0)
+	ui.Box().Style(s.Height(2), s.NoShrink(true))
 	for i, cm := range th.Comments {
-		ui.Row(c.Key("author:" + strconv.Itoa(i))).Height(threadAuthorH).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row().Key("author:"+strconv.Itoa(i)).Style(s.Height(threadAuthorH), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			name := cm.Author
 			if name == "" {
 				name = locales.GhGhost()
 			}
-			a.ghAvatar(c, name, cm.Avatar, 16, now)
-			ui.Text(c, name).FontSize(12).FontWeight(600).TextColor(p.text).SingleLine().Shrink(0)
+			a.ghAvatar(name, cm.Avatar, 16, now)
+			ui.Text(name).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(p.text), s.SingleLine(true), s.NoShrink(true))
 			if !cm.Created.IsZero() {
-				ui.Text(c, ago(cm.Created, now)).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0).
+				ui.Text(ago(cm.Created, now)).Style(s.FontSize(11.5), s.TextColor(p.muted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).
 					Tooltip(dateTime(cm.Created.Local()))
 			}
 		})
-		ui.RichText(c.Key("body:"+strconv.Itoa(i)), a.noteSpan(strings.TrimSpace(cm.Body))).Width(w).Shrink(0).Selectable()
-		ui.Box(c).Height(threadGap).Shrink(0)
+		ui.Spans([]ui.Span{a.noteSpan(strings.TrimSpace(cm.Body))}).Key("body:"+strconv.Itoa(i)).Style(s.Width(w), s.NoShrink(true)).Selectable()
+		ui.Box().Style(s.Height(threadGap), s.NoShrink(true))
 	}
 	if !replying {
 		return
 	}
-	in := a.textKeys(ui.TextArea(c.Key("thread-reply"), &pr.reply)).AutoFocus().FontSize(noteFontSize).
-		Width(w).Height(a.noteFieldH(pr.reply, w)).Shrink(0).Padding(noteFieldPad, noteFieldPad+2).
-		Placeholder(locales.PrReplyPlaceholder()).Label(locales.PrReply())
-	if pr.replying {
-		in.ReadOnly(true)
-	}
-	if in.Changed() {
-		v.changed()
-	}
-	if in.Focused() {
-		a.review.replyTyped = a.frame
-	}
-	empty := strings.TrimSpace(pr.reply) == ""
-	send := in.Shortcut(ui.Cmd, ui.KeyEnter)
-	cancel := func() { pr.replyTo, pr.reply = "", ""; pr.threadGen++; v.changed(); v.pane.Focus() }
-	if in.Shortcut(0, ui.KeyEscape) {
-		a.post(cancel)
-	}
-	ui.Row(c).Height(noteFootH).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, locales.ReviewSaveHint(keyText("CmdOrCtrl+Enter"))).FontSize(11).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
-		ui.Spacer(c)
-		if a.noteButton(c, locales.ButtonCancel(), false, false) {
-			a.post(cancel)
+	draft := a.bindSidebarText(&pr.reply)
+	busy := func() bool { a.uiChanges(); return pr.replying }
+	disabled := func() bool { return busy() || strings.TrimSpace(draft.Get()) == "" }
+	send := func() {
+		if !disabled() {
+			body := strings.TrimSpace(draft.Peek())
+			a.post(func() { a.replyPRThread(v, id, body) })
 		}
-		if a.noteButton(c, locales.PrReply(), true, empty || pr.replying) {
-			send = true
+	}
+	cancel := func() { pr.replyTo, pr.reply = "", ""; pr.threadGen++; v.changed(); v.pane.Focus() }
+	in := ui.TextArea(draft).Placeholder(locales.PrReplyPlaceholder()).ReadOnly(busy)
+	el := in.Element.Key("thread-reply").Style(s.FontSize(noteFontSize), s.Width(w), s.Height(func() float32 { return a.noteFieldH(draft.Get(), w) }),
+		s.NoShrink(true), s.Padding(noteFieldPad, noteFieldPad+2)).Label(locales.PrReply()).AutoFocus()
+	a.textKeys(el.OnShortcut(ui.Cmd, ui.KeyEnter, send).OnShortcut(0, ui.KeyEscape, func() { a.post(cancel) }))
+	ui.Watch(draft.Get, func(value, old string) {
+		if value != old {
+			v.changed()
 		}
 	})
-	if send && !empty && !pr.replying {
-		body := strings.TrimSpace(pr.reply)
-		a.post(func() { a.replyPRThread(v, id, body) })
-	}
+	el.OnFocus(func(on bool) {
+		if on {
+			a.review.replyTyped = a.frame
+		}
+	})
+	ui.Row().Style(s.Height(noteFootH), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Text(locales.ReviewSaveHint(keyText("CmdOrCtrl+Enter"))).Style(s.FontSize(11), s.TextColor(p.faint), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+		ui.Spacer()
+		a.noteButton(locales.ButtonCancel(), false, false).OnClick(func() { a.post(cancel) })
+		a.noteButton(locales.PrReply(), true, false).Disabled(disabled).OnClick(send)
+	})
 }
 
 // replyPRThread answers a review thread of a pull request's diff; the

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,35 +39,6 @@ func TestNSISUninstallEntry(t *testing.T) {
 	}
 }
 
-// TestNSISContextMenu checks the Explorer context menu items that
-// windows.contextMenu adds, and that the uninstaller removes them.
-func TestNSISContextMenu(t *testing.T) {
-	c := &Config{Name: "My App", Identifier: "com.example.app"}
-	if register, _ := nsisAssociations(c, "My App.exe"); strings.Contains(register, `\shell\com.example.app`) {
-		t.Errorf("items without windows.contextMenu:\n%s", register)
-	}
-	c.Windows.ContextMenu = "Open with My App"
-	register, unregister := nsisAssociations(c, "My App.exe")
-	for _, menu := range []struct{ class, arg string }{{`*`, `%1`}, {`Directory`, `%1`}, {`Directory\Background`, `%V`}} {
-		key := `"Software\Classes\` + menu.class + `\shell\com.example.app`
-		for _, line := range []string{
-			`  WriteRegStr HKCU ` + key + `" "" "Open with My App"` + "\n",
-			`  WriteRegStr HKCU ` + key + `" "Icon" "$INSTDIR\My App.exe,0"` + "\n",
-			`  WriteRegStr HKCU ` + key + `\command" "" '"$INSTDIR\My App.exe" "` + menu.arg + `"'` + "\n",
-		} {
-			if !strings.Contains(register, line) {
-				t.Errorf("the installer has no %q:\n%s", line, register)
-			}
-		}
-		if line := `  DeleteRegKey HKCU ` + key + `"` + "\n"; !strings.Contains(unregister, line) {
-			t.Errorf("the uninstaller has no %q:\n%s", line, unregister)
-		}
-	}
-	if !strings.Contains(register, "SHChangeNotify") || !strings.Contains(unregister, "SHChangeNotify") {
-		t.Error("Explorer is not told of the items")
-	}
-}
-
 func TestConfigPublisher(t *testing.T) {
 	for copyright, want := range map[string]string{
 		"":                          "",
@@ -85,61 +58,49 @@ func TestConfigPublisher(t *testing.T) {
 }
 
 // TestNSISCloseApp checks the functions with which the installer and the
-// uninstaller quit the app, silent ones too: through Windows, with no
-// script that antivirus heuristics take for malware.
+// uninstaller quit the app, silent ones too.
 func TestNSISCloseApp(t *testing.T) {
 	script := nsisCloseApp(&Config{Name: "My App"})
-	for _, s := range []string{
-		"Function CloseApp\n", "Function un.CloseApp\n",
-		"Function AppProcesses\n", "Function un.AppProcesses\n",
-		"Function WaitApp\n", "Function un.WaitApp\n",
-		"  Call un.AppProcesses\n", "  Call un.WaitApp\n",
-		"IfSilent close\n",
-		"kernel32::K32EnumProcesses", "kernel32::QueryFullProcessImageNameW", "kernel32::TerminateProcess",
-		`nsExec::Exec '"$SYSDIR\taskkill.exe" /PID $R6'`,
-	} {
+	for _, s := range []string{"Function CloseApp\n", "Function un.CloseApp\n", "IfSilent close\n", "$$env:MYGO_APP_SCRIPT"} {
 		if !strings.Contains(script, s) {
 			t.Errorf("no %q in:\n%s", s, script)
 		}
 	}
-	for _, s := range []string{"powershell", "ExecutionPolicy", "FileWrite"} {
-		if strings.Contains(strings.ToLower(script), strings.ToLower(s)) {
-			t.Errorf("%q in:\n%s", s, script)
+	for _, s := range []string{
+		"$_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)",
+		"$running | Stop-Process -Force",
+	} {
+		if !strings.Contains(closeAppPS1, s) {
+			t.Errorf("closeAppPS1 has no %q", s)
 		}
 	}
-	// The uninstaller's functions call only uninstaller functions, which
-	// NSIS requires.
-	_, un, _ := strings.Cut(script, "Function un.")
-	for _, line := range strings.Split(un, "\n") {
-		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "Call "); ok && !strings.HasPrefix(name, "un.") {
-			t.Errorf("the uninstaller calls %s", name)
-		}
-	}
-	for i, r := range script {
+	for i, r := range script + closeAppPS1 {
 		if r >= 0x80 {
 			t.Fatalf("%q at %d: not ASCII", r, i)
 		}
 	}
-}
-
-// TestNSISVersionInfo checks the file properties of the installer.
-func TestNSISVersionInfo(t *testing.T) {
-	info := nsisVersionInfo(&Config{Name: "My App", Version: "1.2.3-beta.1", Copyright: "Copyright © 2026 Example Inc."})
-	for _, line := range []string{
-		`VIProductVersion "1.2.3.0"`,
-		`VIAddVersionKey "ProductName" "My App"`,
-		`VIAddVersionKey "FileDescription" "My App Setup"`,
-		`VIAddVersionKey "FileVersion" "1.2.3-beta.1"`,
-		`VIAddVersionKey "ProductVersion" "1.2.3-beta.1"`,
-		`VIAddVersionKey "CompanyName" "Example Inc."`,
-		`VIAddVersionKey "LegalCopyright" "Copyright © 2026 Example Inc."`,
-	} {
-		if !strings.Contains(info, line+"\n") {
-			t.Errorf("no %s in:\n%s", line, info)
+	// The installer writes the script, its lines escaped for NSIS, each
+	// shorter than an NSIS string.
+	var written strings.Builder
+	first, _, _ := strings.Cut(script, "FunctionEnd")
+	for _, line := range strings.Split(first, "\n") {
+		if text, ok := strings.CutPrefix(line, "  FileWrite $2 "); ok {
+			if len(text) > 1000 {
+				t.Errorf("line of %d characters: %s", len(text), text)
+			}
+			text = strings.TrimSuffix(strings.TrimPrefix(text, `"`), `"`)
+			written.WriteString(strings.NewReplacer(`$\r$\n`, "\n", `$\t`, "\t", `$\"`, `"`, `$$`, `$`).Replace(text))
 		}
 	}
-	if info := nsisVersionInfo(&Config{Name: "My App", Version: "1.0.0"}); strings.Contains(info, "CompanyName") || strings.Contains(info, "LegalCopyright") {
-		t.Errorf("empty keys in:\n%s", info)
+	if got := written.String(); got != closeAppPS1 {
+		t.Errorf("the installer writes\n%s", got)
+	}
+	if pwsh, err := exec.LookPath("pwsh"); err == nil {
+		path := filepath.Join(t.TempDir(), "close.ps1")
+		os.WriteFile(path, []byte(closeAppPS1), 0o644)
+		if out, err := exec.Command(pwsh, "-NoProfile", "-Command", "$null = [scriptblock]::Create((Get-Content -Raw '"+path+"'))").CombinedOutput(); err != nil {
+			t.Errorf("pwsh cannot parse closeAppPS1: %v\n%s", err, out)
+		}
 	}
 }
 
@@ -151,9 +112,11 @@ func TestNSISVersionInfo(t *testing.T) {
 // shortcut but not the desktop one the finish page offers, and the
 // uninstall removes both.
 func TestWindowsInstaller(t *testing.T) {
-	dir, artifacts := buildTestInstaller(t, map[string]string{
+	dir, work, artifacts := buildTestInstaller(t, map[string]string{
 		"main.go":              "package main\n\nfunc main() {}\n",
-		"mygo.json":            `{"name": "Setup Test", "identifier": "com.example.setuptest", "version": "2.0.0", "urlSchemes": ["setuptest"], "fileAssociations": [{"ext": ["setuptest"], "name": "Setup Test File"}], "windows": {"signCommand": "echo %1>>signed.txt"}}`,
+		"mygo.json":            `{"name": "Setup Test", "identifier": "com.example.setuptest", "version": "2.0.0", "urlSchemes": ["setuptest"], "fileAssociations": [{"ext": ["setuptest"], "name": "Setup Test File"}], "windows": {"signCommand": "echo %1>>signed.txt"}, "i18n": {}}`,
+		"locales/en.json":      `{}`,
+		"locales/zh-Hans.json": `{}`,
 		"resources/data/a.txt": "a",
 		"resources/icon.png":   string(defaultIcon()),
 	})
@@ -170,6 +133,21 @@ func TestWindowsInstaller(t *testing.T) {
 	}
 	if len(signed) != 3 || signed[0] != "Setup Test.exe" || signed[1] == signed[0] || signed[1] == signed[2] || signed[2] != "setup-test-setup-2.0.0-amd64.exe" {
 		t.Errorf("signed %q", signed)
+	}
+	// The finish page uses a LangString, defined for every wizard language.
+	nsi := filepath.Join(work, "installer.nsi")
+	script, err := os.ReadFile(nsi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(MYGO_DESKTOP_SHORTCUT)"`,
+		`LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Create a desktop shortcut"`,
+		`LangString MYGO_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "创建桌面快捷方式"`,
+	} {
+		if n := strings.Count(string(script), want); n != 1 {
+			t.Errorf("installer.nsi has %d of %q, want one", n, want)
+		}
 	}
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
 		return
@@ -219,10 +197,71 @@ func TestWindowsInstaller(t *testing.T) {
 	uninstall(t, install)
 }
 
+// TestSkipInstaller builds a Windows app with updates and -skip-installer,
+// with a makensis first on PATH that leaves a mark and fails: the build
+// never runs NSIS, makes no installer nor install.ps1, and has the update
+// files to upload. Without the flag, the same build runs it.
+func TestSkipInstaller(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles programs")
+	}
+	bin := t.TempDir()
+	mark := filepath.Join(bin, "ran")
+	fake, script := "makensis", "#!/bin/sh\ntouch '"+mark+"'\nexit 1\n"
+	if runtime.GOOS == "windows" {
+		fake, script = "makensis.bat", "@echo off\r\necho.>\""+mark+"\"\r\nexit /b 1\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(bin, fake), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", base64.StdEncoding.EncodeToString(priv))
+
+	dir := testModule(t, map[string]string{
+		"main.go":   "package main\n\nfunc main() {}\n",
+		"mygo.json": `{"name": "Skip Test", "version": "1.0.0", "updates": {"github": "me/skip-test", "deltas": 0, "publicKey": "` + base64.StdEncoding.EncodeToString(pub) + `"}}`,
+	})
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := buildOptions{sign: "-", skipInstaller: true, work: t.TempDir()}
+	if opts.pkg, err = packageDir(c); err != nil {
+		t.Fatal(err)
+	}
+	artifacts, err := buildPlatform(c, "windows", "amd64", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(mark) {
+		t.Error("the build with -skip-installer ran makensis")
+	}
+	names, err := entryNames(filepath.Join(dir, "dist", "windows-amd64"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if strings.Contains(name, installerMark) || name == installPS1Name {
+			t.Errorf("the build with -skip-installer made %s", name)
+		}
+	}
+	files, manifests, err := uploads(artifacts)
+	if err != nil || len(files) != 1 || filepath.Base(files[0]) != "skip-test-1.0.0-windows-amd64.tar.gz" || len(manifests) != 1 {
+		t.Errorf("uploads of %q = %q, %q, %v", artifacts, files, manifests, err)
+	}
+
+	opts.skipInstaller = false
+	if _, err := buildPlatform(c, "windows", "amd64", opts); err == nil || !strings.Contains(err.Error(), "makensis") || !fileExists(mark) {
+		t.Errorf("the build without -skip-installer: %v, ran makensis: %v", err, fileExists(mark))
+	}
+}
+
 // buildTestInstaller builds the Windows installer of a module of files
-// for amd64, and returns the module's directory and the artifacts, the
-// installer last. It skips the test without NSIS.
-func buildTestInstaller(t *testing.T, files map[string]string) (string, []string) {
+// for amd64, and returns the module's directory, the work directory the
+// installer script is written to, and the artifacts, the installer last.
+// It skips the test without NSIS.
+func buildTestInstaller(t *testing.T, files map[string]string) (string, string, []string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("compiles programs")
@@ -245,7 +284,7 @@ func buildTestInstaller(t *testing.T, files map[string]string) (string, []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dir, artifacts
+	return dir, opts.work, artifacts
 }
 
 // shellFolder returns the path of a special folder of the user on
@@ -267,7 +306,7 @@ func shellFolder(t *testing.T, folder string) string {
 // name; Settings > Apps lists the app by it, and the uninstall removes the
 // shortcuts.
 func TestWindowsInstallerDisplayName(t *testing.T) {
-	_, artifacts := buildTestInstaller(t, map[string]string{
+	_, _, artifacts := buildTestInstaller(t, map[string]string{
 		"main.go":   "package main\n\nfunc main() {}\n",
 		"mygo.json": `{"name": "Display Test", "identifier": "com.example.displaytest", "version": "1.0.0", "windows": {"displayName": "显示测试: Beta"}}`,
 	})
@@ -324,6 +363,52 @@ func TestWindowsInstallerDisplayName(t *testing.T) {
 		}
 	}()
 	uninstall(t, install)
+}
+
+// TestWindowsInstallerSharedFolder builds the installer of an app and, on
+// Windows, installs it in a folder that holds files of others: the app goes
+// into a folder of its own there, where a later install finds it, and the
+// uninstall removes that folder alone.
+func TestWindowsInstallerSharedFolder(t *testing.T) {
+	_, _, artifacts := buildTestInstaller(t, map[string]string{
+		"main.go":   "package main\n\nfunc main() {}\n",
+		"mygo.json": `{"name": "Shared Test", "identifier": "com.example.sharedtest", "version": "1.0.0"}`,
+	})
+	setup := artifacts[len(artifacts)-1]
+	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+		return
+	}
+	shared := filepath.Join(t.TempDir(), "Tools")
+	other := filepath.Join(shared, "notes.txt")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	install := filepath.Join(shared, "Shared Test")
+	// The second install, of a later version, takes the folder of the first.
+	for _, args := range [][]string{{"/S", "/D=" + shared}, {"/S"}} {
+		if out, err := exec.Command(setup, args...).CombinedOutput(); err != nil {
+			t.Fatalf("installing with %q: %v\n%s", args, err, out)
+		}
+		if !fileExists(filepath.Join(install, "Shared Test.exe")) {
+			t.Errorf("installing with %q: the app is not in %s", args, install)
+		}
+		for _, f := range []string{filepath.Join(shared, "Shared Test.exe"), filepath.Join(install, "Shared Test")} {
+			if fileExists(f) || isDir(f) {
+				t.Errorf("installing with %q made %s", args, f)
+			}
+		}
+	}
+	dir := install
+	if !fileExists(filepath.Join(install, "Uninstall.exe")) {
+		dir = shared
+	}
+	uninstall(t, dir)
+	if !fileExists(other) {
+		t.Errorf("the uninstaller removed %s, which is not the app's", other)
+	}
 }
 
 // TestNSISDisplayName checks the names in the installer's script: the
@@ -426,6 +511,281 @@ func TestNSISDisplayName(t *testing.T) {
 				t.Errorf("%q: makensis: %v\n%s", tc.displayName, err, b)
 			}
 		}
+	}
+}
+
+// TestNSISInstallDirName checks windows.installDirName: it names the
+// install folder, and nothing else, while the executable, the shortcuts,
+// the entry in Settings > Apps and the messages keep the name; the
+// installer of a later version installs where the app is. makensis takes
+// InstallDirRegKey in TestNSISDisplayName's scripts.
+func TestNSISInstallDirName(t *testing.T) {
+	key := `Software\Microsoft\Windows\CurrentVersion\Uninstall\com.example.zhilian`
+	for _, tc := range []struct {
+		installDirName, dir string
+	}{
+		{"", "智链"},
+		{"  ", "智链"},
+		{" ZhiLian ", "ZhiLian"},
+		{"Wen Jing $1", "Wen Jing $$1"},
+	} {
+		c := &Config{Name: "智链", Identifier: "com.example.zhilian", Version: "1.0.0", Windows: Windows{InstallDirName: tc.installDirName}}
+		exe := c.executableName() + ".exe"
+		script, err := installerScript(c, `C:\out\setup.exe`, exe, "  File \"C:\\stage\\"+exe+"\"\n", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{
+			`InstallDir "$LOCALAPPDATA\Programs\` + tc.dir + `"` + "\n",
+			`InstallDirRegKey HKCU "` + key + `" "InstallLocation"` + "\n",
+			"  StrCmp $0 \"" + tc.dir + "\" done\n",
+			`  StrCpy $INSTDIR "$INSTDIR\` + tc.dir + `"` + "\n",
+			"\nName \"智链\"\n",
+			`CreateShortCut "$SMPROGRAMS\智链.lnk" "$INSTDIR\智链.exe"`,
+			`CreateShortCut "$DESKTOP\智链.lnk" "$INSTDIR\智链.exe"`,
+			`"DisplayName" "智链"`,
+			`"DisplayIcon" "$INSTDIR\智链.exe"`,
+			`"InstallLocation" "$INSTDIR"`,
+			`"智链 is running. Close it to continue?"`,
+			`RMDir /r "$INSTDIR"`,
+		} {
+			if !strings.Contains(script, s) {
+				t.Errorf("%q: no %q in:\n%s", tc.installDirName, s, script)
+			}
+		}
+		if tc.dir != "智链" && strings.Contains(script, `Programs\智链`) {
+			t.Errorf("%q: the script names the folder after the name:\n%s", tc.installDirName, script)
+		}
+	}
+}
+
+// TestNSISSourceLanguage checks that the installer of an app written in
+// Chinese alone is in Chinese only, and that of an app with more languages
+// in each of them, the app's own first, which it falls back to.
+func TestNSISSourceLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		catalogs map[string]string
+		want     string
+	}{
+		{map[string]string{"zh-Hans.json": "{}"}, "!insertmacro MUI_LANGUAGE \"SimpChinese\"\n"},
+		{map[string]string{"zh-Hans.json": "{}", "en.json": "{}"}, "!insertmacro MUI_LANGUAGE \"SimpChinese\"\n!insertmacro MUI_LANGUAGE \"English\"\n"},
+	} {
+		c := project(t, `{"name": "智链", "identifier": "com.example.zhilian", "version": "1.0.0", "i18n": {"source": "zh-Hans"}}`, tc.catalogs)
+		script, err := installerScript(c, `C:\out\setup.exe`, "智链.exe", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		for _, line := range strings.SplitAfter(script, "\n") {
+			if strings.HasPrefix(line, "!insertmacro MUI_LANGUAGE ") {
+				got += line
+			}
+		}
+		if got != tc.want {
+			t.Errorf("with %v, the installer's languages are\n%swant\n%s", tc.catalogs, got, tc.want)
+		}
+	}
+}
+
+// TestNSISHooks checks windows.installerInclude: the installer includes the
+// script after MUI2.nsh and the languages, and runs its customInit,
+// customInstall and customUnInstall macros, each only when the script
+// defines it; the uninstaller's pages, declared before the include, call
+// functions defined after it that run customUnPage, customUnPageLeave,
+// customUnConfirmShow and customUnConfirmLeave. Without it, the script has
+// none of that. makensis, when there is one, takes a script that defines
+// some of the macros only, with a check box on the uninstaller's page that
+// customUnInstall reads.
+func TestNSISHooks(t *testing.T) {
+	dir := t.TempDir()
+	nsh := filepath.Join(dir, "build", "installer.nsh")
+	if err := os.MkdirAll(filepath.Dir(nsh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `!include "nsDialogs.nsh"
+Var RemoveData
+Var RemoveDataBox
+!macro customInstall
+  CreateDirectory "$LOCALAPPDATA\Hooks Test"
+!macroend
+!macro customUnPage
+  !insertmacro MUI_HEADER_TEXT "Uninstall Hooks Test" "Choose what to remove."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateCheckbox} 0 0 100% 12u "Also remove my data"
+  Pop $RemoveDataBox
+  nsDialogs::Show
+!macroend
+!macro customUnPageLeave
+  ${NSD_GetState} $RemoveDataBox $RemoveData
+!macroend
+!macro customUnConfirmShow
+  StrCpy $0 ""
+!macroend
+!macro customUnInstall
+  ${If} $RemoveData == ${BST_CHECKED}
+    RMDir "$LOCALAPPDATA\Hooks Test"
+  ${EndIf}
+!macroend
+`
+	if err := os.WriteFile(nsh, []byte(hooks), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{Name: "Hooks Test", Identifier: "com.example.hooks", Version: "1.0.0", root: dir}
+	exe := c.executableName() + ".exe"
+	files := "  File \"C:\\stage\\" + exe + "\"\n"
+	plain, err := installerScript(c, `C:\out\setup.exe`, exe, files, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"!ifmacrodef", "customInit", "customInstall", "customUn", ".onInit", "installer.nsh", "mygo", "UninstPage", "MUI_PAGE_CUSTOMFUNCTION"} {
+		if strings.Contains(plain, s) {
+			t.Errorf("without windows.installerInclude, %q in:\n%s", s, plain)
+		}
+	}
+
+	c.Windows.InstallerInclude = "build/installer.nsh"
+	script, err := installerScript(c, `C:\out\setup.exe`, exe, files, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := "UninstPage custom un.mygoPage un.mygoPageLeave\n" +
+		"!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.mygoConfirmShow\n" +
+		"!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.mygoConfirmLeave\n"
+	include := "!include " + nsisString(nsh) + "\n" +
+		"!ifmacrodef customInit\nFunction .onInit\n  !insertmacro customInit\nFunctionEnd\n!endif\n" +
+		"Function un.mygoPage\n  !ifmacrodef customUnPage\n    !insertmacro customUnPage\n  !else\n    Abort\n  !endif\nFunctionEnd\n" +
+		"Function un.mygoPageLeave\n  !ifmacrodef customUnPageLeave\n    !insertmacro customUnPageLeave\n  !endif\nFunctionEnd\n" +
+		"Function un.mygoConfirmShow\n  !ifmacrodef customUnConfirmShow\n    !insertmacro customUnConfirmShow\n  !endif\nFunctionEnd\n" +
+		"Function un.mygoConfirmLeave\n  !ifmacrodef customUnConfirmLeave\n    !insertmacro customUnConfirmLeave\n  !endif\nFunctionEnd\n"
+	install := "  !ifmacrodef customInstall\n    !insertmacro customInstall\n  !endif\n"
+	uninstallBefore := "  !ifmacrodef customUnInstallBefore\n    !insertmacro customUnInstallBefore\n  !endif\n"
+	uninstall := "  !ifmacrodef customUnInstall\n    !insertmacro customUnInstall\n  !endif\n"
+	// Each in its place: the uninstaller's page and the confirm page's
+	// functions after the installer's pages and right before the confirm
+	// page, which MUI_PAGE_CUSTOMFUNCTION_* apply to; the include, with the
+	// functions they name, after MUI2.nsh and the languages; customInstall
+	// last in the install's section, customUnInstallBefore right after
+	// un.CloseApp, and customUnInstall in the uninstall's, before it
+	// removes $INSTDIR.
+	for _, order := range [][]string{
+		{`!include "MUI2.nsh"`, "!insertmacro MUI_PAGE_FINISH\n", pages + "!insertmacro MUI_UNPAGE_CONFIRM\n", "!insertmacro MUI_UNPAGE_INSTFILES\n", `!insertmacro MUI_LANGUAGE "English"`, include, "\nSection\n"},
+		{"\nSection\n", "  WriteUninstaller ", install + "SectionEnd\n"},
+		{"Section \"Uninstall\"\n", "  Call un.CloseApp\n", uninstallBefore, "  DeleteRegKey HKCU ", uninstall + "  ; Last,", "  RMDir /r \"$INSTDIR\"\n"},
+	} {
+		at := 0
+		for _, s := range order {
+			i := strings.Index(script[at:], s)
+			if i < 0 {
+				t.Fatalf("no %q after %q in:\n%s", s, order[0], script)
+			}
+			at += i + len(s)
+		}
+	}
+	// It adds them, and changes nothing else.
+	rest := script
+	for _, s := range []string{pages, include, install, uninstallBefore, uninstall} {
+		if strings.Count(rest, s) != 1 {
+			t.Fatalf("%q is not in the script once:\n%s", s, script)
+		}
+		rest = strings.Replace(rest, s, "", 1)
+	}
+	if rest != plain {
+		t.Errorf("windows.installerInclude changed more than the hooks:\n%s", script)
+	}
+
+	for _, missing := range []string{"build/missing.nsh", "build"} {
+		c.Windows.InstallerInclude = missing
+		if _, err := installerScript(c, `C:\out\setup.exe`, exe, files, "", ""); err == nil || !strings.Contains(err.Error(), "windows.installerInclude") {
+			t.Errorf("windows.installerInclude %q: %v", missing, err)
+		}
+	}
+
+	if tool := makensis(); tool != "" && !testing.Short() {
+		c.Windows.InstallerInclude = "build/installer.nsh"
+		os.WriteFile(filepath.Join(dir, exe), []byte("MZ"), 0o644)
+		out := filepath.Join(dir, installerFileName(c, "amd64")) // "setup.exe" alone warns
+		script, err := installerScript(c, out, exe, "  File "+nsisString(filepath.Join(dir, exe))+"\n", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nsi := filepath.Join(dir, "installer.nsi")
+		if err := writeNSIS(nsi, script); err != nil {
+			t.Fatal(err)
+		}
+		// Without warnings: the macros it leaves out leave no function
+		// unused.
+		if b, err := exec.Command(tool, "-V2", nsi).CombinedOutput(); err != nil || strings.Contains(strings.ToLower(string(b)), "warning") {
+			t.Errorf("makensis: %v\n%s", err, b)
+		}
+	}
+}
+
+// TestNSISLoginEntry checks that the uninstaller deletes the Run entry of
+// App.SetOpenAtLogin and Task Manager's state of it, under the keys and the
+// value name that internal/windows/login.go writes, the identifier, before
+// it removes $INSTDIR.
+func TestNSISLoginEntry(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "internal", "windows", "login.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, name := range []string{"runKey", "approvedKey"} {
+		_, rest, ok := strings.Cut(string(src), "\t"+name+" ")
+		_, rest, ok2 := strings.Cut(rest, "`")
+		key, _, ok3 := strings.Cut(rest, "`")
+		if !ok || !ok2 || !ok3 {
+			t.Fatalf("no %s in internal/windows/login.go", name)
+		}
+		keys = append(keys, key)
+	}
+	if !strings.Contains(string(src), "regSet(hkeyCurrentUser, runKey, id, cmd)") {
+		t.Fatal("internal/windows/login.go no longer names the Run entry by the app's id in HKCU")
+	}
+	c := &Config{Name: "Login Test", Identifier: "com.example.login$1", Version: "1.0.0", root: t.TempDir()}
+	exe := c.executableName() + ".exe"
+	script, err := installerScript(c, `C:\out\setup.exe`, exe, "  File \"C:\\stage\\"+exe+"\"\n", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, uninstall, _ := strings.Cut(script, "Section \"Uninstall\"\n")
+	rmdir := strings.Index(uninstall, `  RMDir /r "$INSTDIR"`)
+	for _, key := range keys {
+		line := `  DeleteRegValue HKCU "` + key + `" "com.example.login$$1"` + "\n"
+		if i := strings.Index(uninstall, line); i < 0 || i > rmdir {
+			t.Errorf("the uninstall has no %q before it removes $INSTDIR:\n%s", line, uninstall)
+		}
+	}
+	if strings.Contains(script[:strings.Index(script, "Section \"Uninstall\"")], "DeleteRegValue") {
+		t.Errorf("the installer deletes a registry value:\n%s", script)
+	}
+}
+
+// TestWindowsInstallerLanguages compiles an installer in two languages and
+// checks that makensis warns of nothing: it reports a LangString missing in
+// a language only as a warning, which does not fail the build.
+func TestWindowsInstallerLanguages(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles an installer")
+	}
+	tool, err := nsisCompiler()
+	if err != nil {
+		t.Fatal(err)
+	} else if tool == "" {
+		t.Skip("NSIS is not installed")
+	}
+	c := project(t, `{"name": "Notes", "identifier": "com.example.notes", "version": "1.0.0", "i18n": {}}`, map[string]string{
+		"en.json":      `{}`,
+		"zh-Hans.json": `{}`,
+	})
+	stage, work := t.TempDir(), t.TempDir()
+	writeFiles(t, stage, map[string]string{"Notes.exe": "app"})
+	if _, err := writeInstaller(c, stage, work, "Notes.exe", "amd64", []string{"Notes.exe"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(tool, "-V2", filepath.Join(work, "installer.nsi")).CombinedOutput(); err != nil || strings.Contains(strings.ToLower(string(out)), "warning") {
+		t.Fatalf("makensis must compile every language without warnings: %v\n%s", err, out)
 	}
 }
 

@@ -3,14 +3,13 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"lidelle/internal/termstatus"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/egoist/mygo/plugins/terminal"
 
 	"lidelle/internal/agents"
 )
@@ -29,7 +28,7 @@ import (
 type hcAgent struct {
 	addr, cwd string
 	harness   agents.Harness
-	state     terminal.StatusState
+	state     termstatus.StatusState
 	term      *session
 	// owner is the project whose terminal term is.
 	owner *app
@@ -51,18 +50,18 @@ func (ag hcAgent) agentKey() string {
 func liveKey(h agents.Harness, id string) string { return string(h) + "\x00" + id }
 
 // hcState is the state hc says a terminal's program is in.
-func hcState(s string) terminal.StatusState {
+func hcState(s string) termstatus.StatusState {
 	switch s {
 	case "working":
-		return terminal.StatusWorking
+		return termstatus.StatusWorking
 	case "blocked":
-		return terminal.StatusBlocked
+		return termstatus.StatusBlocked
 	case "done":
-		return terminal.StatusDone
+		return termstatus.StatusDone
 	case "error", "failed":
-		return terminal.StatusError
+		return termstatus.StatusError
 	}
-	return terminal.StatusIdle
+	return termstatus.StatusIdle
 }
 
 // hcTerminal is what hc ls says of a terminal.

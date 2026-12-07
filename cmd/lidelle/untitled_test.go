@@ -13,13 +13,13 @@ import (
 
 // untitledApp is a window of a folder with settings kept in a file, with
 // the tabs of cols.
-func untitledApp(t *testing.T, s *settings.Settings, root string, h *fakeHost, cols []settings.Column) (*app, *ui.Tester) {
+func untitledApp(t *testing.T, s *settings.Settings, root string, h *fakeHost, cols []settings.Column) (*app, *appTester) {
 	w := s.NewWindow()
 	w.Folder = root
 	w.Columns = cols
 	a := newApp(h, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	step(tt)
 	return a, tt

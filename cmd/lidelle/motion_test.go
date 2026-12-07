@@ -20,21 +20,21 @@ func quiet(hs *harness) bool {
 		step(hs.tt)
 	}
 	hs.tt.Advance(16 * time.Millisecond)
-	return !hs.tt.FramePending()
+	return !hs.tt.FrameRequested()
 }
 
 func TestTreeOpeningFades(t *testing.T) {
 	var o treeOpening
-	var open ui.Selection[string]
+	open := ui.NewSet[string]()
 	now := time.Unix(1000, 0)
 	open.Add("/w/restored")
-	o.note(&open, now)
+	o.note(open, now)
 	if k := o.shown("/w/restored", now); k != 1 {
 		t.Errorf("a folder open as the tree first shows fades in: %v", k)
 	}
 	open.Add("/w/a")
 	now = now.Add(16 * time.Millisecond)
-	o.note(&open, now)
+	o.note(open, now)
 	if k := o.shown("/w/a", now); k != 0 {
 		t.Errorf("the rows of a folder just opened show at %v, not 0", k)
 	}
@@ -42,21 +42,21 @@ func TestTreeOpeningFades(t *testing.T) {
 		t.Errorf("the rows of a folder open before fade again: %v", k)
 	}
 	mid := now.Add(motionShow / 2)
-	o.note(&open, mid)
+	o.note(open, mid)
 	if k := o.shown("/w/a", mid); k <= 0 || k >= 1 {
 		t.Errorf("halfway, the rows show at %v", k)
 	}
 	end := now.Add(motionShow)
-	o.note(&open, end)
+	o.note(open, end)
 	if k := o.shown("/w/a", end); k != 1 {
 		t.Errorf("once in, the rows show at %v", k)
 	}
 	// Closed and opened again, it fades in again.
-	open.Remove("/w/a")
-	o.note(&open, end.Add(time.Second))
+	open.Delete("/w/a")
+	o.note(open, end.Add(time.Second))
 	open.Add("/w/a")
 	again := end.Add(2 * time.Second)
-	o.note(&open, again)
+	o.note(open, again)
 	if k := o.shown("/w/a", again); k != 0 {
 		t.Errorf("opened again, the rows show at %v", k)
 	}
@@ -274,7 +274,7 @@ func TestMotionUsesTokens(t *testing.T) {
 func TestKeyedOpenShowsAtOnce(t *testing.T) {
 	a := &app{}
 	var keyed bool
-	tt := ui.NewTester(func(c *ui.Context) { keyed = a.keyedOpen(c) }, 10, 10)
+	tt := newUITester(func() { keyed = a.keyedOpen() }, 10, 10)
 	tt.Frame()
 	if keyed {
 		t.Fatal("with no key pressed, a dialog counts as keyed")

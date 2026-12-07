@@ -69,7 +69,7 @@ func shape(a *app) string {
 	return b.String()
 }
 
-func editorBox(t *testing.T, tt *ui.Tester, name string) ui.Rect {
+func editorBox(t *testing.T, tt *appTester, name string) ui.Rect {
 	t.Helper()
 	r, ok := tt.Find("Editor " + name)
 	if !ok {
@@ -417,18 +417,18 @@ func TestSplitRightThenDown(t *testing.T) {
 		t.Fatalf("%s, keyboard in %d, %d documents", shape(a), a.col, len(a.docs))
 	}
 	right, below := a.cols[1].tab().ed, a.cols[2].tab().ed
-	if right == below || right.document != below.document || below.sel != src.sel || below.vscroll.Y != src.vscroll.Y {
-		t.Fatalf("the split below: shared %v, selection %v, scrolled to %v", right.document == below.document, below.sel, below.vscroll.Y)
+	if right == below || right.document != below.document || below.sel != src.sel || below.vscroll.Y() != src.vscroll.Y() {
+		t.Fatalf("the split below: shared %v, selection %v, scrolled to %v", right.document == below.document, below.sel, below.vscroll.Y())
 	}
 	// Its own caret and scroll, and the document's undo.
 	hs.place(below, 0, 0)
 	hs.scrollEditor(below, 0)
-	if right.sel != [2]int{40, 44} || right.vscroll.Y != 600 {
-		t.Fatalf("the split above moved with the one below: %v, %v", right.sel, right.vscroll.Y)
+	if right.sel != [2]int{40, 44} || right.vscroll.Y() != 600 {
+		t.Fatalf("the split above moved with the one below: %v, %v", right.sel, right.vscroll.Y())
 	}
 	tt.Type("// hi\n")
 	hs.settle()
-	right.vscroll.Focus()
+	right.area.Focus()
 	hs.settle()
 	if a.col != 1 {
 		t.Fatalf("the keyboard is in column %d", a.col)
@@ -473,7 +473,7 @@ func TestSplitRightThenDown(t *testing.T) {
 	above := a.cols[1]
 	a.activate(above, slices.IndexFunc(above.tabs, func(t *colTab) bool { return t.ed == right }), false)
 	hs.settle()
-	sel, y := right.sel, right.vscroll.Y
+	sel, y := right.sel, right.vscroll.Y()
 	a.col = 2
 	for len(a.cols) == 3 {
 		a.closeActive()
@@ -482,8 +482,8 @@ func TestSplitRightThenDown(t *testing.T) {
 	if shape(a) != "[AB]" || a.window.Panes != nil {
 		t.Fatalf("closed below: %s, remembered %+v", shape(a), a.window.Panes)
 	}
-	if right.sel != sel || right.vscroll.Y != y {
-		t.Fatalf("the editor above moved: %v at %v, from %v at %v", right.sel, right.vscroll.Y, sel, y)
+	if right.sel != sel || right.vscroll.Y() != y {
+		t.Fatalf("the editor above moved: %v at %v, from %v at %v", right.sel, right.vscroll.Y(), sel, y)
 	}
 	l3, u3 := editorBox(t, tt, "main.go"), editorBox(t, tt, "long.go")
 	if !(u3.H > l3.H-40) || u3.X != u.X {
@@ -583,7 +583,7 @@ func TestRestoresStackedColumns(t *testing.T) {
 		{Column: 0, Weight: 1},
 		{Column: -1, Down: true, Weight: 1, Kids: []settings.Pane{{Column: 1, Weight: 2}, {Column: 2, Weight: 1}}},
 	}}
-	restore := func(t *testing.T, panes *settings.Pane) (*app, *ui.Tester) {
+	restore := func(t *testing.T, panes *settings.Pane) (*app, *appTester) {
 		s := settings.Default()
 		w := s.NewWindow()
 		w.Folder = root
@@ -599,7 +599,7 @@ func TestRestoresStackedColumns(t *testing.T) {
 		}
 		a := newApp(&fakeHost{folder: root}, s, &back)
 		t.Cleanup(a.shutdown)
-		tt := ui.NewTester(a.view, 1200, 760)
+		tt := newUITester(a.view, 1200, 760)
 		step(tt)
 		step(tt)
 		return a, tt
@@ -653,7 +653,7 @@ func TestRestoresStackedColumns(t *testing.T) {
 		w.Folder, w.Columns, w.Panes = root, gone, stack
 		a := newApp(&fakeHost{folder: root}, s, w)
 		t.Cleanup(a.shutdown)
-		tt := ui.NewTester(a.view, 1200, 760)
+		tt := newUITester(a.view, 1200, 760)
 		step(tt)
 		step(tt)
 		if shape(a) != "[AB]" || a.window.Panes != nil {

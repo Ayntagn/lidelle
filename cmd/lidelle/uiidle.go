@@ -6,12 +6,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const caretIdle = 1500 * time.Millisecond
+const (
+	caretIdle  = 1500 * time.Millisecond
+	caretPhase = 530 * time.Millisecond
+)
 
 type windowActivity struct {
 	at        time.Time
-	x, y      float32
-	over      bool
 	suspended bool
 }
 
@@ -23,27 +24,19 @@ func (a *app) inputActivity(now time.Time) {
 	if h, ok := a.host.(*desktop); ok {
 		h.m.reclaim.Activity()
 	}
+	a.invalidate()
 }
 
-// idleFrame observes native input and stops the caret's frame timer after a
-// quiet spell. This uses the window's frame clock, including in UI tests.
-func (a *app) idleFrame(c *ui.Context, root ui.Element) {
-	s := &a.activity
-	now := c.Now()
-	x, y, over := root.PointerPosition()
-	suspended := a.blurred || c.Preferences().ReduceMotion
-	if h, ok := a.host.(*desktop); ok && h.f != nil && h.f.win != nil {
-		suspended = suspended || !h.f.win.IsFocused() || !windowUnoccluded(h.f.win)
+// caretVisible is called by a focused editor's painter. Once the caret
+// settles, the paint callback has no pending wakeup until the next edit.
+func (a *app) caretVisible(p *ui.Painter) bool {
+	elapsed := p.Now().Sub(a.activity.at)
+	if a.blurred || a.activity.suspended || elapsed < 0 || elapsed >= caretIdle {
+		return true
 	}
-	if s.at.IsZero() || s.suspended && !suspended || over && (!s.over || x != s.x || y != s.y) {
-		a.inputActivity(now)
-	} else if native := c.LastCaretActivity(); !native.After(now) {
-		a.inputActivity(native)
+	phase := elapsed / caretPhase
+	if next := (phase + 1) * caretPhase; next < caretIdle {
+		p.RepaintAfter(next - elapsed)
 	}
-	s.x, s.y, s.over, s.suspended = x, y, over, suspended
-	activeFor := caretIdle
-	if suspended {
-		activeFor = 0
-	}
-	c.SetCaretBlink(s.at, activeFor)
+	return phase%2 == 0
 }

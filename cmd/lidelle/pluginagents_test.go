@@ -73,10 +73,10 @@ func TestPluginAgentSessions(t *testing.T) {
 		t.Errorf("resume command %q", cmd)
 	}
 	p := a.pal
-	if icon, tint := agentIcon(p, "pi.agent"); icon != iconSparkles || tint != langColor(p, "#ff00aa", "#ff00aa") {
+	if icon, tint := agentIcon(p, "pi.agent"); icon != iconSparkles() || tint != langColor(p, "#ff00aa", "#ff00aa") {
 		t.Errorf("Pi's icon %p in %v, want the sparkles in its tint", icon, tint)
 	}
-	if icon, _ := agentIcon(p, "pi.files"); icon == iconAgent {
+	if icon, _ := agentIcon(p, "pi.files"); icon == iconAgent() {
 		t.Error("the icon of an SVG's shapes did not parse")
 	}
 	if got := a.sessionMeta(byID["p1"]); !strings.HasPrefix(got, "Pi") {
@@ -117,7 +117,7 @@ func TestPluginAgentSessions(t *testing.T) {
 	for _, l := range a.sessions.shown {
 		if !l.gone.IsZero() && l.s.Harness == "pi.agent" {
 			going++
-			if look := a.sessionLook(l); look.icon != iconSparkles {
+			if look := a.sessionLook(l); look.icon != iconSparkles() {
 				t.Errorf("the row of %s lost its agent's icon as it goes", l.s.ID)
 			}
 		}

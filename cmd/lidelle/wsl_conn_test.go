@@ -12,8 +12,6 @@ import (
 
 	"lidelle/internal/remote"
 	"lidelle/internal/settings"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestWSLConn(t *testing.T) {
@@ -26,7 +24,7 @@ func TestWSLConn(t *testing.T) {
 		a.shutdown()
 		remote.Shutdown()
 	})
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	hs := &harness{t: t, a: a, h: h, tt: tt}
 	step(tt)
 
@@ -141,7 +139,7 @@ func installFakeWSL(t *testing.T) (logDir, stop string) {
 	return logDir, stop
 }
 
-func waitText(t *testing.T, tt *ui.Tester, text string) {
+func waitText(t *testing.T, tt *appTester, text string) {
 	t.Helper()
 	deadline := time.Now().Add(40 * time.Second)
 	for time.Now().Before(deadline) {

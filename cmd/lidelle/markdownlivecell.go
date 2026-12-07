@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -20,6 +21,7 @@ import (
 // the text that undoes as typing does. Written at each key, it would have
 // the text area lay out all of the text again for each.
 type liveCell struct {
+	id          uint64
 	on          bool
 	first, last int
 	row, col    int
@@ -34,7 +36,7 @@ type liveCell struct {
 	// key is the key of the table's view, which the view keeps as the
 	// table's source changes under the cell.
 	key string
-	box ui.Handle
+	box ui.Element
 	// focus asks the input for the keyboard, focused is set once it has
 	// it, and caret is where its caret goes, -1 for nowhere new.
 	focus, focused bool
@@ -137,7 +139,8 @@ func (a *app) openLiveCell(d *editor, first, last, r, k int) {
 	if d.liveCell.on && d.liveCell.first == first {
 		key = d.liveCell.key
 	}
-	d.liveCell = liveCell{on: true, first: first, last: last, row: r, col: k, key: key, focus: true, caret: -1, reveal: liveReveal}
+	d.liveCellID++
+	d.liveCell = liveCell{id: d.liveCellID, on: true, first: first, last: last, row: r, col: k, key: key, focus: true, caret: -1, reveal: liveReveal}
 	cell := &d.liveCell
 	snap := d.buf.Snapshot()
 	line, _, ok := liveCellLine(snap, cell)
@@ -390,7 +393,7 @@ func (d *editor) typeEdit(e textEdit) {
 // liveCellHooks has the table of a view of Live Preview, of lines first up
 // to last, edit its cells in place: a press on a cell edits it, and the
 // cell edited draws its input.
-func (a *app) liveCellHooks(d *editor, m *markdownPreview, first, last int) {
+func (a *app) liveCellHooks(d *editor, area *editorSurface, m *markdownPreview, first, last int) {
 	m.cellPress = func(r, k int, ev ui.InputEvent) bool {
 		// ⌘ with a click is a link's, as elsewhere in Live Preview.
 		if ev.Kind != ui.InputPointerDown || ev.Button != 0 || ev.Clicks != 1 || ev.Mods&ui.Cmd != 0 {
@@ -420,67 +423,134 @@ func (a *app) liveCellHooks(d *editor, m *markdownPreview, first, last int) {
 			if cell.row == 0 {
 				f.Weight = 700
 			}
-			w, _ := ui.ShapeText(cell.source+" ", f, 0).Size()
+			w, _ := editorTextSize(cell.source+" ", editorFontStyle(f), 0)
 			size := font.Size
 			cell.width = clamp(w, size*2, size*24) + size*1.5 + 2
 		}
 		return cell.col, cell.width
 	}
-	m.cellInput = func(c *ui.Context, align ui.Align, size float32) {
+	m.cellInput = func(align style.Alignment, size float32) {
+		id := d.liveCell.id
+		host := ui.Box().Style(style.Width(style.Fill), style.Height(size*a.settings.LineHeight))
+		ui.Watch(host.Size().Get, func(dim, _ ui.Size) {
+			if dim.Width <= 0 || !d.liveCell.on || d.liveCell.id != id {
+				return
+			}
+			r := host.Bounds()
+			outer := d.scrollEl.Bounds()
+			r.X -= outer.X
+			r.Y -= outer.Y
+			area.cellLayout.Set(liveCellLayout{id: id, rect: r, size: size, align: align, first: first, last: last, markdown: m})
+		})
+	}
+}
+
+// liveCellLayout is the space the rendered table reserves for the active
+// cell. The cell's input is a sibling of that table's view, so updating
+// the rendering and moving its rows does not reset typing or IME state.
+type liveCellLayout struct {
+	id          uint64
+	rect        ui.Rect
+	size        float32
+	align       style.Alignment
+	first, last int
+	markdown    *markdownPreview
+}
+
+func (a *app) mountLiveCellInput(d *editor, area *editorSurface) {
+	ui.DynamicOn(func() uint64 {
+		area.frame.Get()
+		layout := area.cellLayout.Get()
+		if d.liveCell.on && layout.id == d.liveCell.id {
+			return layout.id
+		}
+		return 0
+	}, func(id uint64) {
+		if id == 0 {
+			return
+		}
 		cell := &d.liveCell
 		label := locales.LiveCellLabel(strconv.Itoa(cell.row+1), strconv.Itoa(cell.col+1))
-		in := ui.TextInputBase(c.Key("live-cell"), &cell.text).Bind(&cell.box).WidthPercent(100).FontSize(size).
-			LineHeight(a.settings.LineHeight).TextAlign(align).TextColor(a.pal.text).Label(label)
-		if a.chording() {
-			in.ReadOnly(true)
-		}
-		if in.Focused() {
-			a.keyFocus = placeInput
-		}
-		r, k := cell.row, cell.col
-		in.ContextMenu(func(menu *ui.Menu) {
-			a.liveTableMenu(menu, d, first, last, r, k)
-			menu.Separator()
-			menu.EditItems()
+		value := ui.NewSignal(cell.text)
+		layer := ui.Box().Key("live-cell-layer").Style(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0), style.Overflow(style.Clip)).PassThrough(true)
+		layer.Children(func() {
+			in := ui.TextInputBase(value).ReadOnly(func() bool { a.uiChanges(); return a.chording() })
+			in.Key("live-cell").Ref(&cell.box).Style(style.Position(style.Absolute), style.Dynamic(func() style.Attr {
+				k := area.cellLayout.Get()
+				return style.Of(style.Left(k.rect.X), style.Top(k.rect.Y), style.Width(k.rect.W), style.Height(k.rect.H),
+					style.FontSize(k.size), style.LineHeight(a.settings.LineHeight), style.TextAlign(k.align), style.TextColor(a.pal.text))
+			})).Label(label).OnScroll(func(ev ui.ScrollEvent) bool {
+				return area.cellLayout.Peek().markdown.passScroll(ev)
+			})
+			in.ContextMenu(func(menu *ui.Menu) {
+				m := area.cellLayout.Peek()
+				a.liveTableMenu(menu, d, m.first, m.last, cell.row, cell.col)
+				menu.Separator()
+				menu.EditItems()
+			})
+			a.takeKeys(in.Element, placeInput, func(ev ui.InputEvent) bool {
+				if a.liveCellKey(d, ev) {
+					return true
+				}
+				if ev.Kind == ui.InputKeyDown && ev.Mods&(ui.Cmd|ui.Ctrl) != 0 {
+					a.flushLiveCell(d)
+				}
+				return false
+			})
+			in.AutoFocus(ui.FocusOptions{PreventScroll: true})
+			ui.Watch(area.frame.Get, func(_, _ uint64) {
+				if !cell.on || cell.id != id {
+					return
+				}
+				if cell.focus {
+					in.Focus(ui.FocusOptions{PreventScroll: true})
+					cell.focus = false
+				}
+				if cell.text != value.Peek() {
+					value.Set(cell.text)
+				}
+				if cell.caret >= 0 {
+					in.SetTextSelection(cell.caret, cell.caret)
+					cell.caret = -1
+				}
+			})
+			ui.Watch(value.Get, func(text, _ string) {
+				if cell.id != id || text == cell.text {
+					return
+				}
+				cell.text, cell.seen = text, text
+				_, cell.typed = in.TextSelection()
+				if cell.wait != nil {
+					cell.wait.Stop()
+				}
+				cell.wait = time.AfterFunc(liveDelay, func() {
+					a.post(func() {
+						if cell.id == id {
+							a.flushLiveCell(d)
+						}
+					})
+				})
+			})
+			in.ObserveInput(func(ui.InputEvent) {
+				a.post(func() {
+					if in.Valid() && cell.id == id {
+						_, cell.typed = in.TextSelection()
+					}
+				})
+			})
 		})
-		in.HandleInput(func(ev ui.InputEvent) bool {
-			if a.liveCellKey(d, ev) || m.passScroll(ev) {
-				return true
-			}
-			if ev.Kind == ui.InputKeyDown && ev.Mods&(ui.Cmd|ui.Ctrl) != 0 {
-				// A shortcut, as Save, finds the text with the cell in it.
-				a.flushLiveCell(d)
-			}
-			return a.keyEvent(ev, placeInput)
-		})
-		if cell.focus {
-			cell.focus = false
-			cell.box.Focus(c)
-		}
-		if cell.caret >= 0 {
-			in.SetTextSelection(cell.caret, cell.caret)
-			cell.caret = -1
-		}
-		cell.typed, _ = in.TextSelection()
-		if cell.text != cell.seen {
-			cell.seen = cell.text
-			if cell.wait != nil {
-				cell.wait.Stop()
-			}
-			cell.wait = time.AfterFunc(liveDelay, func() { a.post(func() { a.flushLiveCell(d) }) })
-		}
-	}
+	})
 }
 
 // keepLiveCell notes whether the input of the cell edited has the keyboard,
 // and stops editing the cell once it lost it, as to a click elsewhere.
-func (a *app) keepLiveCell(c *ui.Context, d *editor) {
+func (a *app) keepLiveCell(d *editor) {
 	cell := &d.liveCell
 	if !cell.on || cell.focus {
 		return
 	}
 	switch {
-	case cell.box.Focused(c):
+	case cell.box.Focused():
 		cell.focused = true
 	case cell.focused:
 		a.closeLiveCell(d)
@@ -638,9 +708,9 @@ func (a *app) liveTableMenu(m *ui.Menu, d *editor, first, last, r, k int) {
 		if i == 3 {
 			m.Separator()
 		}
-		if m.Item(it.label).Disabled(!tableCanDo(it.op, rows, cols, r, k)).Chosen() {
+		m.Item(it.label).Disabled(!tableCanDo(it.op, rows, cols, r, k)).OnClick(func() {
 			chosen = it.op
-		}
+		})
 	}
 	now := liveTableTarget{first, r, k, rows, cols}
 	if chosen < 0 {

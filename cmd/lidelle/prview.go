@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -166,43 +167,75 @@ func prChecksRunning(checks []git.Check) bool {
 
 // prViewUI is the tab of a pull request: its header and the tabs of its
 // pages over the page shown.
-func (a *app) prViewUI(c *ui.Context, v *diffView) {
+func (a *app) prViewUI(v *diffView) {
+	c := ui.Current()
 	p := a.pal
 	pr := v.commit.pr
-	now := c.Now()
 	if v.commit.pending() && !pr.opening && pr.openErr == "" && !pr.fetched {
 		// A tab that did not open it, as one of an issue that turned out
 		// to be a pull request, reads its changes once it shows.
 		pr.fetched = true
 		a.post(func() { a.diffContext(v).fetchPR(pr, false) })
 	}
-	a.pollPRView(v, now)
-	a.parsePRView(v)
-	if a.showsTabOf(v) {
-		for k := ui.Key1; k <= ui.Key4; k++ {
-			if c.Shortcut(prPageMod(), k) {
+	ui.Watch(a.uiChanges, func(_, _ uint64) {
+		a.pollPRView(v, c.Now())
+		a.parsePRView(v)
+	})
+	for k := ui.Key1; k <= ui.Key4; k++ {
+		ui.Shortcut(prPageMod(), k, func() {
+			if a.showsTabOf(v) {
 				page := prPage(k - ui.Key1)
 				a.post(func() { a.setPRPage(v, page) })
 			}
-		}
+		})
 	}
-	ui.Column(c.Key("pr-view")).Fill().Background(p.editor).Label(v.name()).Children(func() {
-		a.prActivity(c, v)
-		a.prHeader(c, v, now)
-		a.prTabs(c, v)
-		page := ui.Column(c.Key("pr-page:" + pr.page.key())).Grow(1).Shrink(1).MinHeight(0).FillWidth()
-		fadePage(page)
-		page.Children(func() {
-			switch pr.page {
-			case prChanges:
-				a.prChangesUI(c, v)
-			case prCommits:
-				a.prScrollPage(c, "pr-commits", func() { a.prCommitsUI(c, v, now) })
-			case prChecks:
-				a.prScrollPage(c, "pr-checks", func() { a.prChecksPageUI(c, v) })
-			default:
-				a.prScrollPage(c, "pr-conversation", func() { a.prConversationUI(c, v, now) })
-			}
+	ui.Column().Key("pr-view").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.editor)).
+		Label(func() string { a.uiChanges(); return v.name() }).Children(func() {
+		a.prActivity(v)
+		type heading struct {
+			view                    *git.PRView
+			info                    *git.PRInfo
+			err, act, title, branch string
+			viewing                 bool
+		}
+		ui.DynamicOn(func() heading {
+			a.uiChanges()
+			return heading{pr.view, pr.info, pr.viewErr, pr.acting, pr.title, a.diffContext(v).branch(), pr.viewing}
+		}, func(_ heading) { a.prHeader(v, c.Now()) })
+		a.prTabs(v)
+		ui.DynamicOn(func() prPage { a.uiChanges(); return pr.page }, func(shown prPage) {
+			page := ui.Column().Key("pr-page:"+shown.key()).Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Width(style.Fill))
+			fadePage(page)
+			page.Children(func() {
+				switch shown {
+				case prChanges:
+					a.prChangesUI(v)
+				case prCommits:
+					a.prScrollPage("pr-commits", func() {
+						ui.DynamicOn(func() *git.PRView { a.uiChanges(); return pr.view }, func(_ *git.PRView) { a.prCommitsUI(v, c.Now()) })
+					})
+				case prChecks:
+					a.prScrollPage("pr-checks", func() {
+						type checkState struct {
+							at, asked   time.Time
+							ok, viewing bool
+						}
+						ui.DynamicOn(func() checkState {
+							a.uiChanges()
+							return checkState{pr.viewAt, pr.viewAsked, pr.checksOK, pr.viewing}
+						}, func(_ checkState) { a.prChecksPageUI(v) })
+					})
+				default:
+					a.prScrollPage("pr-conversation", func() {
+						type conversation struct {
+							view *git.PRView
+							err  string
+						}
+						ui.DynamicOn(func() conversation { a.uiChanges(); return conversation{pr.view, pr.viewErr} }, func(_ conversation) { a.prConversationUI(v, c.Now()) })
+						ui.Show(func() bool { a.uiChanges(); return pr.view != nil }, func() { a.prComposer(v) })
+					})
+				}
+			})
 		})
 	})
 }
@@ -234,16 +267,16 @@ func (a *app) setPRPage(v *diffView, page prPage) {
 
 // prScrollPage is a page of a pull request's tab that scrolls, its text
 // no wider than an issue's.
-func (a *app) prScrollPage(c *ui.Context, key string, fn func()) {
-	ui.Scroll(c.Key(key)).Fill().Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(18, 24, 48, 24).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(issueWidth).Gap(14).Children(fn)
+func (a *app) prScrollPage(key string, fn func()) {
+	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(18, 24, 48, 24)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(issueWidth), style.Gap(14)).Children(fn)
 		})
 	})
 }
 
 // prState is how a pull request's state shows: its word and color.
-func (a *app) prState(state string, draft bool) (string, ui.Color) {
+func (a *app) prState(state string, draft bool) (string, style.Color) {
 	p := a.pal
 	switch {
 	case state == "MERGED":
@@ -259,7 +292,7 @@ func (a *app) prState(state string, draft bool) (string, ui.Color) {
 // prHeader is what a pull request is, over its pages: its state, number
 // and branches with what can be done to it, its title, and who opened it
 // and how much it changes.
-func (a *app) prHeader(c *ui.Context, v *diffView, now time.Time) {
+func (a *app) prHeader(v *diffView, now time.Time) {
 	p := a.pal
 	pr := v.commit.pr
 	pv, in := pr.view, pr.info
@@ -270,21 +303,19 @@ func (a *app) prHeader(c *ui.Context, v *diffView, now time.Time) {
 	case in != nil:
 		title = in.Title
 	}
-	ui.Column(c.Key("pr-header")).FillWidth().Padding(14, 20, 10, 20).Gap(8).Children(func() {
-		ui.Row(c).Height(26).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Column().Key("pr-header").Style(style.Width(style.Fill), style.Padding(14, 20, 10, 20), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Height(26), style.Gap(8), style.Align(style.Center)).Children(func() {
 			switch {
 			case pv != nil:
 				state, col := a.prState(pv.State, pv.Draft)
-				ui.Text(c.Key("pr-state"), state).FontSize(12).FontWeight(600).TextColor(col).Padding(2, 9).Radius(10).Background(col.Alpha(0.14)).
-					SingleLine().Shrink(0).Transition(hoverFade)
+				ui.Text(state).Key("pr-state").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(col), style.Padding(2, 9), style.Radius(10), style.Background(col.Alpha(0.14)), style.SingleLine(true), style.NoShrink(true)).Style(hoverFade)
 			case in != nil:
 				state, col := a.prState(in.State, in.Draft)
-				ui.Text(c.Key("pr-state"), state).FontSize(12).FontWeight(600).TextColor(col).Padding(2, 9).Radius(10).Background(col.Alpha(0.14)).
-					SingleLine().Shrink(0).Transition(hoverFade)
+				ui.Text(state).Key("pr-state").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(col), style.Padding(2, 9), style.Radius(10), style.Background(col.Alpha(0.14)), style.SingleLine(true), style.NoShrink(true)).Style(hoverFade)
 			case pr.viewErr == "":
-				ui.Box(c.Key("pr-state")).Size(52, 20).Radius(10).Background(p.text.Alpha(0.07)).Shrink(0)
+				ui.Box().Key("pr-state").Style(style.Width(52), style.Height(20)).Style(style.Radius(10), style.Background(p.text.Alpha(0.07)), style.NoShrink(true))
 			}
-			ui.Text(c, "#"+strconv.Itoa(pr.number)).FontSize(13).TextColor(p.muted).FontFeatures("tnum").SingleLine().Shrink(0)
+			ui.Text("#"+strconv.Itoa(pr.number)).Style(style.FontSize(13), style.TextColor(p.muted), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 			base, head := "", ""
 			switch {
 			case pv != nil:
@@ -293,36 +324,38 @@ func (a *app) prHeader(c *ui.Context, v *diffView, now time.Time) {
 				base, head = in.BaseRef, in.HeadRef
 			}
 			if head != "" {
-				a.branchPill(c, base+" ← "+head)
+				a.branchPill(base + " ← " + head)
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 			if pr.viewing && pr.view != nil || pr.acting != "" {
-				spinRing(c, "pr-refreshing", 12, p.muted).Tooltip(locales.GhReading())
+				spinRing("pr-refreshing", 12, p.muted).Tooltip(locales.GhReading())
 			}
-			a.prActions(c, v)
+			a.prActions(v)
 		})
 		if title == "" {
-			ui.Box(c.Key("pr-title")).WidthPercent(55).Height(18).Radius(5).Background(p.text.Alpha(0.07)).Margin(2, 0)
+			ui.Box().Key("pr-title").Style(style.Width(style.Percent(55)), style.Height(18), style.Radius(5), style.Background(p.text.Alpha(0.07)), style.Margin(2, 0))
 		} else {
-			ui.Text(c.Key("pr-title"), title).FontSize(18).FontWeight(600).TextColor(p.text).LineHeight(1.3).Selectable()
+			ui.Text(title).Key("pr-title").Style(style.FontSize(18), style.FontWeight(600), style.TextColor(p.text), style.LineHeight(1.3)).Selectable()
 		}
 		if pv == nil {
 			return
 		}
-		ui.Row(c.Key("pr-meta")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Row().Key("pr-meta").Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			if pv.Author != "" {
-				a.ghAvatar(c, pv.Author, pv.Avatars[pv.Author], issueMetaAvatar, now)
-				ui.Text(c, locales.GhOpenedBy(pv.Author, ago(pv.Created, now))).FontSize(12).TextColor(p.muted).SingleLine().
+				a.ghAvatar(pv.Author, pv.Avatars[pv.Author], issueMetaAvatar, now)
+				ui.Text(locales.GhOpenedBy(pv.Author, ago(pv.Created, now))).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true)).
 					Tooltip(dateTime(pv.Created.Local()))
 			}
-			dot := func() { ui.Text(c, "·").FontSize(12).TextColor(p.faint) }
+			dot := func() {
+				ui.Text("·").Style(style.FontSize(12), style.TextColor(p.faint))
+			}
 			dot()
-			ui.Text(c, "+"+strconv.Itoa(pv.Additions)).FontSize(12).TextColor(p.addedFg).FontFeatures("tnum").SingleLine()
-			ui.Text(c, "−"+strconv.Itoa(pv.Deletions)).FontSize(12).TextColor(p.dangerFg).FontFeatures("tnum").SingleLine()
-			ui.Text(c, locales.CardFilesChanged(pv.Files)).FontSize(12).TextColor(p.muted).SingleLine()
+			ui.Text("+"+strconv.Itoa(pv.Additions)).Style(style.FontSize(12), style.TextColor(p.addedFg), style.FontFeatures("tnum"), style.SingleLine(true))
+			ui.Text("−"+strconv.Itoa(pv.Deletions)).Style(style.FontSize(12), style.TextColor(p.dangerFg), style.FontFeatures("tnum"), style.SingleLine(true))
+			ui.Text(locales.CardFilesChanged(pv.Files)).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true))
 			if !pv.Updated.IsZero() {
 				dot()
-				ui.Text(c, locales.PrUpdatedAgo(ago(pv.Updated, now))).FontSize(12).TextColor(p.muted).SingleLine().
+				ui.Text(locales.PrUpdatedAgo(ago(pv.Updated, now))).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true)).
 					Tooltip(dateTime(pv.Updated.Local()))
 			}
 		})
@@ -331,127 +364,126 @@ func (a *app) prHeader(c *ui.Context, v *diffView, now time.Time) {
 
 // branchPill shows a pull request's branches, base ← head, in the font
 // of code; a click copies its head's.
-func (a *app) branchPill(c *ui.Context, text string) {
+func (a *app) branchPill(text string) {
 	p := a.pal
 	head := text
 	if _, h, ok := strings.Cut(text, " ← "); ok {
 		head = h
 	}
-	b := ui.ButtonBase(c.Key("pr-branches")).Height(20).Padding(0, 7).Gap(4).Radius(10).AlignItems(ui.Center).
-		Background(p.text.Alpha(0.06)).Shrink(1).MinWidth(0).Label(text).Tooltip(locales.PrCopyBranchTip(head))
-	if b.Hovered() {
-		b.Background(p.text.Alpha(0.1))
-	}
-	b.Transition(hoverFade)
+	b := ui.ButtonBase().Key("pr-branches").Style(style.Height(20), style.Padding(0, 7), style.Gap(4), style.Radius(10), style.Align(style.Center), style.Background(p.text.Alpha(0.06)), style.Shrink(1), style.MinWidth(0)).Label(text).Tooltip(locales.PrCopyBranchTip(head))
+	b.Style(style.Hover(style.Background(p.text.Alpha(0.1))))
+	b.Style(hoverFade)
 	b.Children(func() {
-		ui.Icon(c, iconBranch).FontSize(11).TextColor(p.muted).Shrink(0)
-		ui.Text(c, text).Font(a.font.family).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+		ui.Icon(iconBranch()).Style(style.FontSize(11), style.TextColor(p.muted), style.NoShrink(true))
+		ui.Text(text).Style(style.Font(a.font.family), style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.services.WriteClipboard(head)
 		a.tell(note{message: locales.PrBranchCopied(head)})
-	}
+	})
 }
 
 // prActions are the buttons of a pull request's header: check it out,
 // review it, merge it, and the rest in a menu.
-func (a *app) prActions(c *ui.Context, v *diffView) {
+func (a *app) prActions(v *diffView) {
 	pr := v.commit.pr
 	pv := pr.view
 	ctx := a.diffContext(v)
 	busy := pr.acting != ""
 	open := pv != nil && pv.State == "OPEN"
 	if ctx.branch() != "" && pv != nil && pv.HeadRef == ctx.branch() {
-		ui.Text(c, locales.PrCheckedOut()).FontSize(12).TextColor(a.pal.muted).SingleLine().Shrink(0).Tooltip(locales.PrCheckedOutTip(pv.HeadRef))
-	} else if ui.Button(c.Key("pr-checkout"), locales.GhCheckOut()).Disabled(pv == nil || !ctx.git.canMutate()).Shrink(0).Clicked() {
-		n := pr.number
-		a.post(func() { ctx.checkoutPR(n) })
+		ui.Text(locales.PrCheckedOut()).Style(style.FontSize(12), style.TextColor(a.pal.muted), style.SingleLine(true), style.NoShrink(true)).Tooltip(locales.PrCheckedOutTip(pv.HeadRef))
+	} else {
+		ui.Button(locales.GhCheckOut()).Key("pr-checkout").Disabled(func() bool { a.uiChanges(); return pr.view == nil || !ctx.git.canMutate() }).
+			Style(style.NoShrink(true)).OnClick(func() { a.post(func() { ctx.checkoutPR(pr.number) }) })
 	}
 	if open && !pv.ViewerIsIt {
-		rb := menuButton(c, ui.Button(c.Key("pr-review"), ""), locales.PrReview()).Disabled(busy)
+		rb := menuButton(ui.Button("").Key("pr-review"), locales.PrReview()).Disabled(busy)
 		rb.Menu(func(m *ui.Menu) {
-			if m.Item(locales.PrApprove()).Chosen() {
+			m.Item(locales.PrApprove()).OnClick(func() {
 				a.post(func() { a.reviewPR(v, "approve", "") })
-			}
-			if m.Item(locales.PrRequestChangesMenu()).Chosen() {
+			})
+			m.Item(locales.PrRequestChangesMenu()).OnClick(func() {
 				a.post(func() { a.startReview(v, "request-changes") })
-			}
-			if m.Item(locales.PrCommentReview()).Chosen() {
+			})
+			m.Item(locales.PrCommentReview()).OnClick(func() {
 				a.post(func() { a.startReview(v, "comment") })
-			}
+			})
 		})
 	}
 	if open && !pv.Draft && len(pv.Methods) > 0 {
-		mb := menuButton(c, ui.PrimaryButton(c.Key("pr-merge"), ""), locales.PrMerge()).Disabled(busy || pv.Mergeable == "CONFLICTING")
+		mb := menuButton(ui.PrimaryButton("").Key("pr-merge"), locales.PrMerge()).Disabled(busy || pv.Mergeable == "CONFLICTING")
 		if pv.Mergeable == "CONFLICTING" {
 			mb.Tooltip(locales.PrConflicts(pv.BaseRef))
 		}
 		mb.Menu(func(m *ui.Menu) {
 			for _, method := range pv.Methods {
-				if m.Item(prMethodLabel(method)).Chosen() {
+				m.Item(prMethodLabel(method)).OnClick(func() {
 					a.post(func() { a.mergePR(v, method) })
-				}
+				})
 			}
 			m.Separator()
-			if m.Item(locales.PrDeleteBranch()).Checked(a.settings.PRDeleteBranch).Disabled(pv.CrossRepo).Chosen() {
+			m.Item(locales.PrDeleteBranch()).Checked(a.settings.PRDeleteBranch).Disabled(pv.CrossRepo).OnClick(func() {
 				a.post(func() {
 					a.settings.PRDeleteBranch = !a.settings.PRDeleteBranch
 					a.settings.Changed()
 				})
-			}
+			})
 		})
 	}
-	more := a.iconButton(c.Key("pr-more"), iconMore, locales.PrMore(), false).Disabled(pv == nil || busy)
+	more := a.iconButton(iconMore(), locales.PrMore(), false).Disabled(pv == nil || busy)
 	more.Menu(func(m *ui.Menu) {
 		if pv == nil {
 			return
 		}
 		if pv.State == "OPEN" && pv.CanUpdate {
 			if pv.Draft {
-				if m.Item(locales.PrMarkReady()).Chosen() {
+				m.Item(locales.PrMarkReady()).OnClick(func() {
 					a.post(func() { a.readyPR(v, false) })
-				}
-			} else if m.Item(locales.PrMarkDraft()).Chosen() {
-				a.post(func() { a.readyPR(v, true) })
+				})
+			} else {
+				m.Item(locales.PrMarkDraft()).OnClick(func() {
+					a.post(func() { a.readyPR(v, true) })
+				})
 			}
-			if m.Item(locales.PrClosePR()).Chosen() {
+			m.Item(locales.PrClosePR()).OnClick(func() {
 				a.post(func() { a.closePR(v, false) })
-			}
+			})
 			m.Separator()
 		} else if pv.State == "CLOSED" && pv.CanUpdate {
-			if m.Item(locales.PrReopenPR()).Chosen() {
+			m.Item(locales.PrReopenPR()).OnClick(func() {
 				a.post(func() { a.closePR(v, true) })
-			}
+			})
 			m.Separator()
 		}
 		n := pr.number
-		if m.Item(locales.GhAddressReview()).Chosen() {
+		m.Item(locales.GhAddressReview()).OnClick(func() {
 			a.post(func() { a.openPRWithThreads(ctx, n) })
-		}
-		if m.Item(locales.PrReload()).Chosen() {
+		})
+		m.Item(locales.PrReload()).OnClick(func() {
 			a.post(func() { a.reloadPR(v) })
-		}
+		})
 		m.Separator()
-		if m.Item(locales.GhCopyLink()).Disabled(pv.URL == "").Chosen() {
+		m.Item(locales.GhCopyLink()).Disabled(pv.URL == "").OnClick(func() {
 			a.services.WriteClipboard(pv.URL)
 			a.tell(note{message: locales.GhLinkCopied("#" + strconv.Itoa(n))})
-		}
-		if m.Item(locales.PrCopyBranch()).Disabled(pv.HeadRef == "").Chosen() {
+		})
+		m.Item(locales.PrCopyBranch()).Disabled(pv.HeadRef == "").OnClick(func() {
 			a.services.WriteClipboard(pv.HeadRef)
 			a.tell(note{message: locales.PrBranchCopied(pv.HeadRef)})
-		}
-		if m.Item(locales.PrOpenOnGitHub()).Disabled(pv.URL == "").Chosen() {
+		})
+		m.Item(locales.PrOpenOnGitHub()).Disabled(pv.URL == "").OnClick(func() {
 			a.services.OpenURL(pv.URL)
-		}
+		})
 	})
 }
 
 // menuButton has button b say label with a chevron after it, as one that
 // opens a menu.
-func menuButton(c *ui.Context, b ui.Element, label string) ui.Element {
-	return b.Label(label).Gap(5).Shrink(0).Children(func() {
-		ui.Text(c, label).SingleLine()
-		ui.Icon(c, iconChevronDown).FontSize(11)
+func menuButton(b ui.Element, label string) ui.Element {
+	return b.Label(label).Style(style.Gap(5)).Style(style.Shrink(0)).Children(func() {
+		ui.Text(label).Style(style.SingleLine(true))
+		ui.Icon(iconChevronDown()).Style(style.FontSize(11))
 	})
 }
 
@@ -468,66 +500,78 @@ func prMethodLabel(method string) string {
 
 // prTabs choose the page of a pull request's tab, each with how many it
 // holds once known.
-func (a *app) prTabs(c *ui.Context, v *diffView) {
-	p := a.pal
-	pr := v.commit.pr
-	pv := pr.view
+func (a *app) prTabs(v *diffView) {
+	p, pr := a.pal, v.commit.pr
 	names := [prPages]string{locales.PrConversation(), locales.PrChanges(), locales.PrCommits(), locales.PrChecks()}
-	var counts [prPages]string
-	if pv != nil {
-		counts[prConversation] = strconv.Itoa(len(pv.Events))
-		counts[prCommits] = strconv.Itoa(pv.AllCommits)
-		counts[prChanges] = strconv.Itoa(pv.Files)
+	choice := ui.NewSignal(int(pr.page))
+	ui.Watch(choice.Get, func(i, _ int) {
+		if prPage(i) != pr.page {
+			a.setPRPage(v, prPage(i))
+			a.changed()
+		}
+	})
+	ui.Watch(func() int { a.uiChanges(); return int(pr.page) }, func(i, _ int) { choice.Set(i) })
+	count := func(page prPage) string {
+		a.uiChanges()
+		pv := pr.view
+		switch {
+		case page == prChecks && pr.checksOK:
+			return strconv.Itoa(len(pr.checks))
+		case page == prChanges && !v.commit.pending() && len(v.files) > 0:
+			return strconv.Itoa(len(v.files))
+		case page == prChanges && pv != nil:
+			return strconv.Itoa(pv.Files)
+		case page == prCommits && pv != nil:
+			return strconv.Itoa(pv.AllCommits)
+		case page == prConversation && pv != nil:
+			return strconv.Itoa(len(pv.Events))
+		}
+		return ""
 	}
-	if !v.commit.pending() && len(v.files) > 0 {
-		counts[prChanges] = strconv.Itoa(len(v.files))
-	}
-	if pr.checksOK {
-		counts[prChecks] = strconv.Itoa(len(pr.checks))
-	}
-	sel := int(pr.page)
-	ui.Row(c.Key("pr-tabs")).FillWidth().Height(34).Padding(0, 14).AlignItems(ui.End).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Shrink(0).
+	ui.Row().Key("pr-tabs").Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 14), style.Align(style.End), style.BorderColor(p.border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).
 		Children(func() {
-			tabs := ui.TabsBase(c.Key("pr-tab-list"), &sel, int(prPages))
-			tabs.List.Gap(2).FillHeight().AlignItems(ui.End).Label(locales.PullRequest())
-			tabs.List.Children(func() {
+			tabs := ui.TabsBase(choice)
+			tabs.List.Key("pr-tab-list").Style(style.Gap(2), style.Height(style.Fill), style.Align(style.End)).Label(locales.PullRequest()).Children(func() {
 				for i, name := range names {
-					on := i == int(pr.page)
-					tab := tabs.Tab(i).Height(34).Padding(0, 10).Gap(6).AlignItems(ui.Center).Label(name).
-						Tooltip(keyText(prPageAccel(i)))
-					fg := p.muted
-					if on {
-						fg = p.text
-					} else if tab.Hovered() {
-						fg = p.text
-					}
-					tab.Transition(hoverFade)
+					hover := ui.NewSignal(false)
+					tab := tabs.Tab().Style(style.Height(34), style.Padding(0, 10), style.Gap(6), style.Align(style.Center), hoverFade).
+						Label(name).Tooltip(keyText(prPageAccel(i))).OnHover(hover.Set)
 					tab.Children(func() {
 						if i == int(prChecks) {
-							if icon, col := prChecksSummary(p, pr.checks); icon != nil {
-								ui.Icon(c, icon).FontSize(12).TextColor(col)
+							type checkMark struct {
+								icon  *ui.SVG
+								color style.Color
 							}
+							ui.DynamicOn(func() checkMark {
+								a.uiChanges()
+								icon, color := prChecksSummary(p, pr.checks)
+								return checkMark{icon, color}
+							}, func(k checkMark) {
+								if k.icon != nil {
+									ui.Icon(k.icon).Style(style.FontSize(12), style.TextColor(k.color))
+								}
+							})
 						}
-						ui.Text(c, name).FontSize(12.5).FontWeight(500).TextColor(fg).SingleLine()
-						if counts[i] != "" {
-							ui.Text(c, counts[i]).FontSize(11).TextColor(p.muted).FontFeatures("tnum").Padding(0, 6).Radius(8).
-								Background(p.text.Alpha(0.07)).SingleLine()
-						}
-						// A bar under the chosen one, of the accent.
-						bar := ui.Box(c.Key("bar")).Absolute().Left(6).Right(6).Bottom(0).Height(2).Radius(1)
-						if on {
-							bar.Background(p.accent)
-						} else {
-							bar.Background(p.accent.Alpha(0))
-						}
-						bar.Transition(hoverFade)
+						ui.Text(name).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(func() style.Color {
+							if i == choice.Get() || hover.Get() {
+								return p.text
+							}
+							return p.muted
+						}), style.SingleLine(true))
+						n := func() string { return count(prPage(i)) }
+						ui.Show(func() bool { return n() != "" }, func() {
+							ui.Text(n).Style(style.FontSize(11), style.TextColor(p.muted), style.FontFeatures("tnum"), style.Padding(0, 6), style.Radius(8), style.Background(p.text.Alpha(0.07)), style.SingleLine(true))
+						})
+						ui.Box().Key("bar").Style(style.Position(style.Absolute), style.Left(6), style.Right(6), style.Bottom(0), style.Height(2), style.Radius(1), hoverFade,
+							style.Background(func() style.Color {
+								if i == choice.Get() {
+									return p.accent
+								}
+								return p.accent.Alpha(0)
+							}))
 					})
 				}
 			})
-			if tabs.List.Changed() {
-				page := prPage(sel)
-				a.post(func() { a.setPRPage(v, page) })
-			}
 		})
 }
 
@@ -543,21 +587,21 @@ func prPageAccel(i int) string {
 
 // prChecksSummary is the icon and color of how the checks went: one
 // failed is a failure, else one running is pending.
-func prChecksSummary(p *palette, checks []git.Check) (*ui.SVG, ui.Color) {
+func prChecksSummary(p *palette, checks []git.Check) (*ui.SVG, style.Color) {
 	pending := false
 	for _, ch := range checks {
 		switch ch.Bucket {
 		case "fail":
-			return iconX, p.dangerFg
+			return iconX(), p.dangerFg
 		case "pending":
 			pending = true
 		}
 	}
 	switch {
 	case pending:
-		return iconClock, p.modifiedFg
+		return iconClock(), p.modifiedFg
 	case len(checks) > 0:
-		return iconCheck, p.addedFg
+		return iconCheck(), p.addedFg
 	}
 	return nil, p.muted
 }
@@ -594,27 +638,27 @@ func (a *app) parsePRView(v *diffView) {
 // said of it: whether it can merge, its reviewers and the rest of its
 // fields, its description, its comments and reviews, and the box to
 // comment.
-func (a *app) prConversationUI(c *ui.Context, v *diffView, now time.Time) {
+func (a *app) prConversationUI(v *diffView, now time.Time) {
 	pr := v.commit.pr
 	pv := pr.view
 	switch {
 	case pv == nil && pr.viewErr != "":
-		a.githubCard(c, "pr-failed", iconTriangleAlert, locales.GhIssueFailed(v.name()), pr.viewErr, time.Time{}, func() {
-			if ui.PrimaryButton(c, locales.GhRetry()).Clicked() {
+		a.githubCard("pr-failed", iconTriangleAlert(), locales.GhIssueFailed(v.name()), pr.viewErr, time.Time{}, func() {
+			ui.PrimaryButton(locales.GhRetry()).OnClick(func() {
 				a.post(func() { a.readPRView(v) })
-			}
+			})
 		})
 		return
 	case pv == nil:
-		a.issueSkeleton(c)
+		a.issueSkeleton()
 		return
 	}
 	if pv.State == "OPEN" {
-		a.prMergeBox(c, v)
+		a.prMergeBox(v)
 	}
-	a.prFields(c, v, now)
+	a.prFields(v, now)
 	if len(pr.texts) > 0 {
-		a.issueCard(c, "pr-body", pv.Author, pv.Avatars[pv.Author], pv.Created, "", pr.texts[0], now)
+		a.issueCard("pr-body", pv.Author, pv.Avatars[pv.Author], pv.Created, "", pr.texts[0], now)
 	}
 	for i, e := range pv.Events {
 		if i+1 >= len(pr.texts) {
@@ -622,19 +666,20 @@ func (a *app) prConversationUI(c *ui.Context, v *diffView, now time.Time) {
 		}
 		key := "pr-event:" + strconv.Itoa(i)
 		if e.Review != "" {
-			a.prReviewEvent(c, key, pv, e, pr.texts[i+1], now)
+			a.prReviewEvent(key, pv, e, pr.texts[i+1], now)
 			continue
 		}
-		a.issueCard(c, key, e.Author, pv.Avatars[e.Author], e.Created, e.URL, pr.texts[i+1], now)
+		a.issueCard(key, e.Author, pv.Avatars[e.Author], e.Created, e.URL, pr.texts[i+1], now)
 	}
 	if more := pv.AllComments - countComments(pv.Events); more > 0 {
-		b := ui.ButtonBase(c.Key("pr-more-comments")).Padding(4, 2).Label(locales.GhMoreComments(more))
-		b.Children(func() { ui.Text(c, locales.GhMoreComments(more)).FontSize(12).TextColor(a.pal.accent) })
-		if b.Clicked() {
+		b := ui.ButtonBase().Key("pr-more-comments").Style(style.Padding(4, 2)).Label(locales.GhMoreComments(more))
+		b.Children(func() {
+			ui.Text(locales.GhMoreComments(more)).Style(style.FontSize(12), style.TextColor(a.pal.accent))
+		})
+		b.OnClick(func() {
 			a.services.OpenURL(pv.URL)
-		}
+		})
 	}
-	a.prComposer(c, v)
 }
 
 // countComments is how many of events are comments, not reviews.
@@ -650,45 +695,47 @@ func countComments(events []git.PREvent) int {
 
 // prReviewEvent is a review in a pull request's conversation: who
 // reviewed it and how, and what they said, if anything.
-func (a *app) prReviewEvent(c *ui.Context, key string, pv *git.PRView, e git.PREvent, blocks []markdownBlock, now time.Time) {
+func (a *app) prReviewEvent(key string, pv *git.PRView, e git.PREvent, blocks []markdownBlock, now time.Time) {
 	p := a.pal
 	icon, col, word := prReviewLook(p, e.Review)
-	ui.Row(c.Key(key+":line")).Gap(8).AlignItems(ui.Center).Padding(0, 4).Children(func() {
-		ui.Row(c).Size(24, 24).Radius(12).Justify(ui.Center).AlignItems(ui.Center).Background(col.Alpha(0.14)).Shrink(0).
-			Children(func() { ui.Icon(c, icon).FontSize(12).TextColor(col) })
+	ui.Row().Key(key+":line").Style(style.Gap(8), style.Align(style.Center), style.Padding(0, 4)).Children(func() {
+		ui.Row().Style(style.Width(24), style.Height(24)).Style(style.Radius(12), style.Justify(style.Center), style.Align(style.Center), style.Background(col.Alpha(0.14)), style.NoShrink(true)).
+			Children(func() {
+				ui.Icon(icon).Style(style.FontSize(12), style.TextColor(col))
+			})
 		name := e.Author
 		if name == "" {
 			name = locales.GhGhost()
 		}
-		a.ghAvatar(c, name, pv.Avatars[name], issueMetaAvatar, now)
-		ui.Text(c, locales.PrReviewedBy(name, word)).FontSize(12.5).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
-		ui.Text(c, ago(e.Created, now)).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0).Tooltip(dateTime(e.Created.Local()))
+		a.ghAvatar(name, pv.Avatars[name], issueMetaAvatar, now)
+		ui.Text(locales.PrReviewedBy(name, word)).Style(style.FontSize(12.5), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		ui.Text(ago(e.Created, now)).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true), style.NoShrink(true)).Tooltip(dateTime(e.Created.Local()))
 	})
 	if strings.TrimSpace(e.Body) != "" {
-		a.issueCard(c, key, e.Author, pv.Avatars[e.Author], e.Created, e.URL, blocks, now)
+		a.issueCard(key, e.Author, pv.Avatars[e.Author], e.Created, e.URL, blocks, now)
 	}
 }
 
 // prReviewLook is the icon, color and word of a review's state.
-func prReviewLook(p *palette, state string) (*ui.SVG, ui.Color, string) {
+func prReviewLook(p *palette, state string) (*ui.SVG, style.Color, string) {
 	switch state {
 	case "APPROVED":
-		return iconCheck, p.addedFg, locales.PrReviewApproved()
+		return iconCheck(), p.addedFg, locales.PrReviewApproved()
 	case "CHANGES_REQUESTED":
-		return iconTriangleAlert, p.dangerFg, locales.PrReviewChanges()
+		return iconTriangleAlert(), p.dangerFg, locales.PrReviewChanges()
 	case "DISMISSED":
-		return iconMinus, p.muted, locales.PrReviewDismissed()
+		return iconMinus(), p.muted, locales.PrReviewDismissed()
 	case "REQUESTED":
-		return iconClock, p.modifiedFg, locales.PrReviewRequested()
+		return iconClock(), p.modifiedFg, locales.PrReviewRequested()
 	}
-	return iconComment, p.muted, locales.PrReviewCommented()
+	return iconComment(), p.muted, locales.PrReviewCommented()
 }
 
 // prMergeBox says, atop an open pull request's conversation, whether it
 // can merge and, when not, what it waits for, tinted as that is: green
 // once it can, red while it conflicts or a check failed, amber while it
 // waits. A failed check's jobs run again from here.
-func (a *app) prMergeBox(c *ui.Context, v *diffView) {
+func (a *app) prMergeBox(v *diffView) {
 	p := a.pal
 	pr := v.commit.pr
 	pv := pr.view
@@ -701,47 +748,48 @@ func (a *app) prMergeBox(c *ui.Context, v *diffView) {
 			running = append(running, ch.Title())
 		}
 	}
-	key, col, icon := "waiting", p.modifiedFg, iconClock
+	key, col, icon := "waiting", p.modifiedFg, iconClock()
 	title, hint := locales.PrNotReady(), ""
 	switch {
 	case pv.Draft:
-		key, col, icon, title, hint = "draft", p.muted, iconPullRequestDraft, locales.PrIsDraft(), locales.PrIsDraftHint()
+		key, col, icon, title, hint = "draft", p.muted, iconPullRequestDraft(), locales.PrIsDraft(), locales.PrIsDraftHint()
 	case pv.Mergeable == "CONFLICTING":
-		key, col, icon, title, hint = "conflicts", p.dangerFg, iconTriangleAlert, locales.PrConflicts(pv.BaseRef), locales.PrConflictsHint(pv.HeadRef)
+		key, col, icon, title, hint = "conflicts", p.dangerFg, iconTriangleAlert(), locales.PrConflicts(pv.BaseRef), locales.PrConflictsHint(pv.HeadRef)
 	case len(failed) > 0:
-		key, col, icon, title, hint = "failed", p.dangerFg, iconX, locales.PrChecksFailed(len(failed)), strings.Join(failed, ", ")
+		key, col, icon, title, hint = "failed", p.dangerFg, iconX(), locales.PrChecksFailed(len(failed)), strings.Join(failed, ", ")
 	case pv.Review == "CHANGES_REQUESTED":
-		key, col, icon, title, hint = "changes", p.dangerFg, iconTriangleAlert, locales.PrChangesRequested(), ""
+		key, col, icon, title, hint = "changes", p.dangerFg, iconTriangleAlert(), locales.PrChangesRequested(), ""
 	case len(running) > 0:
-		key, col, icon, title, hint = "running", p.modifiedFg, iconClock, locales.PrChecksPending(len(running)), strings.Join(running, ", ")
+		key, col, icon, title, hint = "running", p.modifiedFg, iconClock(), locales.PrChecksPending(len(running)), strings.Join(running, ", ")
 	case pv.Review == "REVIEW_REQUIRED":
-		key, col, icon, title, hint = "review", p.modifiedFg, iconClock, locales.PrReviewRequired(), ""
+		key, col, icon, title, hint = "review", p.modifiedFg, iconClock(), locales.PrReviewRequired(), ""
 	case pv.MergeState == "BEHIND":
-		key, col, icon, title, hint = "behind", p.modifiedFg, iconArrowDown, locales.PrBehind(pv.BaseRef), ""
+		key, col, icon, title, hint = "behind", p.modifiedFg, iconArrowDown(), locales.PrBehind(pv.BaseRef), ""
 	case pv.MergeState == "BLOCKED":
-		key, col, icon, title, hint = "blocked", p.modifiedFg, iconLock, locales.PrBlocked(), ""
+		key, col, icon, title, hint = "blocked", p.modifiedFg, iconLock(), locales.PrBlocked(), ""
 	case pv.Mergeable == "MERGEABLE":
-		key, col, icon, title, hint = "ready", p.addedFg, iconCheck, locales.PrReady(), locales.PrReadyHint(pv.BaseRef)
+		key, col, icon, title, hint = "ready", p.addedFg, iconCheck(), locales.PrReady(), locales.PrReadyHint(pv.BaseRef)
 	case pv.Mergeable == "UNKNOWN":
-		key, col, icon, title, hint = "checking", p.muted, iconClock, locales.PrCheckingMerge(), ""
+		key, col, icon, title, hint = "checking", p.muted, iconClock(), locales.PrCheckingMerge(), ""
 	}
-	ui.Row(c.Key("pr-merge-box")).Gap(10).AlignItems(ui.Center).Padding(10, 12).Radius(8).
-		Background(col.Alpha(0.08)).Border(1, col.Alpha(0.3)).Transition(hoverFade).Children(func() {
-		ui.Row(c.Key(key)).Size(28, 28).Radius(14).Justify(ui.Center).AlignItems(ui.Center).Background(col.Alpha(0.16)).Shrink(0).
-			Children(func() { ui.Icon(c, icon).FontSize(14).TextColor(col) })
-		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+	ui.Row().Key("pr-merge-box").Style(style.Gap(10), style.Align(style.Center), style.Padding(10, 12), style.Radius(8), style.Background(col.Alpha(0.08)), style.BorderWidth(1), style.BorderColor(col.Alpha(0.3))).Style(hoverFade).Children(func() {
+		ui.Row().Key(key).Style(style.Width(28), style.Height(28)).Style(style.Radius(14), style.Justify(style.Center), style.Align(style.Center), style.Background(col.Alpha(0.16)), style.NoShrink(true)).
+			Children(func() {
+				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(col))
+			})
+		ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			if hint != "" {
-				ui.Text(c, hint).FontSize(12).TextColor(p.muted).MaxLines(2).Tooltip(hint)
+				ui.Text(hint).Style(style.FontSize(12), style.TextColor(p.muted), style.MaxLines(2)).Tooltip(hint)
 			}
 		})
 		if key == "failed" {
-			if ui.Button(c.Key("pr-rerun"), locales.PrRerunFailed()).Disabled(pr.acting != "").Shrink(0).Clicked() {
+			ui.Button(locales.PrRerunFailed()).Key("pr-rerun").Disabled(pr.acting != "").Style(style.NoShrink(true)).OnClick(func() {
 				a.post(func() { a.rerunFailed(v) })
-			}
-			if ui.Button(c.Key("pr-see-checks"), locales.PrSeeChecks()).Shrink(0).Clicked() {
+			})
+			ui.Button(locales.PrSeeChecks()).Key("pr-see-checks").Style(style.NoShrink(true)).OnClick(func() {
 				a.post(func() { a.setPRPage(v, prChecks) })
-			}
+			})
 		}
 	})
 }
@@ -749,32 +797,34 @@ func (a *app) prMergeBox(c *ui.Context, v *diffView) {
 // prFields are the people and the rest of a pull request: its reviewers
 // by their reviews, who it is assigned to, its labels and milestone, and
 // the issues it closes.
-func (a *app) prFields(c *ui.Context, v *diffView, now time.Time) {
+func (a *app) prFields(v *diffView, now time.Time) {
 	p := a.pal
 	pv := v.commit.pr.view
 	row := func(key, label string, fn func()) {
-		ui.Row(c.Key(key)).Gap(12).AlignItems(ui.Center).MinHeight(26).Children(func() {
-			ui.Text(c, label).FontSize(12).TextColor(p.muted).Width(84).Shrink(0).SingleLine()
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Grow(1).Shrink(1).MinWidth(0).Children(fn)
+		ui.Row().Key(key).Style(style.Gap(12), style.Align(style.Center), style.MinHeight(26)).Children(func() {
+			ui.Text(label).Style(style.FontSize(12), style.TextColor(p.muted), style.Width(84), style.NoShrink(true), style.SingleLine(true))
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(fn)
 		})
 	}
-	none := func() { ui.Text(c, "—").FontSize(12.5).TextColor(p.faint) }
-	ui.Column(c.Key("pr-fields")).Radius(8).Border(1, p.border).Padding(8, 14).Gap(2).Children(func() {
+	none := func() {
+		ui.Text("—").Style(style.FontSize(12.5), style.TextColor(p.faint))
+	}
+	ui.Column().Key("pr-fields").Style(style.Radius(8), style.BorderWidth(1), style.BorderColor(p.border), style.Padding(8, 14), style.Gap(2)).Children(func() {
 		row("reviewers", locales.PrReviewers(), func() {
 			if len(pv.Reviewers) == 0 {
 				none()
 			}
 			for _, r := range pv.Reviewers {
 				icon, col, word := prReviewLook(p, r.State)
-				ui.Row(c.Key(r.Login)).Height(22).Gap(5).Padding(0, 8, 0, 3).Radius(11).AlignItems(ui.Center).Background(p.text.Alpha(0.05)).
+				ui.Row().Key(r.Login).Style(style.Height(22), style.Gap(5), style.Padding(0, 8, 0, 3), style.Radius(11), style.Align(style.Center), style.Background(p.text.Alpha(0.05))).
 					Tooltip(locales.PrReviewerTip(r.Login, word)).Children(func() {
 					if r.Team {
-						ui.Icon(c, iconHash).FontSize(12).TextColor(p.muted)
+						ui.Icon(iconHash()).Style(style.FontSize(12), style.TextColor(p.muted))
 					} else {
-						a.ghAvatar(c, r.Login, pv.Avatars[r.Login], 16, now)
+						a.ghAvatar(r.Login, pv.Avatars[r.Login], 16, now)
 					}
-					ui.Text(c, r.Login).FontSize(12).TextColor(p.text).SingleLine()
-					ui.Icon(c, icon).FontSize(11).TextColor(col)
+					ui.Text(r.Login).Style(style.FontSize(12), style.TextColor(p.text), style.SingleLine(true))
+					ui.Icon(icon).Style(style.FontSize(11), style.TextColor(col))
 				})
 			}
 		})
@@ -783,40 +833,40 @@ func (a *app) prFields(c *ui.Context, v *diffView, now time.Time) {
 				none()
 			}
 			for _, as := range pv.Assignees {
-				ui.Row(c.Key(as)).Gap(5).AlignItems(ui.Center).Children(func() {
-					a.ghAvatar(c, as, pv.Avatars[as], 16, now)
-					ui.Text(c, as).FontSize(12).TextColor(p.text).SingleLine()
+				ui.Row().Key(as).Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					a.ghAvatar(as, pv.Avatars[as], 16, now)
+					ui.Text(as).Style(style.FontSize(12), style.TextColor(p.text), style.SingleLine(true))
 				})
 			}
 		})
 		if len(pv.Labels) > 0 {
 			row("labels", locales.PrLabels(), func() {
 				for _, l := range pv.Labels {
-					a.ghLabel(c, l, 10.5)
+					a.ghLabel(l, 10.5)
 				}
 			})
 		}
 		if pv.Milestone != "" {
-			row("milestone", locales.PrMilestone(), func() { ui.Text(c, pv.Milestone).FontSize(12.5).TextColor(p.text).SingleLine() })
+			row("milestone", locales.PrMilestone(), func() {
+				ui.Text(pv.Milestone).Style(style.FontSize(12.5), style.TextColor(p.text), style.SingleLine(true))
+			})
 		}
 		if len(pv.Linked) > 0 {
 			ctx := a.diffContext(v)
 			row("linked", locales.PrCloses(), func() {
 				for _, l := range pv.Linked {
 					n := l.Number
-					b := ui.ButtonBase(c.Key("linked:"+strconv.Itoa(n))).Height(22).Padding(0, 6).Gap(5).Radius(5).AlignItems(ui.Center).
+					b := ui.ButtonBase().Key("linked:"+strconv.Itoa(n)).Style(style.Height(22), style.Padding(0, 6), style.Gap(5), style.Radius(5), style.Align(style.Center)).
 						Label(l.Title).Tooltip(l.Title)
-					if b.Hovered() {
-						b.Background(p.hover)
-					}
-					b.Transition(hoverFade)
+					b.Style(style.Hover(style.Background(p.hover)))
+					b.Style(hoverFade)
 					b.Children(func() {
-						ui.Icon(c, iconIssue).FontSize(12).TextColor(p.addedFg)
-						ui.Text(c, "#"+strconv.Itoa(n)+" "+l.Title).FontSize(12).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+						ui.Icon(iconIssue()).Style(style.FontSize(12), style.TextColor(p.addedFg))
+						ui.Text("#"+strconv.Itoa(n)+" "+l.Title).Style(style.FontSize(12), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 					})
-					if b.Clicked() {
+					b.OnClick(func() {
 						a.post(func() { a.openIssue(ctx, n, true) })
-					}
+					})
 				}
 			})
 		}
@@ -825,58 +875,67 @@ func (a *app) prFields(c *ui.Context, v *diffView, now time.Time) {
 
 // prComposer is the box to comment on a pull request, or, while a review
 // is being written, to say what the review says: ⌘↵ sends it.
-func (a *app) prComposer(c *ui.Context, v *diffView) {
-	p := a.pal
-	pr := v.commit.pr
-	ui.Column(c.Key("pr-composer")).Gap(8).Margin(6, 0, 0, 0).Children(func() {
-		placeholder := locales.GhCommentPlaceholder()
-		switch pr.reviewing {
-		case "request-changes":
-			placeholder = locales.PrRequestChangesPlaceholder()
-		case "comment":
-			placeholder = locales.PrReviewPlaceholder()
+func (a *app) prComposer(v *diffView) {
+	p, pr := a.pal, v.commit.pr
+	ui.Column().Key("pr-composer").Style(style.Gap(8), style.Margin(6, 0, 0, 0)).Children(func() {
+		comment := a.bindSidebarText(&pr.comment)
+		kind := func() string { a.uiChanges(); return pr.reviewing }
+		busy := func() bool { a.uiChanges(); return pr.sending }
+		disabled := func() bool { return busy() || strings.TrimSpace(comment.Get()) == "" }
+		placeholder := func() string {
+			switch kind() {
+			case "request-changes":
+				return locales.PrRequestChangesPlaceholder()
+			case "comment":
+				return locales.PrReviewPlaceholder()
+			}
+			return locales.GhCommentPlaceholder()
 		}
-		in := a.textKeys(ui.TextArea(c.Key("pr-composer-text"), &pr.comment)).FontSize(13).Lines(3, 14).Padding(8, 10).
-			Placeholder(placeholder).Label(locales.GhCommentLabel())
-		if pr.focusComposer {
-			in.AutoFocus()
-			pr.focusComposer = false
-		}
-		if pr.sending {
-			in.ReadOnly(true)
-		}
-		empty := strings.TrimSpace(pr.comment) == ""
-		send := in.Shortcut(ui.Cmd, ui.KeyEnter)
-		if in.Shortcut(0, ui.KeyEscape) && pr.reviewing != "" {
-			a.post(func() { pr.reviewing = "" })
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.GhMarkdownHint()).FontSize(11.5).TextColor(p.faint).Grow(1).Shrink(1).MinWidth(0)
-			if pr.reviewing != "" {
-				if ui.Button(c.Key("pr-review-cancel"), locales.ButtonCancel()).Clicked() {
-					a.post(func() { pr.reviewing = "" })
-				}
-				label := locales.PrRequestChanges()
-				if pr.reviewing == "comment" {
-					label = locales.PrSubmitReview()
-				}
-				if ui.PrimaryButton(c.Key("pr-review-send"), label).Disabled(empty || pr.sending).Clicked() {
-					send = true
-				}
+		send := func() {
+			if disabled() {
 				return
 			}
-			if ui.PrimaryButton(c.Key("pr-comment"), locales.GhComment()).Disabled(empty || pr.sending).Clicked() {
-				send = true
-			}
-		})
-		if send && !empty && !pr.sending {
-			if pr.reviewing != "" {
-				event, body := pr.reviewing, strings.TrimSpace(pr.comment)
+			if event := pr.reviewing; event != "" {
+				body := strings.TrimSpace(comment.Peek())
 				a.post(func() { a.reviewPR(v, event, body) })
 			} else {
 				a.post(func() { a.commentPR(v) })
 			}
 		}
+		in := ui.TextArea(comment).Lines(3, 14).Placeholder(placeholder).ReadOnly(busy)
+		el := in.Element.Key("pr-composer-text").Style(style.FontSize(13), style.Padding(8, 10)).Label(locales.GhCommentLabel())
+		a.textKeys(el.OnShortcut(ui.Cmd, ui.KeyEnter, send).OnKey(func(k ui.KeyEvent) bool {
+			if k.Key == ui.KeyEscape && k.Mods == 0 && pr.reviewing != "" {
+				pr.reviewing = ""
+				a.changed()
+				return true
+			}
+			return false
+		}))
+		ui.Watch(func() bool { a.uiChanges(); return pr.focusComposer }, func(focus, _ bool) {
+			if focus {
+				pr.focusComposer = false
+				el.Focus()
+			}
+		})
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.GhMarkdownHint()).Style(style.FontSize(11.5), style.TextColor(p.faint), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			ui.DynamicOn(kind, func(event string) {
+				if event == "" {
+					ui.PrimaryButton(locales.GhComment()).Key("pr-comment").Disabled(disabled).OnClick(send)
+					return
+				}
+				ui.Button(locales.ButtonCancel()).Key("pr-review-cancel").OnClick(func() {
+					pr.reviewing = ""
+					a.changed()
+				})
+				label := locales.PrRequestChanges()
+				if event == "comment" {
+					label = locales.PrSubmitReview()
+				}
+				ui.PrimaryButton(label).Key("pr-review-send").Disabled(disabled).OnClick(send)
+			})
+		})
 	})
 }
 
@@ -1028,78 +1087,75 @@ func (a *app) rerunFailed(v *diffView) {
 
 // prCommitsUI is the page of a pull request's commits, the oldest first,
 // as GitHub lists them; each opens its changes.
-func (a *app) prCommitsUI(c *ui.Context, v *diffView, now time.Time) {
+func (a *app) prCommitsUI(v *diffView, now time.Time) {
 	p := a.pal
 	pr := v.commit.pr
 	pv := pr.view
 	switch {
 	case pv == nil && pr.viewErr != "":
-		ui.Text(c, pr.viewErr).FontSize(13).TextColor(p.muted)
+		ui.Text(pr.viewErr).Style(style.FontSize(13), style.TextColor(p.muted))
 		return
 	case pv == nil:
-		a.issueSkeleton(c)
+		a.issueSkeleton()
 		return
 	case len(pv.Commits) == 0:
-		ui.Text(c, locales.PrNoCommits()).FontSize(13).TextColor(p.muted)
+		ui.Text(locales.PrNoCommits()).Style(style.FontSize(13), style.TextColor(p.muted))
 		return
 	}
 	if more := pv.AllCommits - len(pv.Commits); more > 0 {
-		ui.Text(c, locales.PrEarlierCommits(more)).FontSize(12).TextColor(p.muted)
+		ui.Text(locales.PrEarlierCommits(more)).Style(style.FontSize(12), style.TextColor(p.muted))
 	}
-	ui.Column(c.Key("pr-commit-list")).Radius(8).Border(1, p.border).Clip().Children(func() {
+	ui.Column().Key("pr-commit-list").Style(style.Radius(8), style.BorderWidth(1), style.BorderColor(p.border), style.Overflow(style.Clip)).Children(func() {
 		for i, cm := range pv.Commits {
-			b := ui.ButtonBase(c.Key("commit:"+cm.Hash)).FillWidth().Height(44).Padding(0, 12).Gap(10).AlignItems(ui.Center).Label(cm.Subject)
+			b := ui.ButtonBase().Key("commit:"+cm.Hash).Style(style.Width(style.Fill), style.Height(44), style.Padding(0, 12), style.Gap(10), style.Align(style.Center)).Label(cm.Subject)
 			if i > 0 {
-				b.BorderWidth(1, 0, 0, 0).BorderColor(p.border)
+				b.Style(style.BorderWidth(1, 0, 0, 0)).Style(style.BorderColor(p.border))
 			}
-			if b.Hovered() {
-				b.Background(p.hover)
-			}
-			b.Transition(hoverFade)
+			b.Style(style.Hover(style.Background(p.hover)))
+			b.Style(hoverFade)
 			b.Children(func() {
 				login := cm.Login
 				if login == "" {
 					login = cm.Author
 				}
-				a.ghAvatar(c, login, pv.Avatars[cm.Login], 20, now)
-				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, cm.Subject).FontSize(13).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
-					ui.Text(c, locales.PrCommitBy(cm.Author, ago(cm.Date, now))).FontSize(11.5).TextColor(p.muted).SingleLine()
+				a.ghAvatar(login, pv.Avatars[cm.Login], 20, now)
+				ui.Column().Style(style.Gap(2), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					ui.Text(cm.Subject).Style(style.FontSize(13), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					ui.Text(locales.PrCommitBy(cm.Author, ago(cm.Date, now))).Style(style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true))
 				})
-				ui.Text(c, git.ShortHash(cm.Hash)).Font(a.font.family).FontSize(11.5).TextColor(p.accent).Padding(1, 6).Radius(5).
-					Background(p.accent.Alpha(0.1)).SingleLine().Shrink(0)
+				ui.Text(git.ShortHash(cm.Hash)).Style(style.Font(a.font.family), style.FontSize(11.5), style.TextColor(p.accent), style.Padding(1, 6), style.Radius(5), style.Background(p.accent.Alpha(0.1)), style.SingleLine(true), style.NoShrink(true))
 			})
 			b.ContextMenu(func(m *ui.Menu) {
-				if m.Item(locales.PrOpenCommit()).Chosen() {
+				m.Item(locales.PrOpenCommit()).OnClick(func() {
 					a.post(func() { a.showCommit(git.Commit{Hash: cm.Hash}, true, v.repoRoot) })
-				}
-				if m.Item(locales.CopyCommitHash()).Chosen() {
+				})
+				m.Item(locales.CopyCommitHash()).OnClick(func() {
 					a.post(func() { a.copyCommitHash(cm.Hash) })
-				}
+				})
 			})
-			if b.Clicked() {
+			b.OnClick(func() {
 				hash := cm.Hash
 				a.post(func() { a.showCommit(git.Commit{Hash: hash}, true, v.repoRoot) })
-			}
+			})
 		}
 	})
 }
 
 // prChecksPageUI is the page of a pull request's checks: those failed
 // first, each with what can be done to it.
-func (a *app) prChecksPageUI(c *ui.Context, v *diffView) {
+func (a *app) prChecksPageUI(v *diffView) {
 	p := a.pal
 	pr := v.commit.pr
 	ctx := a.diffContext(v)
 	switch {
 	case !pr.checksOK && pr.viewing:
-		a.issueSkeleton(c)
+		a.issueSkeleton()
 		return
 	case !pr.checksOK:
-		ui.Text(c, locales.PrChecksUnread()).FontSize(13).TextColor(p.muted)
+		ui.Text(locales.PrChecksUnread()).Style(style.FontSize(13), style.TextColor(p.muted))
 		return
 	case len(pr.checks) == 0:
-		ui.Text(c, locales.ChecksNone()).FontSize(13).TextColor(p.muted)
+		ui.Text(locales.ChecksNone()).Style(style.FontSize(13), style.TextColor(p.muted))
 		return
 	}
 	var passed, failed, running int
@@ -1113,49 +1169,50 @@ func (a *app) prChecksPageUI(c *ui.Context, v *diffView) {
 			running++
 		}
 	}
-	ui.Row(c.Key("pr-checks-sum")).Gap(12).AlignItems(ui.Center).Children(func() {
-		count := func(n int, s string, col ui.Color) {
+	ui.Row().Key("pr-checks-sum").Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		count := func(n int, s string, col style.Color) {
 			if n > 0 {
-				ui.Text(c, s).FontSize(12.5).TextColor(col).FontFeatures("tnum").SingleLine()
+				ui.Text(s).Style(style.FontSize(12.5), style.TextColor(col), style.FontFeatures("tnum"), style.SingleLine(true))
 			}
 		}
 		count(failed, locales.PrChecksFailed(failed), p.dangerFg)
 		count(running, locales.PrChecksPending(running), p.modifiedFg)
 		count(passed, locales.PrChecksPassed(passed), p.addedFg)
-		ui.Spacer(c)
-		if failed > 0 && ui.Button(c.Key("pr-rerun-all"), locales.PrRerunFailed()).Disabled(pr.acting != "").Clicked() {
-			a.post(func() { a.rerunFailed(v) })
+		ui.Spacer()
+		if failed > 0 {
+			ui.Button(locales.PrRerunFailed()).Key("pr-rerun-all").Disabled(func() bool { a.uiChanges(); return pr.acting != "" }).
+				OnClick(func() { a.post(func() { a.rerunFailed(v) }) })
 		}
 	})
 	where := "pull request #" + strconv.Itoa(pr.number)
-	ui.Column(c.Key("pr-check-list")).Radius(8).Border(1, p.border).Clip().Children(func() {
+	ui.Column().Key("pr-check-list").Style(style.Radius(8), style.BorderWidth(1), style.BorderColor(p.border), style.Overflow(style.Clip)).Children(func() {
 		for i, ch := range a.sortedChecks(pr.checks) {
-			row := ui.Row(c.Key("check:"+ch.Link+":"+ch.Name)).FillWidth().Height(38).Padding(0, 12).Gap(10).AlignItems(ui.Center).Label(ch.Title())
+			row := ui.Row().Key("check:"+ch.Link+":"+ch.Name).Style(style.Width(style.Fill), style.Height(38), style.Padding(0, 12), style.Gap(10), style.Align(style.Center)).Label(ch.Title())
 			if i > 0 {
-				row.BorderWidth(1, 0, 0, 0).BorderColor(p.border)
+				row.Style(style.BorderWidth(1, 0, 0, 0)).Style(style.BorderColor(p.border))
 			}
-			if row.Hovered() {
-				row.Background(p.hover)
-			}
-			row.Transition(hoverFade)
+			row.Style(style.Hover(style.Background(p.hover)))
+			row.Style(hoverFade)
 			row.Children(func() {
 				icon, col := checkIcon(p, ch)
-				ui.Icon(c, icon).FontSize(14).TextColor(col)
-				ui.Text(c, ch.Title()).FontSize(13).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
-				ui.Text(c, ch.Description).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1).Grow(1).MinWidth(0)
+				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(col))
+				ui.Text(ch.Title()).Style(style.FontSize(13), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+				ui.Text(ch.Description).Style(style.FontSize(12), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1), style.Grow(1), style.MinWidth(0))
 				if checkFailed(ch) {
-					if a.smallButton(c, iconSend, locales.ChecksSend()) {
+					a.smallButton(iconSend(), locales.ChecksSend()).OnClick(func() {
 						a.post(func() { ctx.sendCheckLog(ch, where, false) })
-					}
-					if a.smallButton(c, iconCopy, locales.ChecksCopyLog()) {
+					})
+					a.smallButton(iconCopy(), locales.ChecksCopyLog()).OnClick(func() {
 						a.post(func() { ctx.sendCheckLog(ch, where, true) })
-					}
-					if a.smallButton(c, iconRefresh, locales.ChecksRerun()) {
+					})
+					a.smallButton(iconRefresh(), locales.ChecksRerun()).OnClick(func() {
 						a.post(func() { ctx.rerunCheck(ch, ""); a.readPRViewSoon(v) })
-					}
+					})
 				}
-				if ch.Link != "" && a.smallButton(c, iconExternal, locales.PrOpenOnGitHub()) {
-					a.services.OpenURL(ch.Link)
+				if ch.Link != "" {
+					a.smallButton(iconExternal(), locales.PrOpenOnGitHub()).OnClick(func() {
+						a.services.OpenURL(ch.Link)
+					})
 				}
 			})
 		}
@@ -1197,33 +1254,43 @@ func (a *app) readPRViewSoon(v *diffView) {
 // prChangesUI is the page of a pull request's changes: its toolbar over
 // the diff, or the shapes of it while its commits are read, or why they
 // could not be.
-func (a *app) prChangesUI(c *ui.Context, v *diffView) {
+func (a *app) prChangesUI(v *diffView) {
 	pr := v.commit.pr
-	if v.commit.pending() {
-		ui.Scroll(c.Key("pr-scroll")).Grow(1).Children(func() {
-			if pr.openErr == "" {
-				a.prSkeleton(c)
-				return
-			}
-			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(24, 24, 48, 24).Children(func() {
-				a.githubCard(c, "pr-open-failed", iconTriangleAlert, locales.GhIssueFailed(v.name()), pr.openErr, time.Time{}, func() {
-					if ui.PrimaryButton(c, locales.GhRetry()).Clicked() {
-						n, threads := pr.number, pr.threads
-						a.post(func() { a.diffContext(v).openPullRequestWith(n, prSamePage, threads, false, "") })
-					}
+	ui.Show(func() bool { a.uiChanges(); return v.commit.pending() }, func() {
+		ui.ScrollView().Key("pr-scroll").Style(style.Grow(1)).Children(func() {
+			ui.DynamicOn(func() string { a.uiChanges(); return pr.openErr }, func(err string) {
+				if err == "" {
+					a.prSkeleton()
+					return
+				}
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(24, 24, 48, 24)).Children(func() {
+					a.githubCard("pr-open-failed", iconTriangleAlert(), locales.GhIssueFailed(v.name()), err, time.Time{}, func() {
+						ui.PrimaryButton(locales.GhRetry()).OnClick(func() {
+							n, threads := pr.number, pr.threads
+							a.post(func() { a.diffContext(v).openPullRequestWith(n, prSamePage, threads, false, "") })
+						})
+					})
 				})
 			})
 		})
-		return
-	}
-	a.prChangesBar(c, v)
-	ui.Box(c.Key("pr-diff-body")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() { a.diffBodyUI(c, v) })
+	}, func() {
+		type bar struct {
+			hash, from, err        string
+			viewed, files, threads int
+			newer                  bool
+		}
+		ui.DynamicOn(func() bar {
+			a.uiChanges()
+			return bar{v.commit.hash, v.commit.from, pr.err, v.viewedCount(), len(v.files), pr.threadGen, pr.newer}
+		}, func(_ bar) { a.prChangesBar(v) })
+		ui.Box().Key("pr-diff-body").Style(style.Grow(1), style.Shrink(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() { a.diffBodyUI(v) })
+	})
 }
 
 // prChangesBar is the line over a pull request's diff: the commits it
 // shows, how much changed, how many files are viewed, its threads, and
 // whether its head moved since.
-func (a *app) prChangesBar(c *ui.Context, v *diffView) {
+func (a *app) prChangesBar(v *diffView) {
 	p := a.pal
 	pr := v.commit.pr
 	cm := v.commit
@@ -1231,65 +1298,64 @@ func (a *app) prChangesBar(c *ui.Context, v *diffView) {
 	if pv := pr.view; pv != nil && pv.HeadOid == cm.hash {
 		added, removed = pv.Additions, pv.Deletions
 	}
-	ui.Row(c.Key("pr-changes-bar")).FillWidth().Height(32).Padding(0, 16).Gap(10).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).
-		BorderColor(p.border).Shrink(0).Children(func() {
+	ui.Row().Key("pr-changes-bar").Style(style.Width(style.Fill), style.Height(32), style.Padding(0, 16), style.Gap(10), style.Align(style.Center), style.BorderColor(p.border), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 		hash := func(h string) {
-			b := ui.ButtonBase(c.Key("bar-hash:"+h)).Height(18).Padding(0, 6).Radius(5).AlignItems(ui.Center).
-				Background(p.accent.Alpha(0.1)).Label(locales.CopyCommitHash()).Tooltip(locales.CopyCommitHash()).Shrink(0)
-			if b.Hovered() {
-				b.Background(p.accent.Alpha(0.2))
-			}
-			b.Transition(hoverFade)
+			b := ui.ButtonBase().Key("bar-hash:"+h).Style(style.Height(18), style.Padding(0, 6), style.Radius(5), style.Align(style.Center), style.Background(p.accent.Alpha(0.1)), style.NoShrink(true)).Label(locales.CopyCommitHash()).Tooltip(locales.CopyCommitHash())
+			b.Style(style.Hover(style.Background(p.accent.Alpha(0.2))))
+			b.Style(hoverFade)
 			b.Children(func() {
-				ui.Text(c, git.ShortHash(h)).Font(a.font.family).FontSize(11.5).TextColor(p.accent).SingleLine()
+				ui.Text(git.ShortHash(h)).Style(style.Font(a.font.family), style.FontSize(11.5), style.TextColor(p.accent), style.SingleLine(true))
 			})
-			if b.Clicked() {
+			b.OnClick(func() {
 				a.post(func() { a.copyCommitHash(h) })
-			}
+			})
 		}
 		hash(cm.from)
-		ui.Text(c, "→").FontSize(12).TextColor(p.muted).Shrink(0)
+		ui.Text("→").Style(style.FontSize(12), style.TextColor(p.muted), style.NoShrink(true))
 		hash(cm.hash)
-		ui.Text(c, locales.CardFilesChanged(len(v.files))).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+		ui.Text(locales.CardFilesChanged(len(v.files))).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true), style.NoShrink(true))
 		if added+removed > 0 {
-			ui.Text(c, "+"+strconv.Itoa(added)).FontSize(12).TextColor(p.addedFg).FontFeatures("tnum").SingleLine().Shrink(0)
-			ui.Text(c, "−"+strconv.Itoa(removed)).FontSize(12).TextColor(p.dangerFg).FontFeatures("tnum").SingleLine().Shrink(0)
+			ui.Text("+"+strconv.Itoa(added)).Style(style.FontSize(12), style.TextColor(p.addedFg), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
+			ui.Text("−"+strconv.Itoa(removed)).Style(style.FontSize(12), style.TextColor(p.dangerFg), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 		}
 		if pr.err != "" {
-			ui.Text(c, pr.err).FontSize(12).TextColor(p.dangerFg).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(pr.err).Style(style.FontSize(12), style.TextColor(p.dangerFg), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if pr.newer {
-			ui.Text(c, locales.PrUpdated()).FontSize(12).FontWeight(500).TextColor(p.modifiedFg).SingleLine().Shrink(0)
-			if ui.Button(c.Key("pr-reload"), locales.PrReload()).Shrink(0).Clicked() {
+			ui.Text(locales.PrUpdated()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.modifiedFg), style.SingleLine(true), style.NoShrink(true))
+			ui.Button(locales.PrReload()).Key("pr-reload").Style(style.NoShrink(true)).OnClick(func() {
 				a.post(func() { a.reloadPR(v) })
-			}
+			})
 		}
 		if open, resolved := prThreadCounts(pr.ghThreads); open+resolved > 0 {
 			label := locales.PrThreadsOpen(open)
-			b := ui.ButtonBase(c.Key("pr-threads")).Height(22).Padding(0, 8).Gap(5).Radius(5).AlignItems(ui.Center).Shrink(0).
+			b := ui.ButtonBase().Key("pr-threads").Style(style.Height(22), style.Padding(0, 8), style.Gap(5), style.Radius(5), style.Align(style.Center), style.NoShrink(true)).
 				Label(label).Tooltip(locales.PrThreadsTip(strconv.Itoa(open), strconv.Itoa(resolved)))
-			if b.Hovered() || pr.showResolved {
-				b.Background(p.hover)
-			}
-			b.Transition(hoverFade)
+			b.Style(style.Hover(style.Background(p.hover)), style.Background(func() style.Color {
+				a.uiChanges()
+				if pr.showResolved {
+					return p.hover
+				}
+				return style.Transparent
+			}))
+			b.Style(hoverFade)
 			b.Children(func() {
-				ui.Icon(c, iconComment).FontSize(12).TextColor(p.muted)
-				ui.Text(c, label).FontSize(12).TextColor(p.text).SingleLine()
+				ui.Icon(iconComment()).Style(style.FontSize(12), style.TextColor(p.muted))
+				ui.Text(label).Style(style.FontSize(12), style.TextColor(p.text), style.SingleLine(true))
 			})
 			b.Menu(func(m *ui.Menu) {
-				if m.Item(locales.PrShowResolved()).Checked(pr.showResolved).Disabled(resolved == 0).Chosen() {
+				m.Item(locales.PrShowResolved()).Checked(pr.showResolved).Disabled(resolved == 0).OnClick(func() {
 					a.post(func() { pr.showResolved = !pr.showResolved; pr.threadGen++; v.changed() })
-				}
+				})
 				ctx, n := a.diffContext(v), pr.number
-				if m.Item(locales.GhAddressReview()).Disabled(open == 0).Chosen() {
+				m.Item(locales.GhAddressReview()).Disabled(open == 0).OnClick(func() {
 					a.post(func() { a.openPRWithThreads(ctx, n) })
-				}
+				})
 			})
 		}
 		if pr.viewedOK && len(v.files) > 0 {
-			ui.Text(c, locales.PrViewedCount(strconv.Itoa(v.viewedCount()), strconv.Itoa(len(v.files)))).FontSize(12).TextColor(p.muted).
-				FontFeatures("tnum").SingleLine().Shrink(0)
+			ui.Text(locales.PrViewedCount(strconv.Itoa(v.viewedCount()), strconv.Itoa(len(v.files)))).Style(style.FontSize(12), style.TextColor(p.muted), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 		}
 	})
 }

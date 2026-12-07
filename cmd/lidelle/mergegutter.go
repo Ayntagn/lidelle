@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/linediff"
@@ -61,6 +61,7 @@ func mapMergeLine(hs []linediff.Hunk, line float32, back bool) float32 {
 // top and the end the line followed goes to the top and the end of the
 // view, so that the panes start and end together.
 func (a *app) syncMergePanes(v *mergeView) {
+	v.ensurePaneScroll()
 	// While a pane sweeps its wrapped lines outward, the heights of the
 	// frame are part estimate, and mapping the panes onto each other by
 	// them would carry the views away; they stand still until the sweep
@@ -72,7 +73,7 @@ func (a *app) syncMergePanes(v *mergeView) {
 	}
 	moved := -1
 	for k := range 3 {
-		if v.panes[k].scroll.Y != v.lastY[k] {
+		if dy := v.panes[k].scroll.Y() - v.lastY[k]; max(dy, -dy) > 0.5 {
 			moved = k
 			break
 		}
@@ -82,7 +83,7 @@ func (a *app) syncMergePanes(v *mergeView) {
 			return max(0, 2*editorPadY+a.mergeGeometry(v, k).top(v.paneLineCount(k))-v.panes[k].viewH)
 		}
 		h := v.panes[moved].viewH
-		s := v.panes[moved].scroll.Y
+		s := v.panes[moved].scroll.Y()
 		off := clamp(min(s, h/2)+h/2-min(end(moved)-s, h/2), 0, h)
 		line := a.mergeGeometry(v, moved).atF(s + off - editorPadY)
 		res := line
@@ -97,11 +98,13 @@ func (a *app) syncMergePanes(v *mergeView) {
 			if k != 1 {
 				at = mapMergeLine(v.pairHunks(k), res, true)
 			}
-			v.panes[k].scroll.Y = clamp(editorPadY+a.mergeGeometry(v, k).topF(at)-off, 0, end(k))
+			y := clamp(editorPadY+a.mergeGeometry(v, k).topF(at)-off, 0, end(k))
+			v.lastY[k] = y
+			v.panes[k].scroll.ScrollTo(v.panes[k].scroll.X(), y)
 		}
 	}
-	for k := range 3 {
-		v.lastY[k] = v.panes[k].scroll.Y
+	if moved >= 0 {
+		v.lastY[moved] = v.panes[moved].scroll.Y()
 	}
 }
 
@@ -113,7 +116,7 @@ type mergeBand struct {
 	h      linediff.Hunk
 	region int
 	own    bool
-	col    ui.Color
+	col    style.Color
 }
 
 // mergeBandKey is what the bands of a merge are worked out for: the
@@ -183,16 +186,13 @@ func (a *app) workOutBands(v *mergeView, side int) []mergeBand {
 	return out
 }
 
-// mergeGlow keys the glow of a band of a gutter of a merge.
-type mergeGlow struct{ side, i int }
-
 // mergeGutter is the gutter between two panes of a merge, left the
 // first of them: 0 joins ours to the result, 1 the result to theirs.
 // Each hunk between the side and the result is a band from the side's
 // lines to the result's, and a conflict not decided has the buttons that
 // take the side's lines or ignore them, by its lines on the side; a
 // change of the side's own that is no conflict has one that applies it.
-func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
+func (a *app) mergeGutter(v *mergeView, left int) {
 	p := a.pal
 	side := 0
 	if left == 1 {
@@ -205,14 +205,13 @@ func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
 	for k := range gs {
 		gs[k] = a.mergeGeometry(v, k)
 	}
-	ui.Column(c.Key(fmt.Sprintf("merge-gutter-%d", left))).Width(mergeMidW).Shrink(0).Children(func() {
-		ui.Box(c).Height(20).Background(p.chrome)
-		box := ui.Box(c.Key(fmt.Sprintf("merge-bands-%d", left))).Grow(1).MinHeight(0).Background(p.text.Alpha(0.02)).Clip()
+	ui.Column().Key(fmt.Sprintf("merge-gutter-%d", left)).Style(style.Width(mergeMidW), style.NoShrink(true)).Children(func() {
+		ui.Box().Style(style.Height(20), style.Background(p.chrome))
+		box := ui.Box().Key(fmt.Sprintf("merge-bands-%d", left)).Style(style.Grow(1), style.MinHeight(0), style.Background(p.text.Alpha(0.02)), style.Overflow(style.Clip))
 		viewH := v.panes[side].viewH
-		y := func(k int, line int) float32 { return editorPadY + gs[k].top(line) - v.panes[k].scroll.Y }
-		glow := map[int]float32{}
+		y := func(k int, line int) float32 { return editorPadY + gs[k].top(line) - v.panes[k].scroll.Y() }
+		glow := map[int]*ui.Animated{}
 		box.Children(func() {
-			hot := -1
 			for i, b := range bands {
 				top, bot := y(side, b.h.A), y(side, b.h.A+b.h.ALen)
 				// A band keeps its buttons while any part of it stands in
@@ -237,9 +236,9 @@ func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
 					fn         func()
 				}
 				var bs []button
-				accept := iconChevronsRight
+				accept := iconChevronsRight()
 				if side == 2 {
-					accept = iconChevronsLeft
+					accept = iconChevronsLeft()
 				}
 				switch {
 				case b.region >= 0 && v.stateOf(v.regions[b.region]) == regionUndecided:
@@ -250,7 +249,7 @@ func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
 					}
 					bs = append(bs,
 						button{accept, label, tip, func() { a.takeMergeSide(v, ri, l); a.flashMergeRegion(v, ri) }},
-						button{iconX, ignore, ignoreTip, func() { a.dropMergeSide(v, ri, l); a.flashMergeRegion(v, ri) }})
+						button{iconX(), ignore, ignoreTip, func() { a.dropMergeSide(v, ri, l); a.flashMergeRegion(v, ri) }})
 				case b.region < 0 && b.own:
 					h, s := b.h, side
 					bs = append(bs, button{accept, locales.MergeApplyChange(), locales.MergeApplyChangeTip(), func() { a.applyMergeHunk(v, s, h) }})
@@ -266,25 +265,27 @@ func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
 					if side == 2 {
 						x = mergeMidW - 3 - float32(len(bs)-j)*(mergeButtonW+2) + 2
 					}
-					btn := ui.ButtonBase(c.Key(fmt.Sprintf("merge-band:%d:%d:%d", side, i, j))).Absolute().Left(x).Top(sy-mergeButtonW/2).
-						Size(mergeButtonW, mergeButtonW).Radius(mergeButtonW/2).AlignItems(ui.Center).Justify(ui.Center).
-						Label(bt.label).Tooltip(bt.tip).Background(p.editor).Border(1, p.border)
-					col := p.muted
-					hover := btn.Hovered()
-					if hover {
-						hot = i
-						col = p.fillText
-						bg := p.fill
-						if bt.icon == iconX {
-							bg = p.dangerFill
-							col = p.dangerText
-						}
-						btn.Background(bg).Border(1, bg).Shadow(0, 1, 4, 0, p.shadow)
+					btn := ui.ButtonBase().Key(fmt.Sprintf("merge-band:%d:%d:%d", side, i, j)).Style(style.Position(style.Absolute), style.Left(x), style.Top(sy-mergeButtonW/2), style.Radius(mergeButtonW/2), style.Align(style.Center), style.Justify(style.Center), style.Background(p.editor), style.BorderWidth(1), style.BorderColor(p.border)).Style(style.Width(mergeButtonW), style.Height(mergeButtonW)).
+						Label(bt.label).Tooltip(bt.tip)
+					col, bg := p.fillText, p.fill
+					if bt.icon == iconX() {
+						col, bg = p.dangerText, p.dangerFill
 					}
-					btn.Transition(hoverFade)
-					arrowPose(btn, hover)
-					btn.Children(func() { ui.Icon(c, bt.icon).FontSize(mergeButtonW - 5).TextColor(col) })
-					if btn.Clicked() {
+					btn.Style(style.Hover(style.Background(bg), style.BorderColor(bg),
+						style.Shadow(style.BoxShadow{Y: 1, Blur: 4, Color: p.shadow})), hoverFade)
+					arrowPose(btn, false)
+					anim := glow[i]
+					if anim == nil {
+						anim = ui.NewAnimated(0, motionAnimation(motionHover))
+						glow[i] = anim
+						ui.Effect(func() { anim.Get(); box.Repaint() })
+					}
+					btn.OnHover(func(on bool) { anim.Set(unit(on)) })
+					btn.Children(func() {
+						ui.Icon(bt.icon).Style(style.FontSize(mergeButtonW-5),
+							style.TextColor(p.muted), style.GroupHover(style.TextColor(col)))
+					})
+					btn.OnClick(func() {
 						fn, ri := bt.fn, b.region
 						a.post(func() {
 							if ri >= 0 {
@@ -292,14 +293,10 @@ func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
 							}
 							fn()
 						})
-					}
+					})
 				}
 			}
-			for i := range bands {
-				if g := box.Animate(mergeGlow{side, i}, unit(i == hot), 140*time.Millisecond); g > 0 {
-					glow[i] = g
-				}
-			}
+
 		})
 		box.Draw(func(pt *ui.Painter, r ui.Rect) {
 			lk, rk := side, 1
@@ -324,14 +321,18 @@ func (a *app) mergeGutter(c *ui.Context, v *mergeView, left int) {
 					if b.region >= 0 && b.region == v.chosen {
 						alpha = 0.26
 					}
-					alpha += 0.2 * glow[i]
+					strength := float32(0)
+					if anim := glow[i]; anim != nil {
+						strength = anim.Peek()
+					}
+					alpha += 0.2 * strength
 					var band ui.Path
 					band.MoveTo(xL, lt).CubeTo(cx, lt, cx, rt, xR, rt).LineTo(xR, rb).CubeTo(cx, rb, cx, lb, xL, lb).Close()
 					pt.FillPath(&band, b.col.Alpha(alpha))
 					var edges ui.Path
 					edges.MoveTo(xL, lt).CubeTo(cx, lt, cx, rt, xR, rt)
 					edges.MoveTo(xL, lb).CubeTo(cx, lb, cx, rb, xR, rb)
-					pt.StrokePath(&edges, 1, b.col.Alpha(0.45+0.35*glow[i]))
+					pt.StrokePath(&edges, 1, b.col.Alpha(0.45+0.35*strength))
 				}
 			})
 		})
@@ -386,7 +387,7 @@ func (a *app) paintMergeFlash(pt *ui.Painter, v *mergeView, r ui.Rect) {
 	}
 	k := (1 - t) * (1 - t)
 	g := a.mergeGeometry(v, 1)
-	y := r.Y + editorPadY + g.top(fl.lo) - v.panes[1].scroll.Y
+	y := r.Y + editorPadY + g.top(fl.lo) - v.panes[1].scroll.Y()
 	pt.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: g.top(fl.hi) - g.top(fl.lo)}, a.pal.accent.Alpha(0.30*k), 0)
-	pt.AnimationFrame()
+	pt.RepaintNext()
 }

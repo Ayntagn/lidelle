@@ -85,7 +85,7 @@ func (a *app) clipboardSources() []string {
 	copiedRemote.Lock()
 	text, paths := copiedRemote.text, copiedRemote.paths
 	copiedRemote.Unlock()
-	if text == "" || a.services.ReadClipboard() != text {
+	if text == "" || a.services.Clipboard().Text() != text {
 		return nil
 	}
 	return slices.Clone(paths)

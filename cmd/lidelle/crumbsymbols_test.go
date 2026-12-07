@@ -42,8 +42,8 @@ func openSymbols(t *testing.T, hs *harness, name string) {
 // rowsOf are the symbols the box shows, in the order of its rows.
 func rowsOf(k *crumbsPicker) []string {
 	var out []string
-	for r := range k.outline.Rows() {
-		out = append(out, k.syms[k.outline.Item(r)].Name)
+	for r := range k.headings.Rows() {
+		out = append(out, k.syms[k.headings.Item(r)].Name)
 	}
 	return out
 }
@@ -105,12 +105,12 @@ func TestCrumbsSymbolsKeys(t *testing.T) {
 	hs.settle()
 	openSymbols(t, hs, "a.go")
 	k := &a.crumbs
-	if got := k.syms[k.outline.Item(k.sel)].Name; got != "third" {
+	if got := k.syms[k.headings.Item(k.sel)].Name; got != "third" {
 		t.Fatalf("row %d is %q, not the symbol of the caret", k.sel, got)
 	}
 	tt.Key(0, ui.KeyUp)
 	hs.settle()
-	if got := k.syms[k.outline.Item(k.sel)].Name; got != "second" {
+	if got := k.syms[k.headings.Item(k.sel)].Name; got != "second" {
 		t.Errorf("Up chose %q", got)
 	}
 	tt.Key(0, ui.KeyEnter)

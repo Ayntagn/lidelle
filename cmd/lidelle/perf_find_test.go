@@ -25,7 +25,7 @@ func TestFindInLargeFileStaysQuick(t *testing.T) {
 	a.find.query = "return x"
 	a.openFind(false)
 	hs.settle()
-	a.activeEditor().vscroll.Focus()
+	a.activeEditor().area.Focus()
 	hs.settle()
 	start := time.Now()
 	const n = 30

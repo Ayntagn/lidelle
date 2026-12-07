@@ -193,19 +193,28 @@ func (a *app) commandCaps(cmd command) []string {
 	return accelCaps(accel, macKeys())
 }
 
-// menuKeys runs the commands of the menus' shortcuts on Windows and Linux,
-// where the menu bar of a window of native UI does not: those the focused
-// element did not take.
-func (a *app) menuKeys(c *ui.Context) {
+// menuKeys registers the menu accelerators that the native menu bar
+// does not handle on Windows and Linux.
+func (a *app) menuKeys() {
 	if macKeys() {
 		return
 	}
-	for _, cmd := range a.commands() {
-		st, ok := keymap.ParseAccel(a.menuAccel(cmd))
-		if ok && c.Shortcut(st.Mods, st.Key) {
-			a.run(cmd.id)
-		}
+	type binding struct {
+		id string
+		keymap.Stroke
 	}
+	ui.For(func() []binding {
+		a.uiChanges()
+		bindings := make([]binding, 0, len(a.commands()))
+		for _, cmd := range a.commands() {
+			if st, ok := keymap.ParseAccel(a.menuAccel(cmd)); ok {
+				bindings = append(bindings, binding{cmd.id, st})
+			}
+		}
+		return bindings
+	}, func(b binding) binding { return b }, func(b binding) {
+		ui.Shortcut(b.Mods, b.Key, func() { a.run(b.id); a.changed() })
+	})
 }
 
 // shellSkips are the commands whose shortcuts a terminal leaves to Lidelle
@@ -298,7 +307,7 @@ func (a *app) vimCtrl() bool { return macKeys() || a.prefs().VimCtrlKeys }
 
 // vimTakesCtrl reports whether the editor with the keyboard takes vim's
 // keys with Control, as ⌃R.
-func (a *app) vimTakesCtrl(c *ui.Context) bool { return a.vimTakesKeys(c) && a.vimCtrl() }
+func (a *app) vimTakesCtrl() bool { return a.vimTakesKeys() && a.vimCtrl() }
 
 // superName is the key of the Super modifier off macOS, as its keyboards
 // name it.

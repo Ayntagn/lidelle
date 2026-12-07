@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/bg"
@@ -146,33 +147,30 @@ func startGitHubAvatars() {
 // ghAvatar is the picture of login, size across, round: their initials on
 // a circle of their color while it comes, or if it cannot, which the
 // picture fades in over as it comes.
-func (a *app) ghAvatar(c *ui.Context, login, url string, size float32, now time.Time) ui.Element {
-	p := a.pal
-	bm, at := a.ghAvatarBitmap(url, now)
-	k := float32(1)
-	if since := now.Sub(at); bm != nil && since >= 0 && since < motionShow {
-		k = ui.EaseOut(float32(since) / float32(motionShow))
-		c.AnimationFrame()
-	}
-	box := ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Label(login)
-	if bm == nil || k < 1 {
-		col := avatarColor(p, login)
-		box.Draw(func(pt *ui.Painter, b ui.Rect) {
-			pt.Fill(b, col.Alpha(0.22), b.W/2)
-			paintInitials(pt, b, login, size*0.52, col)
-		})
-	}
-	if bm != nil {
-		// A hairline ring keeps a picture as light as what is behind it
-		// round.
-		box.Children(func() {
-			img := ui.Image(c, bm).Fit(ui.Cover).Size(size, size).Radius(size / 2)
-			ring := ui.Box(c).Absolute().Left(0).Top(0).Size(size, size).Radius(size/2).Border(1, p.text.Alpha(0.1))
-			if k < 1 {
-				img.Opacity(k)
-				ring.Opacity(k)
+func (a *app) ghAvatar(login, url string, size float32, _ time.Time) ui.Element {
+	c, p := ui.Current(), a.pal
+	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(size/2)).Label(login)
+	col := avatarColor(p, login)
+	box.Draw(func(pt *ui.Painter, b ui.Rect) {
+		pt.Fill(b, col.Alpha(0.22), b.W/2)
+		paintInitials(pt, b, login, size*0.52, col)
+	})
+	box.Children(func() {
+		ui.DynamicOn(func() *ui.Bitmap {
+			a.uiChanges()
+			bm, _ := a.ghAvatarBitmap(url, c.Now())
+			return bm
+		}, func(bm *ui.Bitmap) {
+			if bm == nil {
+				return
 			}
+			ui.Box().Style(s.Width(size), s.Height(size), s.Enter(s.Opacity(0)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: motionShow, Ease: ui.EaseOut}})).Children(func() {
+				ui.Image(bm).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(size/2))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Radius(size/2), s.BorderWidth(1),
+					s.BorderColor(p.text.Alpha(0.1)), s.Width(size), s.Height(size))
+			})
 		})
-	}
+	})
 	return box
 }

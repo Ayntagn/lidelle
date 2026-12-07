@@ -16,17 +16,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
 	"lidelle/internal/settings"
+	"lidelle/internal/termstatus"
 	"lidelle/locales"
 )
 
 // railFixture is a window of project tabs with a project for each folder,
 // the first shown, built by a tester as the window builds it.
-func railFixture(t testing.TB, dirs ...string) (*frame, []*desktop, *ui.Tester) {
+func railFixture(t testing.TB, dirs ...string) (*frame, []*desktop, *appTester) {
 	t.Helper()
 	s := settings.Default()
 	s.ProjectTabs = true
@@ -46,7 +46,7 @@ func railFixture(t testing.TB, dirs ...string) (*frame, []*desktop, *ui.Tester) 
 	}
 	f.active = hs[0]
 	m.wins = slices.Clone(hs)
-	tt := ui.NewTester(f.view, 1200, 760)
+	tt := newUITester(f.view, 1200, 760)
 	step(tt)
 	return f, hs, tt
 }
@@ -84,6 +84,7 @@ func TestRailWithOneProject(t *testing.T) {
 		t.Errorf("no button that opens another folder on the rail: %v", tt.Texts())
 	}
 	f.m.s.ProjectTabs = false
+	f.changed()
 	step(tt)
 	if _, ok := tt.Find(locales.CmdFileOpenFolder()); ok {
 		t.Error("the rail is still there with Project Tabs off")
@@ -107,23 +108,24 @@ func TestProjectKeepsItsPlace(t *testing.T) {
 	}
 	at := strings.Index(ed.buf.String(), "line 200")
 	ed.pending = &[2]int{at, at}
+	a.changed()
 	step(tt)
 	step(tt)
-	sel, y := ed.sel, ed.vscroll.Y
+	sel, y := ed.sel, ed.vscroll.Y()
 	if sel != [2]int{at, at} || y <= 0 {
 		t.Fatalf("before: sel %v, scrolled %v", sel, y)
 	}
-	f.active = hs[1]
+	f.activate(hs[1])
 	step(tt)
 	step(tt)
 	if !ed.hidden {
 		t.Fatal("the editor out of sight is not parked")
 	}
-	f.active = hs[0]
+	f.activate(hs[0])
 	step(tt)
 	step(tt)
-	if ed.sel != sel || ed.vscroll.Y != y {
-		t.Fatalf("back: sel %v (was %v), scrolled %v (was %v)", ed.sel, sel, ed.vscroll.Y, y)
+	if ed.sel != sel || ed.vscroll.Y() != y {
+		t.Fatalf("back: sel %v (was %v), scrolled %v (was %v)", ed.sel, sel, ed.vscroll.Y(), y)
 	}
 }
 
@@ -131,9 +133,9 @@ func TestProjectKeepsItsPlace(t *testing.T) {
 func TestHiddenProjectRunsItsPosts(t *testing.T) {
 	root, other := workspaceFixture(t), workspaceFixture(t)
 	f, hs, tt := railFixture(t, root, other)
-	f.active = hs[1]
+	f.activate(hs[1])
 	step(tt)
-	f.active = hs[0]
+	f.activate(hs[0])
 	step(tt)
 	ran := false
 	hs[1].a.post(func() { ran = true })
@@ -152,19 +154,21 @@ func TestProjectKeepsItsLayout(t *testing.T) {
 	a, b := hs[0].a, hs[1].a
 	a.showSourceControl()
 	a.window.SidebarWidth, a.window.PanelHeight = 320, 400
+	a.changed()
 	step(tt)
 	if !tt.HasText("SOURCE CONTROL") {
 		t.Fatalf("A's sidebar: %v", tt.Texts())
 	}
-	f.active = hs[1]
+	f.activate(hs[1])
 	step(tt)
 	step(tt)
 	if tt.HasText("SOURCE CONTROL") || !tt.HasText("EXPLORER") || b.window.SidebarWidth != 320 || b.window.PanelHeight == 400 {
 		t.Fatalf("B's sidebar: %+v, %v", b.window.Layout, tt.Texts())
 	}
 	b.toggleSidebar()
+	b.changed()
 	step(tt)
-	f.active = hs[0]
+	f.activate(hs[0])
 	step(tt)
 	step(tt)
 	if tt.HasText("SOURCE CONTROL") || !a.window.SidebarClosed || a.window.SidebarView != "git" || a.window.SidebarWidth != 320 || a.window.PanelHeight != 400 {
@@ -356,7 +360,7 @@ func TestImportProjectIcon(t *testing.T) {
 
 // settleIcon draws frames until the project of dir shows an icon of its
 // own, as the copy of it ends in the background.
-func settleIcon(t *testing.T, f *frame, tt *ui.Tester, dir string) string {
+func settleIcon(t *testing.T, f *frame, tt *appTester, dir string) string {
 	t.Helper()
 	for range 200 {
 		step(tt)
@@ -551,7 +555,7 @@ func TestRailReorders(t *testing.T) {
 
 // railDragTo drags the square of from with the pointer to (x, y), as a
 // person does, and lets the move it posts run.
-func railDragTo(tt *ui.Tester, from string, x, y float32) error {
+func railDragTo(tt *appTester, from string, x, y float32) error {
 	r, ok := tt.Find(from)
 	if !ok {
 		return fmt.Errorf("no square %q", from)
@@ -586,7 +590,7 @@ func TestRailDragsSquares(t *testing.T) {
 		dirs = append(dirs, dir)
 	}
 	f, hs, tt := railFixture(t, dirs...)
-	f.active = hs[2]
+	f.activate(hs[2])
 	step(tt)
 	order := func() []*desktop { return slices.Clone(f.tabs) }
 	r, _ := tt.Find("railalpha")
@@ -685,7 +689,7 @@ func BenchmarkProjectSwitch(b *testing.B) {
 	}
 	f, hs, tt := railFixture(b, dirs...)
 	for i, h := range hs {
-		f.active = h
+		f.activate(h)
 		h.a.openFile(filepath.Join(dirs[i], "editor.go"), true)
 		for range 30 {
 			step(tt)
@@ -694,7 +698,7 @@ func BenchmarkProjectSwitch(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := range b.N {
-		f.active = hs[i%2]
+		f.activate(hs[i%2])
 		step(tt)
 	}
 }
@@ -705,9 +709,9 @@ func TestRailMarksAttention(t *testing.T) {
 	root, other := workspaceFixture(t), workspaceFixture(t)
 	f, hs, tt := railFixture(t, root, other)
 	// Shown once, as a project with a terminal was.
-	f.active = hs[1]
+	f.activate(hs[1])
 	step(tt)
-	f.active = hs[0]
+	f.activate(hs[0])
 	step(tt)
 	hs[1].a.post(func() { hs[1].a.alert = "Bell from zsh" })
 	step(tt)
@@ -720,7 +724,7 @@ func TestRailMarksAttention(t *testing.T) {
 	if !tt.HasText("Bell from zsh") {
 		t.Errorf("the tip does not say why: %v", tt.Texts())
 	}
-	f.active = hs[1]
+	f.activate(hs[1])
 	step(tt)
 	if hs[1].a.alert != "" {
 		t.Error("the mark stays as the project shows")
@@ -734,16 +738,16 @@ func TestRailTipsWork(t *testing.T) {
 	root, other := workspaceFixture(t), workspaceFixture(t)
 	f, hs, tt := railFixture(t, root, other)
 	// Shown once, as a project with a terminal was.
-	f.active = hs[1]
+	f.activate(hs[1])
 	step(tt)
-	f.active = hs[0]
+	f.activate(hs[0])
 	step(tt)
 	hs[1].a.post(func() {
-		hs[1].a.terms = append(hs[1].a.terms, &session{status: terminal.ProgramStatus{Records: []terminal.StatusRecord{
-			{ID: "", State: terminal.StatusWorking, App: "cargo", Message: "Building", Progress: 42},
-			{ID: "deploy", State: terminal.StatusBlocked, App: "claude", Message: "Needs approval", Progress: -1},
+		hs[1].a.terms = append(hs[1].a.terms, &session{status: termstatus.ProgramStatus{Records: []termstatus.StatusRecord{
+			{ID: "", State: termstatus.StatusWorking, App: "cargo", Message: "Building", Progress: 42},
+			{ID: "deploy", State: termstatus.StatusBlocked, App: "claude", Message: "Needs approval", Progress: -1},
 		}}})
-		hs[1].a.alert, hs[1].a.alertState = "codex: Done", terminal.StatusDone
+		hs[1].a.alert, hs[1].a.alertState = "codex: Done", termstatus.StatusDone
 	})
 	step(tt)
 	r, _ := tt.Find(filepath.Base(other))
@@ -1461,7 +1465,7 @@ func TestRailScansProjectsNotShown(t *testing.T) {
 
 // settleFixture is a window of one project with a changed file, whose
 // question about it stays open until answered.
-func settleFixture(t *testing.T) (*frame, *fakeHost, *ui.Tester) {
+func settleFixture(t *testing.T) (*frame, *fakeHost, *appTester) {
 	t.Helper()
 	root := workspaceFixture(t)
 	f, hs, tt := railFixture(t, root)

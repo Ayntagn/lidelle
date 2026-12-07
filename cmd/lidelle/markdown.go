@@ -27,6 +27,7 @@ import (
 	"lidelle/locales"
 
 	"github.com/alecthomas/chroma/v2"
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -55,9 +56,8 @@ type markdownPreview struct {
 	cache    markdownCache
 	root     string
 	measure  float32
-	measured ui.Font
-	list     ui.ListState
-	scroll   ui.ScrollState
+	list     *ui.ListElement[int, int]
+	scroll   *ui.ScrollState
 	observed uint64
 	path     string
 	pending  bool
@@ -73,12 +73,13 @@ type markdownPreview struct {
 	// passInput, when set, takes the input a diagram has no use for, as
 	// Live Preview scrolls its text and edits a block's source by it.
 	passInput func(ui.InputEvent) bool
+	passWheel func(ui.ScrollEvent) bool
 	// cellEditing, when set, edits the cells of a table in place, as Live
 	// Preview does: it reports whether the cell of row r, 0 its header,
 	// and column k is the one being edited, whose input cellInput draws.
 	// cellPress takes a press on a cell, reporting whether it did.
 	cellEditing func(r, k int) bool
-	cellInput   func(c *ui.Context, align ui.Align, size float32)
+	cellInput   func(align mygostyle.Alignment, size float32)
 	cellPress   func(r, k int, ev ui.InputEvent) bool
 	// cellMenu fills the menu of a cell, its context menu, as Live
 	// Preview's that adds and takes away rows and columns.
@@ -285,7 +286,7 @@ type markdownBlock struct {
 	// preview scrolls with as the text scrolls.
 	line int
 	// align is how the block aligns its text, as <p align="center"> does.
-	align ui.Align
+	align mygostyle.Alignment
 	// diagram is the diagram a block of Mermaid draws, or why it could not.
 	diagram *mermaidDiagram
 	// formula is the formula a block of math draws, or why it could not.
@@ -1997,98 +1998,93 @@ func (v *viewer) suspendMarkdownAssets() {
 
 // markdownSpan resolves every inline style before either a span or link is
 // built, of text size big.
-func (a *app) markdownSpan(r markdownInline, color ui.Color, size float32, blockCode bool) ui.Span {
+func (a *app) markdownSpan(r markdownInline, color mygostyle.Color, size float32, blockCode bool) ui.Span {
 	p, settings := a.pal, a.settings
-	span := ui.Span{Text: r.text, Color: color, Italic: r.italic, Strikethrough: r.strike}
+	look := editorRange{Color: color, Italic: r.italic, Strikethrough: r.strike}
+	value := r.text
+	features := ""
 	if r.code || blockCode {
-		span.Font, span.Weight, span.Features = settings.FontFamily, settings.FontWeight, strings.Join(settings.FontFeatures, ",")
+		look.Family, look.Weight, features = settings.FontFamily, settings.FontWeight, strings.Join(settings.FontFeatures, ",")
 	}
 	if r.bold {
-		span.Weight = 700
+		look.Weight = 700
 	}
 	if r.raw || r.image != "" && r.bitmap == nil {
-		span.Color = p.muted
+		look.Color = p.muted
 	}
 	if r.image != "" && r.bitmap == nil && !blockCode {
 		// A picture not shown is its alt text on a chip, as a badge.
-		span.Background, span.Radius = p.surfaceHover, 4
-		span.Text = "\u2009" + span.Text + "\u2009"
+		look.Background, look.Radius = p.surfaceHover, 4
+		value = "\u2009" + value + "\u2009"
 	}
 	if r.code {
 		if blockCode {
 			if col := p.syntax[r.kind]; col.A > 0 {
-				span.Color = col
+				look.Color = col
 			}
 		} else {
 			// Code within text is a size smaller, on a chip hugging it.
-			span.Background, span.Radius = p.surfaceHover, 4
-			span.Size = size * 0.9
-			span.Text = "\u2009" + span.Text + "\u2009"
+			look.Background, look.Radius = p.surfaceHover, 4
+			look.Size = size * 0.9
+			value = "\u2009" + value + "\u2009"
 		}
 	}
 	if r.link != "" && r.image == "" {
-		span.Color = p.accent
+		look.Color = p.accent
 		if !r.strike && !strings.HasPrefix(r.link, "#user-content-fn") {
 			// Underlined, faint, as Live Preview's links are; one struck
 			// through, under the pointer alone.
-			span.Underline, span.DecorationColor = true, p.accent.Alpha(0.4)
+			look.Underline, look.DecorationColor = true, p.accent.Alpha(0.4)
 		}
 	}
 	if r.tag {
-		span.Color, span.Background, span.Radius = p.accent, p.accent.Alpha(0.12), size*0.6
+		look.Color, look.Background, look.Radius = p.accent, p.accent.Alpha(0.12), size*0.6
 	}
 	if r.missing && r.link == "" {
-		span.Color = p.accent.Alpha(0.65)
-		span.Underline, span.DecorationColor = true, p.accent.Alpha(0.2)
+		look.Color = p.accent.Alpha(0.65)
+		look.Underline, look.DecorationColor = true, p.accent.Alpha(0.2)
 	}
 	if r.strike {
-		span.DecorationColor = span.Color
+		look.DecorationColor = look.Color
 	}
 	if r.underline && r.link == "" {
-		span.Underline, span.DecorationColor = true, span.Color
+		look.Underline, look.DecorationColor = true, look.Color
 	}
 	if r.small || r.script != 0 {
 		// Smaller, as <small> is, and <sup> and <sub> of text that has no
 		// characters raised or lowered.
-		span.Size = size * 0.85
+		look.Size = size * 0.85
 		if r.script != 0 {
-			span.Size = size * 0.75
+			look.Size = size * 0.75
 		}
 	}
 	if r.mark && !r.code {
 		// Highlighted text is on a marker's yellow, code keeping its chip.
-		span.Background, span.Radius = p.modified.Alpha(0.3), 3
+		look.Background, look.Radius = p.modified.Alpha(0.3), 3
 	}
 	if f := r.math; f != nil {
 		if f.err != "" {
 			// A formula not drawn is its source, as code is.
-			span.Font, span.Weight, span.Features = settings.FontFamily, settings.FontWeight, strings.Join(settings.FontFeatures, ",")
-			span.Color, span.Size = p.dangerFg, size*0.9
+			look.Family, look.Weight, features = settings.FontFamily, settings.FontWeight, strings.Join(settings.FontFeatures, ",")
+			look.Color, look.Size = p.dangerFg, size*0.9
+			span := editorSpan(value, look)
+			span.Style = mygostyle.Of(span.Style, mygostyle.FontFeatures(features))
 			return span
 		}
 		object := mathSpan(f, size)
-		span.Text, span.ObjectWidth, span.ObjectHeight = object.Text, object.ObjectWidth, object.ObjectHeight
+		value, look.ObjectWidth, look.ObjectHeight = object.Text, object.ObjectWidth, object.ObjectHeight
 	}
+	span := editorSpan(value, look)
+	span.Style = mygostyle.Of(span.Style, mygostyle.FontFeatures(features))
 	return span
 }
 
-// toolbarInput is the input of the buttons over a card, a diagram's or a
-// block of code's: their own, pressed and released, so that a click on
-// one does what it says rather than edit the source of the block Live
-// Preview draws the card in, which a press on the card does; a scroll
-// over them scrolls the text, as over the card.
-func (m *markdownPreview) toolbarInput(ev ui.InputEvent) bool { return m.passScroll(ev) }
-
-// passScroll hands a vertical scroll over an element of a block Live
-// Preview draws that takes its own input, as a table's cell, to the block,
-// which scrolls the text under it: what an element's handler leaves goes
-// to no handler around it. One mostly sideways stays the element's, as
-// an input scrolls its text by it.
-func (m *markdownPreview) passScroll(ev ui.InputEvent) bool {
-	if ev.Kind != ui.InputScroll || m.passInput == nil || ev.DY == 0 || max(ev.DX, -ev.DX) > max(ev.DY, -ev.DY) {
+// passScroll hands vertical motion over a rendered block to the editor.
+func (m *markdownPreview) passScroll(ev ui.ScrollEvent) bool {
+	if m == nil || m.passWheel == nil || ev.DY == 0 || max(ev.DX, -ev.DX) > max(ev.DY, -ev.DY) {
 		return false
 	}
-	return m.passInput(ev)
+	return m.passWheel(ev)
 }
 
 // markdownTableColumns measures the columns of the table whose first row
@@ -2116,7 +2112,7 @@ func (a *app) markdownTableColumns(m *markdownPreview, first int, font ui.Font) 
 			f.Family, f.Weight, f.Size = a.settings.FontFamily, a.settings.FontWeight, font.Size*0.9
 			text = "\u2009" + text + "\u2009"
 		}
-		w, _ := ui.ShapeText(text, f, 0).Size()
+		w, _ := editorTextSize(text, editorFontStyle(f), 0)
 		return w
 	})
 	m.tables[first] = cols
@@ -2178,7 +2174,7 @@ func (a *app) markdownSpacing(b markdownBlock) (top, bottom float32) {
 
 // markdownColor is the color of an alert of a kind: GitHub's for its
 // five, Obsidian's for its callouts.
-func (a *app) markdownColor(k markdownAlert) ui.Color {
+func (a *app) markdownColor(k markdownAlert) mygostyle.Color {
 	p := a.pal
 	if p.mono {
 		return p.accent
@@ -2191,9 +2187,9 @@ func (a *app) markdownColor(k markdownAlert) ui.Color {
 		k = alertNote
 	}
 	if p.dark {
-		return ui.Hex(dark[k])
+		return mygostyle.Hex(dark[k])
 	}
-	return ui.Hex(light[k])
+	return mygostyle.Hex(light[k])
 }
 
 // alertTint is how strongly an alert's color tints its lines.
@@ -2204,34 +2200,34 @@ const alertTint = 0.08
 // the app, and that of any other as typed, capitalized, as Obsidian
 // titles [!faq] "Faq".
 func markdownAlertHead(k markdownAlert, word string) (*ui.SVG, string) {
-	icon := iconInfo
+	icon := iconInfo()
 	switch k {
 	case alertTip:
-		icon = iconLightbulb
+		icon = iconLightbulb()
 	case alertImportant:
-		icon = iconMessageAlert
+		icon = iconMessageAlert()
 	case alertWarning:
-		icon = iconTriangleAlert
+		icon = iconTriangleAlert()
 	case alertCaution:
-		icon = iconOctagonAlert
+		icon = iconOctagonAlert()
 	case alertAbstract:
-		icon = iconClipboardList
+		icon = iconClipboardList()
 	case alertTodo:
-		icon = iconCircleCheck
+		icon = iconCircleCheck()
 	case alertSuccess:
-		icon = iconCheck
+		icon = iconCheck()
 	case alertQuestion:
-		icon = iconCircleHelp
+		icon = iconCircleHelp()
 	case alertFailure:
-		icon = iconX
+		icon = iconX()
 	case alertDanger:
-		icon = iconZap
+		icon = iconZap()
 	case alertBug:
-		icon = iconBug
+		icon = iconBug()
 	case alertExample:
-		icon = iconList
+		icon = iconList()
 	case alertQuote:
-		icon = iconQuote
+		icon = iconQuote()
 	}
 	switch strings.ToUpper(word) {
 	case "NOTE":
@@ -2261,12 +2257,13 @@ func markdownAlertHead(k markdownAlert, word string) (*ui.SVG, string) {
 	return icon, string(unicode.ToUpper(r)) + strings.ToLower(word[n:])
 }
 
-func (a *app) markdownText(c *ui.Context, m *markdownPreview, path string, runs []markdownInline, size float32, color ui.Color, blockCode bool, align ui.Align, hits []markdownHit) {
+func (a *app) markdownText(m *markdownPreview, path string, runs []markdownInline, size float32, color mygostyle.Color, blockCode bool, align mygostyle.Alignment, hits []markdownHit) {
+	c := ui.Current()
 	p := a.pal
-	text := ui.RichText(c).FontSize(size).LineHeight(a.settings.LineHeight).TextColor(color).DecorationColor(color).WidthPercent(100)
+	text := ui.RichText(func() {}).Style(mygostyle.FontSize(size), mygostyle.LineHeight(a.settings.LineHeight), mygostyle.TextColor(color), mygostyle.DecorationColor(color), mygostyle.Width(mygostyle.Percent(100)))
 	font := ui.Font{Family: c.Theme().Font, Size: size}
 	if blockCode {
-		text.Font(a.settings.FontFamily).FontWeight(a.settings.FontWeight).FontFeatures(a.settings.FontFeatures...)
+		text.Style(editorFontStyle(ui.Font{Family: a.settings.FontFamily, Size: size, Weight: a.settings.FontWeight, Features: strings.Join(a.settings.FontFeatures, ",")}))
 		font = ui.Font{Family: a.settings.FontFamily, Size: size, Weight: a.settings.FontWeight, Features: strings.Join(a.settings.FontFeatures, ",")}
 	}
 	external := markdownExternalEnds(runs)
@@ -2282,20 +2279,25 @@ func (a *app) markdownText(c *ui.Context, m *markdownPreview, path string, runs 
 				spans = append(spans, markdownExternalSpan(size))
 			}
 			if r.link != "" {
-				if e := a.markdownLink(c, m, path, r.link, false); e.Valid() {
-					if e.Hovered() {
-						// Its faint underline full under the pointer.
-						for i := range spans {
-							if spans[i].Underline && spans[i].DecorationThickness == 0 {
-								spans[i].DecorationColor = p.accent
+				if e := a.markdownLink(m, path, r.link, false); e.Valid() {
+					over := ui.NewSignal(false)
+					e.OnHover(func(in bool) { over.Set(in) })
+					e.Children(func() {
+						ui.Spans(func() []ui.Span {
+							if !over.Get() || r.strike || strings.HasPrefix(r.link, "#user-content-fn") {
+								return spans
 							}
-						}
-					}
-					e.Children(func() { ui.RichText(c, spans...) })
+							full := slices.Clone(spans)
+							for j := range full {
+								full[j].Style = mygostyle.Of(full[j].Style, mygostyle.DecorationColor(p.accent))
+							}
+							return full
+						})
+					})
 					continue
 				}
 			}
-			ui.RichText(c, spans...)
+			ui.Spans(spans)
 		}
 	})
 }
@@ -2327,13 +2329,13 @@ func markdownExternalSpan(size float32) ui.Span {
 type mathPlacement struct {
 	font   ui.Font
 	width  float32
-	align  ui.Align
+	align  mygostyle.Alignment
 	places []ui.Rect
 }
 
 // markdownMath draws the formulas of runs, which text shows, in the boxes
 // their spans keep for them in it, in color.
-func (a *app) markdownMath(m *markdownPreview, text ui.Element, runs []markdownInline, external []bool, font ui.Font, color ui.Color, blockCode bool, align ui.Align) {
+func (a *app) markdownMath(m *markdownPreview, text ui.Element, runs []markdownInline, external []bool, font ui.Font, color mygostyle.Color, blockCode bool, align mygostyle.Alignment) {
 	var spans []ui.Span
 	// formulas are what the objects draw, in their order: a formula, or
 	// nil for the icon after a link to the web.
@@ -2376,38 +2378,40 @@ func (a *app) markdownMath(m *markdownPreview, text ui.Element, runs []markdownI
 			}
 			// The icon after a link to the web, as Live Preview draws it.
 			is := font.Size * 0.68
-			pt.Icon(iconExternal, ui.Rect{X: r.X + at.X + font.Size*0.12, Y: r.Y + at.Y + at.H - font.Size*0.78, W: is, H: is}, accent.Alpha(0.7))
+			pt.Icon(iconExternal(), ui.Rect{X: r.X + at.X + font.Size*0.12, Y: r.Y + at.Y + at.H - font.Size*0.78, W: is, H: is}, accent.Alpha(0.7))
 		}
 	})
 }
 
 // markdownMathBlock is a formula in display style, centered, as large as
 // it is or as wide as the column, its source copied on hover.
-func (a *app) markdownMathBlock(c *ui.Context, b markdownBlock, size, width float32) {
+func (a *app) markdownMathBlock(b markdownBlock, size, width float32) {
 	p, f := a.pal, b.formula
 	// Display math is a little larger than its text, as on GitHub.
 	size *= 1.1
 	w := min(f.w*size, max(1, width))
 	h := w * (f.ascent + f.depth) / f.w
-	block := ui.Column(c.Key("math")).WidthPercent(100).AlignItems(ui.Center).Padding(size*0.25, 0)
-	over := block.Hovered()
+	block := ui.Column().Key("math").Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Align(mygostyle.Center), mygostyle.Padding(size*0.25, 0))
+	over := ui.NewSignal(false)
+	block.OnHover(func(on bool) { over.Set(on) })
 	block.Children(func() {
-		ui.Box(c).Width(w).Height(h).Label(markdownRunsText(b.runs)).Draw(func(pt *ui.Painter, r ui.Rect) { f.draw(pt, r, p.text) })
-		if over {
-			ui.Row(c).Absolute().Top(0).Right(0).Background(p.editor).Radius(4).Children(func() {
-				if a.smallButton(c, iconCopy, locales.CopyCode()) {
-					a.services.WriteClipboard(markdownRunsText(b.runs))
+		ui.Box().Style(mygostyle.Width(w), mygostyle.Height(h)).Label(markdownRunsText(b.runs)).Draw(func(pt *ui.Painter, r ui.Rect) { f.draw(pt, r, p.text) })
+		ui.Show(over, func() {
+			ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Right(0), mygostyle.Background(p.editor), mygostyle.Radius(4)).Children(func() {
+				a.smallButton(iconCopy(), locales.CopyCode()).OnClick(func() {
+					a.services.Clipboard().SetText(markdownRunsText(b.runs))
 					a.tell(note{message: locales.CopiedCode()})
-				}
+				})
 			})
-		}
+		})
 	})
 }
 
 // markdownLink is the element a link opens its destination from: a page
 // in the browser, a file in Lidelle, or a heading of the document, which
 // the preview scrolls to. Invalid for a destination that is none of them.
-func (a *app) markdownLink(c *ui.Context, m *markdownPreview, path, dest string, image bool) ui.Element {
+func (a *app) markdownLink(m *markdownPreview, path, dest string, image bool) ui.Element {
+	c := ui.Current()
 	u, err := url.Parse(dest)
 	remote := err == nil && (u.Scheme == "http" || u.Scheme == "https")
 	local, heading := "", -1
@@ -2429,16 +2433,16 @@ func (a *app) markdownLink(c *ui.Context, m *markdownPreview, path, dest string,
 	}
 	e := ui.Element{}
 	if image {
-		e = ui.Box(c).Cursor(ui.CursorPointer).Focusable()
+		e = ui.Box().Style(mygostyle.Cursor(mygostyle.CursorPointer)).Focusable()
 	} else {
-		e = ui.Link(c, "", "")
+		e = ui.Link("", "")
 	}
 	e = e.Label(locales.OpenLink(dest))
 	switch {
 	case remote:
 		return e.OnClick(func() { c.OpenURL(dest) })
 	case heading >= 0:
-		return e.OnClick(func() { m.list.ScrollTo(heading, ui.Start) })
+		return e.OnClick(func() { m.list.ScrollTo(heading, mygostyle.Start) })
 	case err == nil && u.Fragment != "" && isMarkdownPath(local):
 		return e.OnClick(func() { a.openMarkdownAt(local, u.Fragment) })
 	}
@@ -2635,7 +2639,7 @@ func markdownPlainText(n ast.Node, source []byte) string {
 	return b.String()
 }
 
-func (a *app) markdownImage(c *ui.Context, m *markdownPreview, path string, r markdownInline, width float32) {
+func (a *app) markdownImage(m *markdownPreview, path string, r markdownInline, width float32) {
 	// A <picture>'s for the theme, once it came.
 	alt := r.light
 	if a.pal.dark {
@@ -2647,10 +2651,10 @@ func (a *app) markdownImage(c *ui.Context, m *markdownPreview, path string, r ma
 	}
 	draw := func() {
 		w := min(r.w, max(1, width))
-		ui.Image(c, r.bitmap).Width(w).Height(w * r.h / r.w).Fit(ui.Contain)
+		ui.Image(func() ui.ImageSource { return r.bitmap }).Fit(ui.Contain).Style(mygostyle.Width(w), mygostyle.Height(w*r.h/r.w))
 	}
 
-	if e := a.markdownLink(c, m, path, r.link, true); e.Valid() {
+	if e := a.markdownLink(m, path, r.link, true); e.Valid() {
 		e.Children(draw)
 	} else {
 		draw()
@@ -2661,15 +2665,14 @@ func (a *app) markdownImage(c *ui.Context, m *markdownPreview, path string, r ma
 // not show, as a remote one or one missing: a card with its alt text and
 // its file's name, which opens its link, or a remote picture itself, at
 // the start of its row, or its middle.
-func (a *app) markdownNoImage(c *ui.Context, m *markdownPreview, path string, r markdownInline, size float32, align ui.Align) {
+func (a *app) markdownNoImage(m *markdownPreview, path string, r markdownInline, size float32, align mygostyle.Alignment) {
 	p := a.pal
 	card := func() {
-		ui.Row(c).AlignSelf(align).MaxWidthPercent(100).AlignItems(ui.Center).Gap(size*0.5).Padding(size*0.45, size*0.8).
-			Radius(6).Border(1, p.border).Background(p.chrome).Children(func() {
-			ui.Icon(c, iconImage).FontSize(size).TextColor(p.faint)
-			ui.Text(c, r.text).FontSize(size * 0.93).TextColor(p.muted).SingleLine().MinWidth(0)
+		ui.Row().Style(mygostyle.AlignSelf(align), mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Align(mygostyle.Center), mygostyle.Gap(size*0.5), mygostyle.Padding(size*0.45, size*0.8), mygostyle.Radius(6), mygostyle.BorderWidth(1), mygostyle.BorderColor(p.border), mygostyle.Background(p.chrome)).Children(func() {
+			ui.Icon(iconImage()).Style(mygostyle.FontSize(size), mygostyle.TextColor(p.faint))
+			ui.Text(r.text).Style(mygostyle.FontSize(size*0.93), mygostyle.TextColor(p.muted), mygostyle.SingleLine(true), mygostyle.MinWidth(0))
 			if name := filepath.Base(r.image); name != r.text && name != "." && name != "/" {
-				ui.Text(c, name).FontSize(size * 0.8).TextColor(p.faint).SingleLine().MinWidth(0).Shrink(1)
+				ui.Text(name).Style(mygostyle.FontSize(size*0.8), mygostyle.TextColor(p.faint), mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Shrink(1))
 			}
 		})
 	}
@@ -2677,8 +2680,8 @@ func (a *app) markdownNoImage(c *ui.Context, m *markdownPreview, path string, r 
 	if u, err := url.Parse(r.image); link == "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		link = r.image
 	}
-	if e := a.markdownLink(c, m, path, link, true); link != "" && e.Valid() {
-		e.AlignSelf(align).MaxWidthPercent(100).Children(card)
+	if e := a.markdownLink(m, path, link, true); link != "" && e.Valid() {
+		e.Style(mygostyle.AlignSelf(align), mygostyle.MaxWidth(mygostyle.Percent(100))).Children(card)
 		return
 	}
 	card()
@@ -2686,28 +2689,29 @@ func (a *app) markdownNoImage(c *ui.Context, m *markdownPreview, path string, r 
 
 // markdownCodeCard is a block of code on its own card, its language in the
 // corner, where a copy button shows as the pointer comes over it.
-func (a *app) markdownCodeCard(c *ui.Context, m *markdownPreview, path string, b markdownBlock, size float32, hits []markdownHit) {
+func (a *app) markdownCodeCard(m *markdownPreview, path string, b markdownBlock, size float32, hits []markdownHit) {
 	p := a.pal
-	card := ui.Column(c.Key("code")).WidthPercent(100).Padding(size*0.85, size).Background(p.chrome).Border(1, p.border).Radius(8)
-	over := card.Hovered()
+	card := ui.Column().Key("code").Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Padding(size*0.85, size), mygostyle.Background(p.chrome), mygostyle.BorderWidth(1), mygostyle.BorderColor(p.border), mygostyle.Radius(8))
+	over := ui.NewSignal(false)
+	card.OnHover(func(on bool) { over.Set(on) })
 	card.Children(func() {
-		a.markdownText(c, m, path, b.runs, size*0.93, p.text, true, ui.Start, hits)
-		if b.kind != markdownCodeBlock || !over && b.language == "" {
+		a.markdownText(m, path, b.runs, size*0.93, p.text, true, mygostyle.Start, hits)
+		if b.kind != markdownCodeBlock {
 			return
 		}
-		ui.Row(c).Absolute().Top(size * 0.4).Right(size * 0.4).Background(p.chrome).Radius(4).HandleInput(m.toolbarInput).Children(func() {
-			if !over {
-				ui.Text(c, b.language).FontSize(size*0.8).TextColor(p.faint).SingleLine().Padding(2, 6)
-				return
-			}
-			ui.Row(c).Gap(2).Children(func() {
-				if d := b.diagram; d != nil && d.err == "" && a.smallButton(c, iconImage, locales.ShowDiagram()) {
-					delete(m.sources, b.line)
-				}
-				if a.smallButton(c, iconCopy, locales.CopyCode()) {
-					a.services.WriteClipboard(markdownRunsText(b.runs))
-					a.tell(note{message: locales.CopiedCode()})
-				}
+		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(size*0.4), mygostyle.Right(size*0.4), mygostyle.Background(p.chrome), mygostyle.Radius(4)).OnScroll(m.passScroll).Children(func() {
+			ui.Show(over, func() {
+				ui.Row().Style(mygostyle.Gap(2)).Children(func() {
+					if d := b.diagram; d != nil && d.err == "" {
+						a.smallButton(iconImage(), locales.ShowDiagram()).OnClick(func() { delete(m.sources, b.line); a.changed() })
+					}
+					a.smallButton(iconCopy(), locales.CopyCode()).OnClick(func() {
+						a.services.Clipboard().SetText(markdownRunsText(b.runs))
+						a.tell(note{message: locales.CopiedCode()})
+					})
+				})
+			}, func() {
+				ui.Text(b.language).Style(mygostyle.FontSize(size*0.8), mygostyle.TextColor(p.faint), mygostyle.SingleLine(true), mygostyle.Padding(2, 6))
 			})
 		})
 	})
@@ -2716,55 +2720,52 @@ func (a *app) markdownCodeCard(c *ui.Context, m *markdownPreview, path string, b
 // markdownDiagram is the diagram a block of Mermaid draws, at its size
 // or as wide as the column, with its source and its copy on hover. It
 // opens over the window from its button, or by a double click.
-func (a *app) markdownDiagram(c *ui.Context, v *viewer, b markdownBlock, size, width float32) {
+func (a *app) markdownDiagram(v *viewer, b markdownBlock, size, width float32) {
 	m, p, d := v.markdown, a.pal, b.diagram
 	pad := size
 	w := min(d.w, max(1, width-2*pad-2))
 	h := w * d.h / d.w
-	card := ui.Column(c.Key("diagram")).WidthPercent(100).Padding(pad).Background(p.editor).Border(1, p.border).Radius(8).AlignItems(ui.Center)
-	over := card.Hovered()
+	card := ui.Column().Key("diagram").Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Padding(pad), mygostyle.Background(p.editor), mygostyle.BorderWidth(1), mygostyle.BorderColor(p.border), mygostyle.Radius(8), mygostyle.Align(mygostyle.Center))
+	over := ui.NewSignal(false)
+	card.OnHover(func(on bool) { over.Set(on) })
 	card.Children(func() {
 		// Unselectable, so that a double click opens it rather than
 		// selecting the text around it. It opens as the second click is
 		// released, as the overlay would take its press as one outside it.
-		ui.Box(c).Width(w).Height(h).Label(b.language).Draw(d.draw).Unselectable().HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerUp {
-				if ev.Button == 0 && ev.Clicks == 2 {
-					if ev.Kind == ui.InputPointerUp {
-						a.openDiagram(v, b)
-					}
-					return true // the press, to have the release
-				}
-			}
-			// The rest goes where the block it is in takes it, as its
-			// element alone has its input.
-			return m.passInput != nil && m.passInput(ev)
-		})
-		if !over {
-			return
-		}
-		ui.Row(c).Absolute().Top(size * 0.4).Right(size * 0.4).Gap(2).Background(p.editor).Radius(4).HandleInput(m.toolbarInput).Children(func() {
-			if a.smallButton(c, iconMaximize, locales.OpenDiagram()) {
+		ui.Box().Style(mygostyle.Width(w), mygostyle.Height(h)).Label(b.language).Draw(d.draw).Unselectable().OnPointer(func(ev ui.PointerEvent) {
+			if ev.Button == 0 && ev.Clicks == 2 && ev.Kind == ui.PointerRelease {
 				a.openDiagram(v, b)
+				a.changed()
+				return
 			}
-			if a.smallButton(c, iconFileCode, locales.ShowSource()) {
-				if m.sources == nil {
-					m.sources = map[int]bool{}
-				}
-				m.sources[b.line] = true
+			if m.passInput != nil && ev.Clicks < 2 {
+				m.passInput(pointerInput(ev))
 			}
-			if a.smallButton(c, iconCopy, locales.CopyCode()) {
-				a.services.WriteClipboard(markdownRunsText(b.runs))
-				a.tell(note{message: locales.CopiedCode()})
-			}
-			a.diagramButtons(c, d, v.doc, a.diagramNumber(v, b.line))
+		}).OnScroll(m.passScroll)
+		ui.Show(over, func() {
+			ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(size*0.4), mygostyle.Right(size*0.4), mygostyle.Gap(2), mygostyle.Background(p.editor), mygostyle.Radius(4)).OnScroll(m.passScroll).Children(func() {
+				a.smallButton(iconMaximize(), locales.OpenDiagram()).OnClick(func() {
+					a.openDiagram(v, b)
+				})
+				a.smallButton(iconFileCode(), locales.ShowSource()).OnClick(func() {
+					if m.sources == nil {
+						m.sources = map[int]bool{}
+					}
+					m.sources[b.line] = true
+				})
+				a.smallButton(iconCopy(), locales.CopyCode()).OnClick(func() {
+					a.services.Clipboard().SetText(markdownRunsText(b.runs))
+					a.tell(note{message: locales.CopiedCode()})
+				})
+				a.diagramButtons(d, v.doc, a.diagramNumber(v, b.line))
+			})
 		})
 	})
 }
 
 // markdownTableRow is a row of a table, its columns as wide as their
 // text asks, its body's rows striped.
-func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i int, size, width float32, font ui.Font) {
+func (a *app) markdownTableRow(m *markdownPreview, path string, i int, size, width float32, font ui.Font) {
 	b := m.blocks[i]
 	p := a.pal
 	cols := a.markdownTableColumns(m, b.table, font)
@@ -2781,30 +2782,30 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 	imageWidth := min(width, total)
 	// Let the current layout constrain the table when the preview has no bounds yet.
 	const r = 6
-	ui.Row(c).Width(total).MaxWidthPercent(100).AlignItems(ui.Stretch).Children(func() {
+	ui.Row().Style(mygostyle.Width(total), mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Align(mygostyle.Stretch)).Children(func() {
 		for k, cell := range b.cells {
 			share := 1 / float32(len(b.cells))
 			if k < len(cols) && total > 0 {
 				share = cols[k] / total
 			}
-			cellBox := ui.Column(c).WidthPercent(100*share).Padding(size*0.4, size*0.75).Border(1, p.border).BorderWidth(0, 1, 1, 0)
+			cellBox := ui.Column().Style(mygostyle.Width(mygostyle.Percent(100*share)), mygostyle.Padding(size*0.4, size*0.75), mygostyle.BorderWidth(1), mygostyle.BorderWidth(0, 1, 1, 0), mygostyle.BorderColor(p.border))
 			if k == 0 {
-				cellBox.BorderWidth(0, 1, 1, 1)
+				cellBox.Style(mygostyle.BorderWidth(0, 1, 1, 1))
 			}
 			// The first row has a border above, as a header does; a table
 			// of HTML may have none.
 			if i == b.table {
 				if k == 0 {
-					cellBox.BorderWidth(1)
+					cellBox.Style(mygostyle.BorderWidth(1))
 				} else {
-					cellBox.BorderWidth(1, 1, 1, 0)
+					cellBox.Style(mygostyle.BorderWidth(1, 1, 1, 0))
 				}
 			}
 			switch {
 			case b.kind == markdownTableHeader:
-				cellBox.Background(p.chrome)
+				cellBox.Style(mygostyle.Background(p.chrome))
 			case b.row%2 == 0:
-				cellBox.Background(p.hover)
+				cellBox.Style(mygostyle.Background(p.hover))
 			}
 			// The table's corners are round, as its cells' at them are.
 			var tl, tr, br, bl float32
@@ -2821,7 +2822,7 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 				tr, br = 0, 0
 			}
 			if tl+tr+br+bl > 0 {
-				cellBox.Radius(tl, tr, br, bl)
+				cellBox.Style(mygostyle.Radius(tl, tr, br, bl))
 			}
 			row := b.row
 			if b.kind == markdownTableHeader {
@@ -2830,18 +2831,18 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 			if m.cellPress != nil {
 				// A cell edits in place: the pointer over it is a text
 				// cursor.
-				cellBox.Cursor(ui.CursorText).HandleInput(func(ev ui.InputEvent) bool { return m.cellPress(row, k, ev) || m.passScroll(ev) })
+				cellBox.Style(mygostyle.Cursor(mygostyle.CursorText)).OnPointer(func(ev ui.PointerEvent) { m.cellPress(row, k, pointerInput(ev)) }).OnScroll(m.passScroll)
 			}
 			if m.cellMenu != nil {
 				cellBox.ContextMenu(func(menu *ui.Menu) { m.cellMenu(row, k, menu) })
 			}
-			align := ui.Start
+			align := mygostyle.Start
 			if k < len(b.aligns) {
 				switch b.aligns[k] {
 				case east.AlignCenter:
-					align = ui.Center
+					align = mygostyle.Center
 				case east.AlignRight:
-					align = ui.End
+					align = mygostyle.End
 				}
 			}
 			if m.cellEditing != nil && m.cellEditing(row, k) {
@@ -2849,13 +2850,13 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 				// that nothing moves.
 				ring := max(2, max(tl, tr, br, bl)-1)
 				cellBox.DrawOver(func(pt *ui.Painter, at ui.Rect) {
-					pt.Stroke(ui.Rect{X: at.X + 1, Y: at.Y + 1, W: at.W - 2, H: at.H - 2}, p.accent, ring, 1.5)
+					pt.Border(ui.Rect{X: at.X + 1, Y: at.Y + 1, W: at.W - 2, H: at.H - 2}, p.accent, 1.5, ring)
 				})
-				cellBox.Children(func() { m.cellInput(c, align, size) })
+				cellBox.Children(func() { m.cellInput(align, size) })
 				continue
 			}
 			cellBox.Children(func() {
-				ui.Column(c).TextAlign(align).AlignItems(align).WidthPercent(100).Children(func() {
+				ui.Column().Style(mygostyle.TextAlign(align), mygostyle.Align(align), mygostyle.Width(mygostyle.Percent(100))).Children(func() {
 					base := 0
 					for len(cell) > 0 {
 						n := 0
@@ -2863,11 +2864,11 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 							n++
 						}
 						if n > 0 {
-							a.markdownText(c, m, path, cell[:n], size, p.text, false, align, a.previewHits(m, i, k, base))
+							a.markdownText(m, path, cell[:n], size, p.text, false, align, a.previewHits(m, i, k, base))
 							base += len(markdownFindText(cell[:n]))
 						}
 						if n < len(cell) {
-							a.markdownImage(c, m, path, cell[n], imageWidth*share-size*1.5)
+							a.markdownImage(m, path, cell[n], imageWidth*share-size*1.5)
 							base += len(markdownFindRun(cell[n]))
 							n++
 						}
@@ -2879,69 +2880,143 @@ func (a *app) markdownTableRow(c *ui.Context, m *markdownPreview, path string, i
 	})
 }
 
-func (a *app) markdownView(c *ui.Context, v *viewer, name string) {
+func (a *app) markdownView(v *viewer, name string) {
+	c := ui.Current()
 	a.followMarkdown(v)
-	m, p := v.markdown, a.pal
-	size := a.settings.FontSize
-	// Measure the actual body font. The column is 120 digits wide, room
-	// for tables and images while a line of prose stays short enough to
-	// read.
-	font := ui.Font{Family: c.Theme().Font, Size: size}
-	if m.measured != font || m.measure == 0 {
-		m.measured = font
-		m.measure, _ = ui.ShapeText(strings.Repeat("0", 120), font, 0).Size()
+	m := v.markdown
+	if m.scroll == nil {
+		m.scroll = ui.NewScrollState()
 	}
-	if v.loaded && len(m.blocks) == 0 {
-		ui.Column(c.Key("markdown-empty")).Fill().Center().Background(p.editor).Label(locales.PreviewLabel(name)).Children(func() {
-			ui.Icon(c, iconFileText).FontSize(28).TextColor(p.faint)
-			ui.Text(c, locales.PreviewEmpty()).FontSize(13).TextColor(p.muted).Margin(10, 0, 0, 0)
+	font := ui.NewMemo(func() ui.Font {
+		a.uiChanges()
+		return ui.Font{Family: c.Theme().Font, Size: a.settings.FontSize}
+	})
+	size := ui.NewSignal(ui.Size{})
+	measure := ui.NewMemo(func() float32 {
+		return ui.ShapeText(strings.Repeat("0", 120), editorFontStyle(font.Get()), 0).Width
+	})
+	ui.Watch(measure.Get, func(w, _ float32) { m.measure = w })
+	width := ui.NewMemo(func() float32 {
+		return min(measure.Get(), max(1, size.Get().Width-2*textPadR))
+	})
+	ui.Watch(a.uiChanges, func(_, _ uint64) { a.followMarkdown(v) })
+	ui.Show(func() bool { a.uiChanges(); return v.loaded && len(m.blocks) == 0 }, func() {
+		p := a.pal
+		ui.Column().Key("markdown-empty").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
+			mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Background(p.editor)).
+			Label(locales.PreviewLabel(name)).Children(func() {
+			ui.Icon(iconFileText()).Style(mygostyle.FontSize(28), mygostyle.TextColor(p.faint))
+			ui.Text(locales.PreviewEmpty()).Style(mygostyle.FontSize(13), mygostyle.TextColor(p.muted), mygostyle.Margin(10, 0, 0, 0))
 		})
-		return
-	}
-	width := min(m.measure, max(1, v.pane.Bounds(c).W-2*textPadR))
-	a.syncMarkdown(c, v)
-	list := ui.List(c.Key("markdown"), &m.list, len(m.blocks)).Bind(&v.pane).TrackScroll(&m.scroll).Fill().Background(p.editor).Label(locales.PreviewLabel(name)).Padding(editorPadY*2, textPadR, editorPadY*4, textPadR).Selectable()
-	a.takeKeys(list, placeViewer, func(ev ui.InputEvent) bool {
-		m.markdownTouched(ev)
-		if ev.Kind != ui.InputKeyDown {
-			return false
+	}, func() {
+		type rowLook struct {
+			block  *markdownBlock
+			width  float32
+			font   ui.Font
+			pal    *palette
+			found  string
+			cur    int
+			folded bool
+			source bool
 		}
-		var redo bool
-		switch {
-		case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd:
-		case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd|ui.Shift, ev.Key == ui.KeyY && ev.Mods == ui.Ctrl && ui.Cmd == ui.Ctrl:
-			redo = true
-		default:
-			return false
-		}
-		a.post(func() {
-			if d := v.previewEditor(); d != nil && !m.suspended {
-				if redo {
-					d.redo()
-				} else {
-					d.undo()
+		items := ui.NewMemoFunc(func() []int {
+			a.uiChanges()
+			indices := make([]int, len(m.blocks))
+			for i := range indices {
+				indices[i] = i
+			}
+			return indices
+		}, slices.Equal)
+		list := ui.List(items, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+			ui.DynamicOn(func() rowLook {
+				a.uiChanges()
+				if i >= len(m.blocks) {
+					return rowLook{}
 				}
+				b := &m.blocks[i]
+				return rowLook{b, width.Get(), font.Get(), a.pal, m.findPattern, m.findCur, calloutHidden(v.doc, b.folds) || calloutFolded(v.doc, b.foldKey, b.fold), m.sources[b.line]}
+			}, func(look rowLook) {
+				if look.block == nil {
+					return
+				}
+				if len(m.sync.rows) != len(m.blocks) {
+					m.sync.rows = slices.Grow(m.sync.rows, max(0, len(m.blocks)-len(m.sync.rows)))[:len(m.blocks)]
+				}
+				a.markdownRow(v, i, look.width, look.font, &m.sync.rows[i])
+			})
+		})
+		m.list = list
+		list.Key("markdown").Ref(&v.pane).TrackScroll(m.scroll).Style(mygostyle.Width(mygostyle.Fill),
+			mygostyle.Height(mygostyle.Fill), mygostyle.Background(func() mygostyle.Color { a.uiChanges(); return a.pal.editor }),
+			mygostyle.Padding(editorPadY*2, textPadR, editorPadY*4, textPadR)).
+			Label(locales.PreviewLabel(name)).Selectable().
+			ObserveInput(m.markdownTouched).OnScroll(func(ev ui.ScrollEvent) bool {
+			m.sync.userAt = time.Now()
+			return list.ScrollBy(ev.DY)
+		})
+		ui.Watch(list.Size().Get, func(dim, _ ui.Size) { size.Set(dim) })
+		a.takeKeys(list.Element, placeViewer, func(ev ui.InputEvent) bool {
+			if ev.Kind != ui.InputKeyDown {
+				return false
+			}
+			redo := false
+			switch {
+			case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd:
+			case ev.Key == ui.KeyZ && ev.Mods == ui.Cmd|ui.Shift, ev.Key == ui.KeyY && ev.Mods == ui.Ctrl && ui.Cmd == ui.Ctrl:
+				redo = true
+			default:
+				return false
+			}
+			a.post(func() {
+				if d := v.previewEditor(); d != nil && !m.suspended {
+					if redo {
+						d.redo()
+					} else {
+						d.undo()
+					}
+				}
+			})
+			return true
+		})
+		type scrollPlaces struct {
+			revision        uint64
+			preview, source float32
+			width           float32
+		}
+		syncFrame := ui.OnFrame(func(ui.Frame) bool {
+			if !list.Valid() {
+				return false
+			}
+			a.syncMarkdown(v)
+			return m.sync.placing || m.sync.again
+		})
+		ui.Watch(func() scrollPlaces {
+			p := scrollPlaces{revision: a.uiChanges(), preview: m.scroll.Y(), width: width.Get()}
+			if d := a.markdownSource(v); d != nil {
+				p.source = d.vscroll.Y()
+			}
+			return p
+		}, func(_, _ scrollPlaces) { syncFrame.Start() })
+		ui.OnCleanup(func() {
+			if m.list == list {
+				m.list = nil
 			}
 		})
-		return true
-	})
-	list.Rows(func(row ui.ListRow) {
-		a.markdownRow(row.Context, v, row.Index, width, font, &m.sync.rows[row.Index])
 	})
 }
 
 // markdownRow shows block i of a preview, as its row of the list, bound to
 // bind, or as a block Live Preview shows rendered, with no bind.
-func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font ui.Font, bind *ui.Handle) {
+func (a *app) markdownRow(v *viewer, i int, width float32, font ui.Font, bind *ui.Element) {
 	m, p := v.markdown, a.pal
 	size, lh := a.settings.FontSize, a.settings.LineHeight
 	path := v.doc.path
 	b := m.blocks[i]
 	if calloutHidden(v.doc, b.folds) {
 		// In a callout folded: no room.
-		row := ui.Box(c).WidthPercent(100).Height(0)
+		row := ui.Box().Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Height(0))
 		if bind != nil {
-			row.Bind(bind)
+			row.Ref(bind)
 		}
 		return
 	}
@@ -2961,15 +3036,15 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 		// below the callout.
 		bottom, outside = size*lh*0.2, max(outside, size*lh*0.75)
 	}
-	row := ui.Row(c)
+	row := ui.Row()
 	if bind != nil {
-		row.Bind(bind)
+		row.Ref(bind)
 	}
-	row.WidthPercent(100).Justify(ui.Center).Margin(0, 0, outside, 0).Children(func() {
-		inner := ui.Row(c).WidthPercent(100).MaxWidth(m.measure).AlignItems(ui.Start).Padding(0, 0, 0, b.offset*size).Gap(size * 0.5)
+	row.Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Justify(mygostyle.Center), mygostyle.Margin(0, 0, outside, 0)).Children(func() {
+		inner := ui.Row().Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.MaxWidth(width), mygostyle.Align(mygostyle.Start), mygostyle.Padding(0, 0, 0, b.offset*size), mygostyle.Gap(size*0.5))
 		if b.alert != alertNone && b.quote >= b.alertAt {
 			// An alert is tinted its color, as Obsidian's callouts are.
-			inner.Background(a.markdownColor(b.alert).Alpha(alertTint))
+			inner.Style(mygostyle.Background(a.markdownColor(b.alert).Alpha(alertTint)))
 		}
 		inner.Children(func() {
 			// A note embedded stands after a bar of the accent, as in
@@ -2980,7 +3055,7 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 				if b.alert != alertNone && i == b.alertAt-1 {
 					bar = a.markdownColor(b.alert)
 				}
-				ui.Box(c).Width(3).AlignSelf(ui.Stretch).Background(bar).Margin(0, size*0.25, 0, 0)
+				ui.Box().Style(mygostyle.Width(3), mygostyle.AlignSelf(mygostyle.Stretch), mygostyle.Background(bar), mygostyle.Margin(0, size*0.25, 0, 0))
 			}
 			outer := min(b.embedAt, b.quote)
 			if b.embed == 0 {
@@ -3002,7 +3077,7 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 					version := v.version
 					toggle = func() { a.toggleReadingTask(v, i, version) }
 				}
-				a.markdownMarker(c, b, ms, toggle)
+				a.markdownMarker(b, ms, toggle)
 			}
 			// A note embedded as an item's text stands after its marker.
 			title := b.kind == markdownEmbedTitle
@@ -3010,7 +3085,7 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 				marker()
 			}
 			for range b.embed {
-				ui.Box(c).Width(2).AlignSelf(ui.Stretch).Background(p.accent.Alpha(0.7)).Margin(0, size, 0, 0)
+				ui.Box().Style(mygostyle.Width(2), mygostyle.AlignSelf(mygostyle.Stretch), mygostyle.Background(p.accent.Alpha(0.7)), mygostyle.Margin(0, size, 0, 0))
 			}
 			for i := outer; i < b.quote; i++ {
 				quoteBar(i)
@@ -3020,45 +3095,45 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 			}
 
 			align := b.align
-			ui.Column(c).Grow(1).MinWidth(0).Padding(top, 0, bottom, 0).TextAlign(align).Children(func() {
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Padding(top, 0, bottom, 0), mygostyle.TextAlign(align)).Children(func() {
 				switch b.kind {
 				case markdownRule:
-					ui.Box(c).Height(2).WidthPercent(100).Radius(1).Background(p.border).Margin(size*lh*0.375, 0)
+					ui.Box().Style(mygostyle.Height(2), mygostyle.Width(mygostyle.Percent(100)), mygostyle.Radius(1), mygostyle.Background(p.border), mygostyle.Margin(size*lh*0.375, 0))
 				case markdownImageBlock:
 					imageWidth := max(1, width-(b.offset+b.markerWidth)*size-float32(b.quote)*size)
 					// Pictures next to each other, as badges, wrap
 					// as words do.
-					images := ui.Row(c).WidthPercent(100).Wrap().Gap(size * 0.25)
-					images.Justify(align)
+					images := ui.Row().Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Wrap(true), mygostyle.Gap(size*0.25))
+					images.Style(mygostyle.Justify(align))
 					images.Children(func() {
 						for _, r := range b.runs {
-							a.markdownImage(c, m, path, r, imageWidth)
+							a.markdownImage(m, path, r, imageWidth)
 						}
 					})
 				case markdownCodeBlock:
 					if d := b.diagram; d != nil && d.err == "" && !m.sources[b.line] {
-						a.markdownDiagram(c, v, b, size, max(1, width-(b.offset+b.markerWidth)*size-float32(b.quote)*size))
+						a.markdownDiagram(v, b, size, max(1, width-(b.offset+b.markerWidth)*size-float32(b.quote)*size))
 						break
 					}
-					a.markdownCodeCard(c, m, path, b, size, a.previewHits(m, i, -1, 0))
+					a.markdownCodeCard(m, path, b, size, a.previewHits(m, i, -1, 0))
 					if d := b.diagram; d != nil && d.err != "" {
-						ui.Text(c, locales.MermaidCannotDraw(d.err)).FontSize(size*0.85).TextColor(p.dangerFg).Margin(size*0.4, 0, 0, 0)
+						ui.Text(locales.MermaidCannotDraw(d.err)).Style(mygostyle.FontSize(size*0.85), mygostyle.TextColor(p.dangerFg), mygostyle.Margin(size*0.4, 0, 0, 0))
 					}
 				case markdownMathBlock:
 					if f := b.formula; f != nil && f.err == "" && f.w > 0 {
-						a.markdownMathBlock(c, b, size, max(1, width-(b.offset+b.markerWidth)*size-float32(b.quote)*size))
+						a.markdownMathBlock(b, size, max(1, width-(b.offset+b.markerWidth)*size-float32(b.quote)*size))
 						break
 					}
-					a.markdownCodeCard(c, m, path, b, size, a.previewHits(m, i, -1, 0))
+					a.markdownCodeCard(m, path, b, size, a.previewHits(m, i, -1, 0))
 					if f := b.formula; f != nil {
-						ui.Text(c, locales.MathCannotDraw(f.err)).FontSize(size*0.85).TextColor(p.dangerFg).Margin(size*0.4, 0, 0, 0)
+						ui.Text(locales.MathCannotDraw(f.err)).Style(mygostyle.FontSize(size*0.85), mygostyle.TextColor(p.dangerFg), mygostyle.Margin(size*0.4, 0, 0, 0))
 					}
 				case markdownTable, markdownTableHeader:
-					a.markdownTableRow(c, m, path, i, size, width, font)
+					a.markdownTableRow(m, path, i, size, width, font)
 				case markdownEmbedTitle:
 					// The note's name, muted, which a click opens.
 					file, heading := b.file, b.heading
-					ui.Row(c).AlignItems(ui.Center).Gap(size * 0.35).Height(size * lh * 0.9).Cursor(ui.CursorPointer).Unselectable().
+					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(size*0.35), mygostyle.Height(size*lh*0.9), mygostyle.Cursor(mygostyle.CursorPointer)).Unselectable().
 						OnClick(func() {
 							if heading != "" {
 								a.openMarkdownAt(file, heading)
@@ -3067,8 +3142,8 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 							}
 						}).
 						Children(func() {
-							ui.Icon(c, iconFileText).FontSize(size * 0.85).TextColor(p.faint)
-							ui.Text(c, b.title).FontSize(size * 0.85).FontWeight(500).TextColor(p.muted).SingleLine()
+							ui.Icon(iconFileText()).Style(mygostyle.FontSize(size*0.85), mygostyle.TextColor(p.faint))
+							ui.Text(b.title).Style(mygostyle.FontSize(size*0.85), mygostyle.FontWeight(500), mygostyle.TextColor(p.muted), mygostyle.SingleLine(true))
 						})
 				case markdownAlertTitle:
 					icon, title := markdownAlertHead(b.alert, b.word)
@@ -3076,22 +3151,22 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 						title = b.title
 					}
 					col := a.markdownColor(b.alert)
-					head := ui.Row(c).AlignItems(ui.Center).Gap(size * 0.45).Height(size * lh)
+					head := ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(size*0.45), mygostyle.Height(size*lh))
 					if b.fold != 0 {
 						// A click on the title of one that folds folds it, or
 						// opens it, its chevron turning.
 						doc, key, fold := v.doc, b.foldKey, b.fold
-						head.Cursor(ui.CursorPointer).Unselectable().OnClick(func() { a.toggleCallout(doc, key, fold) })
+						head.Style(mygostyle.Cursor(mygostyle.CursorPointer)).Unselectable().OnClick(func() { a.toggleCallout(doc, key, fold) })
 					}
 					head.Children(func() {
-						ui.Icon(c, icon).FontSize(size * 1.1).TextColor(col)
-						ui.Text(c, title).FontSize(size).FontWeight(600).TextColor(col).SingleLine()
+						ui.Icon(icon).Style(mygostyle.FontSize(size*1.1), mygostyle.TextColor(col))
+						ui.Text(title).Style(mygostyle.FontSize(size), mygostyle.FontWeight(600), mygostyle.TextColor(col), mygostyle.SingleLine(true))
 						if b.fold != 0 {
-							turn, turning := calloutTurn(v.doc, b.foldKey, calloutFolded(v.doc, b.foldKey, b.fold), c.Now())
-							if turning {
-								c.AnimationFrame()
-							}
-							ui.Box(c).Size(size, size).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+							ui.Box().Style(mygostyle.Width(size), mygostyle.Height(size)).Style(mygostyle.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
+								turn, turning := calloutTurn(v.doc, b.foldKey, calloutFolded(v.doc, b.foldKey, b.fold), pt.Now())
+								if turning {
+									pt.RepaintNext()
+								}
 								drawChevron(pt, r, turn, col)
 							})
 						}
@@ -3109,33 +3184,33 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 						color = p.syntax[highlight.Heading]
 					}
 					if r := b.runs[0]; b.kind == markdownParagraph && len(b.runs) == 1 && r.image != "" && r.bitmap == nil {
-						a.markdownNoImage(c, m, path, r, size, align)
+						a.markdownNoImage(m, path, r, size, align)
 						return
 					}
 					if b.fold != 0 {
 						// A <details>' summary, after a chevron, which a
 						// click folds what it sums up by, or opens it.
 						doc, key, fold := v.doc, b.foldKey, b.fold
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Justify(align).Gap(size * 0.25).Cursor(ui.CursorPointer).Unselectable().
+						ui.Row().Style(mygostyle.Width(mygostyle.Percent(100)), mygostyle.Align(mygostyle.Start), mygostyle.Justify(align), mygostyle.Gap(size*0.25), mygostyle.Cursor(mygostyle.CursorPointer)).Unselectable().
 							OnClick(func() { a.toggleCallout(doc, key, fold) }).
 							Children(func() {
-								turn, turning := calloutTurn(doc, key, calloutFolded(doc, key, fold), c.Now())
-								if turning {
-									c.AnimationFrame()
-								}
-								ui.Box(c).Size(size, size*lh).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+								ui.Box().Style(mygostyle.Width(size), mygostyle.Height(size*lh)).Style(mygostyle.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
+									turn, turning := calloutTurn(doc, key, calloutFolded(doc, key, fold), pt.Now())
+									if turning {
+										pt.RepaintNext()
+									}
 									drawChevron(pt, r, turn, p.muted)
 								})
-								ui.Column(c).Shrink(1).MinWidth(0).Children(func() {
-									a.markdownText(c, m, path, b.runs, a.markdownSize(b), color, false, align, a.previewHits(m, i, -1, 0))
+								ui.Column().Style(mygostyle.Shrink(1), mygostyle.MinWidth(0)).Children(func() {
+									a.markdownText(m, path, b.runs, a.markdownSize(b), color, false, align, a.previewHits(m, i, -1, 0))
 								})
 							})
 						return
 					}
-					a.markdownText(c, m, path, b.runs, a.markdownSize(b), color, false, align, a.previewHits(m, i, -1, 0))
+					a.markdownText(m, path, b.runs, a.markdownSize(b), color, false, align, a.previewHits(m, i, -1, 0))
 					if b.kind == markdownHeading && b.level <= 2 {
 						// A hairline under the largest headings, as GitHub draws it.
-						ui.Box(c).Height(1).WidthPercent(100).Background(p.border).Margin(size*0.4, 0, 0, 0)
+						ui.Box().Style(mygostyle.Height(1), mygostyle.Width(mygostyle.Percent(100)), mygostyle.Background(p.border), mygostyle.Margin(size*0.4, 0, 0, 0))
 					}
 				}
 			})
@@ -3145,42 +3220,41 @@ func (a *app) markdownRow(c *ui.Context, v *viewer, i int, width float32, font u
 
 // markdownMarker is the marker of a list's item: a dot, a ring for a list
 // inside another, a task's box, or a number.
-func (a *app) markdownMarker(c *ui.Context, b markdownBlock, size float32, toggle func()) {
+func (a *app) markdownMarker(b markdownBlock, size float32, toggle func()) {
 	p, lh := a.pal, a.settings.LineHeight
 	switch b.marker {
 	case "•":
 		// A dot in the middle of the marker's room, a ring for a list
 		// inside another, as GitHub draws them.
 		d := size * 0.32
-		ui.Box(c).Width(size * b.markerWidth).Height(size * lh).AlignItems(ui.Center).Children(func() {
-			dot := ui.Box(c).Width(d).Height(d).Radius(d/2).Margin((size*lh-d)/2, 0)
+		ui.Box().Style(mygostyle.Width(size*b.markerWidth), mygostyle.Height(size*lh), mygostyle.Align(mygostyle.Center)).Children(func() {
+			dot := ui.Box().Style(mygostyle.Width(d), mygostyle.Height(d), mygostyle.Radius(d/2), mygostyle.Margin((size*lh-d)/2, 0))
 			if b.indent > 1 {
-				dot.Border(1.25, p.muted)
+				dot.Style(mygostyle.BorderWidth(1.25), mygostyle.BorderColor(p.muted))
 			} else {
-				dot.Background(p.muted)
+				dot.Style(mygostyle.Background(p.muted))
 			}
 		})
 	case "☐", "☑":
 		// A task's box, in the middle of the marker's room as a dot is,
 		// filled with the accent once done.
 		d := size * 0.9
-		ui.Box(c).Width(size * b.markerWidth).Height(size * lh).AlignItems(ui.Center).Children(func() {
-			box := ui.Box(c).Width(d).Height(d).Radius(3).Margin((size*lh-d)/2, 0).
-				Justify(ui.Center).AlignItems(ui.Center)
+		ui.Box().Style(mygostyle.Width(size*b.markerWidth), mygostyle.Height(size*lh), mygostyle.Align(mygostyle.Center)).Children(func() {
+			box := ui.Box().Style(mygostyle.Width(d), mygostyle.Height(d), mygostyle.Radius(3), mygostyle.Margin((size*lh-d)/2, 0), mygostyle.Justify(mygostyle.Center), mygostyle.Align(mygostyle.Center))
 			if toggle != nil {
 				// A click checks it, in the text too.
-				box.Cursor(ui.CursorPointer).Unselectable().OnClick(toggle)
+				box.Style(mygostyle.Cursor(mygostyle.CursorPointer)).Unselectable().OnClick(toggle)
 			}
 			if b.marker == "☑" {
-				box.Background(p.fill).Children(func() {
-					ui.Icon(c, iconCheck).FontSize(d * 0.8).TextColor(p.fillText)
+				box.Style(mygostyle.Background(p.fill)).Children(func() {
+					ui.Icon(iconCheck()).Style(mygostyle.FontSize(d*0.8), mygostyle.TextColor(p.fillText))
 				})
 			} else {
-				box.Border(1.25, p.muted)
+				box.Style(mygostyle.BorderWidth(1.25), mygostyle.BorderColor(p.muted))
 			}
 		})
 	default:
 		// A list's number stays out of what is selected and copied.
-		ui.Text(c, b.marker).Width(size * b.markerWidth).TextColor(p.muted).FontSize(size).LineHeight(lh).TextAlign(ui.End).Unselectable()
+		ui.Text(b.marker).Style(mygostyle.Width(size*b.markerWidth), mygostyle.TextColor(p.muted), mygostyle.FontSize(size), mygostyle.LineHeight(lh), mygostyle.TextAlign(mygostyle.End)).Unselectable()
 	}
 }

@@ -77,7 +77,7 @@ func TestDiffMultiOccurrencesAndClipboard(t *testing.T) {
 	hs.settle()
 	expectSpans(t, e.ed, [2]int{0, 3}, [2]int{4, 7}, [2]int{8, 11})
 	hs.command("copy")
-	if got := hs.a.services.ReadClipboard(); got != "foo\nfoo\nfoo" {
+	if got := hs.a.services.Clipboard().Text(); got != "foo\nfoo\nfoo" {
 		t.Fatalf("copied %q", got)
 	}
 	hs.a.services.WriteClipboard("x\ny\nz")
@@ -177,7 +177,7 @@ func TestDiffMultiColumnDrag(t *testing.T) {
 	y0, y1 = y0-titleBarH-tabStripH-crumbsH, y1-titleBarH-tabStripH-crumbsH
 	for _, event := range []ui.InputEvent{
 		{Kind: ui.InputPointerDown, Button: 0, Mods: ui.Shift | ui.Alt, X: x0, Y: y0},
-		{Kind: ui.InputPointerMove, Button: 0, Mods: ui.Shift | ui.Alt, X: x1, Y: y1},
+		{Kind: editorPointerMove, Button: 0, Mods: ui.Shift | ui.Alt, X: x1, Y: y1},
 		{Kind: ui.InputPointerUp, Button: 0, X: x1, Y: y1},
 	} {
 		if !hs.a.diffInput(v, event) {
@@ -209,12 +209,12 @@ func TestDiffMultiColumnDragKeepsVirtualColumn(t *testing.T) {
 	point := func(line int, col float32) (float32, float32) {
 		row := diffEditRow(v, e.f.path, line)
 		return g.textX + g.right() + col*hs.a.font.charW,
-			editorPadY + (float32(v.tops[row])+0.5)*hs.a.font.lineH - v.scroll.Y
+			editorPadY + (float32(v.tops[row])+0.5)*hs.a.font.lineH - v.scroll.Y()
 	}
 	x0, y0 := point(1, 3.3)
 	x1, y1 := point(2, 5.3)
 	hs.a.diffInput(v, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Mods: ui.Shift | ui.Alt, X: x0, Y: y0})
-	hs.a.diffInput(v, ui.InputEvent{Kind: ui.InputPointerMove, Button: 0, Mods: ui.Shift | ui.Alt, X: x1, Y: y1})
+	hs.a.diffInput(v, ui.InputEvent{Kind: editorPointerMove, Button: 0, Mods: ui.Shift | ui.Alt, X: x1, Y: y1})
 	hs.a.diffInput(v, ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: x1, Y: y1})
 	hs.settle()
 	expectSpans(t, e.ed, [2]int{12, 14})
@@ -327,7 +327,7 @@ func TestDiffMultiCompositionEndsBeforePointerChange(t *testing.T) {
 			g := hs.a.diffGeometry(v, v.split, v.viewW)
 			row := diffEditRow(v, e.f.path, 1)
 			x := g.textX + g.right() + 1.3*hs.a.font.charW
-			y := editorPadY + (float32(v.tops[row])+0.5)*hs.a.font.lineH - v.scroll.Y
+			y := editorPadY + (float32(v.tops[row])+0.5)*hs.a.font.lineH - v.scroll.Y()
 			if !hs.a.diffInput(v, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 1, Mods: tc.mods, X: x, Y: y}) {
 				t.Fatal("pointer change was not taken")
 			}
@@ -402,7 +402,7 @@ func TestDiffMultiCopyCancelsComposition(t *testing.T) {
 			hs.a.diffInput(v, ui.InputEvent{Kind: ui.InputCompose, Text: "ni"})
 			hs.settle()
 			hs.command("copy")
-			if got := hs.a.services.ReadClipboard(); got != "foo\nfoo" {
+			if got := hs.a.services.Clipboard().Text(); got != "foo\nfoo" {
 				t.Fatalf("copied %q, want both original selections", got)
 			}
 			expectText(t, e.ed, "foo\nfoo\n")
@@ -437,8 +437,8 @@ func TestDiffMultiPassivePointerKeepsComposition(t *testing.T) {
 				t.Fatal("no passive diff text row")
 			}
 			y, _ := hs.a.sideRowY(left, 1, row)
-			x := origin.X + g.textX + g.right() + hs.a.font.charW - left.scroll.X
-			y += origin.Y - left.scroll.Y + hs.a.font.lineH/2
+			x := origin.X + g.textX + g.right() + hs.a.font.charW - left.scroll.X()
+			y += origin.Y - left.scroll.Y() + hs.a.font.lineH/2
 			if event == "hover" {
 				hs.tt.Move(x, y)
 			} else {
@@ -571,7 +571,7 @@ func TestDiffMultiMiddleButtonColumnDrag(t *testing.T) {
 			y0, y1 = y0-titleBarH-tabStripH-crumbsH, y1-titleBarH-tabStripH-crumbsH
 			for _, event := range []ui.InputEvent{
 				{Kind: ui.InputPointerDown, Button: 2, Mods: mods, X: x0, Y: y0},
-				{Kind: ui.InputPointerMove, Button: 2, Mods: mods, X: x1, Y: y1},
+				{Kind: editorPointerMove, Button: 2, Mods: mods, X: x1, Y: y1},
 				{Kind: ui.InputPointerUp, Button: 2, X: x1, Y: y1},
 			} {
 				if !hs.a.diffInput(v, event) {

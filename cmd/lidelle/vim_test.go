@@ -16,6 +16,7 @@ func vimHarness(t *testing.T, name, text string) (*harness, *editor) {
 	t.Helper()
 	hs, d := editHarness(t, name, text)
 	hs.a.settings.Vim = true
+	hs.a.invalidate()
 	hs.frames()
 	return hs, d
 }
@@ -310,8 +311,8 @@ func TestVimScrolls(t *testing.T) {
 	hs, d := vimHarness(t, "a.txt", strings.Repeat("line\n", 300))
 	hs.vim("<C-d>")
 	snap := d.buf.Snapshot()
-	if l := snap.LineAt(d.sel[1]); l < 5 || d.vscroll.Y <= 0 {
-		t.Fatalf("⌃D went to line %d, scrolled to %v", l, d.vscroll.Y)
+	if l := snap.LineAt(d.sel[1]); l < 5 || d.vscroll.Y() <= 0 {
+		t.Fatalf("⌃D went to line %d, scrolled to %v", l, d.vscroll.Y())
 	}
 	hs.vim("<C-u>")
 	if l := snap.LineAt(d.sel[1]); l != 0 {
@@ -454,7 +455,7 @@ func TestVimScrollsToCursor(t *testing.T) {
 	hs.vim("150G")
 	hs.vim("zt")
 	lineH := hs.a.font.lineH
-	if top := (d.vscroll.Y - editorPadY) / lineH; top < 148 || top > 150 {
+	if top := (d.vscroll.Y() - editorPadY) / lineH; top < 148 || top > 150 {
 		t.Fatalf("zt scrolled to line %v, want 149", top)
 	}
 	hs.vim("H")
@@ -467,7 +468,7 @@ func TestVimScrollsToCursor(t *testing.T) {
 		t.Fatalf("L after zb went to line %d, want 149", l)
 	}
 	hs.vim("zz")
-	mid := d.vscroll.Y + d.vim.viewH/2
+	mid := d.vscroll.Y() + d.vim.viewH/2
 	if y := editorPadY + 149.5*lineH; y < mid-lineH || y > mid+lineH {
 		t.Fatalf("zz left the cursor at %v, the middle at %v", y, mid)
 	}
@@ -531,7 +532,7 @@ func luma(c color.RGBA) float32 {
 // them.
 func TestVimOtherLayout(t *testing.T) {
 	hs, d := vimHarness(t, "a.txt", "one two\n")
-	hs.tt.KeyAt(0, ui.KeyW)
+	hs.a.editorKey(d, ui.InputEvent{Kind: ui.InputKeyDown, Physical: ui.KeyW})
 	hs.frames()
 	expectCursor(t, d, 4)
 }

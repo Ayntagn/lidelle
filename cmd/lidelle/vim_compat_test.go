@@ -103,6 +103,7 @@ func TestVimLikeVim(t *testing.T) {
 			hs.a.vimSearch, hs.a.vimLastSub, hs.a.vimLastEx = vimSearch{}, "", ""
 			hs.tt.SetClipboard("")
 			d.selectRange(0, 0, false)
+			hs.a.invalidate()
 			hs.frames()
 			hs.vimPlay(d, c.Keys)
 			if d.vim.mode != vimNormal {

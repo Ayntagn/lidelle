@@ -76,7 +76,7 @@ func TestRecentFolderOpensInWhichWindow(t *testing.T) {
 	h := &fakeHost{others: []string{other}}
 	a := newApp(h, s, s.NewWindow())
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	if err := tt.ClickWith(ui.Cmd, "Open "+root); err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestRecentFolderCmdEnter(t *testing.T) {
 	h := &fakeHost{}
 	a := newApp(h, s, s.NewWindow())
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	label := "Open " + root
 	// Past every button of the sidebar and of START, however many it has.
@@ -135,7 +135,7 @@ func TestWelcomeMoreRecent(t *testing.T) {
 	}
 	a := newApp(&fakeHost{}, s, s.NewWindow())
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	if _, ok := tt.Find("Open " + s.Recent[6]); ok {
 		t.Fatal("the welcome page lists a seventh recent folder")
@@ -168,7 +168,7 @@ func TestOpenRecentPicker(t *testing.T) {
 	if h.recentChanges != 1 || s.Recent[0] != root {
 		t.Fatalf("opening a folder: %d changes, recent %v", h.recentChanges, s.Recent)
 	}
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	tt.Key(ui.Ctrl, ui.KeyR)
 	step(tt)

@@ -23,6 +23,7 @@ import (
 	"lidelle/internal/mon"
 	"lidelle/internal/remote"
 	"lidelle/internal/settings"
+	"lidelle/internal/termstatus"
 	"lidelle/internal/workspace"
 	"lidelle/locales"
 )
@@ -174,7 +175,8 @@ type app struct {
 	// theme or the appearance changes.
 	fade     paletteFade
 	font     codeFont
-	services ui.Services
+	services *ui.Context
+	revision *ui.Signal[uint64]
 	// diffScratch is what painting the lines of a diff fills, kept from
 	// line to line.
 	diffScratch diffLineScratch
@@ -210,10 +212,10 @@ type app struct {
 	vimLastSub  string
 	vimGlobalOn bool
 
-	// queue holds the functions other goroutines post for the main thread,
-	// which the next frame runs.
-	mu    sync.Mutex
-	queue []func()
+	// Posts are batched on the context of the window showing this project.
+	mu            sync.Mutex
+	queue         []func()
+	updatePending bool
 
 	root string
 	tree *workspace.Tree
@@ -226,7 +228,7 @@ type app struct {
 	// indexed is when the files of a remote folder were last listed,
 	// which is done again at most every remoteIndexEvery.
 	indexed  time.Time
-	files    ui.OutlineState[string]
+	files    *explorerFiles
 	explorer explorerTree
 	filter   explorerFilter
 	// crumbs is the box a folder of the breadcrumbs opens.
@@ -236,15 +238,12 @@ type app struct {
 	// explorerSel are the files and folders Shift and Cmd choose with the
 	// row chosen, by their paths, none while it is chosen alone;
 	// explorerAnchor is the one Shift chooses from.
-	explorerSel    ui.Selection[string]
+	explorerSel    *ui.Set[string]
 	explorerAnchor string
 	// filesView is the explorer's list, which focusFiles has take the
 	// keyboard as it next shows.
-	filesView  ui.Handle
+	filesView  ui.Element
 	focusFiles bool
-	// filesMenuBelow is set while the menu of the space below the files
-	// shows: chosen, its item runs wherever the pointer went to choose it.
-	filesMenuBelow bool
 	// treeSynced is the document the tree last followed, selectInTree the
 	// file it should choose once its row shows.
 	treeSynced, selectInTree string
@@ -305,8 +304,6 @@ type app struct {
 	// keyboard as the frame's columns began: a click on another's tab as
 	// they draw moves col, and the widget's input binds one control.
 	findCol *column
-	// keptTabs is keepEditors' list of the tabs it keeps, reused.
-	keptTabs []*colTab
 	// findPreview is the Markdown preview find last looked in, which
 	// shows its matches while find is open.
 	findPreview *markdownPreview
@@ -340,11 +337,8 @@ type app struct {
 	terms     []*session
 	panelTerm *session
 	nextTerm  int
-	// panelScroll measures whether the terminal chips need a scroll bar;
-	// panelLayout requests a follow-up frame when their available room or
-	// titles change, so the header can use the freshly measured overflow.
-	panelScroll ui.ScrollState
-	panelLayout panelHeaderLayout
+	// panelScroll follows the size and position of the terminal chips.
+	panelScroll *ui.ScrollState
 	// termTheme is the theme of the settings the terminals have the colors
 	// of, and termGen the plugins' generation then, as a plugin's theme
 	// may change under its name.
@@ -377,20 +371,15 @@ type app struct {
 	keyedAt time.Time
 	// builds counts the builds of the view.
 	builds int
-	// dragging is set while a tab is dragged, as the frame before found.
-	dragging, dragNow bool
+	// dragging is set while a workbench item is being dragged.
+	dragging bool
 	// rootMoveOver is set while a file or a folder of the explorer that
 	// would move into the workspace is over the space below its rows;
 	// moving holds those moving to a host, until it answers.
 	rootMoveOver bool
 	moving       map[string]bool
-	// carried is a tab of another project dragged in over the rail, until
-	// the drag ends: the frame clears it once nothing here sees the drag,
-	// dragSeen, any more. copyDrop says Alt is held, which copies a tab
-	// dropped from another project rather than moves it.
-	carried  *colTab
-	dragSeen bool
-	copyDrop bool
+	// carried is a tab from another project brought in over the rail.
+	carried *colTab
 	// middle is the tab a middle press is on, until it is let go of: the
 	// press closes it rather than shows it.
 	middle *colTab
@@ -438,10 +427,8 @@ type app struct {
 	// picksOpened counts the pickers opened, Quick Open's and the plugins':
 	// an answer asked for before one opened does not take its place.
 	picksOpened int
-	// syncOpen shows the account's panel above its part of the status
-	// bar, and tickAt is when a countdown shown repaints next.
+	// syncOpen shows the account's panel above its part of the status bar.
 	syncOpen bool
-	tickAt   time.Time
 
 	errors []string // to show as toasts
 	// fails counts the errors shown, which stop the commands of
@@ -474,7 +461,7 @@ type app struct {
 	kept *settings.Session
 	// rail builds the rail of project tabs left of the sidebar, nil for
 	// none.
-	rail func(c *ui.Context)
+	rail func()
 	// shared is the sidebar this project last shared with the others,
 	// once it has (sharedSeen).
 	shared     sidebarShare
@@ -486,7 +473,7 @@ type app struct {
 	// notification, and alertAt when work set it, for the flash its dot
 	// sends out.
 	alert      string
-	alertState terminal.StatusState
+	alertState termstatus.StatusState
 	alertAt    time.Time
 	// workDone is how far along the project's work last said it was, from
 	// 0 to 1, or -1, for its square's ring to keep as it fades out.
@@ -503,32 +490,40 @@ const (
 )
 
 func newApp(h host, s *settings.Settings, w *settings.Window) *app {
-	a := &app{host: h, settings: s, window: w, fileRow: -1}
+	a := &app{
+		host: h, settings: s, window: w, fileRow: -1,
+		revision: ui.NewSignal(uint64(0)), files: newExplorerFiles(),
+		explorerSel: ui.NewSet[string](), panelScroll: ui.NewScrollState(),
+	}
 	setHCConfig(s.Prefs)
 	w.Normalize(settings.DefaultLayout)
 	a.scm.row, a.inFiles.row = -1, -1
-	a.files.List.Selected = &a.fileRow
 	a.cols = []*column{a.newColumn()}
 	a.layout = a.rowOf(a.cols)
 	return a
 }
 
-// post runs fn on the main thread before the next frame. Safe from any
-// goroutine.
+// post runs fn on the main thread and publishes the resulting changes
+// before painting. It is safe from any goroutine.
 func (a *app) post(fn func()) {
 	a.mu.Lock()
 	a.queue = append(a.queue, fn)
-	sv := a.services
 	a.mu.Unlock()
-	sv.Invalidate()
+	a.invalidate()
 }
 
-// setServices has the app's posts and invalidations draw the frames of
-// the window sv is of, which shows it now.
-func (a *app) setServices(sv ui.Services) {
+// setServices associates pending work with the window currently showing
+// the project. A project can move between windows with work pending.
+func (a *app) setServices(c *ui.Context) {
 	a.mu.Lock()
-	a.services = sv
+	if a.services != c {
+		a.services, a.updatePending = c, false
+	}
+	hasWork := len(a.queue) != 0
 	a.mu.Unlock()
+	if hasWork {
+		a.invalidate()
+	}
 }
 
 // park keeps the place of the editors shown as the project goes out of
@@ -557,13 +552,43 @@ func (a *app) park() {
 	a.blurred = true
 }
 
-// invalidate draws a new frame, as when the highlighter has new tokens.
-// Safe from any goroutine.
+// invalidate publishes model changes on the window that owns the
+// signals. A burst of notifications needs only one posted update.
 func (a *app) invalidate() {
 	a.mu.Lock()
-	sv := a.services
+	c := a.services
+	if c == nil || a.updatePending {
+		a.mu.Unlock()
+		return
+	}
+	a.updatePending = true
 	a.mu.Unlock()
-	sv.Invalidate()
+	c.Post(func() {
+		a.mu.Lock()
+		if a.services != c {
+			a.mu.Unlock()
+			return
+		}
+		a.updatePending = false
+		a.mu.Unlock()
+		a.drain()
+		a.changed()
+	})
+}
+
+// changed publishes a main-thread edit. Components derive their own
+// keys and property values from the shared workbench model.
+func (a *app) changed() {
+	if a.revision != nil {
+		a.revision.Set(a.revision.Peek() + 1)
+	}
+}
+
+func (a *app) uiChanges() uint64 {
+	if a.revision == nil {
+		return 0
+	}
+	return a.revision.Get()
 }
 
 // drain runs the functions posted since the last frame.
@@ -643,11 +668,10 @@ func (a *app) openFolder(dir string) {
 	a.tree.OnChange = a.diskChanged
 	a.tree.IsOpen = a.explorerDirVisible
 	a.tree.Load(dir)
-	a.files = ui.OutlineState[string]{Indent: treeStep}
+	a.files = newExplorerFiles()
 	a.explorer = explorerTree{}
 	a.fileRow = -1
 	a.clearExplorerSelection()
-	a.files.List.Selected = &a.fileRow
 	a.index, a.ignored = nil, nil
 	a.indexRead.Invalidate()
 	a.ignoredRead.Invalidate()

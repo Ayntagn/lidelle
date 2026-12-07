@@ -55,8 +55,8 @@ func TestZoomPanePreservesNestedEditors(t *testing.T) {
 		t.Fatal(err)
 	}
 	hs.settle()
-	if a.zoomed != nil || left.hidden || right.hidden || left.vscroll.Y != 3200 || right.vscroll.Y != 5300 {
-		t.Fatalf("restore did not return both editor scroll offsets: left %.1f right %.1f", left.vscroll.Y, right.vscroll.Y)
+	if a.zoomed != nil || left.hidden || right.hidden || left.vscroll.Y() != 3200 || right.vscroll.Y() != 5300 {
+		t.Fatalf("restore did not return both editor scroll offsets: left %.1f right %.1f", left.vscroll.Y(), right.vscroll.Y())
 	}
 	expectSel(t, left, 2, 5)
 	if !reflect.DeepEqual(a.keptPanes(), before) || a.column() != bottom || bottom.tab() != active {
@@ -87,20 +87,20 @@ func TestZoomPaneRestoresClampedEditorScroll(t *testing.T) {
 	a.splitDown()
 	hs.settle()
 	d := a.activeEditor()
-	hs.scrollEditor(d, d.vscroll.MaxY)
-	before := d.vscroll.Y
+	hs.scrollEditor(d, d.vscroll.MaxY())
+	before := d.vscroll.Y()
 	if before <= 0 {
 		t.Fatal("the split editor is not scrolled")
 	}
 	a.run("view.zoomPane")
 	hs.settle()
-	if d.vscroll.Y >= before {
+	if d.vscroll.Y() >= before {
 		t.Fatal("zoom did not make enough room to clamp the old scroll offset")
 	}
 	a.run("view.zoomPane")
 	hs.settle()
-	if d.vscroll.Y != before {
-		t.Fatalf("scroll after restore = %v, want %v", d.vscroll.Y, before)
+	if d.vscroll.Y() != before {
+		t.Fatalf("scroll after restore = %v, want %v", d.vscroll.Y(), before)
 	}
 
 	a.run("view.zoomPane")
@@ -108,8 +108,8 @@ func TestZoomPaneRestoresClampedEditorScroll(t *testing.T) {
 	hs.scrollEditor(d, 2500)
 	a.run("view.zoomPane")
 	hs.settle()
-	if d.vscroll.Y != 2500 {
-		t.Fatalf("manual scroll while zoomed = %v, want 2500 after restore", d.vscroll.Y)
+	if d.vscroll.Y() != 2500 {
+		t.Fatalf("manual scroll while zoomed = %v, want 2500 after restore", d.vscroll.Y())
 	}
 }
 
@@ -119,18 +119,18 @@ func TestZoomPaneKeepsTheActiveTabVisible(t *testing.T) {
 	a.splitRight()
 	a.activate(col, len(col.tabs)-1, true)
 	hs.settle()
-	before := col.tabScroll.X
-	if before <= 0 || before != col.tabScroll.MaxX {
-		t.Fatalf("last tab was not fully visible in the split: scroll %v of %v", before, col.tabScroll.MaxX)
+	before := col.tabScroll.X()
+	if before <= 0 || before != col.tabScroll.MaxX() {
+		t.Fatalf("last tab was not fully visible in the split: scroll %v of %v", before, col.tabScroll.MaxX())
 	}
 	a.toggleZoomPane()
 	hs.settle()
-	if col.tabScroll.X >= before {
+	if col.tabScroll.X() >= before {
 		t.Fatal("zoom did not clamp the tab strip's scroll")
 	}
 	a.toggleZoomPane()
 	hs.settle()
-	if col.tabScroll.X != before {
-		t.Fatalf("last tab after restoring the split: scroll %v, want %v", col.tabScroll.X, before)
+	if col.tabScroll.X() != before {
+		t.Fatalf("last tab after restoring the split: scroll %v, want %v", col.tabScroll.X(), before)
 	}
 }

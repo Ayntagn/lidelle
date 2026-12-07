@@ -1,6 +1,7 @@
 package main
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -26,6 +27,7 @@ func (a *app) openDiagram(from *viewer, b markdownBlock) {
 	o := &diagramOverlay{from: from, line: b.line, view: &viewer{loaded: true}}
 	o.show(b.diagram, a.mermaidStyle())
 	a.diagram = o
+	a.invalidate()
 }
 
 // show has the overlay show d, drawn in st, fitting it again when it is
@@ -81,8 +83,11 @@ func (a *app) viewerShown(v *viewer) bool {
 	return false
 }
 
-func (a *app) diagramOverlayView(c *ui.Context) {
-	o := a.diagram
+func (a *app) diagramOverlayView() {
+	ui.DynamicOn(func() *diagramOverlay { a.uiChanges(); return a.diagram }, a.diagramOverlayContent)
+}
+
+func (a *app) diagramOverlayContent(o *diagramOverlay) {
 	if o == nil {
 		return
 	}
@@ -96,51 +101,52 @@ func (a *app) diagramOverlayView(c *ui.Context) {
 		o.show(b.diagram, a.mermaidStyle())
 	}
 	p, v := a.pal, o.view
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
+	ui.Overlay(func() {
+		back := a.dialogBack()
 		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Margin(titleBarH+8, 24, 24, 24).Radius(10).Clip(), true).
+			box := a.floating(ui.Column().Style(s.Grow(1), s.AlignSelf(s.Stretch), s.Margin(titleBarH+8, 24, 24, 24), s.Radius(10), s.Overflow(s.Clip)), true).
 				Role(ui.RoleDialog).Label(b.language)
 			box.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(2).Padding(6, 8, 6, 12).Border(1, p.border).BorderWidth(0, 0, 1, 0).Children(func() {
-					ui.Text(c, b.language).FontSize(12).TextColor(p.muted).SingleLine().Grow(1)
-					if a.smallButton(c, iconMinus, locales.CmdViewZoomOut()) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Padding(6, 8, 6, 12), s.BorderWidth(1), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.border)).Children(func() {
+					ui.Text(b.language).Style(s.FontSize(12), s.TextColor(p.muted), s.SingleLine(true), s.Grow(1))
+					a.smallButton(iconMinus(), locales.CmdViewZoomOut()).OnClick(func() {
 						v.zoomBy(-1)
-					}
-					zoom := ui.ButtonBase(c.Key("diagram-zoom")).Height(20).MinWidth(44).Padding(0, 6).Radius(4).Justify(ui.Center).AlignItems(ui.Center).
+						a.invalidate()
+					})
+					zoom := ui.ButtonBase().Key("diagram-zoom").Style(s.Height(20), s.MinWidth(44), s.Padding(0, 6), s.Radius(4), s.Justify(s.Center), s.Align(s.Center)).
 						Label(locales.FitToView()).Tooltip(locales.FitToView())
-					col := p.muted
-					if zoom.Hovered() {
-						zoom.Background(p.hover)
-						col = p.text
-					}
-					zoom.Children(func() { ui.Text(c, v.zoomPercent()).FontSize(12).TextColor(col).SingleLine() })
-					if zoom.Clicked() {
+					zoom.Style(s.Hover(s.Background(p.hover)), hoverFade)
+					zoom.Children(func() {
+						ui.Text(func() string { a.uiChanges(); return v.zoomPercent() }).Style(s.FontSize(12), s.TextColor(p.muted), s.GroupHover(s.TextColor(p.text)), s.SingleLine(true))
+					})
+					zoom.OnClick(func() {
 						v.zoomBy(0)
-					}
-					if a.smallButton(c, iconPlus, locales.CmdViewZoomIn()) {
+						a.invalidate()
+					})
+					a.smallButton(iconPlus(), locales.CmdViewZoomIn()).OnClick(func() {
 						v.zoomBy(1)
-					}
-					if a.smallButton(c, iconCopy, locales.CopyCode()) {
-						a.services.WriteClipboard(markdownRunsText(b.runs))
+						a.invalidate()
+					})
+					a.smallButton(iconCopy(), locales.CopyCode()).OnClick(func() {
+						a.services.Clipboard().SetText(markdownRunsText(b.runs))
 						a.tell(note{message: locales.CopiedCode()})
-					}
-					a.diagramButtons(c, b.diagram, o.from.doc, a.diagramNumber(o.from, b.line))
-					if a.smallButton(c, iconX, locales.CloseDiagram()) {
+					})
+					a.diagramButtons(b.diagram, o.from.doc, a.diagramNumber(o.from, b.line))
+					a.smallButton(iconX(), locales.CloseDiagram()).OnClick(func() {
 						a.diagram = nil
-					}
+					})
 				})
-				ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-					a.viewerView(c, v, b.language)
+				ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+					a.viewerView(v, b.language)
 				})
 			})
 			if !o.focused {
 				o.focused = true
 				v.pane.Focus()
 			}
-			if box.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				a.diagram = nil
-			}
+			closeView := func() { a.diagram = nil; a.changed() }
+			box.OnPressOutside(closeView)
+			back.OverlayShortcut(0, ui.KeyEscape, closeView)
 		})
 	})
 }

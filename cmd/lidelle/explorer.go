@@ -3,12 +3,38 @@ package main
 import (
 	"path/filepath"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
 	"lidelle/internal/workspace"
 	"lidelle/locales"
 )
+
+type explorerFiles struct {
+	Open    *ui.Set[string]
+	List    *ui.TreeElement[string, string]
+	model   *ui.Signal[explorerTree]
+	choice  *ui.Signal[string]
+	scroll  *ui.ScrollState
+	reveal  *ui.Signal[string]
+	paths   []string
+	indices map[string]int
+}
+
+func newExplorerFiles() *explorerFiles {
+	return &explorerFiles{
+		Open: ui.NewSet[string](), model: ui.NewSignalFunc(explorerTree{}, nil),
+		choice: ui.NewSignal(""), scroll: ui.NewScrollState(), reveal: ui.NewSignal(""),
+		indices: make(map[string]int),
+	}
+}
+
+func (f *explorerFiles) Rows() int { return len(f.paths) }
+
+func (f *explorerFiles) Item(i int) string { return f.paths[i] }
+
+func (f *explorerFiles) Depth(i int) int { return f.model.Peek().rows[f.paths[i]].depth }
 
 // explorerTree is the visible tree. A compact row keeps the last folder's
 // real path as its identity, so every file action uses that folder.
@@ -52,7 +78,7 @@ func (a *app) explorerRows() explorerTree {
 				} else if !remote.Contains(dir, a.selectInTree) || remote.Clean(a.selectInTree) == remote.Clean(dir) {
 					// A reveal waiting for a file new in a hidden folder
 					// keeps that folder open until the tree lists the file.
-					a.files.Open.Remove(dir)
+					a.files.Open.Delete(dir)
 				}
 				next := remote.Dir(dir)
 				if next == dir {
@@ -214,8 +240,8 @@ func (a *app) chainLink(path, first string) bool {
 }
 
 // linkMark marks a symbolic link after its name.
-func linkMark(c *ui.Context, p *palette) {
-	ui.Icon(c, iconLink).FontSize(11).TextColor(p.faint).Shrink(0).Tooltip(locales.SymbolicLink())
+func (a *app) linkMark() {
+	ui.Icon(iconLink()).Style(s.FontSize(11), s.TextColor(func() s.Color { a.uiChanges(); return a.pal.faint }), s.NoShrink(true)).Tooltip(locales.SymbolicLink())
 }
 
 func (a *app) explorerDirVisible(dir string) bool {

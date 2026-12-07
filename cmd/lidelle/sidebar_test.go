@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,8 +16,9 @@ func TestSidebarTitleFits(t *testing.T) {
 	whole := func(title string) {
 		t.Helper()
 		var w float32
-		ui.NewTester(func(c *ui.Context) {
-			w, _ = c.MeasureText(0, ui.Span{Text: title, Size: 11, Weight: 600})
+		newUITester(func() {
+			c := ui.Current()
+			w = c.ShapeText(title, s.Of(s.FontSize(11), s.FontWeight(600)), 0).Width
 		}, 100, 100).Frame()
 		r, ok := tt.Find(title)
 		if !ok {

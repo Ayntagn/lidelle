@@ -585,6 +585,7 @@ func (a *app) setIconTheme(id string) {
 func (a *app) themeChanged() {
 	a.settings.Changed()
 	a.host.setTheme(a.settings.Theme, a.settings.Appearance)
+	a.changed()
 }
 
 // localeCommand is the prefix of the commands that choose the language,
@@ -1017,34 +1018,39 @@ func (a *app) nativeMenuAccel(cmd command) string {
 
 // terminalFocused reports whether a terminal has the keyboard, of the
 // panel or of a tab.
-func (a *app) terminalFocused(c *ui.Context) bool {
+func (a *app) terminalFocused() bool {
 	for _, t := range a.terms {
-		if t.view.FocusWithin(c) {
+		if t.view.FocusWithin() {
 			return true
 		}
 	}
 	return false
 }
 
-// shortcuts are the keys the view takes itself.
-func (a *app) shortcuts(c *ui.Context) {
-	// ⌃R, unless a terminal has the keyboard: shells search their history
-	// with it. Vim's normal mode redoes with it.
-	if !a.terminalFocused(c) && !a.vimTakesCtrl(c) && a.viewKeyEnabled("file.openRecent", ui.Ctrl, ui.KeyR) && c.Shortcut(ui.Ctrl, ui.KeyR) {
-		a.openRecentPicker()
-	}
+// shortcuts registers commands the workbench handles in the window.
+func (a *app) shortcuts() {
+	ui.Show(func() bool {
+		a.uiChanges()
+		return !a.terminalFocused() && !a.vimTakesCtrl() && a.viewKeyEnabled("file.openRecent", ui.Ctrl, ui.KeyR)
+	}, func() {
+		ui.Shortcut(ui.Ctrl, ui.KeyR, func() { a.openRecentPicker(); a.changed() })
+	})
 	for k := ui.Key1; k <= ui.Key9; k++ {
-		// ⌃⌘1…9, Ctrl+Alt+1…9 on Windows and Linux, shows a project of
-		// the rail.
-		if mods := tabMod() | ui.Ctrl; a.settings.ProjectTabs && !a.keyBound(mods, k) && c.Shortcut(mods, k) {
-			if k == ui.Key9 {
-				a.host.showProject(-1)
-			} else {
-				a.host.showProject(int(k - ui.Key1))
-			}
-		}
+		mods := tabMod() | ui.Ctrl
+		ui.Show(func() bool {
+			a.uiChanges()
+			return a.settings.ProjectTabs && !a.keyBound(mods, k)
+		}, func() {
+			ui.Shortcut(mods, k, func() {
+				i := int(k - ui.Key1)
+				if k == ui.Key9 {
+					i = -1
+				}
+				a.host.showProject(i)
+			})
+		})
 	}
-	a.menuKeys(c)
+	a.menuKeys()
 }
 
 // showTabKey shows the tab numbered k, or the last for 9 in a shorter strip.
@@ -1104,7 +1110,7 @@ func (a *app) populateUIMenu(m *ui.Menu, items []*mygo.MenuItem) {
 		if st, ok := keymap.ParseAccel(it.Accelerator); ok {
 			item.Shortcut(st.Mods, st.Key)
 		}
-		if item.Chosen() {
+		item.OnClick(func() {
 			a.post(func() {
 				if it.Click != nil {
 					it.Click(it, nil)
@@ -1112,7 +1118,7 @@ func (a *app) populateUIMenu(m *ui.Menu, items []*mygo.MenuItem) {
 					a.handleRole(it.Role)
 				}
 			})
-		}
+		})
 	}
 }
 

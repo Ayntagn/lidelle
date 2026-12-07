@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"lidelle/internal/settings"
 )
 
@@ -26,14 +24,14 @@ func allTabNames(a *app) []string {
 
 // stepUntilRead draws frames until the active editor's file is read, as
 // it is in the background.
-func stepUntilRead(t *testing.T, a *app, tt *ui.Tester) {
+func stepUntilRead(t *testing.T, a *app, tt *appTester) {
 	t.Helper()
 	stepUntilEditorsRead(t, tt, a.activeEditor)
 }
 
 // stepUntilEditorsRead draws frames until the files of the editors given
 // are read, as they are in the background.
-func stepUntilEditorsRead(t *testing.T, tt *ui.Tester, eds ...func() *editor) {
+func stepUntilEditorsRead(t *testing.T, tt *appTester, eds ...func() *editor) {
 	t.Helper()
 	read := func() bool {
 		for _, ed := range eds {
@@ -61,7 +59,7 @@ func TestSwitchFolderSwapsSessions(t *testing.T) {
 	s := settings.Default()
 	a := newApp(&fakeHost{}, s, s.NewWindow())
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	a.openFolder(root)
 	a.openFile(filepath.Join(root, "main.go"), true)
@@ -107,7 +105,7 @@ func TestCloseFolderKeepsSession(t *testing.T) {
 	s := settings.Default()
 	a := newApp(&fakeHost{}, s, s.NewWindow())
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	a.openFolder(root)
 	a.openFile(filepath.Join(root, "go.mod"), true)
@@ -134,7 +132,7 @@ func TestClosingWindowKeepsItsTabs(t *testing.T) {
 	w := s.NewWindow()
 	a := newApp(h, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	a.openFolder(root)
 	a.openFile(filepath.Join(root, "main.go"), true)
@@ -173,7 +171,7 @@ func TestRestoresWhereTabsWere(t *testing.T) {
 	w.Expanded = []string{"internal/a", "gone"}
 	a := newApp(&fakeHost{folder: root}, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	step(tt)
 	col := a.cols[0]
 	if len(col.tabs) != 3 {
@@ -215,7 +213,7 @@ func TestRestoreRetainsLongLineFailure(t *testing.T) {
 	}, Active: 0, Weight: 1}}
 	a := newApp(&fakeHost{folder: root}, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	hs := &harness{t: t, a: a, tt: tt}
 	hs.settle()
 	if names := allTabNames(a); !slices.Equal(names, []string{"index.js.map", "main.go"}) {
@@ -239,12 +237,12 @@ func TestRestoresTheScroll(t *testing.T) {
 	}, Active: 0, Weight: 1}}
 	a := newApp(&fakeHost{folder: root}, s, w)
 	t.Cleanup(a.shutdown)
-	tt := ui.NewTester(a.view, 1200, 760)
+	tt := newUITester(a.view, 1200, 760)
 	hs := &harness{t: t, a: a, tt: tt}
 	hs.settle()
 	stepUntilEditorsRead(t, tt, func() *editor { return a.cols[0].tabs[0].ed })
 	hs.settle()
-	if y := a.cols[0].tabs[0].ed.vscroll.Y; y != 1200 {
+	if y := a.cols[0].tabs[0].ed.vscroll.Y(); y != 1200 {
 		t.Errorf("scrolled to %v", y)
 	}
 }

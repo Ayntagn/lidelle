@@ -35,48 +35,48 @@ const (
 	placeCommand
 )
 
-// takeKeys has el take the keys of the shortcuts of the file first while
-// it has the keyboard, then fn the others, as its HandleInput.
-func (a *app) takeKeys(el ui.Element, where keyPlace, fn func(ev ui.InputEvent) bool) ui.Element {
-	if el.Focused() {
-		a.keyFocus = where
-	}
-	return el.HandleInput(func(ev ui.InputEvent) bool {
+// takeKeys handles shortcuts at the focused control before window shortcuts.
+func (a *app) takeKeys(el ui.Element, where keyPlace, fn func(ui.InputEvent) bool) ui.Element {
+	return el.OnFocus(func(focused bool) {
+		if focused {
+			a.keyFocus = where
+		} else if a.keyFocus == where {
+			a.keyFocus = placeNone
+		}
+		a.invalidate()
+	}).OnKey(func(k ui.KeyEvent) bool {
+		ev := ui.InputEvent{Kind: ui.InputKeyDown, Key: k.Key, Physical: k.Physical, Code: k.Code, Mods: k.Mods, Repeat: k.Repeat}
+		return a.keyEvent(ev, where) || fn != nil && fn(ev)
+	}).OnKeyUp(func(k ui.KeyEvent) bool {
+		ev := ui.InputEvent{Kind: ui.InputKeyUp, Key: k.Key, Physical: k.Physical, Code: k.Code, Mods: k.Mods}
 		return a.keyEvent(ev, where) || fn != nil && fn(ev)
 	})
 }
 
-// keyEvent takes an input event where, when the shortcuts have its key,
-// noting the key held until it is let go.
+// keyEvent notes the shortcut consumed by a focused control.
 func (a *app) keyEvent(ev ui.InputEvent, where keyPlace) bool {
-	if !ev.Momentum {
-		a.inputActivity(ev.Time)
+	if c := a.services; c != nil {
+		a.inputActivity(c.Now())
 	}
 	if ev.Kind == ui.InputKeyUp && a.held != nil && *a.held == ev.Key {
 		a.held = nil
 		a.invalidate()
 	}
-	if a.keyInput(ev, where) {
-		if where != placeTerminal {
-			// MyGo does not send text for Command-modified keys on macOS,
-			// and AppKit may not deliver their key-up while Command is held.
-			if macKeys() && ev.Mods&ui.Super != 0 {
-				a.held = nil
-			} else {
-				k := ev.Key
-				a.held = &k
-			}
-		}
-		return true
+	if !a.keyInput(ev, where) {
+		return false
 	}
-	return false
+	if where != placeTerminal {
+		if macKeys() && ev.Mods&ui.Super != 0 {
+			a.held = nil
+		} else {
+			k := ev.Key
+			a.held = &k
+		}
+	}
+	return true
 }
 
-// textKeys has a text field take the keys of the shortcuts first.
 func (a *app) textKeys(in ui.Element) ui.Element {
-	if a.chording() {
-		in.ReadOnly(true)
-	}
 	return a.takeKeys(in, placeInput, nil)
 }
 
@@ -131,34 +131,34 @@ func (a *app) keyStroke(s keymap.Stroke, where keyPlace) bool {
 	return true
 }
 
-// windowKeys has the window take the keys of the file while the keyboard
-// is in no place that takes them itself: the first of each binding, or
-// those that go on with the chord typed.
-func (a *app) windowKeys(c *ui.Context) {
-	if a.keys == nil || a.keyFocus != placeNone || a.terminalFocused(c) {
-		return
-	}
-	ctx := a.whenContext(placeNone)
-	seen := map[keymap.Stroke]bool{}
-	for _, b := range a.keys.Bindings {
-		if b.Removal() || len(b.Keys) <= len(a.chord) || !slices.Equal(b.Keys[:len(a.chord)], a.chord) {
-			continue
+// windowKeys registers the binding strokes left to the window itself.
+func (a *app) windowKeys() {
+	ui.For(func() []keymap.Stroke {
+		a.uiChanges()
+		if a.keys == nil || a.keyFocus != placeNone || a.terminalFocused() {
+			return nil
 		}
-		s := b.Keys[len(a.chord)]
-		if seen[s] {
-			continue
+		ctx := a.whenContext(placeNone)
+		var strokes []keymap.Stroke
+		for _, b := range a.keys.Bindings {
+			if b.Removal() || len(b.Keys) <= len(a.chord) || !slices.Equal(b.Keys[:len(a.chord)], a.chord) {
+				continue
+			}
+			k := b.Keys[len(a.chord)]
+			if slices.Contains(strokes, k) {
+				continue
+			}
+			if found, more := a.keys.Lookup(append(slices.Clone(a.chord), k), ctx); found != nil || more {
+				strokes = append(strokes, k)
+			}
 		}
-		seen[s] = true
-		if found, more := a.keys.Lookup(append(slices.Clone(a.chord), s), ctx); found == nil && !more {
-			continue
-		}
-		if c.Shortcut(s.Mods, s.Key) {
-			a.keyStroke(s, placeNone)
-		}
-	}
-	if len(a.chord) > 0 && c.Shortcut(0, ui.KeyEscape) {
-		a.chord = nil
-	}
+		return strokes
+	}, func(k keymap.Stroke) keymap.Stroke { return k }, func(k keymap.Stroke) {
+		ui.Shortcut(k.Mods, k.Key, func() { a.keyStroke(k, placeNone) })
+	})
+	ui.Show(func() bool { a.uiChanges(); return len(a.chord) > 0 }, func() {
+		ui.Shortcut(0, ui.KeyEscape, func() { a.chord = nil; a.changed() })
+	})
 }
 
 // keyBound reports whether the file binds s, which Lidelle's own shortcut

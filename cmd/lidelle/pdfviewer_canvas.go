@@ -52,13 +52,13 @@ func (p *pdfViewer) paint(pt *ui.Painter, area ui.Rect, pal *palette) {
 			}
 			if mark.hit == p.hit {
 				pt.Fill(rect, pal.matchNow, 1)
-				pt.Stroke(rect, pal.matchRing, 1, 1)
+				pt.Border(rect, pal.matchRing, 1, 1)
 			} else {
 				pt.Fill(rect, pal.match, 1)
 			}
 		}
 	})
-	pt.Stroke(ui.Rect{X: paper.X - 1, Y: paper.Y - 1, W: paper.W + 2, H: paper.H + 2}, pal.border, 0, 1)
+	pt.Border(ui.Rect{X: paper.X - 1, Y: paper.Y - 1, W: paper.W + 2, H: paper.H + 2}, pal.border, 1, 0)
 }
 
 // PDFKit reports coordinates in the unrotated crop box, with Y up.
@@ -95,48 +95,54 @@ func (p *pdfViewer) zoomAt(scale float64, x, y float32) {
 }
 
 func (p *pdfViewer) input(ev ui.InputEvent) bool {
-	if !p.ready() {
+	if !p.ready() || ev.Kind != ui.InputKeyDown || ev.Mods != 0 {
 		return false
 	}
-	if ev.Kind == ui.InputKeyDown && ev.Mods == 0 {
-		switch ev.Key {
-		case ui.KeyLeft, ui.KeyPageUp:
-			p.goPage(p.page - 1)
-			return true
-		case ui.KeyRight, ui.KeyPageDown:
-			p.goPage(p.page + 1)
-			return true
-		}
-	}
-	if p.frame.picture == nil || p.frame.page != p.page {
+	switch ev.Key {
+	case ui.KeyLeft, ui.KeyPageUp:
+		p.goPage(p.page - 1)
+	case ui.KeyRight, ui.KeyPageDown:
+		p.goPage(p.page + 1)
+	default:
 		return false
 	}
-	switch ev.Kind {
-	case ui.InputZoom:
-		p.zoomAt(p.drawScale(float64(p.viewW), float64(p.viewH))*float64(ev.Scale), ev.X, ev.Y)
+	return true
+}
+
+func (p *pdfViewer) hasPicture() bool {
+	return p.ready() && p.frame.picture != nil && p.frame.page == p.page
+}
+
+func (p *pdfViewer) scroll(ev ui.ScrollEvent) bool {
+	if !p.hasPicture() {
+		return false
+	}
+	if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 && !ev.Momentum {
+		p.zoomAt(p.drawScale(float64(p.viewW), float64(p.viewH))*math.Exp(-float64(ev.DY)*0.004), ev.X, ev.Y)
 		return true
-	case ui.InputScroll:
-		if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 && !ev.Momentum {
-			p.zoomAt(p.drawScale(float64(p.viewW), float64(p.viewH))*math.Exp(-float64(ev.DY)*0.004), ev.X, ev.Y)
-			return true
-		}
-		if p.zoom > 0 {
-			p.panX -= ev.DX
-			p.panY -= ev.DY
-			return true
-		}
-	case ui.InputPointerDown:
-		if ev.Button == 0 && p.zoom > 0 {
+	}
+	if p.zoom > 0 {
+		p.panX -= ev.DX
+		p.panY -= ev.DY
+		return true
+	}
+	return false
+}
+
+func (p *pdfViewer) pointer(ev ui.PointerEvent) bool {
+	switch ev.Kind {
+	case ui.PointerPress:
+		if p.hasPicture() && ev.Button == 0 && p.zoom > 0 {
 			p.dragging, p.dragX, p.dragY = true, ev.X, ev.Y
 			return true
 		}
-	case ui.InputPointerMove:
+	case ui.PointerMove:
 		if p.dragging {
 			p.panX, p.panY = p.panX+ev.X-p.dragX, p.panY+ev.Y-p.dragY
 			p.dragX, p.dragY = ev.X, ev.Y
 			return true
 		}
-	case ui.InputPointerUp:
+	case ui.PointerRelease, ui.PointerCancel:
 		if p.dragging {
 			p.dragging = false
 			return true

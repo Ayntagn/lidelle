@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -17,12 +16,14 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
-// Backend is the Linux (GTK 3 + WebKitGTK) implementation of
+// Backend is the Linux (GTK 4 + WebKitGTK 6.0) implementation of
 // platform.Backend.
 type Backend struct {
 	h       platform.AppHandler
 	name    string
 	running bool
+	// loop is the main loop Run runs.
+	loop ptr
 
 	windows map[int]*window
 	// flyouts are the flyouts that show on Wayland, in the order they
@@ -39,6 +40,9 @@ type Backend struct {
 	frames [2]extents
 
 	appMenu *platform.Menu
+	// stores are the web contexts of sessions (session.go); schemes,
+	// below, the custom schemes registered on the default web context.
+	stores []*dataStore
 	// languages are those SetLanguages told, which the web context
 	// takes as the first web view is made (webLanguages).
 	languages    []string
@@ -47,22 +51,32 @@ type Backend struct {
 	signaled     atomic.Bool
 	quitLoops    []ptr
 	popups       []ptr // context menus being shown
+	popupOwners  []int // their items' owners
 	modals       []modal
-	trays        map[int]*tray
-	nextTray     int
-	grabs        map[int]grab    // global shortcuts on X11
-	portal       portalShortcuts // global shortcuts elsewhere
-	themeHooks   bool
-	// onX11 reports an X11 display, where windows have positions, and
-	// wmName names its window manager.
-	onX11  bool
-	wmName func(screen ptr) ptr
-	// compositorDecorates reports a Wayland compositor that decorates
-	// windows itself, whose title bar shows no buttons of GTK's (titlebar.go).
+	// dockIcon is the icon SetDockIcon gave windows without one of theirs.
+	dockIcon []byte
+	grabs    map[int]grab    // global shortcuts on X11
+	portal   portalShortcuts // global shortcuts elsewhere
+	// Whether global shortcuts go through the portal under XWayland, once
+	// asked (shortcutsThroughPortal).
+	portalAsked, portalOnX11 bool
+	themeHooks               bool
+
+	// signalable is set once Init has bound GLib and made the callbacks.
+	// A Signal before then, from a goroutine posting while the app starts,
+	// leaves the queue to the Signal Init sends as it is set.
+	signalable atomic.Bool
+	// onX11 reports an X11 display, where windows have positions (x11.go),
+	// and onWayland a Wayland one.
+	onX11, onWayland bool
+	// x11ID returns a GdkSurface's X11 window (gdk_x11_surface_get_xid).
+	x11ID func(surface ptr) ptr
+	// compositorDecorates reports a tiling Wayland compositor that
+	// decorates windows itself, and wants no buttons of GTK's (titlebar.go).
 	compositorDecorates bool
-	// announceCSD tells a Wayland compositor that a window decorates
-	// itself, so that it draws no title bar (gdk_wayland_window_announce_csd).
-	announceCSD func(window ptr)
+	// onKWin reports KWin under Wayland, which activates a layer surface
+	// that takes the keyboard on demand as it maps (layerMode).
+	onKWin bool
 
 	// What the launcher entry shows (Window.SetProgressBar, badges).
 	launcher struct {
@@ -82,7 +96,6 @@ func New() *Backend {
 		byWebView: map[ptr]*window{},
 		webViews:  map[int]*window{},
 		schemes:   map[string]bool{},
-		trays:     map[int]*tray{},
 	}
 }
 
@@ -91,7 +104,7 @@ func (b *Backend) Name() string { return "linux/webkitgtk" }
 // windowManager reports an X11 window manager, which places windows once
 // they show; Wayland compositors do not tell where windows are.
 func (b *Backend) windowManager(win ptr) bool {
-	return b.onX11 && goStr(b.wmName(gtkWidgetGetScreen(win))) != "unknown"
+	return b.onX11 && xWindowManager()
 }
 
 // IsMainThread reports whether the caller runs on the thread the process
@@ -108,124 +121,92 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	if err := load(); err != nil {
 		return err
 	}
-	if os.Getenv("WEBKIT_DISABLE_DMABUF_RENDERER") == "" {
-		// Avoid blank windows on setups where WebKitGTK's DMA-BUF renderer
-		// fails (NVIDIA, VMs, containers).
+	if disableDMABUF(opts.DMABUFRenderer, os.Getenv, "/") {
 		_ = os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 	}
-	restoreDataDirs()
-	if !gtkInitCheck(0, 0) {
+	chooseRenderer()
+	// The program is its executable, by whichever name started it, as a
+	// link in /usr/bin of another name (linux.command): GTK names the class
+	// of the windows and the app id after the program, which the desktop
+	// entry names too (StartupWMClass), and WebKitGTK the directories of
+	// the pages' data. An app that named the program itself before Run
+	// (g_set_prgname), as one does to give its windows the reverse-DNS ID
+	// of its desktop entry, keeps its name: GLib leaves the name unset until
+	// gtk_init_check sets it, so a name here is the app's own.
+	if exe, err := os.Executable(); err == nil && gGetPrgname() == 0 {
+		gSetPrgname(cs(filepath.Base(exe)))
+	}
+	if !gtkInitCheck() {
 		return errors.New("mygo: cannot open display (is DISPLAY or WAYLAND_DISPLAY set?)")
 	}
-	var x11Type func() uintptr
-	b.onX11 = bind(libGDK, &x11Type, "gdk_x11_display_get_type") && gTypeCheckInstanceIsA(gdkDisplayGetDefault(), x11Type()) &&
-		bind(libGDK, &b.wmName, "gdk_x11_screen_get_window_manager_name")
+	// Before any page loads, so that the first already has the desktop's
+	// prefers-color-scheme; Run then applies a source the app set.
+	followSystemScheme(gtkSettingsGetDefault())
+	display := gdkDisplayGetDefault()
+	var x11Type, waylandType func() uintptr
+	b.onX11 = bind(libGDK, &x11Type, "gdk_x11_display_get_type") && gTypeCheckInstanceIsA(display, x11Type()) &&
+		bind(libGDK, &b.x11ID, "gdk_x11_surface_get_xid") && loadXlib(display)
+	b.onWayland = bind(libGDK, &waylandType, "gdk_wayland_display_get_type") && gTypeCheckInstanceIsA(display, waylandType())
+	// KWin prefers them too, but it draws title bars, with buttons where
+	// KDE's layout puts GTK's. It alone offers its title bars' palette.
+	var offers func(display ptr, global *byte) bool
+	b.onKWin = b.onWayland && bind(libGDK, &offers, "gdk_wayland_display_query_registry") &&
+		offers(display, cs("org_kde_kwin_server_decoration_palette_manager"))
 	// GTK has the compositor's default decoration mode once the display is
 	// open, and decides with it which windows it decorates.
-	var waylandType func() uintptr
-	var prefersSSD func(display ptr) bool
-	onWayland := bind(libGDK, &waylandType, "gdk_wayland_display_get_type") &&
-		gTypeCheckInstanceIsA(gdkDisplayGetDefault(), waylandType())
-	b.compositorDecorates = onWayland &&
-		bind(libGDK, &prefersSSD, "gdk_wayland_display_prefers_ssd") && prefersSSD(gdkDisplayGetDefault())
-	if onWayland {
-		bind(libGDK, &b.announceCSD, "gdk_wayland_window_announce_csd")
-	}
+	b.compositorDecorates = b.onWayland && !b.onKWin && serverDecorates()
 	initCallbacks()
+	// Something may have posted while GLib was loading: dispatch it.
+	b.signalable.Store(true)
+	b.Signal()
 	return nil
-}
-
-// restoreDataDirs adds the default data folders to XDG_DATA_DIRS when
-// none of its folders has the MIME database, as the shells of snaps and
-// containers can leave it. Without that database GTK cannot load its own
-// PNG icons and aborts building a file chooser. GLib reads the variable
-// once, so this runs before GTK starts.
-func restoreDataDirs() {
-	dirs := os.Getenv("XDG_DATA_DIRS")
-	if dirs == "" || dataDirsHaveMIME(dirs) {
-		// Unset, GLib takes the defaults itself.
-		return
-	}
-	var add []string
-	for _, d := range []string{"/usr/local/share", "/usr/share"} {
-		if !dataDirsName(dirs, d) {
-			add = append(add, d)
-		}
-	}
-	if len(add) > 0 {
-		_ = os.Setenv("XDG_DATA_DIRS", dirs+":"+strings.Join(add, ":"))
-	}
-}
-
-// dataDirsHaveMIME reports whether a folder of the XDG_DATA_DIRS list
-// dirs has the MIME database.
-func dataDirsHaveMIME(dirs string) bool {
-	for _, d := range filepath.SplitList(dirs) {
-		if d == "" {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(d, "mime", "mime.cache")); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// dataDirsName reports whether the folder list dirs names dir.
-func dataDirsName(dirs, dir string) bool {
-	for _, d := range filepath.SplitList(dirs) {
-		if filepath.Clean(d) == dir {
-			return true
-		}
-	}
-	return false
 }
 
 func (b *Backend) Run() error {
 	b.running = true
 	gIdleAddFull(0, readyCallback, 0, 0)
-	gtkMain()
+	b.loop = gMainLoopNew(0, false)
+	gMainLoopRun(b.loop)
+	gMainLoopUnref(b.loop)
+	b.loop = 0
 	b.running = false
 	return nil
 }
 
 func (b *Backend) Quit() {
-	// Dialogs and popups run nested main loops, which gtk_main_quit does
-	// not end: dismiss them so gtk_main can return.
+	// Dialogs and popups run nested main loops, which quitting the main
+	// loop does not end: dismiss them so that Run can return.
 	for _, m := range b.modals {
-		if m.native {
-			gtkNativeDialogHide(m.dialog)
-		} else {
-			gtkWidgetHide(m.dialog)
-		}
+		m.dismiss()
 	}
 	for _, l := range b.quitLoops {
 		gMainLoopQuit(l)
 	}
-	if b.running {
-		gtkMainQuit()
+	if b.loop != 0 {
+		gMainLoopQuit(b.loop)
 	}
 }
 
-// modal is a dialog running its own main loop.
-type modal struct {
-	dialog ptr
-	native bool // a GtkNativeDialog, else a GtkDialog
-}
+// modal is a dialog the app waits on (runModal), which Quit dismisses.
+type modal struct{ dismiss func() }
 
-// runDialog runs a GtkDialog (native false) or a GtkNativeDialog until it
-// is answered, or dismissed by Quit.
-func (b *Backend) runDialog(d ptr, native bool) int32 {
-	b.modals = append(b.modals, modal{d, native})
+// runModal runs the main loop until done reports that a dialog was
+// answered: GTK 4's dialogs answer asynchronously, and the platform's
+// dialogs return their answer. Quit calls dismiss, which must answer the
+// dialog.
+func (b *Backend) runModal(done func() bool, dismiss func()) {
+	b.modals = append(b.modals, modal{dismiss})
 	defer func() { b.modals = b.modals[:len(b.modals)-1] }()
-	if native {
-		return gtkNativeDialogRun(d)
+	for !done() {
+		gMainContextIteration(0, true)
 	}
-	return gtkDialogRun(d)
 }
 
 func (b *Backend) Signal() {
-	if gIdleAddFull == nil || !b.signaled.CompareAndSwap(false, true) {
+	// Before Init is done, GLib may be bound and dispatchCallback still
+	// unmade: g_idle_add_full rejects a nil function, and signaled would
+	// stay set with nothing to clear it, so that no post ran again.
+	if !b.signalable.Load() || !b.signaled.CompareAndSwap(false, true) {
 		return
 	}
 	gIdleAddFull(0, dispatchCallback, 0, 0)
@@ -272,9 +253,12 @@ func initCallbacks() {
 		initFlyoutCallbacks()
 		initSurfaceCallbacks()
 		initDownloadCallbacks()
+		initAuthCallbacks()
+		initContextMenuCallbacks()
 		initMenuCallbacks()
 		initSystemCallbacks()
 		initClipboardCallbacks()
+		initWebViewCallbacks()
 	})
 }
 
@@ -288,7 +272,8 @@ func (a appController) WithActivationToken(token string, fn func()) { withActiva
 
 func (a appController) Activate() {
 	for _, w := range a.b.windows {
-		if gtkWidgetGetVisible(w.win) {
+		// A flyout's popover is no GtkWindow: it shows over its parent.
+		if !w.closed && !w.popover && gtkWidgetGetVisible(w.win) {
 			gtkWindowPresent(w.win)
 			return
 		}
@@ -297,13 +282,16 @@ func (a appController) Activate() {
 
 func (a appController) Hide() {
 	for _, w := range a.b.windows {
-		gtkWidgetHide(w.win)
+		gtkWidgetSetVisible(w.win, false)
 	}
 }
 
 func (a appController) Unhide() {
 	for _, w := range a.b.windows {
-		gtkWidgetShow(w.win)
+		if w.closed || w.popover {
+			continue // a flyout shows by showFlyout, where it is placed
+		}
+		gtkWidgetSetVisible(w.win, true)
 	}
 }
 
@@ -312,7 +300,7 @@ func (a appController) IsHidden() bool { return false }
 // IsActive reports whether a window of the app has the keyboard.
 func (a appController) IsActive() bool {
 	for _, w := range a.b.windows {
-		if !w.closed && gtkWindowIsActive(w.win) {
+		if !w.closed && w.isActive() {
 			return true
 		}
 	}
@@ -328,27 +316,33 @@ func (a appController) Badge() string { return a.b.launcher.badge }
 
 func (a appController) Bounce(critical bool) int {
 	for _, w := range a.b.windows {
-		gtkWindowSetUrgencyHint(w.win, true)
+		w.setUrgent(true)
 	}
 	return 1
 }
 
 func (a appController) CancelBounce(int) {
 	for _, w := range a.b.windows {
-		gtkWindowSetUrgencyHint(w.win, false)
+		w.setUrgent(false)
 	}
 }
 
 // SetDockMenu does nothing: there is no Dock.
 func (a appController) SetDockMenu(*platform.Menu) {}
 
+// SetDockIcon gives windows the icon on X11 (_NET_WM_ICON), those that
+// have none of their own. GTK 4 names windows' icons from the icon theme
+// alone, and Wayland compositors take them from the desktop entry.
 func (a appController) SetDockIcon(png []byte) error {
-	pix, err := pixbufFromPNG(png)
-	if err != nil {
+	if _, err := pixbufFromPNG(png); err != nil {
 		return err
 	}
-	defer gObjectUnref(pix)
-	gtkWindowSetDefaultIcon(pix)
+	a.b.dockIcon = png
+	for _, w := range a.b.windows {
+		if w.icon == nil {
+			w.applyIcon(png)
+		}
+	}
 	return nil
 }
 
@@ -362,27 +356,30 @@ func (a appController) ShowAboutPanel(o platform.AboutPanelOptions) {
 	gtkAboutDialogSetVersion(d, optCS(version))
 	gtkAboutDialogSetCopyright(d, optCS(o.Copyright))
 	gtkAboutDialogSetComments(d, optCS(o.Credits))
-	a.b.runDialog(d, false)
-	gtkWidgetDestroy(d)
+	gtkWindowSetHideOnClose(d, false)
+	closed := false
+	key := connectFunc(d, "destroy", func(ptr) { closed = true })
+	defer handlers.drop(key)
+	gtkWindowPresent(d)
+	a.b.runModal(func() bool { return closed }, func() { gtkWindowDestroy(d) })
 }
 
 func (a appController) Package() (platform.PackageInfo, bool) { return platform.PackageInfo{}, false }
 
-func (a appController) ClearBrowsingData(done func(error)) {
+func (a appController) ClearBrowsingData(store platform.DataStore, types platform.SiteData, done func(error)) {
 	// Web views of earlier runs kept their data on disk: WebKitGTK clears
 	// it, loaded for that when no window has shown a web page yet.
 	if webKit() != nil {
 		done(nil) // no web view kept any data
 		return
 	}
-	const all = 1<<14 - 1 // WEBKIT_WEBSITE_DATA_ALL
-	manager := webkitWebContextGetWebsiteDataManager(webkitWebContextGetDefault())
+	manager := webkitNetworkSessionGetWebsiteDataManager(networkSession(store))
 	id := pending.add(func(source, res ptr) {
 		var gerr ptr
 		webkitWebsiteDataManagerClearFinish(source, res, &gerr)
 		done(gErr(gerr))
 	})
-	webkitWebsiteDataManagerClear(manager, all, 0, 0, cbAsyncReady, id)
+	webkitWebsiteDataManagerClear(manager, websiteDataTypes(types), 0, 0, cbAsyncReady, id)
 }
 
 func (a appController) AddRecentDocument(path string) error {

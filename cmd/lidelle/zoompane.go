@@ -13,6 +13,8 @@ func (a *app) toggleZoomPane() { a.zoomPane(a.column()) }
 type zoomScroll struct {
 	editor *editor
 	x, y   float32
+	tab    *colTab
+	tabX   float32
 }
 
 func (a *app) zoomPane(col *column) {
@@ -28,9 +30,13 @@ func (a *app) zoomPane(col *column) {
 	}
 	a.col, a.zoomed = at, col
 	a.find.stale = true
+	a.zoomScroll = zoomScroll{tab: col.tab()}
+	if col.tabScroll != nil {
+		a.zoomScroll.tabX = col.tabScroll.X()
+	}
 	if tab := col.tab(); tab != nil && tab.ed != nil && tab.ed.preview == nil {
 		d := tab.ed
-		a.zoomScroll = zoomScroll{editor: d, x: d.hscroll.X, y: d.vscroll.Y}
+		a.zoomScroll.editor, a.zoomScroll.x, a.zoomScroll.y = d, d.hscroll.X(), d.vscroll.Y()
 	}
 	for _, other := range a.cols {
 		if other == col {
@@ -48,16 +54,15 @@ func (a *app) zoomPane(col *column) {
 }
 
 func (a *app) restoreZoomPane() {
-	if a.zoomed != nil {
-		// The wider strip may have scrolled back while zoomed.
-		a.zoomed.revealed = 0
-	}
 	s := a.zoomScroll
+	if col := a.zoomed; col != nil && col.tabScroll != nil && col.tab() == s.tab {
+		col.tabScroll.ScrollTo(restoreZoomOffset(col.tabScroll.X(), col.tabScroll.MaxX(), s.tabX), 0)
+	}
 	a.zoomed, a.zoomScroll = nil, zoomScroll{}
-	if d := s.editor; d != nil {
-		d.hscroll.X = restoreZoomOffset(d.hscroll.X, d.hscroll.MaxX, s.x)
-		if y := restoreZoomOffset(d.vscroll.Y, d.vscroll.MaxY, s.y); y != d.vscroll.Y {
-			d.vscroll.Y = y
+	if d := s.editor; d != nil && d.hscroll != nil && d.vscroll != nil {
+		d.hscroll.ScrollTo(restoreZoomOffset(d.hscroll.X(), d.hscroll.MaxX(), s.x), 0)
+		if y := restoreZoomOffset(d.vscroll.Y(), d.vscroll.MaxY(), s.y); y != d.vscroll.Y() {
+			d.vscroll.ScrollTo(0, y)
 			if d.hidden {
 				d.hiddenY, d.hiddenPlaced = y, false
 			}
@@ -74,17 +79,21 @@ func restoreZoomOffset(current, limit, previous float32) float32 {
 	return current
 }
 
-func (a *app) zoomPaneButton(c *ui.Context, col *column) {
-	if len(a.cols) < 2 {
-		return
-	}
-	icon, label := iconMaximize, locales.CmdViewZoomPane()
-	if a.zoomed == col {
-		icon, label = iconMinimize, locales.RestorePane()
-	}
-	if a.iconButton(c.Key("zoom-pane"), icon, a.withKey(label, "view.zoomPane"), a.zoomed == col).Clicked() {
-		a.post(func() { a.zoomPane(col) })
-	}
+func (a *app) zoomPaneButton(col *column) {
+	ui.Show(func() bool {
+		a.uiChanges()
+		return len(a.cols) > 1
+	}, func() {
+		ui.DynamicOn(func() bool { a.uiChanges(); return a.zoomed == col }, func(zoomed bool) {
+			icon, label := iconMaximize(), locales.CmdViewZoomPane()
+			if zoomed {
+				icon, label = iconMinimize(), locales.RestorePane()
+			}
+			a.iconButton(icon, a.withKey(label, "view.zoomPane"), zoomed).OnClick(func() {
+				a.post(func() { a.zoomPane(col) })
+			})
+		})
+	})
 }
 
 // projectedChild returns the child to draw on the path to the zoomed

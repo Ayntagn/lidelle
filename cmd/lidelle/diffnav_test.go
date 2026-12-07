@@ -191,7 +191,7 @@ func TestDiffFileNavigationSaysAtTheEnds(t *testing.T) {
 	os.WriteFile(hs.path("b.txt"), []byte("four\n6\nsix\n"), 0o644)
 	v := diffNavOf(t, hs)
 	v.cursor = -1
-	v.scroll.Y = 0
+	v.scroll.ScrollTo(v.scroll.X(), 0)
 	// To the next file, and at the last file it says so, and jumps no
 	// further.
 	v.stepFile(1)

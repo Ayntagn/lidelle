@@ -210,7 +210,7 @@ func TestLockedColumnSessionRoundTrip(t *testing.T) {
 	}
 	b := newApp(hs.h, a.settings, w)
 	t.Cleanup(b.shutdown)
-	tb := ui.NewTester(b.view, 1200, 760)
+	tb := newUITester(b.view, 1200, 760)
 	step(tb)
 	step(tb)
 	if len(b.cols) != 3 || !b.cols[2].locked || b.cols[2].tab().path() != hs.path("README.md") || b.cols[2].weight != 3 {
@@ -242,7 +242,7 @@ func TestLockedColumnRestoresEmptyWorkspace(t *testing.T) {
 		w.Column = 1
 		b := newApp(hs.h, a.settings, w)
 		t.Cleanup(b.shutdown)
-		tb := ui.NewTester(b.view, 1200, 760)
+		tb := newUITester(b.view, 1200, 760)
 		step(tb)
 		step(tb)
 		if len(b.cols) != 2 || b.cols[0].tab() != nil || b.cols[0].weight != 2 || !b.cols[1].locked || b.cols[1].weight != 3 {
@@ -266,7 +266,7 @@ func TestLockedColumnRestoresFileTargetAfterCleanup(t *testing.T) {
 			w.Column, w.FileColumn = 2, savedTarget
 			a := newApp(&fakeHost{}, s, w)
 			t.Cleanup(a.shutdown)
-			tt := ui.NewTester(a.view, 1200, 760)
+			tt := newUITester(a.view, 1200, 760)
 			step(tt)
 			step(tt)
 			if len(a.cols) != 2 || a.column() != a.cols[1] || a.fileCol != a.cols[0] || a.fileCol.locked {

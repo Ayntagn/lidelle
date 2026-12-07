@@ -1,130 +1,130 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
 )
 
-// occludedSurface is a testSurface that can be out of sight, counting the
-// frames it is asked for.
-type occludedSurface struct {
-	testSurface
-	occluded  bool
-	requested int
+// occludedGPU is a GPU renderer that hears whether its window shows, as
+// Metal's does.
+type occludedGPU struct{ told []bool }
+
+func (g *occludedGPU) Render(*scene.Scene) error { return nil }
+func (g *occludedGPU) Release()                  {}
+func (g *occludedGPU) SetOccluded(on bool)       { g.told = append(g.told, on) }
+
+// occludableSurface is a surface that tells whether any of it shows.
+type occludableSurface struct {
+	platform.Surface
+	occluded bool
 }
 
-func (s *occludedSurface) Occluded() bool { return s.occluded }
-func (s *occludedSurface) RequestFrame()  { s.requested++ }
-
-// occludedHost is a window host on an occludedSurface, showing count, with
-// the number of views built and of times the window was ready to show.
-type occludedHost struct {
-	*windowHost
-	s                    *occludedSurface
-	count, builds, ready int
+func (s *occludableSurface) Occluded() bool { return s.occluded }
+func (s *occludableSurface) RequestFrame()  {}
+func (s *occludableSurface) Native() platform.SurfaceNative {
+	return platform.SurfaceNative{HWND: 1}
 }
 
-func newOccludedHost(t *testing.T, occluded bool) *occludedHost {
-	t.Setenv("MYGO_GPU", "0")
-	o := &occludedHost{s: &occludedSurface{occluded: occluded}}
-	o.windowHost = &windowHost{conn: &surface.Conn{
-		Surface: o.s,
-		Ready:   func() { o.ready++ },
-		Post:    func(f func()) { f() },
-	}}
-	o.rt = newRuntime(func(c *context) {
-		o.builds++
-		coreTextf(c, "%d", o.count)
-	}, o.windowHost)
-	return o
-}
+// TestGPUToldOccluded checks that the GPU renderer hears when nothing of
+// the window shows any more and when some of it shows again, and one made
+// while none shows hears it as it is made, so that Metal's gives back its
+// drawables, each as large as the window, for windows out of sight
+// (#2040).
+func TestGPUToldOccluded(t *testing.T) {
+	t.Setenv("MYGO_GPU", "")
+	var made []*occludedGPU
+	newGPU = func(platform.SurfaceNative) (gpuRenderer, error) {
+		g := &occludedGPU{}
+		made = append(made, g)
+		return g, nil
+	}
+	t.Cleanup(func() { newGPU = newGPURenderer })
+	s := &occludableSurface{}
+	// Shown, after its first frame.
+	h := &windowHost{conn: &surface.Conn{Surface: s}, shown: true, last: &scene.Scene{}}
+	h.e = newEngine(h)
+	h.makeGPU()
+	if len(made) != 1 || !slices.Equal(made[0].told, []bool{false}) {
+		t.Fatalf("made: %d renderers, the first told %v", len(made), made[0].told)
+	}
+	g := made[0]
+	s.occluded = true
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceHidden})
+	s.occluded = false
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceShown})
+	if want := []bool{false, true, false}; !slices.Equal(g.told, want) {
+		t.Errorf("hidden then shown: told %v, want %v", g.told, want)
+	}
 
-func (o *occludedHost) frame() { o.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame}) }
-
-func (o *occludedHost) shows() string {
-	if len(o.rt.labels) == 0 {
-		return ""
-	}
-	return o.rt.labels[0].text
-}
-
-// TestCaptureBuildsHeldFrame checks that capturing a window out of sight
-// shows what changed since its last frame, which waited for it to show;
-// the window then waits again, and draws once it shows.
-func TestCaptureBuildsHeldFrame(t *testing.T) {
-	o := newOccludedHost(t, false)
-	o.frame()
-	o.s.occluded = true
-	o.count = 1
-	o.rt.changed()
-	o.frame()
-	if o.builds != 1 || !o.rt.held {
-		t.Fatalf("a change out of sight: %d builds, held %v", o.builds, o.rt.held)
-	}
-	if w, h, pix := o.capture(); w == 0 || h == 0 || len(pix) == 0 || o.builds != 2 || o.shows() != "1" {
-		t.Fatalf("captured %dx%d after %d builds, showing %q: the change not built", w, h, o.builds, o.shows())
-	}
-	// The surface's frame the capture asked for waits for the window.
-	o.frame()
-	if o.builds != 2 || !o.rt.held {
-		t.Fatalf("after the capture, out of sight: %d builds, held %v", o.builds, o.rt.held)
-	}
-	o.s.occluded = false
-	asked := o.s.requested
-	o.event(platform.SurfaceEvent{Kind: platform.SurfaceShown})
-	if o.s.requested == asked {
-		t.Fatal("shown again, it asked for no frame")
+	// The renderer made again while the window is out of sight, as after
+	// the GPU went away, hears it at once.
+	s.occluded = true
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceHidden})
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
+	h.makeGPU()
+	if len(made) != 2 || !slices.Equal(made[1].told, []bool{true}) {
+		t.Errorf("made out of sight: %d renderers, the last told %v", len(made), made[len(made)-1].told)
 	}
 }
 
-// TestHiddenWindowShowsAfterCapture checks that a window made hidden,
-// which is out of sight until shown, still draws its first frame to its
-// surface, and so becomes ready to show, though a capture built a frame
-// first: OnReadyToShow(w.Show) shows such windows.
-func TestHiddenWindowShowsAfterCapture(t *testing.T) {
-	o := newOccludedHost(t, true)
-	o.capture()
-	o.frame()
-	if o.ready != 1 {
-		t.Fatalf("ready to show %d times after its first frame on the surface (%d builds)", o.ready, o.builds)
-	}
+// deferringGPU is a GPU renderer whose frames draw nothing while defer
+// is set, as Vulkan's does while GTK holds every DMA-BUF.
+type deferringGPU struct {
+	defer_   bool
+	rendered []*scene.Scene
 }
 
-// TestOccludedHoldsWithAccessibility checks that a window out of sight
-// holds its frames though assistive technology once read it, as utilities
-// reading every window's accessibility do; and that it builds the frame
-// waiting when assistive technology turns on, so that it reads what the
-// window shows now.
-func TestOccludedHoldsWithAccessibility(t *testing.T) {
-	o := newOccludedHost(t, false)
-	o.frame()
-	o.event(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	o.frame()
-	built := o.builds
-	o.s.occluded = true
-	o.count = 1
-	o.rt.changed()
-	o.frame()
-	if o.builds != built || !o.rt.held {
-		t.Fatalf("a change out of sight, accessibility on: built %d more, held %v", o.builds-built, o.rt.held)
-	}
+func (g *deferringGPU) Render(s *scene.Scene) error {
+	g.rendered = append(g.rendered, s)
+	return nil
+}
+func (g *deferringGPU) Release()       {}
+func (g *deferringGPU) Deferred() bool { return g.defer_ }
 
-	// Assistive technology turning on while a frame waits.
-	o = newOccludedHost(t, false)
-	o.frame()
-	o.s.occluded = true
-	o.count = 1
-	o.rt.changed()
-	o.frame()
-	asked := o.s.requested
-	o.event(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	if o.s.requested == asked {
-		t.Fatal("accessibility on while a frame waits: no frame asked for")
+// sizedSurface is a surface of a size, that counts the frames asked for.
+type sizedSurface struct {
+	platform.Surface
+	asked int
+}
+
+func (s *sizedSurface) Size() (float64, float64, float64) { return 40, 30, 1 }
+func (s *sizedSurface) RequestFrame()                     { s.asked++ }
+func (s *sizedSurface) Native() platform.SurfaceNative {
+	return platform.SurfaceNative{HWND: 1}
+}
+
+// TestDeferredFrameDrawsAgain checks that a frame the GPU renderer
+// deferred, drawing nothing, renders again in the next frame the surface
+// sends, though nothing changed since, and only then.
+func TestDeferredFrameDrawsAgain(t *testing.T) {
+	t.Setenv("MYGO_GPU", "")
+	g := &deferringGPU{defer_: true}
+	newGPU = func(platform.SurfaceNative) (gpuRenderer, error) { return g, nil }
+	t.Cleanup(func() { newGPU = newGPURenderer })
+	s := &sizedSurface{}
+	h := &windowHost{conn: &surface.Conn{Surface: s}, shown: true, gpuAsked: true}
+	h.e = newEngine(h)
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	if len(g.rendered) != 1 || !h.deferred {
+		t.Fatalf("rendered %d, deferred %v", len(g.rendered), h.deferred)
 	}
-	o.frame()
-	if o.shows() != "1" {
-		t.Errorf("accessibility reads %q, not what the window shows now", o.shows())
+	sc := g.rendered[0]
+	// A buffer let go: the renderer asks for a frame, and the scene draws.
+	g.defer_ = false
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	if len(g.rendered) != 2 || g.rendered[1] != sc {
+		t.Fatalf("the frame after the deferred one rendered %d scenes", len(g.rendered)-1)
+	}
+	if h.deferred {
+		t.Error("deferred after the scene drew")
+	}
+	// Nothing changed and nothing deferred: no frame renders.
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	if len(g.rendered) != 2 {
+		t.Errorf("%d scenes rendered with nothing deferred", len(g.rendered))
 	}
 }

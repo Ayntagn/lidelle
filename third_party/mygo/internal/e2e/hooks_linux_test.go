@@ -1,4 +1,4 @@
-//go:build linux && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64) && !android
 
 package e2e
 
@@ -13,6 +13,11 @@ import (
 func activateMenu(w *mygo.Window, path ...string) (err error) {
 	mygo.RunOnMain(func() { err = linux.TestActivateMenuItem(w.NativeHandle(), path...) })
 	return err
+}
+
+func menuItemEnabled(w *mygo.Window, path ...string) (enabled bool, err error) {
+	mygo.RunOnMain(func() { enabled, err = linux.TestMenuItemEnabled(w.NativeHandle(), path...) })
+	return enabled, err
 }
 
 // Key presses and dialogs need an input device under Xvfb; not covered.
@@ -75,13 +80,21 @@ func drag(w *mygo.Window, points [][2]float64) bool {
 	return fake(func() bool { return linux.TestDragSurface(w.NativeHandle(), points) })
 }
 
+// wheel turns the mouse's wheel a notch down at (x, y), through XTEST.
+func wheel(w *mygo.Window, x, y float64) bool {
+	return fake(func() bool { return linux.TestWheelSurface(w.NativeHandle(), x, y) })
+}
+
 func webViewAttached(*mygo.Window) (bool, bool) { return false, false }
 
 // Collection behaviors and deactivating the app are macOS's.
 func collectionBehavior(*mygo.Window) (uint, bool)               { return 0, false }
+func becomesKeyOnlyIfNeeded(*mygo.Window) (bool, bool)           { return false, false }
 func deactivateApp() bool                                        { return false }
 func material(*mygo.Window) (string, int, float64, bool, bool)   { return "", 0, 0, false, false }
+func materialState(*mygo.Window) (int, bool)                     { return 0, false }
 func roundedBacking(*mygo.Window) (bool, float64, float64, bool) { return false, 0, 0, false }
+func windowBacking(*mygo.Window) (bool, float64, bool)           { return false, 0, false }
 func appActive() (bool, bool)                                    { return false, false }
 
 // WebKitGTK docks the inspector inside the web view.
@@ -206,6 +219,7 @@ func titleButtonColor(*mygo.Window, string) (uint8, uint8, uint8, bool) { return
 
 // Linux shows no material.
 func composition(*mygo.Window) (bool, bool, bool) { return false, false, false }
+func canCompose() bool                            { return false }
 func loseComposition(bool) bool                   { return false }
 
 // WebKitGTK creates web views with their windows.
@@ -213,6 +227,8 @@ func failWebViews(int) bool { return false }
 
 // A Control-click is a secondary click on macOS only.
 func controlClick(*mygo.Window, float64, float64) bool { return false }
+
+func secondaryClickAsPrimary(*mygo.Window, float64, float64) bool { return false }
 
 // composeOver does what an input method that edits typed text does through
 // GTK: it deletes the text around the caret it composes over, then
@@ -238,54 +254,75 @@ func dropFiles(w *mygo.Window, x, y float64, paths []string) (over, dropped, ok 
 	return over, dropped, true
 }
 
-// The roles of elements in ATK.
-const roleText, roleButton, roleCheckBox, roleTextField, roleSlider = "label", "button", "check box", "entry", "slider"
+// The roles of elements in AT-SPI, as GTK 4 maps them: a text field is a
+// text.
+const roleText, roleButton, roleCheckBox, roleTextField, roleSlider = "label", "button", "check box", "text", "slider"
 
 // roleListItem is the role of the rows of a List.
 const roleListItem = "list item"
 
-func accessibility(w *mygo.Window) (nodes []accessNode, ok bool) {
-	mygo.RunOnMain(func() {
-		var list []linux.TestAccessNode
-		list, ok = linux.TestAccessibility(w.NativeHandle())
-		for _, n := range list {
-			nodes = append(nodes, accessNode{n.Role, n.Label, n.Value})
+// accessNodes reads a window's native UI over AT-SPI, which the main
+// thread answers.
+func accessNodes(w *mygo.Window) ([]linux.TestAccessNode, bool) {
+	return linux.TestAccessibility(w.NativeHandle(), mygo.RunOnMain)
+}
+
+// accessFind returns the first element named label, of the role named
+// role if given.
+func accessFind(w *mygo.Window, label string, role ...string) (linux.TestAccessNode, bool) {
+	nodes, _ := accessNodes(w)
+	for _, n := range nodes {
+		if n.Label == label && (len(role) == 0 || n.Role == role[0]) {
+			return n, true
 		}
-	})
+	}
+	return linux.TestAccessNode{}, false
+}
+
+func accessibility(w *mygo.Window) (nodes []accessNode, ok bool) {
+	list, ok := accessNodes(w)
+	for _, n := range list {
+		nodes = append(nodes, accessNode{n.Role, n.Label, n.Value})
+	}
 	return nodes, ok
 }
 
-func accessPerform(w *mygo.Window, label, action, value string) (ok bool) {
-	mygo.RunOnMain(func() { ok = linux.TestAccessibilityPerform(w.NativeHandle(), label, action, value) })
-	return ok
+func accessPerform(w *mygo.Window, label, action, value string) bool {
+	return linux.TestAccessibilityPerform(w.NativeHandle(), mygo.RunOnMain, label, action, value)
 }
+
+// accessCan reports whether assistive technology can do an action through
+// GTK 4, which gives elements that are not widgets no AT-SPI Action nor
+// EditableText: it sets a range's value, and presses, focuses and types
+// through the keyboard.
+func accessCan(action string) bool { return action == "increment" || action == "decrement" }
 
 // Typing into native UI is only automated on macOS.
 func clickAndType(*mygo.Window, float64, float64, string) bool { return false }
 func compose(*mygo.Window, string, int, bool) bool             { return false }
 
-// glSurface returns how the native UI of a window draws ("opengl",
-// "memory", "cairo") and, for a GtkGLArea, the pixels of its framebuffer,
-// premultiplied BGRA rows from the top.
-func glSurface(w *mygo.Window) (how string, pix []byte, width, height int, supported bool) {
-	mygo.RunOnMain(func() { how, pix, width, height = linux.TestSurfaceGL(w.NativeHandle()) })
-	return how, pix, width, height, true
-}
+// GTK 4 shows the frames of native UI as textures: no framebuffer of
+// OpenGL's to read.
+func glSurface(*mygo.Window) (string, []byte, int, int, bool) { return "", nil, 0, 0, false }
 
 // memoryUI has the windows of native UI created from now on draw in
-// memory, in a GtkDrawingArea, as without a GPU.
+// memory, as without a GPU.
 func memoryUI(t *testing.T) bool {
 	t.Setenv("MYGO_GPU", "0")
 	return true
 }
 
-// surfaceOnScreen returns, as a PNG, what the display shows of a window's
-// native UI.
 // Only Windows reads the screen over native UI.
 func screenColor(*mygo.Window, float64, float64) (uint8, uint8, uint8, bool) { return 0, 0, 0, false }
 
+// surfaceOnScreen returns, as a PNG, what the display shows of a window's
+// native UI. A window just shown has none until GTK 4 lays it out, at its
+// next frame: it waits for that.
 func surfaceOnScreen(w *mygo.Window) (png []byte, supported bool) {
-	mygo.RunOnMain(func() { png = linux.TestSurfaceOnScreen(w.NativeHandle()) })
+	wait.Poll(func() bool {
+		mygo.RunOnMain(func() { png = linux.TestSurfaceOnScreen(w.NativeHandle()) })
+		return png != nil
+	})
 	return png, true
 }
 
@@ -306,6 +343,11 @@ func choosePopupItem(label string) (ok bool) {
 	return ok
 }
 
+func popupItemEnabled(label string) (enabled, ok bool) {
+	mygo.RunOnMain(func() { enabled, ok = linux.TestPopupItemEnabled(label) })
+	return enabled, ok
+}
+
 // Only macOS has key-value observing.
 func observe(*mygo.Window) (func(), bool) { return nil, false }
 
@@ -314,9 +356,18 @@ func observe(*mygo.Window) (func(), bool) { return nil, false }
 // composition the test makes up does not show.
 func pressKey(*mygo.Window, uint16, string) bool { return false }
 
+func pressKeyComposing(*mygo.Window, uint16, string, string, string) bool { return false }
+func pressKeyComposingOver(*mygo.Window, uint16, string, string, string, int, int) bool {
+	return false
+}
+
 // X routes a drag to the window under the pointer, which
 // dropFiles, dropping on the content's, skips.
 func dragFiles(*mygo.Window, float64, float64, []string) (bool, bool) { return false, false }
+
+func dropFilesFrom(*mygo.Window, float64, float64, float64, float64, []string) (bool, bool, bool) {
+	return false, false, false
+}
 
 // pressTab presses Tab, with Shift when back, as the keyboard does.
 func pressTab(_ *mygo.Window, back bool) bool {
@@ -330,6 +381,10 @@ func pressTab(_ *mygo.Window, back bool) bool {
 func axAttribute(*mygo.Window, string, string) (string, bool, bool, bool) {
 	return "", false, false, false
 }
+
+// keyboardTarget would say where keys typed now go, which only Windows'
+// tests ask the system.
+func keyboardTarget(*mygo.Window) string { return "" }
 
 // pressEscape presses Escape, as the keyboard does.
 func pressEscape(*mygo.Window) bool { return pressKeys("Escape") }
@@ -345,3 +400,92 @@ func endSheetButton(*mygo.Window, int) bool               { return false }
 
 // Panels' window styles are Windows'.
 func panelStyles(*mygo.Window) (bool, bool, bool, bool) { return false, false, false, false }
+
+// throttlingOff reports whether the page of w, or of its first web view,
+// is set up to keep running while it can't be seen, and how many of the
+// settings that take the platform has.
+func throttlingOff(w *mygo.Window, webView bool) (off bool, settings int) {
+	mygo.RunOnMain(func() { off, settings = linux.TestBackgroundThrottlingOff(w.NativeHandle(), webView) })
+	return off, settings
+}
+
+// mockCapture gives a window's page WebKit's mock camera and microphone.
+func mockCapture(w *mygo.Window) (ok bool) {
+	mygo.RunOnMain(func() { ok = linux.TestMockCaptureDevices(w.NativeHandle()) })
+	return ok
+}
+
+// pageGestures reports whether a swipe navigates and a pinch zooms the page
+// of a window, or with webView 0 or more, of its web view of that index.
+func pageGestures(w *mygo.Window, webView int) (swipe, pinch, ok bool) {
+	mygo.RunOnMain(func() { swipe, pinch, ok = linux.TestPageGestures(w.NativeHandle(), webView) })
+	return swipe, pinch, ok
+}
+
+// pinchPage pinches the touchpad over the page of a window, or of its web
+// view, from 1 through scales, with GDK's events, which only Wayland
+// makes.
+func pinchPage(w *mygo.Window, webView int, x, y float64, scales ...float64) (ok bool) {
+	mygo.RunOnMain(func() { ok = linux.TestPinchPage(w.NativeHandle(), webView, x, y, scales) })
+	return ok
+}
+
+// pageMenusHooked tells that the tests can right-click a page and read
+// the menu it opens, through rightClickPage, pageMenu, choosePageMenuItem
+// and dismissPageMenu.
+const pageMenusHooked = true
+
+// rightClickPage clicks (x, y) in a window's page with the secondary
+// button, through XTEST.
+func rightClickPage(w *mygo.Window, x, y float64) bool {
+	return fake(func() bool { return linux.TestRightClickPage(w.NativeHandle(), x, y) })
+}
+
+// pageMenu returns the labels of the items of the web view's context menu
+// shown over a page, "-" for separators, and whether one is shown.
+func pageMenu() (labels []string, shown bool) {
+	mygo.RunOnMain(func() { labels, shown = linux.TestPageMenu() })
+	return labels, shown
+}
+
+// choosePageMenuItem chooses an item of that menu by its label.
+func choosePageMenuItem(label string) (ok bool) {
+	mygo.RunOnMain(func() { ok = linux.TestChoosePageMenuItem(label) })
+	return ok
+}
+
+func dismissPageMenu() { mygo.RunOnMain(linux.TestDismissPageMenu) }
+
+// Only Windows' tests start a process that takes the foreground.
+func takeForeground(*mygo.Window) {}
+
+// pressLetter presses the key of an uppercase letter, with Ctrl held when
+// cmd is set, like a keyboard.
+func pressLetter(_ *mygo.Window, letter byte, cmd bool) bool {
+	key := string(rune(letter - 'A' + 'a'))
+	if cmd {
+		return pressKeys("Control_L", key)
+	}
+	return pressKeys(key)
+}
+
+func glassTint(*mygo.Window) (red, green, blue, alpha float64, ok bool) { return 0, 0, 0, 0, false }
+
+func nativeGlassSupported() bool { return false }
+
+func nativeGlass(*mygo.Window) (class string, frame [4]float64, style int, ok bool) {
+	return "", frame, 0, false
+}
+
+func nativeGlassTint(*mygo.Window) (red, green, blue, alpha float64) { return 0, 0, 0, 0 }
+
+func activateApp() {}
+
+func hitView(*mygo.Window, float64, float64) string { return "" }
+
+// pointerOnContent moves the X server's pointer to (x, y) DIPs of w's
+// content, through XTEST: what was under it before, as a panel that
+// opened under where a test before clicked, is hovered no more.
+func pointerOnContent(w *mygo.Window, x, y float64) {
+	fake(func() bool { return linux.TestMoveSurfacePointer(w.NativeHandle(), x, y) })
+}

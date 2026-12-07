@@ -29,7 +29,7 @@ func TestMiddleButtonClosesATab(t *testing.T) {
 		other = col.tabs[1]
 	}
 	was := col.active
-	if !a.tabMiddle(other, ui.InputEvent{Kind: ui.InputPointerDown, Button: middleButton, X: 10, Y: 10}, tabBox) {
+	if !a.tabMiddle(other, ui.PointerEvent{Kind: ui.PointerPress, Button: middleButton, X: 10, Y: 10}, tabBox) {
 		t.Fatal("the press was not taken")
 	}
 	hs.settle()
@@ -39,7 +39,7 @@ func TestMiddleButtonClosesATab(t *testing.T) {
 	if at, _ := a.locate(other); at == nil {
 		t.Fatal("the tab closed as it was pressed, not as it was let go of")
 	}
-	if !a.tabMiddle(other, ui.InputEvent{Kind: ui.InputPointerUp, Button: middleButton, X: 10, Y: 10}, tabBox) {
+	if !a.tabMiddle(other, ui.PointerEvent{Kind: ui.PointerRelease, Button: middleButton, X: 10, Y: 10}, tabBox) {
 		t.Fatal("the release was not taken")
 	}
 	hs.settle()
@@ -62,12 +62,11 @@ func TestTabMiddleLeavesOtherInputAlone(t *testing.T) {
 	a.openFile(hs.path("main.go"), true)
 	hs.settle()
 	tab := a.activeTab()
-	for _, ev := range []ui.InputEvent{
-		{Kind: ui.InputPointerDown, Button: 0},
-		{Kind: ui.InputPointerUp, Button: 0},
-		{Kind: ui.InputPointerUp, Button: 1},
-		{Kind: ui.InputPointerMove, Button: 0},
-		{Kind: ui.InputKeyDown, Key: ui.KeyS},
+	for _, ev := range []ui.PointerEvent{
+		{Kind: ui.PointerPress, Button: 0},
+		{Kind: ui.PointerRelease, Button: 0},
+		{Kind: ui.PointerRelease, Button: 1},
+		{Kind: ui.PointerMove, Button: 0},
 	} {
 		if a.tabMiddle(tab, ev, tabBox) {
 			t.Errorf("input %v of button %d was taken", ev.Kind, ev.Button)
@@ -90,8 +89,8 @@ func TestTabMiddleReleasedOffTheTab(t *testing.T) {
 	a.openFile(hs.path("main.go"), true)
 	hs.settle()
 	tab := a.activeTab()
-	a.tabMiddle(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: middleButton, X: 10, Y: 10}, tabBox)
-	a.tabMiddle(tab, ui.InputEvent{Kind: ui.InputPointerUp, Button: middleButton, X: 10, Y: 200}, tabBox)
+	a.tabMiddle(tab, ui.PointerEvent{Kind: ui.PointerPress, Button: middleButton, X: 10, Y: 10}, tabBox)
+	a.tabMiddle(tab, ui.PointerEvent{Kind: ui.PointerRelease, Button: middleButton, X: 10, Y: 200}, tabBox)
 	hs.settle()
 	if col, _ := a.locate(tab); col == nil {
 		t.Error("released below the strip, the tab closed")
@@ -99,8 +98,8 @@ func TestTabMiddleReleasedOffTheTab(t *testing.T) {
 	if a.middle != nil {
 		t.Error("the press is still remembered")
 	}
-	a.tabMiddle(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: middleButton}, tabBox)
-	a.tabMiddle(tab, ui.InputEvent{Kind: ui.InputPointerDown, Button: 0}, tabBox)
+	a.tabMiddle(tab, ui.PointerEvent{Kind: ui.PointerPress, Button: middleButton}, tabBox)
+	a.tabMiddle(tab, ui.PointerEvent{Kind: ui.PointerPress, Button: 0}, tabBox)
 	if a.middle != nil {
 		t.Error("a primary press left the middle one remembered")
 	}
@@ -115,8 +114,8 @@ func TestWheelScrollsTheTabStrip(t *testing.T) {
 	// itself, rather than the strip's: the wheel scrolls it all the same.
 	hs.tt.Wheel(x, y, 0, 120)
 	hs.settle()
-	if col.tabScroll.X <= 0 {
-		t.Errorf("the wheel left the tabs at X %v", col.tabScroll.X)
+	if col.tabScroll.X() <= 0 {
+		t.Errorf("the wheel left the tabs at X %v", col.tabScroll.X())
 	}
 }
 
@@ -125,8 +124,8 @@ func TestWheelStopsTheTabStripAtItsEnd(t *testing.T) {
 	hs, col, x, y := crowdedTabs(t)
 	hs.tt.Wheel(x, y, 0, 100000)
 	hs.settle()
-	if col.tabScroll.X != col.tabScroll.MaxX {
-		t.Errorf("the wheel left the tabs at X %v, not at the end %v", col.tabScroll.X, col.tabScroll.MaxX)
+	if col.tabScroll.X() != col.tabScroll.MaxX() {
+		t.Errorf("the wheel left the tabs at X %v, not at the end %v", col.tabScroll.X(), col.tabScroll.MaxX())
 	}
 }
 
@@ -145,15 +144,15 @@ func TestWheelLeavesSidewaysToTheTabs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hs, col, x, y := crowdedTabs(t)
-			ev := ui.InputEvent{Kind: ui.InputScroll, DX: tc.dx, DY: tc.dy, Mods: tc.mods}
+			ev := ui.ScrollEvent{DX: tc.dx, DY: tc.dy, Mods: tc.mods}
 			if hs.a.tabWheel(col, ev) {
 				t.Errorf("the tabs took a wheel %s", tc.name)
 			}
 			hs.tt.HoldModifiers(tc.mods)
 			hs.tt.Wheel(x, y, tc.dx, tc.dy)
 			hs.settle()
-			if col.tabScroll.X <= 0 {
-				t.Errorf("a wheel %s left the tabs at X %v", tc.name, col.tabScroll.X)
+			if col.tabScroll.X() <= 0 {
+				t.Errorf("a wheel %s left the tabs at X %v", tc.name, col.tabScroll.X())
 			}
 		})
 	}
@@ -163,13 +162,13 @@ func TestWheelLeavesSidewaysToTheTabs(t *testing.T) {
 // to finger, and still scrolls the tabs.
 func TestWheelTakesASwipeMostlyDown(t *testing.T) {
 	hs, col, _, _ := crowdedTabs(t)
-	ev := ui.InputEvent{Kind: ui.InputScroll, DX: 2, DY: 40, Precise: true}
+	ev := ui.ScrollEvent{DX: 2, DY: 40, Precise: true}
 	if !hs.a.tabWheel(col, ev) {
 		t.Fatal("the tabs left a swipe mostly down to the container")
 	}
 	hs.settle()
-	if col.tabScroll.X != 40 {
-		t.Errorf("a swipe mostly down left the tabs at X %v, want 40", col.tabScroll.X)
+	if col.tabScroll.X() != 40 {
+		t.Errorf("a swipe mostly down left the tabs at X %v, want 40", col.tabScroll.X())
 	}
 }
 
@@ -194,11 +193,11 @@ func crowdedTabs(t *testing.T) (*harness, *column, float32, float32) {
 	// Show the first, so that the strip starts at its start.
 	a.activate(col, 0, true)
 	hs.settle()
-	if col.tabScroll.MaxX <= 0 {
-		t.Fatalf("the tabs fit the strip: MaxX %v", col.tabScroll.MaxX)
+	if col.tabScroll.MaxX() <= 0 {
+		t.Fatalf("the tabs fit the strip: MaxX %v", col.tabScroll.MaxX())
 	}
-	if col.tabScroll.X != 0 {
-		t.Fatalf("the strip starts at X %v, want 0", col.tabScroll.X)
+	if col.tabScroll.X() != 0 {
+		t.Fatalf("the strip starts at X %v, want 0", col.tabScroll.X())
 	}
 	box, ok := hs.tt.Find(col.tabs[0].closeLabel())
 	if !ok {

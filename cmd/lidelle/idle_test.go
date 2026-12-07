@@ -11,33 +11,25 @@ import (
 )
 
 func TestNativeCaretSettlesAndResumesEditing(t *testing.T) {
-	var a app
-	builds := 0
-	buf := ui.NewTextBuffer("hello")
-	tt := ui.NewTester(func(c *ui.Context) {
-		builds++
-		root := ui.Column(c).Fill()
-		a.idleFrame(c, root)
-		root.Children(func() { ui.TextAreaBufferBase(c, buf).Label("Editor").Fill() })
-	}, 640, 444)
-	if err := tt.Click("Editor"); err != nil {
-		t.Fatal(err)
-	}
+	hs, d := editHarness(t, "caret.txt", "hello")
+	a, tt := hs.a, hs.tt
+	tt.Advance(caretIdle)
+	tt.Key(0, ui.KeyEnd)
 	visible := bytes.Clone(tt.Image().Pix)
-	before := builds
-	tt.Advance(time.Second/2 + 100*time.Millisecond)
-	if bytes.Equal(visible, tt.Image().Pix) || builds != before {
-		t.Fatal("caret blink should repaint without building the view")
+	before := a.builds
+	tt.Advance(caretPhase + 40*time.Millisecond)
+	if bytes.Equal(visible, tt.Image().Pix) || a.builds != before {
+		t.Fatal("caret blink should repaint without remounting the editor")
 	}
-	tt.Advance(caretIdle + time.Second)
-	if !bytes.Equal(visible, tt.Image().Pix) || builds != before {
-		t.Fatal("the idle caret should remain visible without rebuilding")
+	tt.Advance(caretIdle)
+	if !bytes.Equal(visible, tt.Image().Pix) || a.builds != before {
+		t.Fatal("the idle caret should remain visible without remounting")
 	}
 	tt.Type("x")
 	visible = bytes.Clone(tt.Image().Pix)
-	tt.Advance(600 * time.Millisecond)
-	if bytes.Equal(visible, tt.Image().Pix) || !strings.Contains(buf.String(), "x") {
-		t.Fatalf("typing did not restore the caret blink: text %q", buf.String())
+	tt.Advance(caretPhase + 40*time.Millisecond)
+	if bytes.Equal(visible, tt.Image().Pix) || !strings.Contains(d.buf.String(), "x") {
+		t.Fatalf("typing did not restore the caret blink: text %q", d.buf.String())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -278,13 +279,13 @@ func TestJSONLFoldHits(t *testing.T) {
 }
 
 func TestJSONLMarkSpans(t *testing.T) {
-	bg := ui.Hex("#ff0000")
+	bg := s.Hex("#ff0000")
 	spans := []ui.Span{{Text: "abc"}, {Text: "def"}}
 	got := markSpans(spans, 2, 4, bg)
 	var text []string
 	for _, sp := range got {
 		mark := ""
-		if sp.Background == bg {
+		if spanHasStyle(sp, s.Background(bg)) {
 			mark = "*"
 		}
 		text = append(text, mark+sp.Text)

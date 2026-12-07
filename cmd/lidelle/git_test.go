@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	gitpkg "lidelle/internal/git"
@@ -563,7 +564,7 @@ func TestBlameTipShowsCutText(t *testing.T) {
 	hs.shot("blame-tip")
 	// The tip takes no pointer: the text area keeps the I-beam, and a
 	// drag that starts on the blame selects the lines it passes.
-	if cur := hs.tt.Cursor(); cur != ui.CursorText {
+	if cur := hs.tt.Cursor(); cur != style.CursorText {
 		t.Errorf("cursor over the blame = %v, want the I-beam", cur)
 	}
 	ex, ey := area.X+d.textX+2*a.font.charW, area.Y+editorPadY+a.font.lineH*1.5
@@ -673,7 +674,7 @@ func TestBlameTipCutOnTheLeft(t *testing.T) {
 		t.Fatal("no blame")
 	}
 	bx := d.textX + a.font.width(snap.Slice(s, e)) + 4*a.font.charW
-	d.hscroll.X = bx - d.textX + 3*a.font.charW
+	d.hscroll.ScrollTo(bx-d.textX+3*a.font.charW, d.hscroll.Y())
 	hs.tt.Frame()
 	y := area.Y + editorPadY + line*a.font.lineH + a.font.lineH/2
 	// Over the gutter, where the blame's start is hidden, nothing.
@@ -980,15 +981,15 @@ func TestDiffScrollsToTheFileChosen(t *testing.T) {
 		t.Fatalf("cursor %d, want %d", v.cursor, at)
 	}
 	// In view: at the top, unless the end of the files was in view.
-	if top := editorPadY + float32(v.tops[at])*a.font.lineH; top < v.scroll.Y || top > v.scroll.Y+v.viewH {
-		t.Errorf("scrolled to %v, header at %v", v.scroll.Y, top)
+	if top := editorPadY + float32(v.tops[at])*a.font.lineH; top < v.scroll.Y() || top > v.scroll.Y()+v.viewH {
+		t.Errorf("scrolled to %v, header at %v", v.scroll.Y(), top)
 	}
 	// Only the files near the view were read.
 	if f := diffFileOf(v, hs.path("f02.txt"), diffIndex); f.loaded {
 		t.Errorf("a file far from the view was read")
 	}
 	if f := diffFileOf(v, hs.path("f25.txt"), diffIndex); !f.loaded {
-		t.Errorf("the file chosen was not read: near %v, scroll %v, rows %d", v.near, v.scroll.Y, len(v.rows))
+		t.Errorf("the file chosen was not read: near %v, scroll %v, rows %d", v.near, v.scroll.Y(), len(v.rows))
 	}
 	// The source control view chose it too.
 	if r := a.scm.rows[a.scm.row]; r.e.Path != hs.path("f25.txt") {
@@ -1015,7 +1016,7 @@ func TestDiffScrollsToTheFileChosen(t *testing.T) {
 	// A file folded above the view keeps the rows in view where they were.
 	a.showChanges(diffTarget{path: hs.path("f10.txt"), base: diffIndex}, true)
 	hs.settleGit()
-	place := func() float32 { return editorPadY + float32(v.tops[v.cursor])*a.font.lineH - v.scroll.Y }
+	place := func() float32 { return editorPadY + float32(v.tops[v.cursor])*a.font.lineH - v.scroll.Y() }
 	was := place()
 	if was != 0 {
 		t.Errorf("f10 at %v", was)
@@ -1085,7 +1086,7 @@ func TestDiffFolds(t *testing.T) {
 
 	// A click on a gap opens it.
 	if pane, ok := hs.tt.Find("Diff of the Changes"); ok {
-		v.scroll.Y = 0
+		v.scroll.ScrollTo(v.scroll.X(), 0)
 		hs.settle()
 		hs.tt.ClickAt(pane.X+60, pane.Y+editorPadY+(float32(v.tops[2])+0.5)*a.font.lineH)
 		hs.settle()
@@ -1099,7 +1100,7 @@ func TestDiffFolds(t *testing.T) {
 	// The keys of a pager.
 	v.pane.Focus()
 	v.cursor = -1
-	v.scroll.Y = 0
+	v.scroll.ScrollTo(v.scroll.X(), 0)
 	hs.settle()
 	hs.key(0, ui.KeyJ)
 	hs.key(0, ui.KeyJ)
@@ -1208,14 +1209,14 @@ func TestDiffOfEveryFile(t *testing.T) {
 	}
 	hs.shot("git-diff-all")
 	v.cursor = -1
-	v.scroll.Y = 0
+	v.scroll.ScrollTo(v.scroll.X(), 0)
 	v.stepFile(1)
 	if v.cursor != v.heads[1] {
 		t.Errorf("next file: cursor %d", v.cursor)
 	}
 	// The toolbar and Git menu use the same navigation command.
 	v.cursor = -1
-	v.scroll.Y = 0
+	v.scroll.ScrollTo(v.scroll.X(), 0)
 	a.run("git.nextFile")
 	if v.cursor != v.heads[1] {
 		t.Errorf("git.nextFile: cursor %d", v.cursor)
@@ -1230,10 +1231,10 @@ func TestDiffOfEveryFile(t *testing.T) {
 		t.Fatal("no diff pane")
 	}
 	click := func(i int) {
-		hs.tt.ClickAt(pane.X+60, pane.Y+editorPadY+(float32(v.tops[i])+0.5)*a.font.lineH-v.scroll.Y)
+		hs.tt.ClickAt(pane.X+60, pane.Y+editorPadY+(float32(v.tops[i])+0.5)*a.font.lineH-v.scroll.Y())
 		hs.settle()
 	}
-	v.scroll.Y = 0
+	v.scroll.ScrollTo(v.scroll.X(), 0)
 	hs.settle()
 	head := v.heads[1]
 	click(head)
@@ -1450,20 +1451,20 @@ func TestDiffStickyHeader(t *testing.T) {
 	}
 	lineH := a.font.lineH
 	// Scrolled into its lines, its header stays at the top.
-	v.scroll.Y = editorPadY + float32(v.tops[head]+10)*lineH
+	v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[head]+10)*lineH)
 	hs.settle()
-	if h, y := v.stickyHeader(lineH); h != head || y != v.scroll.Y {
-		t.Fatalf("sticky %d at %v, want %d at %v", h, y, head, v.scroll.Y)
+	if h, y := v.stickyHeader(lineH); h != head || y != v.scroll.Y() {
+		t.Fatalf("sticky %d at %v, want %d at %v", h, y, head, v.scroll.Y())
 	}
 	hs.shot("diff-sticky")
 	// At its own header, none shows.
-	v.scroll.Y = editorPadY + float32(v.tops[head])*lineH
+	v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[head])*lineH)
 	hs.settle()
 	if h, _ := v.stickyHeader(lineH); h != -1 {
 		t.Errorf("sticky %d over the header itself", h)
 	}
 	// A click on it folds the file, and shows its header.
-	v.scroll.Y = editorPadY + float32(v.tops[head]+10)*lineH
+	v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[head]+10)*lineH)
 	hs.settle()
 	x := a.window.SidebarWidth + 200
 	y := titleBarH + tabStripH + crumbsH + lineH/2
@@ -1472,8 +1473,8 @@ func TestDiffStickyHeader(t *testing.T) {
 	if !file.folded {
 		t.Fatalf("not folded by its sticky header")
 	}
-	if top := editorPadY + float32(v.tops[head])*lineH; v.scroll.Y > top {
-		t.Errorf("the header is above the view: %v > %v", v.scroll.Y, top)
+	if top := editorPadY + float32(v.tops[head])*lineH; v.scroll.Y() > top {
+		t.Errorf("the header is above the view: %v > %v", v.scroll.Y(), top)
 	}
 }
 
@@ -2409,7 +2410,7 @@ func TestDiffSyncScroll(t *testing.T) {
 	a.setDiffFull(v, true)
 	hs.settle()
 	lineH := a.font.lineH
-	v.scroll.Y = 5 * lineH
+	v.scroll.ScrollTo(v.scroll.X(), 5*lineH)
 	hs.settle()
 	// Each side on its own, from where they showed together.
 	a.setDiffSync(v, false)
@@ -2417,7 +2418,7 @@ func TestDiffSyncScroll(t *testing.T) {
 	if v.sideY != 5*lineH {
 		t.Fatalf("the right side starts at %v, not where they showed", v.sideY)
 	}
-	scrollY := v.scroll.Y
+	scrollY := v.scroll.Y()
 	pane, ok := hs.tt.Find("Diff of the Changes")
 	if !ok {
 		t.Fatal("no diff pane")
@@ -2428,20 +2429,20 @@ func TestDiffSyncScroll(t *testing.T) {
 	if v.sideY == scrollY {
 		t.Errorf("the right side does not scroll on its own")
 	}
-	if v.scroll.Y != scrollY {
-		t.Errorf("the left side moved with it: %v", v.scroll.Y)
+	if v.scroll.Y() != scrollY {
+		t.Errorf("the left side moved with it: %v", v.scroll.Y())
 	}
 	// A wheel over the left half scrolls what they share.
 	hs.tt.Scroll(pane.X+pane.W/4, pane.Y+pane.H/2, 0, 4*lineH)
 	hs.settle()
-	if v.scroll.Y == scrollY {
+	if v.scroll.Y() == scrollY {
 		t.Errorf("the left side does not scroll")
 	}
 	// Together again, from the line the right side was at.
 	rightTop := v.rowAt(v.sideY+lineH/2, lineH)
 	a.setDiffSync(v, true)
 	hs.settle()
-	if top := v.rowAt(v.scroll.Y+lineH/2, lineH); top != rightTop {
+	if top := v.rowAt(v.scroll.Y()+lineH/2, lineH); top != rightTop {
 		t.Errorf("back together at row %d, the right side was at %d", top, rightTop)
 	}
 	if !a.settings.DiffSyncScroll {
@@ -2537,7 +2538,7 @@ func TestDiffKeepsItsPlace(t *testing.T) {
 	if wrapped < 0 {
 		t.Fatal("no long line")
 	}
-	v.scroll.Y = float32(v.tops[wrapped]) * lineH
+	v.scroll.ScrollTo(v.scroll.X(), float32(v.tops[wrapped])*lineH)
 	hs.settle()
 	was := at()
 	// Wrapped, the line is more rows tall, and still the line at the top.
@@ -2574,7 +2575,7 @@ func TestDiffKeepsItsPlace(t *testing.T) {
 	if len(gaps) < 6 {
 		t.Fatalf("%d gaps", len(gaps))
 	}
-	v.scroll.Y = float32(v.tops[gaps[4]+6]) * lineH
+	v.scroll.ScrollTo(v.scroll.X(), float32(v.tops[gaps[4]+6])*lineH)
 	hs.settle()
 	was = at()
 	a.activateRow(v, gaps[4], false)
@@ -3042,7 +3043,7 @@ func TestRevertArrowsOfTheDiff(t *testing.T) {
 			t.Fatalf("no change starts at row %d", from)
 		}
 		rc := a.hunkArrowRects(v, k, hunkArrows(fl), l)[0]
-		return pane.X + rc.X + rc.W/2 - v.scroll.X, pane.Y + rc.Y + rc.H/2 - v.scroll.Y
+		return pane.X + rc.X + rc.W/2 - v.scroll.X(), pane.Y + rc.Y + rc.H/2 - v.scroll.Y()
 	}
 	apply := func(k int, what string) {
 		a.errors = nil
@@ -3068,7 +3069,7 @@ func TestRevertArrowsOfTheDiff(t *testing.T) {
 	// removed block in view, the arrow of the added block goes back, and
 	// the removed one is still in view after the diff has been read again.
 	runs0 := hunkRuns(v, hs.path("t.txt"), diffIndex)
-	v.scroll.Y = editorPadY + float32(v.tops[runs0[2]])*a.font.lineH - 5*a.font.lineH
+	v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[runs0[2]])*a.font.lineH-5*a.font.lineH)
 	hs.settle()
 	apply(1, "added block")
 	want0 := strings.Replace(strings.Replace(orig, "line 25\n", "", 1), "line 2\n", "line two\n", 1)
@@ -3088,7 +3089,7 @@ func TestRevertArrowsOfTheDiff(t *testing.T) {
 			to = i + 1
 		}
 	}
-	first, last := v.rowAt(v.scroll.Y, a.font.lineH), v.rowAt(v.scroll.Y+v.viewH, a.font.lineH)
+	first, last := v.rowAt(v.scroll.Y(), a.font.lineH), v.rowAt(v.scroll.Y()+v.viewH, a.font.lineH)
 	if from > last || to-1 < first {
 		t.Errorf("the removed block went out of the view: rows %d..%d of %d..%d", from, to-1, first, last)
 	}
@@ -3285,7 +3286,7 @@ func TestGutterHunkActionsWithAgentContext(t *testing.T) {
 				t.Fatal("no editor")
 			}
 			x := area.X + d.gutterW - 7
-			y := area.Y + editorPadY + 999.5*a.font.lineH - d.vscroll.Y
+			y := area.Y + editorPadY + 999.5*a.font.lineH - d.vscroll.Y()
 			tt.Move(x, y)
 			hs.settle()
 			button, ok := tt.Find(locales.AgentContextComment())

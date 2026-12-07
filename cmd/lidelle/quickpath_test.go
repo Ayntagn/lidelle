@@ -81,6 +81,7 @@ func TestQuickPathLatestOpensAfterBlockedProbe(t *testing.T) {
 	a.openQuick(first)
 	hs.tt.Frame()
 	a.quick.query = latest
+	a.changed()
 	hs.tt.Frame()
 	close(release)
 	hs.settle()
@@ -125,9 +126,11 @@ func TestQuickPathDropsObsoleteResults(t *testing.T) {
 				a.openQuick(name)
 			case "query-back":
 				a.quick.query = ":2"
+				a.changed()
 				hs.tt.Frame()
 				a.quick.query = name
 			}
+			a.changed()
 			hs.tt.Frame()
 			close(release)
 			hs.settle()

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -39,13 +40,13 @@ func TestDiffFileHeaderNarrow(t *testing.T) {
 							if kind == "renamed" {
 								f.entry.Orig = hs.path("old/" + path)
 							}
-							tt := ui.NewTester(func(c *ui.Context) {
-								ui.Box(c).Fill().Background(a.pal.editor).Draw(func(pt *ui.Painter, _ ui.Rect) {
-									a.paintFileHeader(pt, f, r, actions, buttonSpace, func(x, y float32, s string, col ui.Color) float32 {
+							tt := newUITester(func() {
+								ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(a.pal.editor)).Draw(func(pt *ui.Painter, _ ui.Rect) {
+									a.paintFileHeader(pt, f, r, actions, buttonSpace, func(x, y float32, s string, col style.Color) float32 {
 										span := a.font.span(s, col)
-										w, h := pt.MeasureText(0, span)
-										pt.RichText(x, y+(r.H-h)/2, 0, span)
-										return w
+										layout := pt.ShapeText(s, span.Style, 0)
+										pt.Text(layout, x, y+(r.H-layout.Height)/2, col)
+										return layout.Width
 									})
 								})
 							}, width+180, 60)
@@ -110,9 +111,9 @@ func TestDiffFileHeaderNarrowActions(t *testing.T) {
 	}
 	head := v.heads[0]
 	for _, sticky := range []bool{false, true} {
-		v.scroll.Y = 0
+		v.scroll.ScrollTo(v.scroll.X(), 0)
 		if sticky {
-			v.scroll.Y = editorPadY + float32(v.tops[head]+10)*a.font.lineH
+			v.scroll.ScrollTo(v.scroll.X(), editorPadY+float32(v.tops[head]+10)*a.font.lineH)
 		}
 		hs.settle()
 		pane, ok := tt.Find(locales.DiffPaneLabel())

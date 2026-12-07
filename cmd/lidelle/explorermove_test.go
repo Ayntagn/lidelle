@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"lidelle/internal/remote"
 	"lidelle/locales"
 )
@@ -15,11 +17,12 @@ import (
 // sidebar, at the window's left, shows before the editor does.
 func moveRowAt(t *testing.T, hs *harness, name string) (float32, float32) {
 	t.Helper()
-	r, ok := hs.tt.Find(name)
-	if !ok || r.X > 300 {
+	row, ok := hs.tt.AccessByRole(ui.RoleTreeItem, name)
+	if !ok || row.Bounds.X > 300 {
 		t.Fatalf("no row %q in the explorer: %q", name, hs.tt.Texts())
 	}
-	return r.X + r.W/2, r.Y + r.H/2
+	p := row.Bounds.Center()
+	return p.X, p.Y
 }
 
 // dragRow drags the explorer's row of from onto the row of onto.
@@ -38,10 +41,10 @@ func toasted(hs *harness, what string) {
 func onDisk(p string) bool { _, err := os.Lstat(p); return err == nil }
 
 // textCount is how many texts of the window are s.
-func textCount(hs *harness, s string) int {
+func explorerRowCount(hs *harness, name string) int {
 	n := 0
-	for _, x := range hs.tt.Texts() {
-		if x == s {
+	for _, row := range hs.tt.AccessAll() {
+		if row.Role == ui.RoleTreeItem && row.Name == name {
 			n++
 		}
 	}
@@ -181,9 +184,9 @@ func TestExplorerDragMovesRemoteFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.tree.Refresh()
-	hs.until("the new a.txt", func() bool { return textCount(hs, "a.txt") == 2 })
-	a.files.Open.Remove(hs.root + "/src")
-	hs.until("src closed", func() bool { return textCount(hs, "a.txt") == 1 })
+	hs.until("the new a.txt", func() bool { return explorerRowCount(hs, "a.txt") == 2 })
+	a.files.Open.Delete(hs.root + "/src")
+	hs.until("src closed", func() bool { return explorerRowCount(hs, "a.txt") == 1 })
 	dragRow(t, hs, "a.txt", "src")
 	toasted(hs, locales.FailMove("a.txt", locales.ErrNameExists()))
 	if out, err := conn.Run(nil, `cat "$1/src/a.txt"; test -f "$1/a.txt"`, dir); err != nil || string(out) != "needle here\n" {

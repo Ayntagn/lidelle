@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,7 +22,7 @@ type vimLine struct {
 	d     *editor // the editor it is for, nil while closed
 	kind  rune    // '/', '?' or ':'
 	text  string
-	input ui.Handle
+	input ui.Element
 	// cmd is the count and the operator typed before / or ?, which the
 	// search ends; mode the mode it was opened in.
 	cmd  vimCmd
@@ -578,91 +579,104 @@ func (a *app) vimPreview() {
 
 // vimLineView is the command line, over the bottom of the editor while
 // it is open for d.
-func (a *app) vimLineView(c *ui.Context, d *editor) {
-	l := &a.vimLine
-	if l.d != d {
-		return
-	}
-	p := a.pal
-	f := a.font
-	bar := a.floating(c, ui.Row(c.Key("vim-line")).Absolute().Bottom(12).Left(16).Right(16).MaxWidth(640).Height(34).
-		Padding(0, 6, 0, 6).Gap(8).AlignItems(ui.Center).Radius(8), false).
-		Transition(ui.ElementTransition{Duration: motionShow, Colors: true, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{Y: 6}})
-	shake(c, bar, l.shook)
-	bar.Role(ui.RoleToolbar).Label(locales.VimCommandLine())
-	bar.Children(func() {
-		// The kind of line, as vim shows it first: / ? or :.
-		ui.Text(c, string(l.kind)).Font(f.family).FontSize(f.size).FontWeight(650).TextColor(p.accent).
-			Width(22).Height(22).TextAlign(ui.Center).Radius(5).Background(p.accent.Alpha(0.12))
-		in := ui.TextInputBase(c.Key("vim-line-input"), &l.text)
-		if a.chording() {
-			in.ReadOnly(true)
-		}
-		// Before the field's own keys: the arrows go through the history,
-		// and Backspace with nothing typed closes the line, as in vim.
-		a.takeKeys(in, placeInput, func(ev ui.InputEvent) bool {
-			if ev.Kind != ui.InputKeyDown {
-				return false
+func (a *app) vimLineView(d *editor) {
+	ui.Show(func() bool { a.uiChanges(); return a.vimLine.d == d }, func() {
+		l := &a.vimLine
+		value := ui.NewSignal(l.text)
+		bar := a.floating(ui.Row().Key("vim-line").Style(style.Position(style.Absolute), style.Bottom(12),
+			style.Left(16), style.Right(16), style.MaxWidth(640), style.Height(34),
+			style.Padding(0, 6), style.Gap(8), style.Align(style.Center), style.Radius(8), barIn), false).
+			Role(ui.RoleToolbar).Label(locales.VimCommandLine())
+		bar.OnShortcut(0, ui.KeyEscape, func() { a.vimRecordText(l.text + "\x1b"); a.vimCloseLine(false) })
+		ui.Watch(value.Get, func(text, _ string) {
+			if l.text != text {
+				l.text = text
+				l.hist = len(*a.vimHistory(l.kind))
+				a.vimPreview()
+				a.invalidate()
 			}
-			h := *a.vimHistory(l.kind)
-			switch {
-			case ev.Mods == 0 && ev.Key == ui.KeyUp:
-				if l.hist > 0 {
-					l.hist--
-					l.text = h[l.hist]
-					a.vimPreview()
-				}
-			case ev.Mods == 0 && ev.Key == ui.KeyDown:
-				if l.hist < len(h) {
-					l.hist++
-					l.text = ""
-					if l.hist < len(h) {
+		})
+		ui.Watch(func() time.Time { a.uiChanges(); return l.shook }, func(at, _ time.Time) {
+			if !at.IsZero() {
+				shake(bar, at)
+			}
+		})
+		bar.Children(func() {
+			f, p := a.font, a.pal
+			ui.Text(string(l.kind)).Style(style.Font(f.family), style.FontSize(f.size), style.FontWeight(650),
+				style.TextColor(p.accent), style.Width(22), style.Height(22), style.TextAlign(style.Center),
+				style.Radius(5), style.Background(p.accent.Alpha(0.12)))
+			placeholder := locales.VimSearchHint()
+			if l.kind == ':' {
+				placeholder = locales.VimCommandHint()
+			}
+			in := ui.TextInputBase(value).Placeholder(placeholder).ReadOnly(func() bool { a.uiChanges(); return a.chording() }).
+				OnSubmit(a.vimSubmit).OnTextKey(func(ev ui.TextKey) bool {
+				h := *a.vimHistory(l.kind)
+				switch {
+				case ev.Mods == 0 && ev.Key == ui.KeyUp:
+					if l.hist > 0 {
+						l.hist--
 						l.text = h[l.hist]
 					}
-					a.vimPreview()
+				case ev.Mods == 0 && ev.Key == ui.KeyDown:
+					if l.hist < len(h) {
+						l.hist++
+						l.text = ""
+						if l.hist < len(h) {
+							l.text = h[l.hist]
+						}
+					}
+				case ev.Mods == 0 && ev.Key == ui.KeyBackspace && l.text == "",
+					ev.Mods == ui.Ctrl && (ev.Key == ui.KeyBracketLeft || ev.Key == ui.KeyC && ui.Cmd != ui.Ctrl):
+					a.vimRecordText(l.text + "\x1b")
+					a.vimCloseLine(false)
+					return true
+				default:
+					return false
 				}
-			case ev.Mods == 0 && ev.Key == ui.KeyBackspace && l.text == "",
-				ev.Mods == ui.Ctrl && (ev.Key == ui.KeyBracketLeft || ev.Key == ui.KeyC && ui.Cmd != ui.Ctrl):
-				a.vimRecordText(l.text + "\x1b")
-				a.vimCloseLine(false)
-			default:
-				return false
+				ev.SetText(l.text)
+				value.Set(l.text)
+				a.vimPreview()
+				a.invalidate()
+				return true
+			})
+			in.Key("vim-line-input").Ref(&l.input).AutoFocus(ui.FocusOptions{PreventScroll: true}).
+				Style(style.Grow(1), style.Font(f.family), style.FontSize(f.size)).Label(locales.VimCommandLine())
+			a.takeKeys(in.Element, placeInput, nil)
+			type lineCount struct {
+				label string
+				err   bool
 			}
-			a.invalidate()
-			return true
+			label := ui.NewMemo(func() lineCount {
+				a.uiChanges()
+				pattern := value.Get()
+				if l.kind == ':' || pattern == "" {
+					return lineCount{}
+				}
+				re, err := a.vimCompile(pattern)
+				if err != nil {
+					return lineCount{locales.FindInvalid(), true}
+				}
+				snap := d.buf.Snapshot()
+				n, total := a.vimCountOf(d, snap, pattern, re, vimClamp(snap, d.sel[1]))
+				if total == 0 {
+					return lineCount{locales.FindNoResults(), true}
+				}
+				return lineCount{locales.VimMatchCount(n, total), false}
+			})
+			ui.Show(func() bool { return label.Get().label != "" }, func() {
+				ui.Text(func() string { return label.Get().label }).Style(style.FontSize(11.5),
+					style.TextColor(func() style.Color {
+						if label.Get().err {
+							return a.pal.dangerFg
+						}
+						return a.pal.muted
+					}),
+					style.SingleLine(true), style.Padding(0, 4, 0, 0))
+			})
 		})
-		in.Bind(&l.input).Grow(1).Font(f.family).FontSize(f.size).Label(locales.VimCommandLine())
-		if l.kind == ':' {
-			in.Placeholder(locales.VimCommandHint())
-		} else {
-			in.Placeholder(locales.VimSearchHint())
-		}
-		if in.Changed() {
-			l.hist = len(*a.vimHistory(l.kind))
-			a.vimPreview()
-		}
-		if in.Submitted() {
-			a.vimSubmit()
-		}
-		if l.kind != ':' && l.text != "" {
-			// How many the search finds, or that it finds none.
-			label, col := "", p.muted
-			if re, err := a.vimCompile(l.text); err != nil {
-				label, col = locales.FindInvalid(), p.dangerFg
-			} else if n, total := a.vimCountOf(d, d.buf.Snapshot(), l.text, re, vimClamp(d.buf.Snapshot(), d.sel[1])); total > 0 {
-				label = locales.VimMatchCount(n, total)
-			} else if total == 0 {
-				label, col = locales.FindNoResults(), p.dangerFg
-			}
-			if label != "" {
-				ui.Text(c, label).FontSize(11.5).TextColor(col).SingleLine().Padding(0, 4, 0, 0)
-			}
-		}
 	})
-	if bar.OverlayShortcut(0, ui.KeyEscape) || bar.Shortcut(0, ui.KeyEscape) {
-		a.vimRecordText(l.text + "\x1b")
-		a.vimCloseLine(false)
-	}
 }
 
 // vimRangeOf reads the lines a command goes over, as vim writes them

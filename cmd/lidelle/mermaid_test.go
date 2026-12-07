@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/locales"
@@ -151,13 +152,13 @@ func TestMermaidStyledFillLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	colors := map[string]ui.Color{}
+	colors := map[string]mygostyle.Color{}
 	for _, x := range texts {
 		for _, r := range x.runs {
 			colors[r.text] = r.color
 		}
 	}
-	for text, want := range map[string]ui.Color{"sub": st.bg, "aa": st.fg, "bb": st.bg, "cc": ui.Hex("#ff0000"), "dd": st.fg} {
+	for text, want := range map[string]mygostyle.Color{"sub": st.bg, "aa": st.fg, "bb": st.bg, "cc": mygostyle.Hex("#ff0000"), "dd": st.fg} {
 		if got := colors[text]; got != want {
 			t.Errorf("%s in %+v, want %+v", text, got, want)
 		}

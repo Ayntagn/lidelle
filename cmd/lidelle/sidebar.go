@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
@@ -16,206 +17,280 @@ import (
 	"lidelle/locales"
 )
 
-// sidebar is the explorer, the workspace's files in a tree, or the
-// changes to commit, as the switch at its top chooses.
-func (a *app) sidebar(c *ui.Context) {
+// sidebar is the Explorer or another workspace view selected by its switches.
+func (a *app) sidebar() {
 	p := a.pal
-	ground := p.chrome
-	if a.showsSidebarVibrancy(c) {
-		ground = ground.Alpha(0.25)
+	hover := ui.NewSignal(false)
+	sb := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill),
+		style.Background(func() style.Color {
+			a.uiChanges()
+			if a.showsSidebarVibrancy() {
+				return a.pal.chrome.Alpha(0.25)
+			}
+			return a.pal.chrome
+		})).OnHover(hover.Set)
+	view := func() string {
+		a.uiChanges()
+		return a.sidebarPage()
 	}
-	sb := ui.Column(c).Fill().Background(ground)
-	hovered := sb.Hovered()
-	view := a.window.SidebarView
-	if a.root == "" || view == "sessions" && !a.hasSessions() {
-		view = ""
-	}
-	if ctx := a.repository(); view == "github" && ctx.githubKnown() && !ctx.onGitHub() {
-		// Not on GitHub: the explorer, though the view is kept for a
-		// repository that is.
-		view = ""
-	}
-	scm, search, sessions, github := view == "git", view == "search", view == "sessions", view == "github"
-	ghSwitch := a.root != "" && (github || a.hasGitHub())
-	pluginView := a.root != "" && a.pluginSidebarView() != ""
 	sb.Children(func() {
-		ui.Row(c).Height(34).Padding(0, 6, 0, 8).Gap(2).AlignItems(ui.Center).Children(func() {
-			if a.root != "" {
-				a.sidebarSwitch(c, iconFiles, a.withKey(locales.SidebarExplorer(), "view.explorer"), !scm && !search && !sessions && !github && !pluginView, 0, a.showExplorer)
-				a.sidebarSwitch(c, iconSearch, a.withKey(locales.SidebarSearch(), "edit.findInFiles"), search, 0, func() { a.showSearch(false) })
-				a.sidebarSwitch(c, iconBranch, a.withKey(locales.SidebarScm(), "view.scm"), scm, a.changeCount(), a.showSourceControl)
-				if ghSwitch {
-					a.sidebarSwitch(c, iconGitHub, a.withKey(locales.SidebarGitHub(), "view.github"), github, a.githubCount(), a.showGitHub)
-				}
-				if a.hasSessions() {
-					a.sidebarSwitch(c, iconClock, a.withKey(locales.CmdViewSessions(), "view.sessions"), sessions, 0, a.showSessions)
-				}
-				a.pluginSwitches(c)
-			}
-			title, short, actions := locales.SidebarTitleExplorer(), "", 0
-			switch {
-			case scm:
-				title, short = locales.SidebarTitleScm(), locales.SidebarTitleScmShort()
-				if a.repository().git.repo != nil {
-					actions = 1
-				}
-			case search:
-				title = locales.SidebarTitleSearch()
-				if hovered {
-					actions = 3
-				}
-			case sessions:
-				title, actions = locales.SidebarTitleSessions(), 1
-				if a.sessions.archived {
-					title, short = locales.SidebarTitleSessionsArchived(), locales.SidebarTitleSessionsArchivedShort()
-				}
-			case github:
-				title = locales.SidebarTitleGitHub()
-				if hovered {
-					actions = 3
-				}
-			case pluginView:
-				title = a.pluginSidebarTitle()
-			}
-			// The switches, the gaps, the paddings and the actions' buttons
-			// take the rest of the row.
-			room := a.window.SidebarWidth - 1 - 14 - 6 - float32(actions)*28
-			if a.root != "" {
-				n := float32(3 + len(pluginSlots()))
-				if a.hasSessions() {
-					n++
-				}
-				if ghSwitch {
-					n++
-				}
-				room -= n*26 + (n-1)*3
-			}
+		ui.Row().Style(style.Height(34), style.Padding(0, 6, 0, 8), style.Gap(2), style.Align(style.Center)).Children(func() {
+			ui.Show(func() bool { return view() != "no-folder" }, func() {
+				a.sidebarSwitch(iconFiles(), a.withKey(locales.SidebarExplorer(), "view.explorer"), func() bool { return view() == "" }, nil, a.showExplorer)
+				a.sidebarSwitch(iconSearch(), a.withKey(locales.SidebarSearch(), "edit.findInFiles"), func() bool { return view() == "search" }, nil, func() { a.showSearch(false) })
+				a.sidebarSwitch(iconBranch(), a.withKey(locales.SidebarScm(), "view.scm"), func() bool { return view() == "git" }, func() int {
+					a.uiChanges()
+					return a.changeCount()
+				}, a.showSourceControl)
+				ui.Show(func() bool { return view() == "github" || a.hasGitHub() }, func() {
+					a.sidebarSwitch(iconGitHub(), a.withKey(locales.SidebarGitHub(), "view.github"), func() bool { return view() == "github" }, func() int {
+						a.uiChanges()
+						return a.githubCount()
+					}, a.showGitHub)
+				})
+				ui.Show(func() bool { a.uiChanges(); return a.hasSessions() }, func() {
+					a.sidebarSwitch(iconClock(), a.withKey(locales.CmdViewSessions(), "view.sessions"), func() bool { return view() == "sessions" }, nil, a.showSessions)
+				})
+				a.pluginSwitches()
+			})
 			size, spacing := p.titleLook(11, titleSpacing)
-			title = fitTitle(c, p.title(title), p.title(short), room, size, spacing)
-			ui.Text(c, title).FontSize(size).FontWeight(600).LetterSpacing(spacing).TextColor(p.muted).Grow(1).
-				Padding(0, 0, 0, 6).SingleLine()
-			if scm {
-				a.scmTitleActions(c)
-				return
+			ui.Text(func() string {
+				page, hovered := view(), hover.Get()
+				return a.sidebarTitle(page, hovered, size, spacing)
+			}).Style(style.FontSize(size), style.FontWeight(600), style.LetterSpacing(spacing), style.TextColor(p.muted), style.Grow(1), style.Padding(0, 0, 0, 6), style.SingleLine(true))
+			type titleView struct {
+				page  string
+				hover bool
+				repo  *gitContext
 			}
-			if search {
-				a.searchTitleActions(c, hovered)
-				return
-			}
-			if github {
-				a.githubTitleActions(c, hovered)
-				return
-			}
-			if sessions {
-				a.sessionsTitleActions(c)
-				return
-			}
+			ui.DynamicOn(func() titleView {
+				page := view()
+				k := titleView{page: page, hover: (page == "search" || page == "github") && hover.Get()}
+				if page == "git" {
+					k.repo = a.repository()
+				}
+				return k
+			}, func(k titleView) {
+				switch k.page {
+				case "git":
+					k.repo.scmTitleActions()
+				case "search":
+					a.searchTitleActions(k.hover)
+				case "github":
+					a.githubTitleActions(k.hover)
+				case "sessions":
+					a.sessionsTitleActions()
+				}
+			})
 		})
-		ui.Column(c.Key("view:" + view)).Grow(1).MinHeight(0).Children(func() {
-			if a.root == "" {
-				a.noFolder(c)
-				return
-			}
-			if scm {
-				a.scmView(c)
-				return
-			}
-			if search {
-				a.searchView(c)
-				return
-			}
-			if sessions {
-				a.sessionsView(c)
-				return
-			}
-			if github {
-				a.githubView(c)
-				return
-			}
-			if pluginView {
-				a.pluginSidebar(c)
-				return
-			}
-			a.syncExplorerFilter()
-			// The folder's row, with the explorer's actions while the pointer
-			// is over the sidebar or the tree has the keyboard: on the title's
-			// row, they would leave the title no room.
-			head := ui.Row(c).Height(24).Padding(0, 6, 0, 16).Gap(2).AlignItems(ui.Center).ContextMenu(func(m *ui.Menu) {
-				if m.Item(locales.CmdViewCompactFolders()).Checked(a.settings.ExplorerCompactFolders).Chosen() {
-					a.toggleCompactFolders()
+		ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.DynamicOn(view, func(page string) {
+				switch page {
+				case "no-folder":
+					a.noFolder()
+				case "git":
+					a.scmView()
+				case "search":
+					a.searchView()
+				case "sessions":
+					a.sessionsView()
+				case "github":
+					a.githubView()
+				case "":
+					a.explorerView(hover)
+				default:
+					a.pluginSidebar()
 				}
 			})
-			// A file or a folder of the explorer dropped on it, or below the
-			// rows, moves into the workspace's folder.
-			var moveHere func()
-			if a.treeRootDrop(head, &moveHere) || a.rootMoveOver {
-				head.Background(p.accent.Alpha(0.16)).Radius(4)
-			}
-			if moveHere != nil {
-				a.post(moveHere)
-			}
-			head.Children(func() {
-				// The folder's own name in sentence case, not recased.
-				name, size, spacing := strings.ToUpper(filepath.Base(a.root)), float32(11), float32(0.4)
-				if p.sentence {
-					name, size, spacing = filepath.Base(a.root), 12, 0
-				}
-				ui.Text(c, name).FontSize(size).FontWeight(700).LetterSpacing(spacing).
-					TextColor(p.text).SingleLine().Grow(1)
-				if !hovered && !a.files.List.FocusWithin(c) {
-					return
-				}
-				if a.iconButton(c, iconFilePlus, locales.NewFileEllipsis(), false).Clicked() {
-					a.askNewEntry(a.targetDir(), false)
-				}
-				if a.iconButton(c, iconFolderPlus, locales.NewFolderEllipsis(), false).Clicked() {
-					a.askNewEntry(a.targetDir(), true)
-				}
-				if a.iconButton(c, iconRefresh, locales.RefreshExplorer(), false).Clicked() {
-					a.tree.Refresh()
-					a.indexRead.Invalidate()
-				}
-				if a.canRevealExplorerPath(a.activeFile()) && a.iconButton(c.Key("reveal-active"), iconFileSearch, a.withKey(locales.CmdViewRevealExplorer(), "view.revealExplorer"), false).Clicked() {
-					a.post(a.revealActiveInExplorer)
-				}
-				if a.iconButton(c.Key("collapse-folders"), iconCollapse, a.withKey(locales.CmdViewCollapseExplorer(), "view.collapseExplorer"), false).Clicked() {
-					a.post(a.collapseExplorer)
-				}
-			})
-			if t := a.tree; a.filter.previous == nil && t.Loaded(a.root) && len(t.Children(a.root)) == 0 {
-				a.emptyFolder(c)
-			}
-			if a.conn != nil && !a.tree.Loaded(a.root) && a.filter.previous == nil {
-				ui.Column(c).Grow(1).Children(func() { a.remoteTreeWaits(c) })
-			} else {
-				if f := &a.filter; f.previous != nil && len(f.projection.children[a.root]) == 0 && a.tree.Loaded(a.root) && !a.indexRead.Running() {
-					ui.Text(c, locales.ExplorerNoFilterMatches()).FontSize(12).TextColor(p.muted).Padding(8, 16)
-				}
-				a.fileTree(c)
-			}
-			a.explorerFilterFooter(c)
 		})
 	})
 }
 
+func (a *app) sidebarPage() string {
+	if a.root == "" {
+		return "no-folder"
+	}
+	view := a.window.SidebarView
+	switch view {
+	case "sessions":
+		if !a.hasSessions() {
+			return ""
+		}
+	case "github":
+		if ctx := a.repository(); ctx.githubKnown() && !ctx.onGitHub() {
+			return ""
+		}
+	case "git", "search":
+	default:
+		return a.pluginSidebarView()
+	}
+	return view
+}
+
+func (a *app) sidebarTitle(page string, hovered bool, size, spacing float32) string {
+	title, short, actions := locales.SidebarTitleExplorer(), "", 0
+	switch page {
+	case "git":
+		title, short = locales.SidebarTitleScm(), locales.SidebarTitleScmShort()
+		if a.repository().git.repo != nil {
+			actions = 1
+		}
+	case "search":
+		title = locales.SidebarTitleSearch()
+		if hovered {
+			actions = 3
+		}
+	case "sessions":
+		title, actions = locales.SidebarTitleSessions(), 1
+		if a.sessions.archived {
+			title, short = locales.SidebarTitleSessionsArchived(), locales.SidebarTitleSessionsArchivedShort()
+		}
+	case "github":
+		title = locales.SidebarTitleGitHub()
+		if hovered {
+			actions = 3
+		}
+	case "", "no-folder":
+	default:
+		title = a.pluginSidebarTitle()
+	}
+	room := a.window.SidebarWidth - 21 - float32(actions)*28
+	if a.root != "" {
+		n := float32(3 + len(pluginSlots()))
+		if a.hasSessions() {
+			n++
+		}
+		if page == "github" || a.hasGitHub() {
+			n++
+		}
+		room -= n*26 + (n-1)*3
+	}
+	p := a.pal
+	return fitTitle(p.title(title), p.title(short), room, size, spacing)
+}
+
+func (a *app) explorerView(hover *ui.Signal[bool]) {
+	c := ui.Current()
+	p := a.pal
+	files := ui.NewSignal(a.files)
+	type projection struct {
+		open []string
+		key  struct {
+			root, query, active, reveal string
+			treeGen, indexGen           int
+			compact                     bool
+		}
+	}
+	ui.WatchFunc(func() projection {
+		a.uiChanges()
+		var next projection
+		next.key.root, next.key.query = a.root, a.filter.query
+		next.key.active, next.key.reveal = a.activeFile(), a.selectInTree
+		next.key.treeGen, next.key.indexGen = a.tree.Gen(), a.indexGen
+		next.key.compact = a.settings.ExplorerCompactFolders
+		next.open = files.Get().Open.Keys()
+		slices.Sort(next.open)
+		return next
+	}, func(_, _ projection) {
+		a.syncExplorerFilter()
+		files.Set(a.files)
+		a.refreshExplorer(c.Now())
+	}, func(a, b projection) bool { return a.key == b.key && slices.Equal(a.open, b.open) })
+	head := ui.Row().Style(style.Height(24), style.Padding(0, 6, 0, 16), style.Gap(2), style.Align(style.Center)).
+		ContextMenu(func(m *ui.Menu) {
+			m.Item(locales.CmdViewCompactFolders()).Checked(a.settings.ExplorerCompactFolders).OnClick(func() {
+				a.toggleCompactFolders()
+				a.changed()
+			})
+		})
+	over := a.explorerDropTarget(head, func() string { return a.root })
+	head.Style(style.Radius(4), style.Background(func() style.Color {
+		a.uiChanges()
+		if over.Get() || a.rootMoveOver {
+			return p.accent.Alpha(0.16)
+		}
+		return style.Transparent
+	}))
+	head.Children(func() {
+		size, spacing := float32(11), float32(0.4)
+		if p.sentence {
+			size, spacing = 12, 0
+		}
+		ui.Text(func() string {
+			a.uiChanges()
+			name := filepath.Base(a.root)
+			if !p.sentence {
+				name = strings.ToUpper(name)
+			}
+			return name
+		}).Style(style.FontSize(size), style.FontWeight(700), style.LetterSpacing(spacing), style.TextColor(p.text), style.SingleLine(true), style.Grow(1))
+		ui.Show(func() bool {
+			a.uiChanges()
+			return hover.Get() || a.filesView.FocusWithin()
+		}, func() {
+			a.iconButton(iconFilePlus(), locales.NewFileEllipsis(), false).OnClick(func() {
+				a.askNewEntry(a.targetDir(), false)
+				a.changed()
+			})
+			a.iconButton(iconFolderPlus(), locales.NewFolderEllipsis(), false).OnClick(func() {
+				a.askNewEntry(a.targetDir(), true)
+				a.changed()
+			})
+			a.iconButton(iconRefresh(), locales.RefreshExplorer(), false).OnClick(func() {
+				a.tree.Refresh()
+				a.indexRead.Invalidate()
+				a.changed()
+			})
+			ui.Show(func() bool { a.uiChanges(); return a.canRevealExplorerPath(a.activeFile()) }, func() {
+				a.iconButton(iconFileSearch(), a.withKey(locales.CmdViewRevealExplorer(), "view.revealExplorer"), false).OnClick(func() {
+					a.post(a.revealActiveInExplorer)
+				})
+			})
+			a.iconButton(iconCollapse(), a.withKey(locales.CmdViewCollapseExplorer(), "view.collapseExplorer"), false).OnClick(func() {
+				a.post(a.collapseExplorer)
+			})
+		})
+	})
+	ui.Show(func() bool {
+		a.uiChanges()
+		return a.filter.previous == nil && a.tree.Loaded(a.root) && len(a.tree.Children(a.root)) == 0
+	}, a.emptyFolder)
+	ui.Show(func() bool {
+		a.uiChanges()
+		return a.conn != nil && !a.tree.Loaded(a.root) && a.filter.previous == nil
+	}, func() {
+		ui.Column().Style(style.Grow(1)).Children(a.remoteTreeWaits)
+	}, func() {
+		ui.Show(func() bool {
+			a.uiChanges()
+			f := &a.filter
+			return f.previous != nil && len(f.projection.children[a.root]) == 0 && a.tree.Loaded(a.root) && !a.indexRead.Running()
+		}, func() {
+			ui.Text(locales.ExplorerNoFilterMatches()).Style(style.FontSize(12), style.TextColor(p.muted), style.Padding(8, 16))
+		})
+		ui.DynamicOn(files.Get, a.fileTree)
+	})
+	a.explorerFilterFooter()
+}
+
 // emptyFolder is what the explorer shows of a folder with no files yet,
 // with buttons that make the first, as noFolder is for no folder.
-func (a *app) emptyFolder(c *ui.Context) {
+func (a *app) emptyFolder() {
 	p := a.pal
-	ui.Column(c.Key("empty-folder")).Padding(28, 20, 8, 20).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		popUp(ui.Box(c.Key("badge")).Size(44, 44).Radius(22).Background(p.text.Alpha(0.06)).Justify(ui.Center).AlignItems(ui.Center)).Children(func() {
-			ui.Icon(c, iconFolderOpen).FontSize(20).TextColor(p.muted)
+	ui.Column().Key("empty-folder").Style(style.Padding(28, 20, 8, 20), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		popUp(ui.Box().Key("badge").Style(style.Width(44), style.Height(44)).Style(style.Radius(22), style.Background(p.text.Alpha(0.06)), style.Justify(style.Center), style.Align(style.Center))).Children(func() {
+			ui.Icon(iconFolderOpen()).Style(style.FontSize(20), style.TextColor(p.muted))
 		})
-		ui.Text(c, locales.FolderEmpty()).FontSize(13).FontWeight(600).TextColor(p.text).Margin(4, 0, 0, 0)
-		ui.Text(c, locales.FolderEmptyDetail()).
-			FontSize(12).TextColor(p.muted).TextAlign(ui.Center).LineHeight(1.45)
-		ui.Box(c).Height(4)
-		if ui.PrimaryButton(c, locales.NewFileEllipsis()).FillWidth().Clicked() {
+		ui.Text(locales.FolderEmpty()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.Margin(4, 0, 0, 0))
+		ui.Text(locales.FolderEmptyDetail()).
+			Style(style.FontSize(12), style.TextColor(p.muted), style.TextAlign(style.Center), style.LineHeight(1.45))
+		ui.Box().Style(style.Height(4))
+		ui.PrimaryButton(locales.NewFileEllipsis()).Style(style.Width(style.Fill)).OnClick(func() {
 			a.askNewEntry(a.root, false)
-		}
-		if ui.Button(c, locales.NewFolderEllipsis()).FillWidth().Clicked() {
+		})
+		ui.Button(locales.NewFolderEllipsis()).Style(style.Width(style.Fill)).OnClick(func() {
 			a.askNewEntry(a.root, true)
-		}
+		})
 	})
 }
 
@@ -232,11 +307,11 @@ const (
 // would not fit in room, as the sidebar is narrow or the buttons beside it
 // are many: cut short, it would read as neither. It is of a size and a
 // letter spacing.
-func fitTitle(c *ui.Context, title, short string, room, size, spacing float32) string {
+func fitTitle(title, short string, room, size, spacing float32) string {
 	if short == "" {
 		return title
 	}
-	w, _ := c.MeasureText(0, ui.Span{Text: title, Size: size, Weight: 600})
+	w := ui.ShapeText(title, style.Of(style.FontSize(size), style.FontWeight(600)), 0).Width
 	if w+spacing*float32(len(title)) <= room {
 		return title
 	}
@@ -245,76 +320,67 @@ func fitTitle(c *ui.Context, title, short string, room, size, spacing float32) s
 
 // sidebarSwitch is a button at the top of the sidebar that shows a view
 // of it, with a count of what it has when count is more than 0.
-func (a *app) sidebarSwitch(c *ui.Context, icon *ui.SVG, label string, on bool, count int, show func()) {
+func (a *app) sidebarSwitch(icon *ui.SVG, label string, on func() bool, count func() int, show func()) {
 	p := a.pal
-	// No tooltip: it would show over the title bar, and the title beside
-	// the buttons names the view.
-	b := ui.ButtonBase(c.Key(label)).Size(26, 24).Radius(5).Justify(ui.Center).AlignItems(ui.Center).Label(label)
-	col := p.muted
-	if on {
-		col = p.text
-	} else if b.Hovered() {
-		b.Background(p.hover)
-		col = p.text
-	}
-	b.Transition(hoverFade)
+	hover := ui.NewSignal(false)
+	b := ui.ButtonBase().Key(label).Style(style.Width(26), style.Height(24), style.Radius(5), style.Justify(style.Center), style.Align(style.Center),
+		style.Hover(style.Background(p.hover)), hoverFade).Label(label).OnHover(hover.Set)
 	pressPose(b)
 	b.Children(func() {
-		if on {
-			// The mark of the view shown.
-			ui.Box(c.Key("on")).Absolute().Left(0).Right(0).Top(0).Bottom(0).Radius(5).Background(p.active)
-		}
-		ui.Icon(c, icon).FontSize(14).TextColor(col)
-		if count > 0 {
-			label := fmt.Sprint(count)
-			if count > 99 {
-				label = "99+"
+		ui.Show(on, func() {
+			ui.Box().Key("on").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0), style.Radius(5), style.Background(p.active))
+		})
+		ui.Icon(icon).Style(style.FontSize(14), style.TextColor(func() style.Color {
+			if on() || hover.Get() {
+				return p.text
 			}
-			// The count rolls to a new one, as a counter's digits do.
-			ui.Text(c.Key("count"), label).Absolute().Top(-2).Right(-3).FontSize(9).FontWeight(600).Padding(0, 3).Radius(6).
-				MinWidth(13).TextAlign(ui.Center).Background(p.fill).TextColor(p.fillText).
-				ContentTransition(ui.ContentTransition{Numeric: true}).Transition(dotPop)
+			return p.muted
+		}))
+		if count != nil {
+			ui.Show(func() bool { return count() > 0 }, func() {
+				ui.Text(func() string {
+					if n := count(); n <= 99 {
+						return fmt.Sprint(n)
+					}
+					return "99+"
+				}).Key("count").Style(style.Position(style.Absolute), style.Top(-2), style.Right(-3), style.FontSize(9), style.FontWeight(600), style.Padding(0, 3), style.Radius(6), style.MinWidth(13), style.TextAlign(style.Center), style.Background(p.fill), style.TextColor(p.fillText), dotPop).
+					ContentTransition(ui.ContentTransition{Numeric: true})
+			})
 		}
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		show()
-	}
+		a.changed()
+	})
 }
 
-func (a *app) noFolder(c *ui.Context) {
+func (a *app) noFolder() {
 	p := a.pal
 	// As source control shows a folder without a repository.
-	ui.Column(c).Padding(28, 20, 16, 20).Gap(8).AlignItems(ui.Center).Children(func() {
-		popUp(ui.Box(c.Key("badge")).Size(44, 44).Radius(22).Background(p.text.Alpha(0.06)).Justify(ui.Center).AlignItems(ui.Center)).Children(func() {
-			ui.Icon(c, iconFolderOpen).FontSize(20).TextColor(p.muted)
+	ui.Column().Style(style.Padding(28, 20, 16, 20), style.Gap(8), style.Align(style.Center)).Children(func() {
+		popUp(ui.Box().Key("badge").Style(style.Width(44), style.Height(44)).Style(style.Radius(22), style.Background(p.text.Alpha(0.06)), style.Justify(style.Center), style.Align(style.Center))).Children(func() {
+			ui.Icon(iconFolderOpen()).Style(style.FontSize(20), style.TextColor(p.muted))
 		})
-		ui.Text(c, locales.NoFolderOpen()).FontSize(13).FontWeight(600).TextColor(p.text).Margin(4, 0, 0, 0)
-		ui.Text(c, locales.NoFolderDetail()).
-			FontSize(12).TextColor(p.muted).TextAlign(ui.Center).LineHeight(1.45)
-		ui.Box(c).Height(4)
-		if ui.PrimaryButton(c, locales.OpenFolder()).FillWidth().Clicked() {
+		ui.Text(locales.NoFolderOpen()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.Margin(4, 0, 0, 0))
+		ui.Text(locales.NoFolderDetail()).
+			Style(style.FontSize(12), style.TextColor(p.muted), style.TextAlign(style.Center), style.LineHeight(1.45))
+		ui.Box().Style(style.Height(4))
+		ui.PrimaryButton(locales.OpenFolder()).Style(style.Width(style.Fill)).OnClick(func() {
 			a.chooseFolder()
-		}
-		if remoteSupported && ui.Button(c.Key("no-folder-remote"), locales.CmdRemoteConnect()).FillWidth().Clicked() {
-			a.openRemotePicker()
+		})
+		if remoteSupported {
+			ui.Button(locales.CmdRemoteConnect()).Key("no-folder-remote").Style(style.Width(style.Fill)).OnClick(func() { a.openRemotePicker(); a.changed() })
 		}
 	})
 }
 
-// fileTree shows the files: a click on a folder opens or closes it, on a
-// file shows it in the editor.
-func (a *app) fileTree(c *ui.Context) {
-	p := a.pal
-	t := a.tree
-	t.Load(a.root)
-	activePath := ""
-	if t := a.activeTab(); t != nil {
-		activePath = t.path()
-	}
-	// Follow the document shown: open the folders above it and choose it.
+// refreshExplorer projects the loaded filesystem, keeping the selected path as
+// compact folder chains and directory contents change.
+func (a *app) refreshExplorer(now time.Time) {
+	f := a.files
+	activePath := a.activeFile()
 	if activePath != a.treeSynced {
 		a.treeSynced = activePath
-		// A file outside the folder has no row: none is chosen in its place.
 		if activePath != "" && (activePath == a.root || !remote.Contains(a.root, activePath)) {
 			a.fileRow, a.selectInTree = -1, ""
 		}
@@ -322,470 +388,429 @@ func (a *app) fileTree(c *ui.Context) {
 	}
 	chosen := a.explorerChoice()
 	wasCompact := a.explorer.compact
-	a.explorer = a.explorerRows()
-	view := a.explorer
-	children := view.children
-	now := c.Now()
-	a.treeOpening.note(&a.files.Open, now)
-	// Rows show chosen in a tint of the accent, not in the accent itself,
-	// which would hide the icons: the list takes the colors from the theme
-	// as it builds.
-	base := c.Theme()
-	quiet := *base
-	quiet.Accent, quiet.AccentText, quiet.SurfaceHover = p.active, p.text, p.hover
-	c.SetTheme(&quiet)
-	var clicked, kept string
-	// picked is a row Shift or Cmd clicked, with pickMods, which chooses
-	// it with others and opens nothing; dragged is a row being dragged.
-	var picked, dragged string
-	var pickMods ui.Modifiers
-	var action func()
-	// renameShown is whether the row whose name is edited showed.
-	renameShown := false
-	// end is where the last row ends, while it shows: a click below it is
-	// on no file. top is where the first row starts, while it shows.
-	end, top := float32(-1), float32(-1)
-	// activeDir is the folder of the document shown, whose guide is
-	// brighter, as the block of the caret's is in the editor.
-	activeDir := ""
-	if activePath != "" {
-		activeDir = remote.Dir(activePath)
+	view := a.explorerRows()
+	f.paths = f.paths[:0]
+	clear(f.indices)
+	var visit func([]string)
+	visit = func(paths []string) {
+		for _, path := range paths {
+			f.indices[path] = len(f.paths)
+			f.paths = append(f.paths, path)
+			if f.Open.PeekHas(path) && a.explorerIsDir(path) {
+				visit(view.children(path))
+			}
+		}
 	}
-	key := "files"
-	if a.filter.previous != nil {
-		key = "files-filtered"
-	}
-	out := ui.Outline(c.Key(key), &a.files, view.roots, children, func(path string) {
-		isDir := a.explorerIsDir(path)
-		entry := view.rows[path]
-		name := entry.name
-		row := ui.Row(c).Grow(1).Gap(6).AlignItems(ui.Center).Height(explorerRowH)
-		if entry.first != path {
-			// A long chain is cut off at the sidebar's edge.
-			row.Tooltip(t.Rel(path))
-		}
-		if n := a.files.Rows(); n > 0 && a.files.Item(n-1) == path {
-			if r := row.Bounds(); r.H > 0 {
-				end = r.Y + r.H
-			}
-		}
-		if n := a.files.Rows(); n > 0 && a.files.Item(0) == path {
-			if r := row.Bounds(); r.H > 0 {
-				top = r.Y
-			}
-		}
-		// A row chosen with the row chosen, which the list paints itself,
-		// shows it under its guides: an element draws once.
-		together := a.explorerSel.Has(path) && path != chosen
-		if depth := entry.depth; depth > 0 || together {
-			row.Draw(func(pt *ui.Painter, r ui.Rect) {
-				if together {
-					a.explorerSelectionDraw(pt, r, depth)
-				}
-				if depth > 0 {
-					a.treeGuides(pt, r, path, depth, activeDir)
-				}
-			})
-		}
-		if depth := entry.depth; depth > 0 {
-			// The rows of a folder just opened fade in.
-			if k := a.treeOpening.shown(entry.parent, now); k < 1 {
-				row.Opacity(k)
-				c.AnimationFrame()
-			}
-		}
-		// The row whose name is edited leaves the clicks and the drags to
-		// its field, which selects with them, and has no menu of its own.
-		editing := a.treeRename != nil && a.treeRename.path == path
-		if editing {
-			renameShown = true
-		}
-		// Shift and Cmd (Ctrl on Linux and Windows) choose the row with
-		// others, without opening a file or a folder.
-		mods := row.ClickModifiers() & (ui.Shift | ui.Cmd)
-		if row.Clicked() && !editing {
-			if mods != 0 {
-				picked, pickMods = path, mods
-			} else {
-				clicked = path
-			}
-		}
-		// The row, not the list's, takes the clicks, and so the double
-		// click that keeps a file open.
-		if row.DoubleClicked() && !isDir && mods == 0 && !editing {
-			kept = path
-		}
-		// A file drags to the columns and to rows of the explorer, a folder
-		// to rows alone; both drag out to other apps as a copy.
-		src := &treeDrag{path: path, from: a}
-		var value any = src
-		if !isDir {
-			value = dragItem{file: &fileDrag{path: path}, tree: src}
-		}
-		if !editing {
-			a.dragValue(row, value, func() []string { return []string{path} })
-		}
-		if row.Dragging() {
-			dragged = path
-		}
-		into := path
-		if !isDir {
-			into = remote.Dir(path)
-		}
-		// Files of the Finder dropped on a row copy into its folder, up to
-		// a host for a remote folder.
-		if paths := row.DroppedFiles(); paths != nil {
-			srcs := slices.Clone(paths)
-			action = func() { a.copyPathsInto(srcs, into) }
-		}
-		// A file or a folder of the explorer moves into it.
-		if v, ok := ui.Drop[treeTake](row); ok {
-			if s := treeSource(v); s != nil {
-				action = func() { a.dropInTree(s, into) }
-			}
-		}
-		moveOver := false
-		if v, ok := a.treeDragOver(row); ok {
-			moveOver = a.canMove(treeSource(v), into)
-		}
-		if row.FileDragOver() || moveOver {
-			row.Background(p.accent.Alpha(0.16)).Radius(4)
-		}
-		row.ContextMenu(func(m *ui.Menu) {
-			if editing {
-				return
-			}
-			a.filesMenuBelow = false
-			// The menu of a row chosen with others copies them all, and
-			// renames or deletes none; of another row, it is that row's
-			// alone, which the others stop being chosen with.
-			multi := a.explorerMulti(path)
-			if !multi {
-				a.clearExplorerSelection()
-			}
-			paths := a.explorerPicked(path)
-			a.pluginMenuItems(m, "explorer/context", path)
-			dir := path
-			if !isDir {
-				dir = remote.Dir(path)
-			}
-			if m.Item(locales.NewFileEllipsis()).Chosen() {
-				action = func() { a.askNewEntry(dir, false) }
-			}
-			if m.Item(locales.NewFolderEllipsis()).Chosen() {
-				action = func() { a.askNewEntry(dir, true) }
-			}
-			m.Separator()
-			if a.conn == nil && m.Item(revealLabel()).Chosen() {
-				action = func() { a.host.reveal(path) }
-			}
-			if quickLookAvailable() && !isDir && m.Item(wave2bText().QuickLook).Disabled(multi).Chosen() {
-				action = func() { a.quickLookSelection(path) }
-			}
-			if !isDir && m.Item(locales.OpenInTerminal()).Chosen() {
-				action = func() { a.openTerminal(dir) }
-			}
-			if isDir && m.Item(locales.OpenInTerminal()).Chosen() {
-				action = func() { a.openTerminal(path) }
-			}
-			if isDir && m.Item(locales.FindInFolderEllipsis()).Chosen() {
-				action = func() { a.searchInFolder(t.Rel(path)) }
-			}
-			m.Separator()
-			if _, changed := a.repositoryForPath(path).git.entries[path]; changed && !isDir {
-				if m.Item(locales.CmdGitOpenChanges()).Chosen() {
-					action = func() { a.repositoryForPath(path).showChanges(diffTarget{path: path, any: true}, true) }
-				}
-				m.Separator()
-			}
-			if !isDir && a.compareItems(m, path, paths, &action) {
-				m.Separator()
-			}
-			if !isDir && m.Item(locales.CmdFileOpenAsHex()).Chosen() {
-				action = func() { a.openAsHex(path) }
-			}
-			if m.Item(locales.CopyLabel()).Chosen() {
-				action = func() { a.copyFiles(paths...) }
-			}
-			if m.Item(locales.ExplorerDuplicate()).Disabled(multi).Chosen() {
-				action = func() { a.copyPathsInto([]string{path}, remote.Dir(path)) }
-			}
-			if m.Item(locales.PasteLabel()).Disabled(len(a.clipboardSources()) == 0).Chosen() {
-				action = func() { a.pasteFiles(dir) }
-			}
-			m.Separator()
-			if a.conn != nil {
-				if m.Item(locales.UploadEllipsis()).Chosen() {
-					action = func() { a.askUpload(dir) }
-				}
-				if m.Item(locales.DownloadEllipsis()).Chosen() {
-					action = func() { a.askDownload(path) }
-				}
-				m.Separator()
-			}
-			if m.Item(locales.CopyPath()).Chosen() {
-				action = func() { a.services.WriteClipboard(joinPaths(paths, hostPath)) }
-			}
-			if m.Item(locales.CopyRelativePath()).Chosen() {
-				action = func() { a.services.WriteClipboard(joinPaths(paths, t.Rel)) }
-			}
-			// A file's, a folder's or the rows chosen together's history,
-			// of one repository, and a file's links to its remote.
-			if ctx := a.repositoryForPath(path); ctx.git.repo != nil {
-				m.Separator()
-				sameRepo := true
-				for _, p := range paths {
-					if a.repositoryForPath(p).git != ctx.git {
-						sameRepo = false
-						break
-					}
-				}
-				switch {
-				case multi:
-					item := m.Item(locales.CmdGitPathsHistory())
-					if !sameRepo {
-						item.Disabled(true)
-					}
-					if item.Chosen() && sameRepo {
-						action = func() { a.showPathsHistory(paths) }
-					}
-				case isDir:
-					if m.Item(locales.CmdGitFolderHistory()).Chosen() {
-						action = func() { a.showFolderHistory(path) }
-					}
-				default:
-					if m.Item(locales.CmdGitFileHistory()).Chosen() {
-						action = func() { a.showFileHistory(path) }
-					}
-				}
-				if !isDir {
-					if m.Item(locales.CmdGitOpenFileOnRemote()).Chosen() {
-						action = func() { a.fileOnRemote(path, nil, false) }
-					}
-					if m.Item(locales.CmdGitCopyPermalink()).Chosen() {
-						action = func() { a.fileOnRemote(path, nil, true) }
-					}
-				}
-			}
-			m.Separator()
-			if m.Item(locales.RenameEllipsis()).Disabled(multi).Chosen() {
-				action = func() { a.renameInTree(path) }
-			}
-			if m.Item(a.trashLabel()).Disabled(multi).Chosen() {
-				action = func() { a.trash(path) }
-			}
-		})
-		row.Children(func() {
-			ignored := a.isIgnored(path)
-			var icon *ui.SVG
-			var col ui.Color
-			if isDir {
-				icon, col = folderIcon(p, path, a.files.Open.Has(path))
-			} else {
-				icon, col = fileIcon(p, path)
-			}
-			glyph := iconElement(c, icon, 14, col)
-			if ignored {
-				// Dimmed whole, as an icon theme's colors are its own.
-				glyph.Opacity(0.5)
-			}
-			if editing {
-				// A compact row edits its last folder, after those that
-				// lead to it.
-				lead := ""
-				if base := filepath.Base(path); name != base && strings.HasSuffix(name, "/"+base) {
-					lead = strings.TrimSuffix(name, base)
-				}
-				if end := a.treeRenameField(c, a.treeRename, lead); end != nil {
-					action = end
-				}
-				return
-			}
-			label := ui.Text(c, name).FontSize(13).SingleLine().Shrink(1).TextColor(p.text)
-			if a.chainLink(path, entry.first) {
-				linkMark(c, p)
-			}
-			// What Git has of the file: its letter, or a dot by a folder
-			// that has changes.
-			var letter byte
-			if isDir {
-				letter = a.chainLetter(path, entry.first)
-			} else if e, ok := a.repositoryForPath(path).git.entries[path]; ok {
-				letter = e.Letter()
-			}
-			switch i := a.docIndex(path); {
-			case i >= 0 && a.docs[i].dirty():
-				label.TextColor(p.modifiedFg)
-			case ignored:
-				label.TextColor(p.faint)
-			case letter != 0:
-				label.TextColor(gitColor(p, letter))
-			case path != activePath && !isDir:
-				label.TextColor(mix(p.text, p.muted, 0.35))
-			}
-			if letter == 0 {
-				return
-			}
-			ui.Spacer(c)
-			if isDir {
-				ui.Box(c).Size(6, 6).Radius(3).Margin(0, 6, 0, 0).Background(gitColor(p, letter).Alpha(0.8))
-				return
-			}
-			ui.Text(c, string(letter)).FontSize(11).FontWeight(600).Font(a.font.family).Padding(0, 4, 0, 0).
-				TextColor(gitColor(p, letter)).Shrink(0)
-		})
-	}).Grow(1).Padding(0, 6, 8, 6).Gap(0)
-	// A newly read chain may replace the chosen folder's row with its
-	// last folder. Keep the choice on that row, not a neighbor's index.
-	selection := ""
+	visit(view.roots)
+	a.explorer = view
+	a.treeOpening.note(f.Open, now)
+
+	selection := chosen
 	if a.selectInTree != "" {
-		selection = view.members[a.selectInTree]
+		if path := view.members[a.selectInTree]; path != "" {
+			selection = path
+			f.reveal.Set(path)
+			a.selectInTree = ""
+			a.clearExplorerSelection()
+		}
 	} else if row, exists := view.rows[chosen]; a.explorerIsDir(chosen) && (wasCompact || view.compact) && (!exists || !row.visible) {
 		selection = view.selection(chosen)
 	}
-	if selection != "" {
-		for i := range a.files.Rows() {
-			if a.files.Item(i) == selection {
-				if a.selectInTree != "" && a.fileRow != i {
-					// Following the document shown chooses its row alone.
-					a.clearExplorerSelection()
-				}
-				a.fileRow = i
-				if a.selectInTree != "" {
-					a.selectInTree = ""
-					a.files.List.ScrollIntoView(i)
-				}
-				break
-			}
-		}
-	}
-	if first, _ := a.files.List.Visible(); a.files.Rows() > 0 && (first > 0 || top >= 0 && top < out.Bounds().Y-0.5) {
-		// A shadow under the folder's row, as the files scroll up under it.
-		out.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-			pt.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 6}, ui.LinearGradient{
-				From: p.shadow, To: p.shadow.Alpha(0), Angle: 180,
-			}, 0)
-		})
-	}
-	a.takeKeys(out, placeExplorer, func(ev ui.InputEvent) bool {
-		return a.quickLookSpace(ev) || a.explorerInput(ev)
-	})
-	out.Bind(&a.filesView)
-	if a.focusFiles {
+	a.fileRow = a.explorerRowOf(selection)
+	a.pruneExplorerSelection(view)
+	f.choice.Set(a.explorerChoice())
+	f.model.Set(view)
+	a.focusExplorerList()
+}
+
+func (a *app) focusExplorerList() {
+	if a.focusFiles && a.files.List != nil && a.files.List.Valid() && a.filesView == a.files.List.Element {
 		a.focusFiles = false
-		// Not from a box open over the window, which keeps the keyboard.
 		if !a.quick.open && a.prompt == nil && a.confirm == nil {
 			a.filesView.Focus()
 		}
 	}
-	// Below the rows, into the workspace.
-	if paths := out.DroppedFiles(); paths != nil {
-		srcs := slices.Clone(paths)
-		action = func() { a.copyPathsInto(srcs, a.root) }
-	}
-	if over := a.treeRootDrop(out, &action); over != a.rootMoveOver {
-		// The folder's row, built before the rows, shows it in the next
-		// frame.
-		a.rootMoveOver = over
-		a.invalidate()
-	}
-	// The space below the files, while the last shows: a click there
-	// chooses none, so that new files go in the workspace, and its menu is
-	// the workspace's. The pointer is followed only then.
-	below := false
-	if end >= 0 {
-		_, y, over := out.PointerPosition()
-		below = over && out.Bounds().Y+y > end
-	}
-	if out.Clicked() && clicked == "" && below {
-		a.fileRow = -1
-	}
-	if clicked != "" || out.Clicked() {
-		a.filesMenuBelow = false
-	}
-	out.ContextMenu(func(m *ui.Menu) {
-		// Beside a row, as by its arrow, no menu: an empty one does not
-		// open. The function runs again for the item chosen, with the
-		// pointer where the item was, over the rows or the editor: the
-		// place the menu opened at decides.
-		if below {
-			a.filesMenuBelow = true
+}
+
+// fileTree shows the workspace's virtualized Explorer and keeps its scroll
+// state when switching between the regular tree and the filter projection.
+func (a *app) fileTree(f *explorerFiles) {
+	p := a.pal
+	list := ui.Tree(func() []string { return f.model.Get().roots }, func(path string) string { return path }, func(path string) []string {
+		if !a.explorerIsDir(path) {
+			return nil
 		}
-		if !a.filesMenuBelow {
+		if v := f.model.Get(); v.children != nil {
+			if kids := v.children(path); kids != nil {
+				return kids
+			}
+		}
+		return []string{}
+	}, func(path string, r ui.TreeRow) {
+		a.fileTreeRow(f, path, r)
+	}).Expanded(f.Open).Select(f.choice).Indent(treeStep).RowHeight(explorerRowH).
+		RowLabel(func(path string) string { return filepath.Base(path) }).Label(locales.SidebarExplorer()).
+		Style(style.Grow(1), style.Padding(0, 6, 8, 6), style.Gap(0))
+	list.SelectionColor(p.active).SelectionTextColor(p.text)
+	f.List = list
+	out := list.Element.Key("files").TrackScroll(f.scroll).Ref(&a.filesView)
+	a.takeKeys(out, placeExplorer, func(ev ui.InputEvent) bool {
+		return a.quickLookSpace(ev) || a.explorerInput(ev)
+	})
+	out.OnKey(a.explorerTreeKey)
+	ui.Watch(f.choice.Get, func(path, _ string) {
+		if f != a.files || path == a.explorerChoice() {
 			return
 		}
-		a.fileRow = -1
-		if m.Item(locales.NewFileEllipsis()).Chosen() {
-			action = func() { a.askNewEntry(a.root, false) }
+		a.selectExplorerRow(a.explorerRowOf(path), 0)
+		if path != "" && !a.explorerIsDir(path) {
+			a.previewFile(path)
 		}
-		if m.Item(locales.NewFolderEllipsis()).Chosen() {
-			action = func() { a.askNewEntry(a.root, true) }
-		}
-		m.Separator()
-		if a.conn == nil && m.Item(revealLabel()).Chosen() {
-			action = func() { a.host.reveal(a.root) }
-		}
-		if m.Item(locales.OpenInTerminal()).Chosen() {
-			action = func() { a.openTerminal(a.root) }
-		}
-		m.Separator()
-		if m.Item(locales.PasteLabel()).Disabled(len(a.clipboardSources()) == 0).Chosen() {
-			action = func() { a.pasteFiles(a.root) }
-		}
-		if a.conn != nil && m.Item(locales.UploadEllipsis()).Chosen() {
-			action = func() { a.askUpload(a.root) }
+		a.changed()
+	})
+	ui.Watch(f.reveal.Get, func(path, _ string) {
+		if i := a.explorerRowOf(path); i >= 0 {
+			list.ScrollTo(i, 0)
+			f.reveal.Set("")
 		}
 	})
-	if a.files.List.Shortcut(c, 0, ui.KeyEscape) && a.treeRename == nil && !a.closeQuickLook() {
+	ui.Watch(func() bool {
+		a.uiChanges()
+		return a.focusFiles
+	}, func(_, _ bool) { a.focusExplorerList() })
+	out.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+		if f.scroll.Y() > 0.5 {
+			pt.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 6}, ui.LinearGradient{
+				From: p.shadow, To: p.shadow.Alpha(0), Angle: 180,
+			}, 0)
+		}
+	})
+	ui.Watch(f.scroll.Y, func(_, _ float32) { out.Repaint() })
+	over := a.explorerDropTarget(out, func() string { return a.root })
+	ui.Watch(over.Get, func(on, _ bool) {
+		a.rootMoveOver = on
+		a.changed()
+	})
+	var cursorY float32
+	out.OnPointerMove(func(_, y float32) { cursorY = y })
+	below := func(y float32) bool {
+		return y+f.scroll.Y() >= float32(f.Rows())*explorerRowH
+	}
+	out.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerRelease && ev.Button == 0 && below(ev.Y) {
+			a.clearExplorerChoice()
+		}
+	})
+	out.ContextMenu(func(m *ui.Menu) {
+		if below(cursorY) {
+			a.clearExplorerChoice()
+			a.explorerRootMenu(m)
+		}
+	})
+	a.focusExplorerList()
+}
+
+func (a *app) clearExplorerChoice() {
+	a.fileRow = -1
+	a.clearExplorerSelection()
+	a.files.choice.Set("")
+	a.changed()
+}
+
+func (a *app) explorerTreeKey(k ui.KeyEvent) bool {
+	path := a.explorerChoice()
+	switch {
+	case k.Mods == 0 && k.Key == ui.KeyEscape:
+		if a.closeQuickLook() {
+			return true
+		}
 		if a.filter.previous != nil {
 			a.filter.query = ""
 			a.focusFiles = true
-			a.invalidate()
+			a.changed()
 		} else {
-			a.fileRow = -1
+			a.clearExplorerChoice()
 		}
-	}
-	a.treeRenameKeys(c, out.Submitted(), renameShown, &action)
-	a.explorerSelectionInput(out, view, picked, pickMods, dragged)
-	c.SetTheme(base)
-	if action != nil {
-		action()
-	}
-	// A file chosen otherwise than by a click on its name, as by a click
-	// beside it, the arrows or typing its first letters, shows as well.
-	if out.Changed() && clicked == "" && a.fileRow >= 0 && a.fileRow < a.files.Rows() {
-		if path := a.files.Item(a.fileRow); !a.explorerIsDir(path) {
-			clicked = path
+	case k.Mods == 0 && (k.Key == ui.KeyF2 || enterRenames && k.Key == ui.KeyEnter):
+		if path != "" && !a.explorerMulti(path) {
+			a.renameInTree(path)
+			a.changed()
 		}
-	}
-	// Enter keeps the file open with the focus, as ⌘↓ does where Enter
-	// renames, on macOS.
-	keep := enterRenames && a.files.List.Shortcut(c, ui.Cmd, ui.KeyDown)
-	if (keep || out.Submitted() && !enterRenames) && a.fileRow >= 0 && a.fileRow < a.files.Rows() && a.treeRename == nil {
-		if path := a.files.Item(a.fileRow); !a.explorerIsDir(path) {
+	case k.Mods == 0 && k.Key == ui.KeyEnter || enterRenames && k.Mods == ui.Cmd && k.Key == ui.KeyDown:
+		if path != "" && !a.explorerIsDir(path) {
 			a.openFile(path, true)
 		}
+	case k.Mods == ui.Shift && a.shiftExplorerChoice(k.Key):
+	default:
+		return false
 	}
-	if clicked != "" {
-		a.clearExplorerSelection()
-		for i := range a.files.Rows() {
-			if a.files.Item(i) == clicked {
-				a.fileRow = i
-			}
+	return true
+}
+
+func (a *app) fileTreeRow(f *explorerFiles, path string, treeRow ui.TreeRow) {
+	c := ui.Current()
+	p := a.pal
+	isDir := a.explorerIsDir(path)
+	entry := func() explorerRow { return f.model.Get().rows[path] }
+	rename := func() *treeRename {
+		a.uiChanges()
+		if r := a.treeRename; r != nil && r.path == path {
+			return r
 		}
-		if a.explorerIsDir(clicked) {
-			if a.files.Open.Has(clicked) {
-				a.files.Open.Remove(clicked)
+		return nil
+	}
+	row := ui.Row().Style(style.Grow(1), style.Gap(6), style.Align(style.Center), style.Height(explorerRowH))
+	row.Tooltip(func() string {
+		if entry().first != path {
+			return a.tree.Rel(path)
+		}
+		return ""
+	})
+	treeRow.Element().Style(style.Background(func() style.Color {
+		a.uiChanges()
+		if a.explorerSel.Has(path) {
+			return p.active
+		}
+		return style.Transparent
+	}))
+	if depth := treeRow.Depth(); depth > 0 {
+		row.Draw(func(pt *ui.Painter, r ui.Rect) {
+			a.treeGuides(pt, r, path, depth, remote.Dir(a.activeFile()))
+		})
+		ui.Effect(func() {
+			a.uiChanges()
+			row.Repaint()
+		})
+		if k := a.treeOpening.shown(entry().parent, c.Now()); k < 1 {
+			row.Style(style.Enter(style.Opacity(k)), ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: motionShow, Ease: ui.EaseOut},
+			}))
+		}
+	}
+	into := path
+	if !isDir {
+		into = remote.Dir(path)
+	}
+	over := a.explorerDropTarget(row, func() string { return into })
+	row.Style(style.Radius(4), style.Background(func() style.Color {
+		if over.Get() {
+			return p.accent.Alpha(0.16)
+		}
+		return style.Transparent
+	}))
+	sidebarRowClick(row, func(clicks int, mods ui.Modifiers) {
+		if a.treeRename != nil && a.treeRename.path == path {
+			return
+		}
+		mods &= ui.Shift | ui.Cmd
+		a.selectExplorerRow(a.explorerRowOf(path), mods)
+		f.choice.Set(a.explorerChoice())
+		a.filesView.Focus()
+		switch {
+		case mods != 0:
+		case isDir && clicks < 2:
+			f.Open.Toggle(path)
+		case !isDir && clicks >= 2:
+			a.openFile(path, true)
+		case !isDir:
+			a.previewFile(path)
+		}
+		a.changed()
+	})
+	src := &treeDrag{path: path, from: a}
+	var value any = src
+	if !isDir {
+		value = dragItem{file: &fileDrag{path: path}, tree: src}
+	}
+	a.dragValue(row, value, func() []string { return []string{path} })
+	row.OnDragging(func(in bool) {
+		a.dragging = in
+		if in && a.explorerSel.Len() > 0 {
+			a.selectExplorerRow(a.explorerRowOf(path), 0)
+			f.choice.Set(path)
+		}
+		a.changed()
+	})
+	row.ContextMenu(func(m *ui.Menu) {
+		if a.treeRename == nil || a.treeRename.path != path {
+			a.explorerRowMenu(m, path, isDir, into)
+		}
+	})
+	row.Children(func() {
+		type glyphStyle struct {
+			icon  *ui.SVG
+			color style.Color
+		}
+		ui.DynamicOn(func() glyphStyle {
+			a.uiChanges()
+			var icon *ui.SVG
+			var color style.Color
+			if isDir {
+				icon, color = folderIcon(a.pal, path, f.Open.Has(path))
 			} else {
-				a.files.Open.Add(clicked)
+				icon, color = fileIcon(a.pal, path)
 			}
-		} else if kept != clicked {
-			a.previewFile(clicked)
+			return glyphStyle{icon, color}
+		}, func(g glyphStyle) {
+			iconElement(g.icon, 14, g.color).Style(style.Opacity(func() float32 {
+				a.uiChanges()
+				if a.isIgnored(path) {
+					return 0.5
+				}
+				return 1
+			}))
+		})
+		ui.DynamicOn(rename, func(r *treeRename) {
+			if r != nil {
+				name := f.model.Peek().rows[path].name
+				lead := ""
+				if base := filepath.Base(path); name != base && strings.HasSuffix(name, "/"+base) {
+					lead = strings.TrimSuffix(name, base)
+				}
+				a.treeRenameField(r, lead)
+				return
+			}
+			letter := func() byte {
+				a.uiChanges()
+				if isDir {
+					return a.chainLetter(path, entry().first)
+				}
+				if e, ok := a.repositoryForPath(path).git.entries[path]; ok {
+					return e.Letter()
+				}
+				return 0
+			}
+			ui.Text(func() string { return entry().name }).Style(style.FontSize(13), style.SingleLine(true), style.Shrink(1),
+				style.TextColor(func() style.Color {
+					git := letter()
+					switch i := a.docIndex(path); {
+					case i >= 0 && a.docs[i].dirty():
+						return p.modifiedFg
+					case a.isIgnored(path):
+						return p.faint
+					case git != 0:
+						return gitColor(p, git)
+					case path != a.activeFile() && !isDir:
+						return mix(p.text, p.muted, 0.35)
+					default:
+						return p.text
+					}
+				}))
+			ui.Show(func() bool { return a.chainLink(path, entry().first) }, a.linkMark)
+			ui.Show(func() bool { return letter() != 0 }, func() {
+				ui.Spacer()
+				if isDir {
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Margin(0, 6, 0, 0), style.Background(func() style.Color {
+						return gitColor(p, letter()).Alpha(0.8)
+					}))
+				} else {
+					ui.Text(func() string { return string(letter()) }).Style(style.FontSize(11), style.FontWeight(600), style.Font(a.font.family), style.Padding(0, 4, 0, 0),
+						style.TextColor(func() style.Color { return gitColor(p, letter()) }), style.NoShrink(true))
+				}
+			})
+		})
+	})
+}
+
+func (a *app) explorerRowMenu(m *ui.Menu, path string, isDir bool, dir string) {
+	// The menu of a row chosen with others copies them all, and
+	// renames or deletes none; of another row, it is that row's
+	// alone, which the others stop being chosen with.
+	multi := a.explorerMulti(path)
+	if !multi {
+		a.clearExplorerSelection()
+	}
+	paths := a.explorerPicked(path)
+	a.pluginMenuItems(m, "explorer/context", path)
+	m.Item(locales.NewFileEllipsis()).OnClick(func() { a.askNewEntry(dir, false) })
+	m.Item(locales.NewFolderEllipsis()).OnClick(func() { a.askNewEntry(dir, true) })
+	m.Separator()
+	if a.conn == nil {
+		m.Item(revealLabel()).OnClick(func() { a.host.reveal(path) })
+	}
+	if quickLookAvailable() && !isDir {
+		m.Item(wave2bText().QuickLook).Disabled(multi).OnClick(func() { a.quickLookSelection(path) })
+	}
+	if !isDir {
+		m.Item(locales.OpenInTerminal()).OnClick(func() { a.openTerminal(dir) })
+	}
+	if isDir {
+		m.Item(locales.OpenInTerminal()).OnClick(func() { a.openTerminal(path) })
+	}
+	if isDir {
+		m.Item(locales.FindInFolderEllipsis()).OnClick(func() { a.searchInFolder(a.tree.Rel(path)) })
+	}
+	m.Separator()
+	if _, changed := a.repositoryForPath(path).git.entries[path]; changed && !isDir {
+		m.Item(locales.CmdGitOpenChanges()).OnClick(func() { a.repositoryForPath(path).showChanges(diffTarget{path: path, any: true}, true) })
+		m.Separator()
+	}
+	if !isDir && a.compareItems(m, path, paths) {
+		m.Separator()
+	}
+	if !isDir {
+		m.Item(locales.CmdFileOpenAsHex()).OnClick(func() { a.openAsHex(path) })
+	}
+	m.Item(locales.CopyLabel()).OnClick(func() { a.copyFiles(paths...) })
+	m.Item(locales.ExplorerDuplicate()).Disabled(multi).OnClick(func() { a.copyPathsInto([]string{path}, remote.Dir(path)) })
+	m.Item(locales.PasteLabel()).Disabled(len(a.clipboardSources()) == 0).OnClick(func() { a.pasteFiles(dir) })
+	m.Separator()
+	if a.conn != nil {
+		m.Item(locales.UploadEllipsis()).OnClick(func() { a.askUpload(dir) })
+		m.Item(locales.DownloadEllipsis()).OnClick(func() { a.askDownload(path) })
+		m.Separator()
+	}
+	m.Item(locales.CopyPath()).OnClick(func() { a.services.WriteClipboard(joinPaths(paths, hostPath)) })
+	m.Item(locales.CopyRelativePath()).OnClick(func() { a.services.WriteClipboard(joinPaths(paths, a.tree.Rel)) })
+	// A file's, a folder's or the rows chosen together's history,
+	// of one repository, and a file's links to its remote.
+	if ctx := a.repositoryForPath(path); ctx.git.repo != nil {
+		m.Separator()
+		sameRepo := true
+		for _, p := range paths {
+			if a.repositoryForPath(p).git != ctx.git {
+				sameRepo = false
+				break
+			}
+		}
+		switch {
+		case multi:
+			item := m.Item(locales.CmdGitPathsHistory())
+			if !sameRepo {
+				item.Disabled(true)
+			}
+			item.OnClick(func() {
+				if sameRepo {
+					a.showPathsHistory(paths)
+				}
+			})
+		case isDir:
+			m.Item(locales.CmdGitFolderHistory()).OnClick(func() { a.showFolderHistory(path) })
+		default:
+			m.Item(locales.CmdGitFileHistory()).OnClick(func() { a.showFileHistory(path) })
+		}
+		if !isDir {
+			m.Item(locales.CmdGitOpenFileOnRemote()).OnClick(func() { a.fileOnRemote(path, nil, false) })
+			m.Item(locales.CmdGitCopyPermalink()).OnClick(func() { a.fileOnRemote(path, nil, true) })
 		}
 	}
-	if kept != "" {
-		// A double click: keep the file open with the focus.
-		a.openFile(kept, true)
+	m.Separator()
+	m.Item(locales.RenameEllipsis()).Disabled(multi).OnClick(func() { a.renameInTree(path) })
+	m.Item(a.trashLabel()).Disabled(multi).OnClick(func() { a.trash(path) })
+}
+
+func (a *app) explorerRootMenu(m *ui.Menu) {
+	m.Item(locales.NewFileEllipsis()).OnClick(func() { a.askNewEntry(a.root, false) })
+	m.Item(locales.NewFolderEllipsis()).OnClick(func() { a.askNewEntry(a.root, true) })
+	m.Separator()
+	if a.conn == nil {
+		m.Item(revealLabel()).OnClick(func() { a.host.reveal(a.root) })
+	}
+	m.Item(locales.OpenInTerminal()).OnClick(func() { a.openTerminal(a.root) })
+	m.Separator()
+	m.Item(locales.PasteLabel()).Disabled(len(a.clipboardSources()) == 0).OnClick(func() { a.pasteFiles(a.root) })
+	if a.conn != nil {
+		m.Item(locales.UploadEllipsis()).OnClick(func() { a.askUpload(a.root) })
 	}
 }
 
@@ -799,7 +824,7 @@ type treeOpening struct {
 
 // note takes the folders open at now: one that was not opens. The first
 // frame takes them alone, as the tree shows as it was left.
-func (o *treeOpening) note(open *ui.Selection[string], now time.Time) {
+func (o *treeOpening) note(open *ui.Set[string], now time.Time) {
 	first := o.open == nil
 	if first {
 		o.open, o.opened = map[string]bool{}, map[string]time.Time{}
@@ -811,7 +836,7 @@ func (o *treeOpening) note(open *ui.Selection[string], now time.Time) {
 	}
 	if !first && open.Len() == len(o.open) {
 		same := true
-		for dir := range open.All() {
+		for _, dir := range open.PeekKeys() {
 			if !o.open[dir] {
 				same = false
 				break
@@ -821,13 +846,13 @@ func (o *treeOpening) note(open *ui.Selection[string], now time.Time) {
 			return
 		}
 	}
-	for dir := range open.All() {
+	for _, dir := range open.PeekKeys() {
 		if !first && !o.open[dir] {
 			o.opened[dir] = now
 		}
 	}
 	clear(o.open)
-	for dir := range open.All() {
+	for _, dir := range open.PeekKeys() {
 		o.open[dir] = true
 	}
 }
@@ -1138,7 +1163,7 @@ func (a *app) relOrPath(path string) string {
 
 // gitColor is the color of a file of a letter of Git's: changed, added,
 // removed or in conflict, as text.
-func gitColor(p *palette, letter byte) ui.Color {
+func gitColor(p *palette, letter byte) style.Color {
 	switch letter {
 	case 'A', 'U':
 		return p.addedFg
@@ -1151,4 +1176,4 @@ func gitColor(p *palette, letter byte) ui.Color {
 }
 
 // mix blends from toward to by t.
-func mix(from, to ui.Color, t float32) ui.Color { return from.Mix(to, t) }
+func mix(from, to style.Color, t float32) style.Color { return from.Mix(to, t) }

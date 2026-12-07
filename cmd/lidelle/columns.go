@@ -28,28 +28,27 @@ type column struct {
 	weight float32
 	locked bool // automatic file opens avoid it; it stays when empty
 	empty  bool // explicitly created empty pane, kept in the session
-	// revealed is the tab the strip last scrolled into view.
-	revealed int
 	// tabScroll is where the strip's tabs scroll, so that a wheel scrolls
 	// them sideways as browsers do; tabWheelTo is where the wheel aims them,
 	// which a glide on its way does not tell.
-	tabScroll  ui.ScrollState
+	tabScroll  *ui.ScrollState
 	tabWheelTo float32
 	// body is where the tab shown is, which a tab dragged is dropped on.
-	body       ui.Handle
+	body       ui.Element
 	pathCrumbs pathCrumbs
 	// filesOver is set while files dragged from another app are over the
 	// column, as the frame before found.
-	filesOver bool
+	filesOver   bool
+	dropAt      ui.Point
+	dropActive  bool
+	dropOverlay ui.Element
 	// node is the column's place in the layout.
 	node *tile
 	// welcome scrolls the welcome page the column shows while empty: each
 	// empty column its own, as a handle binds one control.
-	welcome ui.Handle
-	// holds is how an empty column New Column made holds the keyboard
-	// itself, so that what opens next goes there: asked for, then held,
-	// until the keyboard goes elsewhere or a tab comes. Another empty
-	// column, as the welcome page at start, takes no keys and no Tab.
+	welcome ui.Element
+	// holds tracks when the column itself takes the keyboard, while it
+	// waits for an editor to open or for a tab in a new empty column.
 	holds keyHold
 }
 
@@ -65,12 +64,13 @@ const (
 // image, the changes of a file, the three-way merge of a conflicted one,
 // or a terminal.
 type colTab struct {
-	id    int
-	ed    *editor
-	view  *viewer
-	diff  *diffView
-	merge *mergeView
-	term  *session
+	id      int
+	element ui.Element
+	ed      *editor
+	view    *viewer
+	diff    *diffView
+	merge   *mergeView
+	term    *session
 	// tool is a tool of the plugins: Running Plugins, or the Plugin Log.
 	tool *toolView
 	// issue is an issue of GitHub, or a pull request's conversation.
@@ -170,7 +170,7 @@ func (col *column) take(i int) {
 
 func (a *app) newColumn() *column {
 	a.nextCol++
-	return &column{id: a.nextCol, active: -1, weight: 1}
+	return &column{id: a.nextCol, active: -1, weight: 1, tabScroll: ui.NewScrollState()}
 }
 
 // column returns the column that has the keyboard, or had it last, and
@@ -185,7 +185,12 @@ func (a *app) column() *column {
 }
 
 // activeTab returns the tab shown in the column that has the keyboard.
-func (a *app) activeTab() *colTab { return a.column().tab() }
+func (a *app) activeTab() *colTab {
+	if len(a.cols) == 0 {
+		return nil
+	}
+	return a.column().tab()
+}
 
 // activeEditor returns the editor shown in the column that has the
 // keyboard, nil when it shows a terminal, an image or nothing. It may
@@ -636,7 +641,6 @@ func (a *app) cancelEditorFocus() {
 	for _, doc := range a.docs {
 		for _, ed := range doc.views {
 			ed.focusNext = false
-			ed.vscroll.CancelFocus()
 		}
 	}
 }
@@ -645,29 +649,48 @@ func (a *app) cancelEditorFocus() {
 // terminal.
 func (a *app) focusTab(t *colTab) {
 	a.cancelEditorFocus()
+	if a.pluginPick.open {
+		return
+	}
 	switch {
 	case t.term != nil:
-		t.term.view.Focus()
+		t.term.focusView()
 	case t.view != nil:
-		t.view.pane.Focus()
+		t.view.focus()
 	case t.diff != nil:
 		t.diff.pane.Focus()
 	case t.tool != nil:
-		t.tool.pane.Focus()
+		if t.tool.pane.Valid() {
+			t.tool.pane.Focus()
+		} else {
+			t.tool.focusNext = true
+		}
 	case t.issue != nil:
 		t.issue.pane.Focus()
 	case t.merge != nil:
 		if t.merge.ed != nil {
 			t.merge.ed.focusNext = true
-			t.merge.ed.vscroll.Focus()
+			t.merge.ed.area.Focus()
 		}
 	case t.ed.preview != nil:
-		t.ed.preview.pane.Focus()
+		t.ed.preview.focus()
 	default:
 		t.ed.focusNext = true
-		t.ed.vscroll.Focus()
+		t.ed.area.Focus()
+		// The column can hold the keyboard while its new editor loads.
+		// This keeps a closing picker from restoring focus to its old pane.
+		if !t.ed.area.Focused() {
+			if col, _ := a.locate(t); col != nil {
+				if col.body.Valid() {
+					col.body.Focus(ui.FocusOptions{PreventScroll: true})
+				} else {
+					col.holds = holdAsked
+				}
+			}
+		}
 	}
 	a.focus = paneEditor
+	a.invalidate()
 }
 
 // keyboardTo lets go of the keyboard asked for by files still being read
@@ -683,7 +706,6 @@ func (a *app) keyboardTo(col *column) {
 		for _, ed := range doc.views {
 			if shown == nil || shown.ed != ed {
 				ed.focusNext = false
-				ed.vscroll.CancelFocus()
 			}
 		}
 	}
@@ -1090,7 +1112,7 @@ func (a *app) split(down bool) {
 		v.repoRoot = t.diff.repoRoot
 		// The offsets only: the scroll's handle binds one view's control,
 		// and MyGo panics on a handle bound in two columns.
-		v.scroll.X, v.scroll.Y = t.diff.scroll.X, t.diff.scroll.Y
+		v.scroll.ScrollTo(t.diff.scroll.X(), t.diff.scroll.Y())
 		v.full, v.wrap, v.wrapGen = t.diff.full, t.diff.wrap, t.diff.wrapGen
 		a.addTab(nc, 0, &colTab{diff: v})
 		a.activate(nc, 0, true)
@@ -1151,7 +1173,8 @@ func (a *app) split(down bool) {
 func cloneEditor(d *editor) *editor {
 	ed := newEditor(d.document)
 	ed.sel, ed.caret = d.sel, d.caret
-	ed.vscroll.Y, ed.hscroll.X = d.vscroll.Y, d.hscroll.X
+	ed.vscroll.ScrollTo(0, d.vscroll.Y())
+	ed.hscroll.ScrollTo(d.hscroll.X(), 0)
 	ed.wrap, ed.wrapGen = d.wrap, d.wrapGen
 	ed.live = d.live
 	if d.paged != nil && d.pageView != nil {
@@ -1234,6 +1257,10 @@ func (a *app) placeTab(t *colTab, to *column, at int, keepEmpty bool) {
 	if from != to {
 		if t.ed != nil {
 			t.ed.caretSeen = false // its text area is a new one there
+		}
+		if t.term != nil {
+			t.term.view = ui.Element{}
+			t.term.focusNext = true
 		}
 		if len(from.tabs) == 0 {
 			if keepEmpty {
@@ -1325,7 +1352,7 @@ func (a *app) rememberTabs() {
 						ts.RepoRoot = filepath.ToSlash(rel)
 					}
 				}
-				ts.Full, ts.ScrollY = v.full, v.scroll.Y
+				ts.Full, ts.ScrollY = v.full, v.scroll.Y()
 				ts.Wrap = a.ownWrap(v.wrap, v.wrapGen)
 				if s := v.shown; s != nil {
 					ts.Shown, ts.ShownStaged = s.path, s.base == diffStaged
@@ -1339,7 +1366,7 @@ func (a *app) rememberTabs() {
 					ts.Paged = saved.Paged
 				} else {
 					ts.Language, ts.LanguagePlugin = ed.document.language, ed.document.languageOwner
-					ts.Sel, ts.ScrollX, ts.ScrollY, ts.Folds = ed.sel, ed.hscroll.X, ed.vscroll.Y, ed.foldLines()
+					ts.Sel, ts.ScrollX, ts.ScrollY, ts.Folds = ed.sel, ed.hscroll.X(), ed.vscroll.Y(), ed.foldLines()
 					if ed.hidden {
 						ts.ScrollY = ed.hiddenY
 					}
@@ -1365,7 +1392,7 @@ func (a *app) rememberTabs() {
 	}
 	if a.tree != nil {
 		var open []string
-		for dir := range a.explorerOpenForSession().All() {
+		for _, dir := range a.explorerOpenForSession().Keys() {
 			if rel, err := filepath.Rel(a.root, dir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 				open = append(open, filepath.ToSlash(rel))
 			}
@@ -1433,7 +1460,8 @@ func (a *app) restoreExpanded(rels []string) {
 func (a *app) restoreTab(t *colTab, ts settings.Tab) {
 	t.pinned = ts.Pinned
 	if v := t.diff; v != nil {
-		v.full, v.scroll.Y = ts.Full, ts.ScrollY
+		v.full = ts.Full
+		v.scroll.ScrollTo(0, ts.ScrollY)
 		if ts.Shown != "" {
 			base := diffIndex
 			switch {
@@ -1468,7 +1496,8 @@ func (a *app) restoreEditor(ed *editor, ts settings.Tab) {
 	n := ed.buf.Len()
 	ed.sel = [2]int{min(max(ts.Sel[0], 0), n), min(max(ts.Sel[1], 0), n)}
 	ed.caret = ed.sel[1]
-	ed.vscroll.Y, ed.hscroll.X = ts.ScrollY, ts.ScrollX
+	ed.vscroll.ScrollTo(0, ts.ScrollY)
+	ed.hscroll.ScrollTo(ts.ScrollX, 0)
 	if ed.paged != nil && ts.Paged != nil {
 		s := ed.pagedView()
 		start, end := ed.paged.TextStart(), ed.paged.Size()

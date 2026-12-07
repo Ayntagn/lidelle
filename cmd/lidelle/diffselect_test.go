@@ -27,7 +27,7 @@ func diffSelTab(t *testing.T, l diffLayout) (*harness, *diffView, string, func(i
 		if side == 1 {
 			x += g.right()
 		}
-		return x, titleBarH + tabStripH + crumbsH + top - v.scroll.Y + a.font.lineH/2
+		return x, titleBarH + tabStripH + crumbsH + top - v.scroll.Y() + a.font.lineH/2
 	}
 	return hs, v, hs.path("t.txt"), at
 }
@@ -72,7 +72,7 @@ func TestDiffSelectsTextByDragging(t *testing.T) {
 	if !a.diffInput(v, ui.InputEvent{Kind: ui.InputCommand, Text: "copy"}) {
 		t.Fatal("the diff did not copy")
 	}
-	if got := a.services.ReadClipboard(); got != "25\nline twenty-five\nline" {
+	if got := a.services.Clipboard().Text(); got != "25\nline twenty-five\nline" {
 		t.Fatalf("copied %q", got)
 	}
 	// Escape lets go of it, and copy goes back to the chosen line.
@@ -111,7 +111,7 @@ func TestWindowsDiffCopyShortcut(t *testing.T) {
 			}
 			hs.tt.Key(ui.Ctrl, ui.KeyC)
 			hs.settle()
-			if got := hs.a.services.ReadClipboard(); got != "twenty" {
+			if got := hs.a.services.Clipboard().Text(); got != "twenty" {
 				t.Fatalf("Ctrl+C copied %q, want %q", got, "twenty")
 			}
 		})

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -80,9 +81,9 @@ func TestInitialsShapedOnce(t *testing.T) {
 		shaped++
 		return ui.Shape(s, f)
 	}
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(15, 15).Draw(func(pt *ui.Painter, b ui.Rect) {
-			paintInitials(pt, b, "Ada Lovelace", 7, ui.Color{A: 1})
+	view := func() {
+		ui.Box().Style(style.Width(15), style.Height(15)).Draw(func(pt *ui.Painter, b ui.Rect) {
+			paintInitials(pt, b, "Ada Lovelace", 7, style.Color{A: 1})
 		})
 	}
 	for range 3 {
@@ -102,24 +103,25 @@ func TestInitialsShapedAgainForNewFonts(t *testing.T) {
 		shaped++
 		return ui.Shape(s, f)
 	}
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(15, 15).Draw(func(pt *ui.Painter, b ui.Rect) {
-			paintInitials(pt, b, "Grace Hopper", 7, ui.Color{A: 1})
+	view := func() {
+		ui.Box().Style(style.Width(15), style.Height(15)).Draw(func(pt *ui.Painter, b ui.Rect) {
+			paintInitials(pt, b, "Grace Hopper", 7, style.Color{A: 1})
 		})
 	}
 	ui.Render(view, 40, 40, 2)
 	// Fonts of many sizes, which a frame lets go of past a bound.
-	gen := ui.TextGeneration()
-	for i := 0; ui.TextGeneration() == gen && i < 4000; i += 64 {
-		ui.Render(func(c *ui.Context) {
-			ui.Box(c).Size(10, 10).Draw(func(pt *ui.Painter, b ui.Rect) {
+	probe := newUITester(func() {}, 1, 1)
+	gen := probe.ctx.TextSystem().Generation()
+	for i := 0; probe.ctx.TextSystem().Generation() == gen && i < 4000; i += 64 {
+		ui.Render(func() {
+			ui.Box().Style(style.Width(10), style.Height(10)).Draw(func(pt *ui.Painter, b ui.Rect) {
 				for j := range 64 {
 					ui.Shape("Hi", ui.Font{Size: 10 + float32(i+j)/10})
 				}
 			})
 		}, 10, 10, 1)
 	}
-	if ui.TextGeneration() == gen {
+	if probe.ctx.TextSystem().Generation() == gen {
 		t.Fatal("the text system kept its fonts")
 	}
 	shaped = 0
@@ -157,17 +159,17 @@ func TestStickyHeaderPushedUp(t *testing.T) {
 	const lineH = 10
 	at := func(row float32) float32 { return editorPadY + row*lineH }
 	// At the first line of a, its header (row 1) sticks at the top.
-	v.scroll.Y = at(3)
-	if h, y := v.stickyHeader(lineH); h != 1 || y != v.scroll.Y {
+	v.scroll.ScrollTo(v.scroll.X(), at(3))
+	if h, y := v.stickyHeader(lineH); h != 1 || y != v.scroll.Y() {
 		t.Errorf("at a's lines: %d at %v", h, y)
 	}
 	// At a's last line, the header goes up with it: a ends at row 7.
-	v.scroll.Y = at(6.5)
+	v.scroll.ScrollTo(v.scroll.X(), at(6.5))
 	if h, y := v.stickyHeader(lineH); h != 1 || y != at(6) {
 		t.Errorf("at a's end: %d at %v, want %v", h, y, at(6))
 	}
 	// Over the room between them, none.
-	v.scroll.Y = at(7)
+	v.scroll.ScrollTo(v.scroll.X(), at(7))
 	if h, _ := v.stickyHeader(lineH); h != -1 {
 		t.Errorf("over the room: %d", h)
 	}

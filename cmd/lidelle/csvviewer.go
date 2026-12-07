@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/kernel/media"
@@ -83,7 +84,6 @@ func (t *csvViewer) release() {
 	t.clearPages()
 	if t.stop != nil {
 		t.stop()
-		t.list.trim()
 	}
 	t.ctx, t.stop, t.file, t.index, t.view = nil, nil, nil, nil, nil
 	t.err, t.message, t.revision, t.applied = nil, "", csvRevision{}, ui.SortOrder{}
@@ -247,24 +247,42 @@ func (r *csvPagedReader) close() {
 	r.reader = nil
 }
 
-func (a *app) csvView(c *ui.Context, v *viewer) {
+func (a *app) csvView(v *viewer) {
 	t := v.csv
-	a.followCSV(v)
-	ui.Column(c.Key("csv-view")).Fill().Background(a.pal.editor).Children(func() {
-		a.csvBar(c, v)
-		ui.Divider(c)
-		switch {
-		case t.err != nil:
-			a.viewEmpty(c, "file-text", csvError(t.err, v.doc.name()))
-		case t.view == nil:
-		case t.view.ColumnCount() == 0:
-			a.viewEmpty(c, "file-text", locales.JsonlEmpty())
-		default:
-			a.followCSVSort(t)
-			if !t.restoreSort {
-				a.csvGrid(c, v)
-			}
+	ui.Watch(a.uiChanges, func(_, _ uint64) {
+		if a.hidesMedia() {
+			t.release()
+			return
 		}
+		a.followCSV(v)
+		if t.index != nil {
+			a.followCSVSort(t)
+		}
+	})
+	type gridKey struct {
+		index    *media.CSV
+		noHeader bool
+	}
+	ui.Column().Key("csv-view").Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(func() s.Color { a.uiChanges(); return a.pal.editor }),
+	).Children(func() {
+		a.csvBar(v)
+		ui.Divider()
+		ui.Show(func() bool { a.uiChanges(); return t.err != nil }, func() {
+			a.viewEmpty("file-text", csvError(t.err, v.doc.name()))
+		})
+		ui.Show(func() bool { a.uiChanges(); return t.view != nil && t.view.ColumnCount() == 0 }, func() {
+			a.viewEmpty("file-text", locales.JsonlEmpty())
+		})
+		ui.For(func() []gridKey {
+			a.uiChanges()
+			if t.view == nil || t.view.ColumnCount() == 0 || t.restoreSort {
+				return nil
+			}
+			return []gridKey{{t.index, t.noHeader}}
+		}, func(key gridKey) gridKey { return key }, func(_ gridKey) {
+			a.csvGrid(v)
+		})
 	})
 }
 
@@ -279,32 +297,31 @@ func csvError(err error, name string) string {
 	}
 }
 
-func (a *app) csvBar(c *ui.Context, v *viewer) {
+func (a *app) csvBar(v *viewer) {
 	t := v.csv
-	ui.Row(c.Key("csv-bar")).FillWidth().Padding(4, 10).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-		header := !t.noHeader
-		if ui.Checkbox(c.Key("csv-header"), &header, locales.CsvHeader()).Height(24).Changed() {
-			t.noHeader = !header
+	ui.Row().Key("csv-bar").Style(s.Width(s.Fill), s.Padding(4, 10), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		header := ui.NewSignal(!t.noHeader)
+		ui.Checkbox(header, locales.CsvHeader()).Key("csv-header").Style(s.Height(24)).OnChange(func() {
+			t.noHeader = !header.Peek()
 			t.cancelSort()
 			t.sort, t.applied = ui.SortOrder{}, ui.SortOrder{}
 			t.restoreSort = false
 			t.message = ""
 			if t.index != nil {
-				t.view = t.index.WithHeader(header)
+				t.view = t.index.WithHeader(!t.noHeader)
 			}
 			t.resetRows()
-		}
-		ui.Spacer(c)
-		if a.barButton(c, "csv-source", locales.CsvSource()).Clicked() {
-			a.post(func() { a.csvToSource(v, t.selected) })
-		}
+			a.changed()
+		})
+		ui.Spacer()
+		a.barButton("csv-source", locales.CsvSource()).OnClick(func() { a.csvToSource(v, t.selected); a.changed() })
 	})
 }
 
 func (t *csvViewer) resetRows() {
 	t.clearPages()
 	t.selected = 0
-	t.list.ScrollTo(0, ui.Start)
+	t.list.ScrollTo(0, s.Start)
 }
 
 func (a *app) followCSVSort(t *csvViewer) {
@@ -406,11 +423,11 @@ func (a *app) loadCSVPage(t *csvViewer, start int) {
 	})
 }
 
-func (a *app) csvGrid(c *ui.Context, v *viewer) {
-	t, p := v.csv, a.pal
+func (a *app) csvGrid(v *viewer) {
+	t := v.csv
 	head := t.view.Header()
 	columns := make([]ui.TableColumn, 1, 1+t.view.ColumnCount())
-	columns[0] = ui.TableColumn{ID: "#", Title: "#", Width: 64, Align: ui.End, Fixed: true, RowHeader: true}
+	columns[0] = ui.TableColumn{ID: "#", Title: "#", Width: 64, Align: s.End, Fixed: true, RowHeader: true}
 	for i := range t.view.ColumnCount() {
 		title := strconv.Itoa(i + 1)
 		if i < len(head) && head[i] != "" {
@@ -418,47 +435,83 @@ func (a *app) csvGrid(c *ui.Context, v *viewer) {
 		}
 		columns = append(columns, ui.TableColumn{ID: strconv.Itoa(i), Title: title, MinWidth: 64, Width: 135, Sortable: true})
 	}
-	t.list.compact()
-	t.list.Selected, t.list.Sort = &t.selected, &t.sort
-	t.list.CellMenu = func(m *ui.Menu, i, col int) {
-		if col > 0 && m.Item(locales.CsvCopyCell()).Chosen() {
-			a.copyCSV(t, i, col-1)
-		}
-		if m.Item(locales.CsvCopyRow()).Chosen() {
-			a.copyCSV(t, i, -1)
-		}
+	chosen := ui.NewSignal(t.selected)
+	sortOrder := ui.NewSignal(t.sort)
+	copyRow := func(i, col int) { a.copyCSV(t, i, col); a.changed() }
+	fontSize := func() float32 { a.uiChanges(); return min(13, a.font.size) }
+	const rowHeight = 32
+	ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		table := ui.Table(t.list.items(t.view.RowCount(), nil), func(i int) int { return i }, columns, func(i, j int) {
+			ui.Text(func() string {
+				a.uiChanges()
+				if row := t.row(i); row != nil {
+					if j == 0 {
+						return strconv.Itoa(row.Line)
+					}
+					if j-1 < len(row.Fields) {
+						return row.Fields[j-1]
+					}
+				}
+				return ""
+			}).Style(s.Font(func() string { a.uiChanges(); return a.font.family }), s.FontSize(fontSize), s.FontFeatures("tnum"), s.SingleLine(true),
+				s.Dynamic(func() s.Attr {
+					a.uiChanges()
+					if chosen.Get() == i {
+						return s.Of()
+					}
+					if j == 0 {
+						return s.TextColor(a.pal.gutterNow)
+					}
+					return s.TextColor(a.pal.text)
+				}),
+			)
+		}).Style(s.Grow(1)).Label(locales.PreviewLabel(v.doc.name())).RowHeight(rowHeight).
+			Sort(sortOrder).Select(chosen).
+			CellMenu(func(m *ui.Menu, i, col int) {
+				if col > 0 {
+					m.Item(locales.CsvCopyCell()).OnClick(func() { copyRow(i, col-1) })
+				}
+				m.Item(locales.CsvCopyRow()).OnClick(func() { copyRow(i, -1) })
+			}).
+			OnActivate(func(i int) { a.csvToSource(v, i); a.changed() })
+		table.Element.Key("csv-grid")
+		table.Columns(t.list.columns)
+		v.retainPane(table.Rows.Element)
+		t.list.bind(table.Rows, rowHeight, func() { a.loadVisibleCSV(t) })
+		ui.Watch(chosen.Get, func(i, _ int) { t.selected = i })
+		ui.Watch(sortOrder.Get, func(order, _ ui.SortOrder) {
+			if t.sort != order {
+				t.sort = order
+				a.followCSVSort(t)
+				a.changed()
+			}
+		})
+		ui.Watch(a.uiChanges, func(_, _ uint64) {
+			chosen.Set(t.selected)
+			sortOrder.Set(t.sort)
+			a.loadVisibleCSV(t)
+		})
+		a.takeMediaKeys(table.Rows.Element, func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputCommand && ev.Text == "copy" ||
+				ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyC && ev.Mods&(ui.Super|ui.Ctrl) != 0 {
+				copyRow(t.selected, -1)
+				return true
+			}
+			return false
+		})
+	})
+}
+
+func (a *app) loadVisibleCSV(t *csvViewer) {
+	if t.view == nil || t.paging != nil {
+		return
 	}
-	table := ui.Table(c.Key("csv-grid"), &t.list.ListState, columns, t.view.RowCount(), func(i, j int) {
-		row := t.row(i)
-		if row == nil {
+	first, last := t.list.Visible()
+	for i := first; i < min(max(last, first+1), t.view.RowCount()); i++ {
+		if t.row(i) == nil {
 			a.loadCSVPage(t, i/csvPageRows*csvPageRows)
 			return
 		}
-		color := p.text
-		var value string
-		switch {
-		case j == 0:
-			value, color = strconv.Itoa(row.Line), p.gutterNow
-		case j-1 < len(row.Fields):
-			value = row.Fields[j-1]
-		}
-		if value != "" {
-			text := ui.Text(c, value).Font(a.font.family).FontSize(min(13, a.font.size)).FontFeatures("tnum").SingleLine()
-			if t.selected != i {
-				text.TextColor(color)
-			}
-		}
-	}).Bind(&v.pane).Grow(1).Label(locales.PreviewLabel(v.doc.name()))
-	a.takeKeys(table, placeViewer, func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputCommand && ev.Text == "copy" ||
-			ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyC && ev.Mods&(ui.Super|ui.Ctrl) != 0 {
-			a.copyCSV(t, t.selected, -1)
-			return true
-		}
-		return false
-	})
-	if table.Submitted() {
-		a.post(func() { a.csvToSource(v, t.selected) })
 	}
 }
 
@@ -504,6 +557,6 @@ func (a *app) copyCSV(t *csvViewer, i, col int) {
 			t.message = err.Error()
 			return
 		}
-		a.services.WriteClipboard(value)
+		a.services.Clipboard().SetText(value)
 	})
 }

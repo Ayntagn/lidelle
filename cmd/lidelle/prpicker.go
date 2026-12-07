@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"lidelle/internal/bg"
 	"lidelle/internal/git"
@@ -18,7 +19,6 @@ type prPicker struct {
 	open     bool
 	query    string
 	sel      int
-	moved    bool
 	// prs are those open as gh listed them, loading set while it runs,
 	// and err why it failed.
 	prs     []git.PRListed
@@ -126,7 +126,11 @@ func (a *gitContext) prChoices() []prChoice {
 
 // prPickerView is the box of the pull requests: ↵ opens the changes of the
 // one chosen in a tab.
-func (a *app) prPickerView(c *ui.Context) {
+func (a *app) prPickerView() {
+	ui.Show(func() bool { a.uiChanges(); return a.prs.open }, a.prPickerOverlay)
+}
+
+func (a *app) prPickerOverlay() {
 	pick := &a.prs
 	if !pick.open {
 		return
@@ -136,76 +140,63 @@ func (a *app) prPickerView(c *ui.Context) {
 		pick.open = false
 		return
 	}
-	choices := g.prChoices()
-	pick.sel = min(max(pick.sel, 0), max(len(choices)-1, 0))
+	items := pickerItems(a, &pick.query, &pick.sel, g.prChoices)
 	p := a.pal
 	open := func(n int) {
 		pick.open = false
 		a.post(func() { g.openPullRequest(n, prConversation) })
 	}
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
+	ui.Overlay(func() {
+		back := a.dialogBack()
 		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Width(600).MaxWidthPercent(92).Margin(titleBarH+8, 0, 0, 0).Radius(10), true).Clip().Role(ui.RoleDialog).Label(locales.CmdGitOpenPullRequest())
+			box := a.floating(ui.Column().Style(style.Width(600), style.MaxWidth(style.Percent(92)), style.Margin(titleBarH+8, 0, 0, 0), style.Radius(10)), true).Style(style.Overflow(style.Clip)).Role(ui.RoleDialog).Label(locales.CmdGitOpenPullRequest())
 			box.Children(func() {
-				ui.Row(c).Padding(10, 14).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
-					in := a.textKeys(ui.TextInputBase(c.Key("pr-input"), &pick.query)).Grow(1).FontSize(14).AutoFocus().Placeholder(locales.PrPickerFind()).Label(locales.CmdGitOpenPullRequest())
-					if in.Changed() {
-						pick.sel = 0
-					}
-					if in.Shortcut(0, ui.KeyDown) {
-						pick.sel = min(pick.sel+1, len(choices)-1)
-						pick.moved = true
-					}
-					if in.Shortcut(0, ui.KeyUp) {
-						pick.sel = max(pick.sel-1, 0)
-						pick.moved = true
-					}
-					if in.Submitted() && pick.sel < len(choices) {
-						open(choices[pick.sel].number)
-					}
-				})
-				ui.Scroll(c.Key("pr-results")).MaxHeight(380).Padding(6).Children(func() {
-					switch {
-					case pick.loading && len(choices) == 0:
-						ui.Text(c, locales.PrPickerLoading()).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					case pick.err != "" && len(choices) == 0:
-						ui.Text(c, pick.err).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					case len(choices) == 0:
-						ui.Text(c, locales.PrPickerNone()).FontSize(13).TextColor(p.muted).Padding(7, 10)
-					}
-					for i, ch := range choices {
-						number := "#" + strconv.Itoa(ch.number)
-						row := ui.ButtonBase(c.Key("pr:"+number)).FillWidth().Padding(5, 10).Gap(10).Radius(6).AlignItems(ui.Center).Label(number + " " + ch.title)
-						if i == pick.sel && pick.moved {
-							row.ScrollIntoView()
-						}
-						if i != pick.sel && row.Hovered() {
-							row.Background(p.hover)
-						}
-						row.Transition(hoverFade)
-						row.Children(func() {
-							a.pickMark(c, i == pick.sel)
-							ui.Icon(c, iconPullRequest).FontSize(14).TextColor(p.muted)
-							if !ch.typed {
-								ui.Text(c, number).FontSize(13).TextColor(p.muted).SingleLine().Shrink(0)
+				ui.Row().Style(style.Padding(10, 14), style.BorderColor(p.border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+					a.pickerInput("pr-input", &pick.query, locales.PrPickerFind(), locales.CmdGitOpenPullRequest(), &pick.sel,
+						func() int { return len(items.Get()) }, func(k ui.KeyEvent) bool {
+							if ch, ok := pickItemAt(items.Peek(), pick.sel); k.Key == ui.KeyEnter && k.Mods == 0 && ok {
+								open(ch.number)
+								return true
 							}
-							ui.Text(c, ch.title).FontSize(13).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
-							ui.Text(c, ch.detail).FontSize(12).TextColor(p.faint).SingleLine().Shrink(1).Grow(1).MinWidth(0)
-							if ch.current {
-								ui.Text(c, locales.PrPickerCurrent()).FontSize(11).TextColor(p.accent).SingleLine().Shrink(0)
-							}
+							return false
 						})
-						if row.Clicked() {
-							open(ch.number)
+				})
+				ui.ScrollView().Key("pr-results").Style(style.MaxHeight(380), style.Padding(6)).Children(func() {
+					ui.Dynamic(func() {
+						choices := items.Get()
+						switch {
+						case pick.loading && len(choices) == 0:
+							ui.Text(locales.PrPickerLoading()).Style(style.FontSize(13), style.TextColor(p.muted), style.Padding(7, 10))
+						case pick.err != "" && len(choices) == 0:
+							ui.Text(pick.err).Style(style.FontSize(13), style.TextColor(p.muted), style.Padding(7, 10))
+						case len(choices) == 0:
+							ui.Text(locales.PrPickerNone()).Style(style.FontSize(13), style.TextColor(p.muted), style.Padding(7, 10))
 						}
-					}
+						for i, ch := range choices {
+							number := "#" + strconv.Itoa(ch.number)
+							row := ui.ButtonBase().Key("pr:"+number).Style(style.Width(style.Fill), style.Padding(5, 10), style.Gap(10), style.Radius(6), style.Align(style.Center)).Label(number + " " + ch.title)
+							a.pickerRow(row, func() bool { return i == pick.sel })
+							row.Children(func() {
+								ui.Icon(iconPullRequest()).Style(style.FontSize(14), style.TextColor(p.muted))
+								if !ch.typed {
+									ui.Text(number).Style(style.FontSize(13), style.TextColor(p.muted), style.SingleLine(true), style.NoShrink(true))
+								}
+								ui.Text(ch.title).Style(style.FontSize(13), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+								ui.Text(ch.detail).Style(style.FontSize(12), style.TextColor(p.faint), style.SingleLine(true), style.Shrink(1), style.Grow(1), style.MinWidth(0))
+								if ch.current {
+									ui.Text(locales.PrPickerCurrent()).Style(style.FontSize(11), style.TextColor(p.accent), style.SingleLine(true), style.NoShrink(true))
+								}
+							})
+							row.OnClick(func() {
+								open(ch.number)
+							})
+						}
+					})
 				})
 			})
-			pick.moved = false
-			if box.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				pick.open = false
-			}
+			close := func() { pick.open = false; a.changed() }
+			box.OnPressOutside(close)
+			back.OverlayShortcut(0, ui.KeyEscape, close)
 		})
 	})
 }

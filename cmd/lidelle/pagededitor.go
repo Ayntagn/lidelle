@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/highlight"
@@ -152,7 +154,8 @@ func (d *editor) placePagedSelection(sel [2]int64) error {
 		if err := d.loadPagedWindow(start); err != nil {
 			return err
 		}
-		d.vscroll.Y, d.hscroll.X = 0, 0
+		d.vscroll.ScrollTo(0, 0)
+		d.hscroll.ScrollTo(0, 0)
 	}
 	s.sel, s.placed, s.reveal = sel, false, true
 	d.sel = d.pagedLocalSelection()
@@ -338,172 +341,274 @@ func (d *editor) selectPagedLine(line, col int) error {
 	return d.placePagedSelection([2]int64{at, at})
 }
 
-func (a *app) pagedEditorView(c *ui.Context, d *editor) {
+func (a *app) pagedEditorView(d *editor) {
 	s := d.pagedView()
-	if err := d.flushPagedEdit(); err != nil {
-		s.err = err
+	c := ui.Current()
+	width := ui.NewSignal(style.Fill)
+	type pagedLook struct {
+		font          codeFont
+		pal           *palette
+		textX         float32
+		wrap, focused bool
 	}
-	if err := d.syncPagedWindow(); err != nil {
-		s.err = err
-	}
-	if s.version == 0 {
-		if s.err != nil {
-			ui.Text(c, s.err.Error()).Padding(editorPadY, gutterGap)
-		}
-		return
-	}
-	a.refreshPagedMarks(d)
-	cmds := d.cmds
-	d.cmds = nil
-	for _, command := range cmds {
-		command(d)
-	}
-	if d.pending != nil {
-		for i, at := range d.pending {
-			s.sel[i], _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
-		}
-		s.placed, s.reveal = false, !d.quiet
-		d.pending, d.quiet = nil, false
-	}
-	if d.hidden {
-		d.hidden = false
-		d.vscroll.Y = d.hiddenY
-		s.placed = false
-	}
-	p, f := a.pal, a.font
-	snap := s.buf.Snapshot()
-	lines := snap.LineCount()
-	reported := max(s.line+lines, d.pagedLineCount())
-	gutter := a.editorGutterWidth(reported)
-	d.gutterW, d.textX = gutter, gutter+gutterGap
-	view := d.hscroll.Bounds(c)
-	if view.H > 0 {
-		d.lastView = view
-	} else {
-		view = d.lastView
-	}
-	g := geometry{lineH: f.lineH, n: lines}
-	wrap := a.wraps(d)
-	if wrap {
-		g.lines = &d.lines
-		d.hscroll.X = 0
-	}
-	first, last := a.linesInView(g, d.vscroll.Y, view.H)
-	width := view.W
-	if !wrap {
-		for line := first; line <= last; line++ {
-			width = max(width, d.textX+float32(s.lineColumns(snap, line))*f.charW+textPadR)
-		}
-	}
-	ui.ScrollHorizontal(c).TrackScroll(&d.hscroll).Fill().Background(p.editor).Children(func() {
-		area := ui.TextAreaBufferBase(c, s.buf).Font(f.family).FontSize(f.size).FontWeight(f.weight).
-			FontFeatures(f.featureList()...).FixedLineHeight(f.lineH).TextColor(p.text).
-			TabSize(float32(f.tabSize)).FillHeight().
-			Padding(editorPadY, textPadR, editorPadY, d.textX).
-			Label(locales.EditorLabel(d.name())).ReadOnly(a.chording() || d.locked()).
+	look := ui.NewSignal(pagedLook{font: a.font, pal: a.pal})
+	ranges := ui.NewSignalFunc([]ui.TextRange(nil), slices.Equal)
+	horizontal := ui.ScrollView().Key("paged-horizontal").Ref(&d.scrollEl).TrackScroll(d.hscroll).
+		Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill),
+			style.Height(style.Fill), style.Background(func() style.Color { a.uiChanges(); return a.pal.editor }))
+	size := horizontal.Size()
+	horizontal.Children(func() {
+		area := ui.TextAreaBufferBase(s.buf).ReadOnly(func() bool { a.uiChanges(); return a.chording() || d.locked() }).
+			TextRanges(ranges)
+		area.Key("editor-text").Ref(&d.area).Label(func() string { a.uiChanges(); return locales.EditorLabel(d.name()) }).
+			Style(style.Width(width), style.Height(style.Fill), style.Dynamic(func() style.Attr {
+				k := look.Get()
+				col := k.pal.selectedDim
+				if k.focused {
+					col = k.pal.selected
+				}
+				return style.Of(editorFontStyle(k.font.font()), style.FixedLineHeight(k.font.lineH), style.TextColor(k.pal.text),
+					style.TabSize(float32(k.font.tabSize)), style.Padding(editorPadY, textPadR, editorPadY, k.textX),
+					style.SelectionColor(col), style.NoWrap(!k.wrap))
+			})).TrackScroll(d.vscroll).
 			ContextMenu(func(m *ui.Menu) { m.EditItems() }).
-			SelectionColor(p.selected).TrackScroll(&d.vscroll).
-			ScrollbarInsets(barInset, max(0, d.hscroll.MaxX-d.hscroll.X)+barInset, barInset, 0)
-		if width > 0 {
-			area.Width(width)
-		} else {
-			area.FillWidth()
-		}
-		if wrap {
-			area.TrackLines(&d.lines)
-		} else {
-			area.NoWrap()
-		}
-		if !s.placed {
-			d.sel = d.pagedLocalSelection()
-			d.caret = d.sel[1]
-			area.SetTextSelection(d.sel[0], d.sel[1])
-			if !s.reveal {
-				// A scroll step made in another part of the document parks
-				// the caret at the window edge without changing its offset.
-				d.vscroll.Y = max(0, d.vscroll.Y)
-			}
-			s.placed, s.reveal = true, false
-		} else if anchor, caret := area.TextAnchorCaret(); d.sel != [2]int{anchor, caret} {
-			d.sel, d.caret = [2]int{anchor, caret}, caret
-			for i, at := range d.sel {
-				s.sel[i], _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
-			}
-		}
-		if d.focusNext {
-			d.focusNext = false
-			d.vscroll.Focus(c)
-		}
-		a.takeKeys(area, placeEditor, func(ev ui.InputEvent) bool { return a.pagedKey(d, ev) })
-		if !d.vscroll.Focused(c) {
-			area.SelectionColor(p.selectedDim)
-		}
-		area.TextRanges(a.pagedSyntax(d, snap, first, last)...)
-		if len(plugins.diagnosticsOf(d.path)) != 0 {
-			for _, dg := range diagnosticRuns(d.document, snap, first, last, d.diagnosticOrigin()) {
-				start, _ := snap.LineRange(dg.line)
-				area.TextRanges(ui.TextRange{Start: start + dg.start, End: start + dg.end,
-					Underline: true, DecorationColor: p.diagColor(dg.severity)})
-			}
-			a.restHover(c, d, area, g, snap, false)
-		}
-		for _, match := range a.pagedFindMatches(d) {
-			col := p.match
-			if match.cur {
-				col = p.matchNow
-			}
-			area.TextRanges(ui.TextRange{Start: match.from, End: match.to, Background: col})
-		}
-		focused := d.vscroll.Focused(c)
-		caretLine := snap.LineAt(min(d.caret, snap.Len()))
-		area.Draw(func(pt *ui.Painter, r ui.Rect) {
-			y := r.Y + editorPadY + g.top(caretLine) - d.vscroll.Y
-			if d.sel[0] == d.sel[1] && y+f.lineH > r.Y && y < r.Y+r.H {
-				pt.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: g.top(caretLine+1) - g.top(caretLine)}, p.line, 0)
-			}
+			OnHover(func(over bool) { d.pointerOver = over; a.invalidate() }).
+			OnPointerMove(func(x, y float32) { d.pointer = ui.Point{X: x, Y: y}; a.rest.hushed = false; a.invalidate() }).
+			OnPointer(func(ev ui.PointerEvent) {
+				d.pointer = ui.Point{X: ev.X, Y: ev.Y}
+				d.pressing = ev.Kind == ui.PointerPress || ev.Kind == ui.PointerMove
+				if ev.Kind == ui.PointerPress {
+					a.hushRest()
+				}
+				a.invalidate()
+			}).OnScroll(func(ev ui.ScrollEvent) bool {
+			a.hushRest()
+			return a.swipeSideways(d.hscroll, ev) || a.pagedScroll(d, ev)
 		})
-		area.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-			x := r.X + d.hscroll.X
-			pt.Fill(ui.Rect{X: x, Y: r.Y, W: d.textX - 2, H: r.H}, p.editor, 0)
-			_, nh := pt.MeasureText(0, ui.Span{Text: "0", Font: f.family, Size: f.size})
-			first, last := a.linesInView(g, d.vscroll.Y, r.H)
-			for line := first; line <= last; line++ {
-				global := s.line + line
-				label := strconv.Itoa(global + 1)
-				color := p.gutter
-				if line == caretLine && focused {
-					color = p.gutterNow
+		a.takeKeys(area.Element, placeEditor, func(ev ui.InputEvent) bool { return a.pagedKey(d, ev) })
+		if d.focusNext {
+			area.AutoFocus(ui.FocusOptions{PreventScroll: true})
+		}
+		wrapped := area.TrackLines()
+		var behind, front func(*ui.Painter, ui.Rect)
+		area.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if behind != nil {
+				behind(pt, r)
+			}
+		}).
+			DrawOver(func(pt *ui.Painter, r ui.Rect) {
+				if front != nil {
+					front(pt, r)
 				}
-				y := r.Y + editorPadY + g.top(line) - d.vscroll.Y
-				if d.git.Version == s.version && global < len(d.git.Lines) {
-					bar := ui.Rect{X: x + gutter - 7, Y: y, W: 3, H: f.lineH}
-					switch d.git.Lines[global] {
-					case linediff.Added:
-						pt.Fill(bar, p.added, 0)
-					case linediff.Modified:
-						pt.Fill(bar, p.changed, 0)
-					case linediff.Deleted, linediff.DeletedBelow:
-						bar.W, bar.H = 7, 5
-						pt.Fill(bar, p.removed, 2.5)
+			})
+		type paneUpdate struct {
+			change, edit uint64
+			size         ui.Size
+			lines        ui.TextLines
+			x, y, maxX   float32
+			focused      bool
+			mods         ui.Modifiers
+		}
+		mounted := func() bool { return area.Valid() && d.paged != nil && d.pageView == s }
+		ui.Watch(func() paneUpdate {
+			if !mounted() {
+				return paneUpdate{}
+			}
+			return paneUpdate{a.uiChanges(), s.buf.Edits(), size.Get(), wrapped.Get(),
+				d.hscroll.X(), d.vscroll.Y(), d.hscroll.MaxX(), area.Focused(), c.Modifiers()}
+		}, func(v, _ paneUpdate) {
+			if !mounted() || !a.editorIsShown(d) {
+				return
+			}
+			if !area.Composing() {
+				if err := d.flushPagedEdit(); err != nil {
+					s.err = err
+				}
+			}
+			if err := d.syncPagedWindow(); err != nil {
+				s.err = err
+			}
+			if s.version == 0 {
+				if s.err != nil {
+					a.fail("%s", s.err.Error())
+					s.err = nil
+				}
+				return
+			}
+			a.refreshPagedMarks(d)
+			for _, command := range d.cmds {
+				command(d)
+				if !mounted() {
+					return
+				}
+			}
+			d.cmds = nil
+			if d.pending != nil {
+				for i, at := range d.pending {
+					s.sel[i], _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
+				}
+				s.placed, s.reveal = false, !d.quiet
+				d.pending, d.quiet = nil, false
+			}
+			if d.hidden {
+				d.hidden = false
+				d.vscroll.ScrollTo(0, d.hiddenY)
+				s.placed = false
+			}
+			d.lines.native = v.lines
+			if !s.placed {
+				d.sel = d.pagedLocalSelection()
+				d.caret = d.sel[1]
+				area.SetTextSelection(d.sel[0], d.sel[1])
+				if !s.reveal {
+					d.vscroll.ScrollTo(0, d.vscroll.Y())
+				}
+				s.placed, s.reveal = true, false
+			} else if anchor, caret := textAreaAnchorCaret(area, d.sel); d.sel != [2]int{anchor, caret} {
+				d.sel, d.caret = [2]int{anchor, caret}, caret
+				for i, at := range d.sel {
+					s.sel[i], _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
+				}
+			}
+			if d.focusNext {
+				d.focusNext = false
+				area.Focus(ui.FocusOptions{PreventScroll: true})
+			}
+			p, f := a.pal, a.editorFont(d)
+			snap := s.buf.Snapshot()
+			count := snap.LineCount()
+			gutter := a.editorGutterWidth(max(s.line+count, d.pagedLineCount()))
+			d.gutterW, d.textX = gutter, gutter+gutterGap
+			view := d.scrollEl.Bounds()
+			if view.H > 0 {
+				d.lastView = view
+			} else {
+				view = d.lastView
+			}
+			g := geometry{lineH: f.lineH, n: count}
+			wrap := a.wraps(d)
+			if wrap {
+				g.lines = &d.lines
+				if d.hscroll.X() != 0 {
+					d.hscroll.ScrollTo(0, 0)
+				}
+			}
+			first, last := a.linesInView(g, d.vscroll.Y(), view.H)
+			w := view.W
+			if !wrap {
+				for i := first; i <= last; i++ {
+					w = max(w, d.textX+float32(s.lineColumns(snap, i))*f.charW+textPadR)
+				}
+			}
+			if w > 0 {
+				width.Set(style.Px(w))
+			} else {
+				width.Set(style.Fill)
+			}
+			look.Set(pagedLook{f, p, d.textX, wrap, v.focused})
+			area.ScrollbarInsets(style.Pad(barInset, max(0, v.maxX-v.x)+barInset, barInset, 0))
+			color := slices.Clone(a.pagedSyntax(d, snap, first, last))
+			for _, match := range a.pagedFindMatches(d) {
+				col := p.match
+				if match.cur {
+					col = p.matchNow
+				}
+				color = append(color, ui.TextRange{Start: match.from, End: match.to, Background: col})
+			}
+			ranges.Set(color)
+			diags := diagnosticRuns(d.document, snap, first, last, d.diagnosticOrigin())
+			if len(diags) > 0 {
+				a.restHover(d, g, snap, false)
+			}
+			caretLine := snap.LineAt(min(d.caret, snap.Len()))
+			behind = func(pt *ui.Painter, r ui.Rect) {
+				y := r.Y + editorPadY + g.top(caretLine) - d.vscroll.Y()
+				if d.sel[0] == d.sel[1] && y+f.lineH > r.Y && y < r.Y+r.H {
+					pt.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: g.top(caretLine+1) - g.top(caretLine)}, p.line, 0)
+				}
+			}
+			front = func(pt *ui.Painter, r ui.Rect) {
+				x := r.X + d.hscroll.X()
+				pt.Fill(ui.Rect{X: x, Y: r.Y, W: d.textX - 2, H: r.H}, p.editor, 0)
+				_, nh := measureEditorText(pt.Theme(), 0, f.span("0", p.text))
+				first, last := a.linesInView(g, d.vscroll.Y(), r.H)
+				for line := first; line <= last; line++ {
+					global := s.line + line
+					label := strconv.Itoa(global + 1)
+					col := p.gutter
+					if line == caretLine && v.focused {
+						col = p.gutterNow
 					}
+					y := r.Y + editorPadY + g.top(line) - d.vscroll.Y()
+					if d.git.Version == s.version && global < len(d.git.Lines) {
+						bar := ui.Rect{X: x + gutter - 7, Y: y, W: 3, H: f.lineH}
+						switch d.git.Lines[global] {
+						case linediff.Added:
+							pt.Fill(bar, p.added, 0)
+						case linediff.Modified:
+							pt.Fill(bar, p.changed, 0)
+						case linediff.Deleted, linediff.DeletedBelow:
+							bar.W, bar.H = 7, 5
+							pt.Fill(bar, p.removed, 2.5)
+						}
+					}
+					pt.RichText(x+gutter-14-foldColW-float32(len(label))*f.charW, y+(f.lineH-nh)/2, 0, f.span(label, col))
 				}
-				pt.RichText(x+gutter-14-foldColW-float32(len(label))*f.charW, y+(f.lineH-nh)/2, 0,
-					ui.Span{Text: label, Font: f.family, Size: f.size, Color: color})
+				rows := (*wrapRows)(nil)
+				if wrap {
+					rows = a.rowsOf(d, snap, first, last, r.W-d.textX-textPadR)
+				}
+				for _, dg := range diags {
+					start, end := snap.LineRange(dg.line)
+					x0 := f.width(snap.Slice(start, min(start+dg.start, end)))
+					x1 := f.width(snap.Slice(start, min(start+dg.end, end)))
+					rows.pieces(dg.line, x0, x1, func(row int, left, right float32) {
+						y := r.Y + editorPadY + g.top(dg.line) - d.vscroll.Y() + float32(row+1)*f.lineH - 2
+						paintSquiggle(pt, r.X+d.textX+left, r.X+d.textX+max(right, left+4), y, p.diagColor(dg.severity))
+					})
+				}
+			}
+			area.Repaint()
+			if s.err != nil {
+				a.fail("%s", s.err.Error())
+				s.err = nil
 			}
 		})
 	})
-	if s.err != nil {
-		a.fail("%s", s.err.Error())
-		s.err = nil
+}
+
+func textAreaAnchorCaret(area *ui.TextAreaElement, previous [2]int) (int, int) {
+	lo, hi := area.TextSelection()
+	if previous[0] == hi {
+		return hi, lo
 	}
+	return lo, hi
+}
+
+func (a *app) pagedScroll(d *editor, ev ui.ScrollEvent) bool {
+	s := d.pageView
+	if s == nil || ev.DY == 0 || a.font.lineH <= 0 {
+		return false
+	}
+	y := d.vscroll.Y() + ev.DY
+	before := ev.DY < 0 && y < 0 && s.window.Start > d.paged.TextStart()
+	after := ev.DY > 0 && y > d.vscroll.MaxY() && !s.window.EOF
+	if !before && !after {
+		return false
+	}
+	if err := a.scrollPaged(d, ev.DY); err != nil {
+		a.fail("%s", err.Error())
+	}
+	a.invalidate()
+	return true
 }
 
 func (a *app) pagedKey(d *editor, ev ui.InputEvent) bool {
 	s := d.pageView
 	switch ev.Kind {
-	case ui.InputPointerDown, ui.InputScroll:
+	case ui.InputPointerDown:
 		a.hushRest()
-	case ui.InputPointerMove:
+	case editorPointerMove:
 		if ev.Button < 0 {
 			a.rest.hushed = false
 		}
@@ -534,18 +639,6 @@ func (a *app) pagedKey(d *editor, ev ui.InputEvent) bool {
 		}
 		a.invalidate()
 		return true
-	}
-	if ev.Kind == ui.InputScroll && ev.DY != 0 && a.font.lineH > 0 {
-		before := ev.DY < 0 && d.vscroll.Y+ev.DY < 0 && s.window.Start > d.paged.TextStart()
-		after := ev.DY > 0 && d.vscroll.Y+ev.DY > d.vscroll.MaxY && !s.window.EOF
-		if before || after {
-			if err := a.scrollPaged(d, ev.DY); err != nil {
-				a.fail("%s", err.Error())
-			}
-			a.invalidate()
-			return true
-		}
-		return false
 	}
 	if ev.Kind != ui.InputKeyDown {
 		return false
@@ -591,9 +684,9 @@ func (a *app) pagedKey(d *editor, ev ui.InputEvent) bool {
 		}
 		_, width := utf8.DecodeRuneInString(page.Text)
 		at, _ = page.PhysicalOffset(width)
-	case ev.Key == ui.KeyPageDown && !s.window.EOF && d.vscroll.Y+a.font.lineH*2 >= d.vscroll.MaxY:
+	case ev.Key == ui.KeyPageDown && !s.window.EOF && d.vscroll.Y()+a.font.lineH*2 >= d.vscroll.MaxY():
 		at = s.window.End
-	case ev.Key == ui.KeyPageUp && s.window.Start > start && d.vscroll.Y < a.font.lineH:
+	case ev.Key == ui.KeyPageUp && s.window.Start > start && d.vscroll.Y() < a.font.lineH:
 		at = max(start, s.window.Start-viewportBytes/2)
 	default:
 		return false
@@ -618,7 +711,7 @@ func (a *app) scrollPaged(d *editor, dy float32) error {
 	var start int64
 	var y float32
 	if dy > 0 {
-		line := int((d.vscroll.Y + dy) / a.font.lineH)
+		line := int((d.vscroll.Y() + dy) / a.font.lineH)
 		line = min(line, max(0, s.buf.Snapshot().LineCount()-1))
 		at, _ := s.buf.Snapshot().LineRange(line)
 		start, _ = s.window.PhysicalOffset(byteAtRune(s.window.Text, at))
@@ -643,7 +736,7 @@ func (a *app) scrollPaged(d *editor, dy float32) error {
 	if err := d.loadPagedWindow(start); err != nil {
 		return err
 	}
-	d.vscroll.Y = y
+	d.vscroll.ScrollTo(d.vscroll.X(), y)
 	return nil
 }
 
@@ -687,7 +780,7 @@ func (a *app) copyPagedSelection(d *editor, cut bool) {
 		data, err = io.ReadAll(io.LimitReader(r, hi-lo))
 		if err == nil {
 			value := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
-			a.services.WriteClipboard(value)
+			a.services.Clipboard().SetText(value)
 		}
 	}
 	if err == nil && cut && !d.locked() {

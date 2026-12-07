@@ -769,14 +769,14 @@ func (a *app) cut(d *editor) {
 		return
 	}
 	if start, end := min(d.sel[0], d.sel[1]), max(d.sel[0], d.sel[1]); start != end {
-		a.services.WriteClipboard(snap.Slice(start, end))
+		a.services.Clipboard().SetText(snap.Slice(start, end))
 		d.edit([2]int{start, start}, textEdit{start, end, ""})
 		return
 	}
 	// The line with its newline, the last one too, so that it pastes back
 	// as a line at the start of another.
 	start, end := snap.LineRange(snap.LineAt(min(d.sel[1], snap.Len())))
-	a.services.WriteClipboard(snap.Slice(start, end) + "\n")
+	a.services.Clipboard().SetText(snap.Slice(start, end) + "\n")
 	deleteLines(d)
 }
 
@@ -859,12 +859,12 @@ func home(d *editor, extend bool) {
 // wrapped, so that the text stays put. Shift is left out: a mouse
 // scrolls sideways with Shift+wheel, which the caller may route its own
 // way. Reports whether the swipe was taken.
-func (a *app) swipeSideways(s *ui.ScrollState, ev ui.InputEvent) bool {
-	if ev.Kind != ui.InputScroll || ev.Mods&ui.Shift != 0 || max(ev.DX, -ev.DX) <= max(ev.DY, -ev.DY) {
+func (a *app) swipeSideways(s *ui.ScrollState, ev ui.ScrollEvent) bool {
+	if ev.Mods&ui.Shift != 0 || max(ev.DX, -ev.DX) <= max(ev.DY, -ev.DY) {
 		return false
 	}
-	if x := max(0, min(s.X+ev.DX, s.MaxX)); x != s.X {
-		s.X = x
+	if x := max(0, min(s.X()+ev.DX, s.MaxX())); x != s.X() {
+		s.ScrollTo(x, s.Y())
 		a.invalidate()
 	}
 	return true
@@ -875,9 +875,6 @@ func (a *app) swipeSideways(s *ui.ScrollState, ev ui.InputEvent) bool {
 func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
 	if ev.Kind == ui.InputPointerDown {
 		a.closeCompletion()
-	}
-	if a.swipeSideways(&d.hscroll, ev) {
-		return true
 	}
 	// A press with Alt adds a caret, with Shift and Alt or the middle
 	// button selects a column; a plain one goes back to one selection.
@@ -915,11 +912,11 @@ func (a *app) editorKey(d *editor, ev ui.InputEvent) bool {
 	switch {
 	case ev.Kind == ui.InputPointerDown:
 		a.hushRest()
-	case ev.Kind == ui.InputPointerMove && ev.Button < 0:
+	case ev.Kind == editorPointerMove && ev.Button < 0:
 		a.rest.hushed = false
 	}
 	// The pointer over a link or a task's box in Live Preview shows so.
-	if ev.Kind == ui.InputPointerMove && a.livePreview(d) {
+	if ev.Kind == editorPointerMove && a.livePreview(d) {
 		a.livePointer(d, ev)
 	} else if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText {
 		// Typed, until the pointer moves again.
@@ -1143,9 +1140,9 @@ func (a *app) jumpToScope(d *editor, line int) {
 	s, e := snap.LineRange(line)
 	at := s + utf8.RuneCountInString(leading(snap.Slice(s, e)))
 	above := float32(len(d.scopesOf(snap, line)))
-	d.vscroll.Y = max(0, a.geometry(d, snap.LineCount()).top(line)-above*a.font.lineH)
+	d.vscroll.ScrollTo(d.vscroll.X(), max(0, a.geometry(d, snap.LineCount()).top(line)-above*a.font.lineH))
 	d.selectRange(at, at, false)
-	d.vscroll.Focus()
+	d.area.Focus(ui.FocusOptions{PreventScroll: true})
 }
 
 // reindent converts the indent of every line to a style, keeping how

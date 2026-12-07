@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -503,7 +504,7 @@ const (
 
 // fitsSidebar checks that the controls are shown whole at width w, inside the
 // sidebar and clear of each other.
-func fitsSidebar(t *testing.T, tt *ui.Tester, w float32, controls []control) {
+func fitsSidebar(t *testing.T, tt *appTester, w float32, controls []control) {
 	t.Helper()
 	var rs []ui.Rect
 	for _, c := range controls {
@@ -547,8 +548,8 @@ func TestSourceControlRowFitsNarrowSidebar(t *testing.T) {
 	hs.settleGit()
 	// Draw the sidebar alone so polling cannot replace the test's status,
 	// and labels cannot resolve to the status bar's matching buttons.
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(a.window.SidebarWidth).Height(760).Children(func() { a.sidebar(c) })
+	tt := newUITester(func() {
+		ui.Column().Style(s.Width(a.window.SidebarWidth), s.Height(760)).Children(func() { a.sidebar() })
 	}, 600, 760)
 	draw := func() {
 		for range 3 {
@@ -735,9 +736,9 @@ func TestRepositoryHeaderFitsNarrowSidebar(t *testing.T) {
 // the more menu lists them.
 func checkHeader(t *testing.T, ctx *gitContext, remote bool) {
 	t.Helper()
-	width := float32(160)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(width).Children(func() { ctx.repositoryHeader(c) })
+	width := ui.NewSignal(float32(160))
+	tt := newUITester(func() {
+		ui.Column().Style(s.Width(width)).Children(func() { ctx.repositoryHeader() })
 	}, 600, 100)
 	name := ctx.label()
 	base := filepath.Base(ctx.git.repo.Root)
@@ -749,7 +750,7 @@ func checkHeader(t *testing.T, ctx *gitContext, remote bool) {
 		{locales.ScmMoreActions(), iconLeast},
 	}
 	for _, w := range []float32{160, 240, 360, 400} {
-		width = w
+		width.Set(w)
 		for range 3 {
 			step(tt)
 		}
@@ -760,6 +761,7 @@ func checkHeader(t *testing.T, ctx *gitContext, remote bool) {
 		}
 		if ctx.git.status != nil {
 			ctx.git.status.Ahead, ctx.git.status.Behind = 10, 10
+			ctx.app.changed()
 		}
 		for range 3 {
 			step(tt)
@@ -812,8 +814,8 @@ func TestSourceControlBadgeWholeWhenRoomAllows(t *testing.T) {
 	hs.settleGit()
 	ctx := a.repository()
 	width := float32(400)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(width).Children(func() { ctx.scmBranchRow(c) })
+	tt := newUITester(func() {
+		ui.Column().Style(s.Width(width)).Children(func() { ctx.scmBranchRow() })
 	}, 600, 60)
 	for range 3 {
 		step(tt)
@@ -876,8 +878,8 @@ func TestPullRequestBadgeAppearsInAFrame(t *testing.T) {
 	hs.settleGit()
 	// Draw the sidebar alone so polling cannot replace the test's status,
 	// and labels cannot resolve to the status bar's matching buttons.
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(a.window.SidebarWidth).Height(760).Children(func() { a.sidebar(c) })
+	tt := newUITester(func() {
+		ui.Column().Style(s.Width(a.window.SidebarWidth), s.Height(760)).Children(func() { a.sidebar() })
 	}, 600, 760)
 	draw := func() {
 		for range 3 {

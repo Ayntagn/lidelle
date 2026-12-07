@@ -1,22 +1,21 @@
 package main
 
 import (
+	"lidelle/internal/termstatus"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/plugins/terminal"
 )
 
 func TestProgLine(t *testing.T) {
 	for _, tc := range []struct {
-		r    terminal.StatusRecord
+		r    termstatus.StatusRecord
 		want string
 	}{
-		{terminal.StatusRecord{State: terminal.StatusWorking, App: "cargo", Message: "Compiling"}, "cargo: Compiling"},
-		{terminal.StatusRecord{State: terminal.StatusBlocked, Kind: terminal.KindPermission, App: "claude-code"}, "claude-code: Waiting for your approval"},
-		{terminal.StatusRecord{State: terminal.StatusDone, App: "deploy", Title: "eu-west"}, "eu-west: Done"},
-		{terminal.StatusRecord{State: terminal.StatusError}, "Failed"},
+		{termstatus.StatusRecord{State: termstatus.StatusWorking, App: "cargo", Message: "Compiling"}, "cargo: Compiling"},
+		{termstatus.StatusRecord{State: termstatus.StatusBlocked, Kind: termstatus.KindPermission, App: "claude-code"}, "claude-code: Waiting for your approval"},
+		{termstatus.StatusRecord{State: termstatus.StatusDone, App: "deploy", Title: "eu-west"}, "eu-west: Done"},
+		{termstatus.StatusRecord{State: termstatus.StatusError}, "Failed"},
 	} {
 		if got := progLine(tc.r); got != tc.want {
 			t.Errorf("progLine(%+v) = %q, want %q", tc.r, got, tc.want)
@@ -29,7 +28,7 @@ func TestProgLine(t *testing.T) {
 func TestProgramStatusAlert(t *testing.T) {
 	a := &app{}
 	s := &session{}
-	working := terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: terminal.StatusWorking, App: "codex"}}}
+	working := termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: termstatus.StatusWorking, App: "codex"}}}
 	a.programStatus(s, nil, working)
 	if a.alert != "" {
 		t.Fatalf("working alerted %q", a.alert)
@@ -37,7 +36,7 @@ func TestProgramStatusAlert(t *testing.T) {
 	if r, busy := progStatus(s); !busy || r.App != "codex" {
 		t.Fatalf("progStatus = %+v, %v", r, busy)
 	}
-	done := terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: terminal.StatusDone, App: "codex", Message: "Fixed the bug"}}}
+	done := termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: termstatus.StatusDone, App: "codex", Message: "Fixed the bug"}}}
 	a.programStatus(s, nil, done)
 	if a.alert != "codex: Fixed the bug" {
 		t.Fatalf("alert %q", a.alert)
@@ -47,16 +46,16 @@ func TestProgramStatusAlert(t *testing.T) {
 	if a.alert != "" {
 		t.Fatalf("the same status alerted again: %q", a.alert)
 	}
-	if a.alertState != terminal.StatusDone {
+	if a.alertState != termstatus.StatusDone {
 		t.Fatalf("alert state %v", a.alertState)
 	}
 	a.alert = ""
-	blocked := terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: terminal.StatusBlocked, App: "codex"}}}
+	blocked := termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: termstatus.StatusBlocked, App: "codex"}}}
 	a.programStatus(s, nil, blocked)
 	if a.alert != "" {
 		t.Fatalf("a program that waits alerted %q: it marks the rail while it waits", a.alert)
 	}
-	idle := terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: terminal.StatusIdle, App: "codex"}}}
+	idle := termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: termstatus.StatusIdle, App: "codex"}}}
 	a.programStatus(s, nil, idle)
 	if _, busy := progStatus(s); busy {
 		t.Fatal("an idle program shows a badge")
@@ -67,22 +66,22 @@ func TestProgramStatusAlert(t *testing.T) {
 // terminal of the project, but for those of a terminal whose shell waits
 // for its machine.
 func TestProjectWork(t *testing.T) {
-	rec := func(id string, st terminal.StatusState) terminal.StatusRecord {
-		return terminal.StatusRecord{ID: id, State: st, Progress: -1}
+	rec := func(id string, st termstatus.StatusState) termstatus.StatusRecord {
+		return termstatus.StatusRecord{ID: id, State: st, Progress: -1}
 	}
 	since := time.Now()
 	a := &app{terms: []*session{
-		{status: terminal.ProgramStatus{Records: []terminal.StatusRecord{rec("", terminal.StatusWorking), rec("a", terminal.StatusWorking)}}},
+		{status: termstatus.ProgramStatus{Records: []termstatus.StatusRecord{rec("", termstatus.StatusWorking), rec("a", termstatus.StatusWorking)}}},
 		// Its record most in need of the user waits; one of its others works.
-		{status: terminal.ProgramStatus{Records: []terminal.StatusRecord{rec("", terminal.StatusBlocked), rec("b", terminal.StatusWorking)}}, statusSince: since},
-		{status: terminal.ProgramStatus{Records: []terminal.StatusRecord{rec("", terminal.StatusDone)}}},
-		{status: terminal.ProgramStatus{Records: []terminal.StatusRecord{rec("", terminal.StatusWorking)}}, hc: "vps/t1", lost: true},
+		{status: termstatus.ProgramStatus{Records: []termstatus.StatusRecord{rec("", termstatus.StatusBlocked), rec("b", termstatus.StatusWorking)}}, statusSince: since},
+		{status: termstatus.ProgramStatus{Records: []termstatus.StatusRecord{rec("", termstatus.StatusDone)}}},
+		{status: termstatus.ProgramStatus{Records: []termstatus.StatusRecord{rec("", termstatus.StatusWorking)}}, hc: "vps/t1", lost: true},
 	}}
 	w := projectWork(a)
 	if len(w.working) != 3 || len(w.blocked) != 1 || !w.blockedSince.Equal(since) {
 		t.Fatalf("projectWork = %d working, %d blocked, since %v", len(w.working), len(w.blocked), w.blockedSince)
 	}
-	if got := w.records(); got[0].State != terminal.StatusBlocked {
+	if got := w.records(); got[0].State != termstatus.StatusBlocked {
 		t.Errorf("records start with %v, want the one that waits", got[0].State)
 	}
 	if w := projectWork(&app{}); len(w.working)+len(w.blocked) != 0 {
@@ -93,7 +92,7 @@ func TestProjectWork(t *testing.T) {
 // TestProgParts: what a program says goes on one line, and its label
 // comes before its name.
 func TestProgParts(t *testing.T) {
-	who, what := progParts(terminal.StatusRecord{State: terminal.StatusWorking, App: "codex", Title: " fix\tbug ", Message: "Reading\nfiles  now"})
+	who, what := progParts(termstatus.StatusRecord{State: termstatus.StatusWorking, App: "codex", Title: " fix\tbug ", Message: "Reading\nfiles  now"})
 	if who != "fix bug" || what != "Reading files now" {
 		t.Fatalf("progParts = %q, %q", who, what)
 	}
@@ -102,10 +101,10 @@ func TestProgParts(t *testing.T) {
 // TestProgTip: the icon's tooltip lists the records not idle, the one
 // most in need of the user first, up to progTipMax, then how many more.
 func TestProgTip(t *testing.T) {
-	st := terminal.ProgramStatus{Records: []terminal.StatusRecord{
-		{ID: "", State: terminal.StatusWorking, App: "codex", Message: "Reading"},
-		{ID: "a", State: terminal.StatusIdle, App: "codex"},
-		{ID: "b", State: terminal.StatusBlocked, Kind: terminal.KindQuestion, App: "codex"},
+	st := termstatus.ProgramStatus{Records: []termstatus.StatusRecord{
+		{ID: "", State: termstatus.StatusWorking, App: "codex", Message: "Reading"},
+		{ID: "a", State: termstatus.StatusIdle, App: "codex"},
+		{ID: "b", State: termstatus.StatusBlocked, Kind: termstatus.KindQuestion, App: "codex"},
 	}}
 	if got, want := progTip(st), "codex: Waiting for your answer\ncodex: Reading"; got != want {
 		t.Fatalf("progTip = %q, want %q", got, want)
@@ -115,7 +114,7 @@ func TestProgTip(t *testing.T) {
 	}
 	st.Records = nil
 	for i := range progTipMax + 3 {
-		st.Records = append(st.Records, terminal.StatusRecord{ID: string(rune('a' + i)), State: terminal.StatusWorking, App: "make"})
+		st.Records = append(st.Records, termstatus.StatusRecord{ID: string(rune('a' + i)), State: termstatus.StatusWorking, App: "make"})
 	}
 	lines := strings.Split(progTip(st), "\n")
 	if len(lines) != progTipMax+1 || lines[progTipMax] != "+3" {
@@ -129,7 +128,7 @@ func TestStatusIn(t *testing.T) {
 	var in statusIn
 	posts := 0
 	for i := range 100 {
-		if in.put(terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: terminal.StatusWorking, Progress: i}}}) {
+		if in.put(termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: termstatus.StatusWorking, Progress: i}}}) {
 			posts++
 		}
 	}
@@ -140,7 +139,7 @@ func TestStatusIn(t *testing.T) {
 	if _, ok := in.take(); ok {
 		t.Fatal("took a status twice")
 	}
-	if !in.put(terminal.ProgramStatus{}) {
+	if !in.put(termstatus.ProgramStatus{}) {
 		t.Fatal("a status after a take is not posted")
 	}
 }
@@ -150,15 +149,15 @@ func TestStatusIn(t *testing.T) {
 func TestProgPilled(t *testing.T) {
 	a := &app{}
 	s := &session{}
-	rec := func(st terminal.StatusState) terminal.ProgramStatus {
-		return terminal.ProgramStatus{Records: []terminal.StatusRecord{{State: st, App: "codex", Progress: -1}}}
+	rec := func(st termstatus.StatusState) termstatus.ProgramStatus {
+		return termstatus.ProgramStatus{Records: []termstatus.StatusRecord{{State: st, App: "codex", Progress: -1}}}
 	}
-	a.programStatus(s, nil, rec(terminal.StatusWorking))
+	a.programStatus(s, nil, rec(termstatus.StatusWorking))
 	if _, ok := progPilled(s); !ok {
 		t.Fatal("working is not shown")
 	}
-	a.programStatus(s, nil, rec(terminal.StatusDone))
-	if r, ok := progPilled(s); !ok || r.State != terminal.StatusDone {
+	a.programStatus(s, nil, rec(termstatus.StatusDone))
+	if r, ok := progPilled(s); !ok || r.State != termstatus.StatusDone {
 		t.Fatalf("done after working: %+v, %v", r, ok)
 	}
 	s.statusSince = s.statusSince.Add(-progFlashFor)
@@ -166,7 +165,7 @@ func TestProgPilled(t *testing.T) {
 		t.Fatal("done is shown after progFlashFor")
 	}
 	s = &session{}
-	a.programStatus(s, nil, rec(terminal.StatusError))
+	a.programStatus(s, nil, rec(termstatus.StatusError))
 	if _, ok := progPilled(s); ok {
 		t.Fatal("failed work never shown working is shown")
 	}
@@ -175,18 +174,18 @@ func TestProgPilled(t *testing.T) {
 // The ring of a project's square shows how far its work is only while
 // every record that works says, and then their mean.
 func TestWorkProgress(t *testing.T) {
-	rec := func(n int) terminal.StatusRecord {
-		return terminal.StatusRecord{State: terminal.StatusWorking, Progress: n}
+	rec := func(n int) termstatus.StatusRecord {
+		return termstatus.StatusRecord{State: termstatus.StatusWorking, Progress: n}
 	}
 	for _, tc := range []struct {
-		rs   []terminal.StatusRecord
+		rs   []termstatus.StatusRecord
 		want float32
 	}{
 		{nil, -1},
-		{[]terminal.StatusRecord{rec(40)}, 0.4},
-		{[]terminal.StatusRecord{rec(20), rec(80)}, 0.5},
-		{[]terminal.StatusRecord{rec(20), rec(-1)}, -1},
-		{[]terminal.StatusRecord{rec(150)}, 1},
+		{[]termstatus.StatusRecord{rec(40)}, 0.4},
+		{[]termstatus.StatusRecord{rec(20), rec(80)}, 0.5},
+		{[]termstatus.StatusRecord{rec(20), rec(-1)}, -1},
+		{[]termstatus.StatusRecord{rec(150)}, 1},
 	} {
 		if got := workProgress(tc.rs); got != tc.want {
 			t.Errorf("workProgress(%v) = %v, want %v", tc.rs, got, tc.want)
@@ -199,21 +198,21 @@ func TestWorkProgress(t *testing.T) {
 func TestRingDone(t *testing.T) {
 	now := time.Now()
 	a := &app{}
-	working := railWork{working: []terminal.StatusRecord{{State: terminal.StatusWorking, Progress: 40}}, progress: 0.4}
+	working := railWork{working: []termstatus.StatusRecord{{State: termstatus.StatusWorking, Progress: 40}}, progress: 0.4}
 	if got := ringDone(a, working, now); got != 0.4 {
 		t.Fatalf("working at 40%% fills %v", got)
 	}
 	if got := ringDone(a, railWork{progress: -1}, now); got != 0.4 {
 		t.Errorf("fading work fills %v, want what it last said", got)
 	}
-	a.alertState, a.alertAt = terminal.StatusDone, now
+	a.alertState, a.alertAt = termstatus.StatusDone, now
 	if got := ringDone(a, railWork{progress: -1}, now); got != 1 {
 		t.Errorf("work that just finished fills %v, want 1", got)
 	}
 	if got := ringDone(a, railWork{progress: -1}, now.Add(2*time.Second)); got != 0.4 {
 		t.Errorf("work that finished long ago fills %v", got)
 	}
-	if got := ringDone(a, railWork{working: []terminal.StatusRecord{{State: terminal.StatusWorking, Progress: -1}}, progress: -1}, now); got != -1 {
+	if got := ringDone(a, railWork{working: []termstatus.StatusRecord{{State: termstatus.StatusWorking, Progress: -1}}, progress: -1}, now); got != -1 {
 		t.Errorf("work that says nothing fills %v, want a turning arc", got)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/kernel/text"
@@ -255,7 +256,7 @@ func (a *app) reconnected() {
 				a.tree.Load(d)
 			}
 		}
-		for dir := range a.files.Open.All() {
+		for _, dir := range a.files.Open.Keys() {
 			if !a.tree.Loaded(dir) {
 				a.tree.Load(dir)
 			}
@@ -620,16 +621,18 @@ func hostPath(p string) string {
 // remoteBanner shows above the editors of a remote folder while its host
 // is not connected: connecting, the reconnection due, or why it is not,
 // and a button to connect now.
-func (a *app) remoteBanner(c *ui.Context) {
+func (a *app) remoteBanner() {
 	if a.conn == nil || a.link.kind == linkOnline {
 		return
 	}
 	p := a.pal
 	host := a.conn.Host
-	bold := func(t string) ui.Span { return ui.Span{Text: t, Color: p.text, Weight: 600} }
-	plain := func(t string) ui.Span { return ui.Span{Text: t, Color: p.text} }
-	faint := func(t string) ui.Span { return ui.Span{Text: t, Color: p.muted} }
-	tint, icon, iconCol := p.hover, iconServer, p.muted
+	bold := func(t string) ui.Span {
+		return ui.Span{Text: t, Style: style.Of(style.TextColor(p.text), style.FontWeight(600))}
+	}
+	plain := func(t string) ui.Span { return ui.Span{Text: t, Style: style.TextColor(p.text)} }
+	faint := func(t string) ui.Span { return ui.Span{Text: t, Style: style.TextColor(p.muted)} }
+	tint, icon, iconCol := p.hover, iconServer(), p.muted
 	// A message of the catalogs, with the host in it in bold.
 	about := func(msg string) []ui.Span {
 		before, after, ok := strings.Cut(msg, host)
@@ -647,14 +650,14 @@ func (a *app) remoteBanner(c *ui.Context) {
 	case l.kind == linkConnecting:
 		spans = about(locales.RemoteConnectingTo(host))
 	case l.kind == linkBackoff:
-		tint, icon, iconCol = p.danger.Alpha(0.08), iconWifiOff, p.danger
+		tint, icon, iconCol = p.danger.Alpha(0.08), iconWifiOff(), p.danger
 		spans = about(locales.RemoteLostTo(host))
 		if !errors.Is(l.why, remote.ErrLost) {
 			spans = append(spans, faint(l.why.Error()))
 		}
 		button = locales.RemoteReconnectNow()
 	case remote.Refused(l.why):
-		tint, icon, iconCol = p.danger.Alpha(0.10), iconLock, p.danger
+		tint, icon, iconCol = p.danger.Alpha(0.10), iconLock(), p.danger
 		spans = append(about(locales.RemoteRefused(host)), faint(l.why.Error()))
 		button = locales.RemoteTryAgain()
 	default:
@@ -664,80 +667,73 @@ func (a *app) remoteBanner(c *ui.Context) {
 	for _, sp := range spans {
 		full += sp.Text
 	}
-	ui.Row(c.Key("remote-banner")).Tooltip(full).Height(34).Padding(0, 6, 0, 12).Gap(10).AlignItems(ui.Center).Background(tint).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
+	ui.Row().Key("remote-banner").Tooltip(full).Style(style.Height(34), style.Padding(0, 6, 0, 12), style.Gap(10), style.Align(style.Center), style.Background(tint), style.BorderColor(p.border), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 		if l.dialing() {
-			ui.Spinner(c).Size(13, 13)
+			ui.Spinner().Style(style.Width(13), style.Height(13))
 		} else {
-			ui.Icon(c, icon).FontSize(14).TextColor(iconCol)
+			ui.Icon(icon).Style(style.FontSize(14), style.TextColor(iconCol))
 		}
-		ui.RichText(c, spans...).FontSize(12.5).SingleLine().Shrink(1)
-		ui.Spacer(c)
+		ui.Spans(spans).Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1))
+		ui.Spacer()
 		if l.dialing() {
 			return
 		}
 		if l.kind == linkBackoff {
 			left := max(time.Until(l.at).Round(time.Second), time.Second)
-			ui.Text(c, locales.RemoteRetryingIn(int(left.Seconds()))).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+			ui.Text(locales.RemoteRetryingIn(int(left.Seconds()))).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true), style.NoShrink(true))
 			// Again as the count goes down.
 			time.AfterFunc(max(time.Until(l.at)%time.Second, 0)+20*time.Millisecond, a.invalidate)
 		}
-		if a.barButton(c, "remote-banner-connect", button).Clicked() {
+		a.barButton("remote-banner-connect", button).OnClick(func() {
 			a.reconnect()
-		}
+		})
 	})
 }
 
 // remoteTreeWaits shows in the explorer of a remote folder not read yet:
 // that its host is connecting, or is not, with a button to connect.
-func (a *app) remoteTreeWaits(c *ui.Context) {
+func (a *app) remoteTreeWaits() {
 	p := a.pal
 	host := a.conn.Host
-	ui.Column(c).Padding(28, 20, 16, 20).Gap(8).AlignItems(ui.Center).Children(func() {
-		popUp(ui.Box(c.Key("badge")).Size(44, 44).Radius(22).Background(p.text.Alpha(0.06)).Justify(ui.Center).AlignItems(ui.Center)).Children(func() {
+	ui.Column().Style(style.Padding(28, 20, 16, 20), style.Gap(8), style.Align(style.Center)).Children(func() {
+		popUp(ui.Box().Key("badge").Style(style.Width(44), style.Height(44)).Style(style.Radius(22), style.Background(p.text.Alpha(0.06)), style.Justify(style.Center), style.Align(style.Center))).Children(func() {
 			if a.link.dialing() {
-				ui.Spinner(c).Size(18, 18)
+				ui.Spinner().Style(style.Width(18), style.Height(18))
 			} else {
-				ui.Icon(c, iconWifiOff).FontSize(20).TextColor(p.muted)
+				ui.Icon(iconWifiOff()).Style(style.FontSize(20), style.TextColor(p.muted))
 			}
 		})
 		title, msg := locales.RemoteConnecting(), locales.RemoteFilesShowOnce(host)
 		if a.link.offline() {
 			title, msg = locales.RemoteNotConnected(), locales.RemoteFilesOfShow(host)
 		}
-		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.text).Margin(4, 0, 0, 0)
-		ui.Text(c, msg).FontSize(12).TextColor(p.muted).TextAlign(ui.Center).LineHeight(1.45)
+		ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.Margin(4, 0, 0, 0))
+		ui.Text(msg).Style(style.FontSize(12), style.TextColor(p.muted), style.TextAlign(style.Center), style.LineHeight(1.45))
 		if a.link.offline() {
-			ui.Box(c).Height(4)
-			if ui.Button(c.Key("tree-reconnect"), locales.RemoteReconnect()).FillWidth().Clicked() {
+			ui.Box().Style(style.Height(4))
+			ui.Button(locales.RemoteReconnect()).Key("tree-reconnect").Style(style.Width(style.Fill)).OnClick(func() {
 				a.reconnect()
-			}
+			})
 		}
 	})
 }
 
 // barButton is a compact button of a bar, as the banner's.
-func (a *app) barButton(c *ui.Context, key, label string) ui.Element {
+func (a *app) barButton(key, label string) ui.Element {
 	p := a.pal
-	b := ui.ButtonBase(c.Key(key)).Height(24).Padding(0, 10).Radius(5).AlignItems(ui.Center).Label(label).
-		Background(p.surface).Border(1, p.border)
-	switch {
-	case b.Pressed():
-		b.Background(p.surfacePressed)
-	case b.Hovered():
-		b.Background(p.surfaceHover)
-	}
-	b.Transition(hoverFade)
+	b := ui.ButtonBase().Key(key).Style(style.Height(24), style.Padding(0, 10), style.Radius(5), style.Align(style.Center), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.border)).Label(label)
+
+	b.Style(hoverFade, style.Pressed(style.Background(p.surfacePressed)), style.Hover(style.Background(p.surfaceHover)))
 	pressPose(b)
 	b.Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.text).SingleLine()
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(p.text), style.SingleLine(true))
 	})
 	return b
 }
 
 // remoteStatus is the part of the status bar of a remote folder: its host
 // and how it is connected, a menu of the connection.
-func (a *app) remoteStatus(c *ui.Context, text func(string) ui.Element) {
+func (a *app) remoteStatus(text func(string) ui.Element) {
 	if a.conn == nil {
 		return
 	}
@@ -756,46 +752,41 @@ func (a *app) remoteStatus(c *ui.Context, text func(string) ui.Element) {
 	default:
 		tip, tint = locales.RemoteDisconnectedTip(host), p.danger
 	}
-	b := ui.ButtonBase(c.Key("status:ssh")).Height(statusBarH-6).Padding(0, 7).Gap(5).Radius(4).
-		AlignItems(ui.Center).Label(tip).Tooltip(tip)
-	b.Background(tint.Alpha(0.16))
-	if b.Hovered() {
-		b.Background(tint.Alpha(0.26))
-	}
-	b.Transition(hoverFade)
+	b := ui.ButtonBase().Key("status:ssh").Style(style.Height(statusBarH-6), style.Padding(0, 7), style.Gap(5), style.Radius(4), style.Align(style.Center)).Label(tip).Tooltip(tip)
+	b.Style(hoverFade, style.Background(tint.Alpha(0.16)), style.Hover(style.Background(tint.Alpha(0.26))))
 	b.Children(func() {
 		if a.link.dialing() {
-			ui.Spinner(c).Size(11, 11)
+			ui.Spinner().Style(style.Width(11), style.Height(11))
 		} else {
-			icon, col := iconServer, p.statusFg
+			icon, col := iconServer(), p.statusFg
 			if a.link.offline() {
-				icon, col = iconWifiOff, p.danger
+				icon, col = iconWifiOff(), p.danger
 			}
-			ui.Icon(c, icon).FontSize(12).TextColor(col)
+			ui.Icon(icon).Style(style.FontSize(12), style.TextColor(col))
 		}
 		text(label)
 	})
 	b.Menu(func(m *ui.Menu) {
 		canReconnect := a.link.offline() || a.link.kind == linkOnline && slices.ContainsFunc(a.terms, a.waitingSSH)
-		if m.Item(locales.RemoteReconnect()).Disabled(!canReconnect).Chosen() {
+		m.Item(locales.RemoteReconnect()).Disabled(!canReconnect).OnClick(func() {
 			a.reconnect()
-		}
-		if m.Item(locales.RemoteDisconnect()).Disabled(a.link.offline()).Chosen() {
+		})
+		m.Item(locales.RemoteDisconnect()).Disabled(a.link.offline()).OnClick(func() {
 			a.disconnect()
-		}
+		})
 		m.Separator()
 		m.Submenu(locales.RemotePorts(), a.portsMenu)
 		m.Separator()
-		if m.Item(locales.CmdRemoteOpenFolder()).Chosen() {
+		m.Item(locales.CmdRemoteOpenFolder()).OnClick(func() {
 			a.post(a.openRemoteFolder)
-		}
-		if m.Item(locales.CmdRemoteConnect()).Chosen() {
+		})
+		m.Item(locales.CmdRemoteConnect()).OnClick(func() {
 			a.post(a.openRemotePicker)
-		}
+		})
 		m.Separator()
-		if m.Item(locales.RemoteCloseFolder()).Chosen() {
+		m.Item(locales.RemoteCloseFolder()).OnClick(func() {
 			a.post(a.closeFolder)
-		}
+		})
 	})
 }
 
@@ -804,38 +795,41 @@ func (a *app) remoteStatus(c *ui.Context, text func(string) ui.Element) {
 // again. Pressed, it makes its tab the one commands are for, as a press
 // on an editor's text does; it takes no focus itself, to add no stop of
 // Tab.
-func (a *app) loadingView(c *ui.Context, col *column, d *editor) {
+func (a *app) loadingView(col *column, d *editor) {
+	c := ui.Current()
 	p := a.pal
-	page := ui.Column(c).Fill().Center().Gap(10).Background(p.editor).Padding(24)
-	if page.Pressed() && (a.col != slices.Index(a.cols, col) || a.focus != paneEditor) {
-		a.activate(col, col.active, true)
-	}
+	page := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Background(p.editor), style.Padding(24))
+	page.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && (a.col != slices.Index(a.cols, col) || a.focus != paneEditor) {
+			a.activate(col, col.active, true)
+			a.changed()
+		}
+	})
 	page.Children(func() {
 		if d.sync == syncLoading {
 			if d.readingAt.IsZero() {
 				d.readingAt = c.Now()
 			}
-			if wait := readingShows - c.Now().Sub(d.readingAt); wait > 0 {
-				c.After(wait)
-				return
+			wait := readingShows - c.Now().Sub(d.readingAt)
+			show := ui.NewSignal(wait <= 0)
+			if wait > 0 {
+				ui.OnCleanup(c.After(wait, func() { show.Set(true) }))
 			}
-			if !c.Preferences().ReduceMotion {
-				ui.Spinner(c).Size(16, 16)
-			} else {
-				ui.Icon(c, iconOpenFile).Size(16, 16)
-			}
-			ui.Text(c, locales.RemoteReading(d.name())).FontSize(13).TextColor(p.muted)
-			if d.loadErr != nil {
-				ui.Text(c, d.loadErr.Error()).FontSize(12).TextColor(p.muted).MaxWidth(420)
-			}
+			ui.Show(show, func() {
+				ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() { ui.Icon(iconOpenFile()).Style(style.Width(16), style.Height(16)) }, func() { ui.Spinner().Style(style.Width(16), style.Height(16)) })
+				ui.Text(locales.RemoteReading(d.name())).Style(style.FontSize(13), style.TextColor(p.muted))
+			})
 			return
 		}
-		glyph := iconOpenFile
+		glyph := iconOpenFile()
 		if remote.Is(d.path) {
-			glyph = iconServer
+			glyph = iconServer()
 		}
-		ui.Icon(c, glyph).FontSize(20).TextColor(p.muted)
-		msg := locales.RemoteCouldNotRead(d.name(), d.loadErr.Error())
+		ui.Icon(glyph).Style(style.FontSize(20), style.TextColor(p.muted))
+		msg := locales.RemoteReading(d.name())
+		if d.loadErr != nil {
+			msg = locales.RemoteCouldNotRead(d.name(), d.loadErr.Error())
+		}
 		if errors.Is(d.loadErr, remote.ErrOffline) {
 			msg = locales.RemoteShowsOnce(d.name(), remote.HostOf(d.path))
 		}
@@ -844,14 +838,16 @@ func (a *app) loadingView(c *ui.Context, col *column, d *editor) {
 		} else if errors.Is(d.loadErr, errLongLine) {
 			msg = locales.FailLongLine(d.name())
 		}
-		ui.Text(c, msg).FontSize(13).TextColor(p.muted).MaxWidth(420)
-		ui.Text(c, d.path).FontSize(12).TextColor(p.muted).MaxWidth(420)
+		ui.Text(msg).Style(style.FontSize(13), style.TextColor(p.muted), style.MaxWidth(420))
+		ui.Text(d.path).Style(style.FontSize(12), style.TextColor(p.muted), style.MaxWidth(420))
 		// A binary file or one with a line too long fails again the same way.
 		retry := !errors.Is(d.loadErr, remote.ErrOffline) && !errors.Is(d.loadErr, errBinary) && !errors.Is(d.loadErr, errLongLine)
-		if retry && ui.Button(c.Key("retry:"+d.path), locales.RemoteTryAgain()).Clicked() {
-			// Its text, once read, takes the keyboard if it is still here.
-			a.activate(col, col.active, true)
-			a.loadFile(d.document)
+		if retry {
+			ui.Button(locales.RemoteTryAgain()).Key("retry:" + d.path).OnClick(func() {
+				// Its text, once read, takes the keyboard if it is still here.
+				a.activate(col, col.active, true)
+				a.loadFile(d.document)
+			})
 		}
 	})
 }

@@ -27,7 +27,7 @@ func stubQuit(t *testing.T, then func()) *int {
 }
 
 // quitFixture is a window with nothing changed, as the app keeps it.
-func quitFixture(t *testing.T) (*lidelle, *app, *ui.Tester) {
+func quitFixture(t *testing.T) (*lidelle, *app, *appTester) {
 	t.Helper()
 	f, hs, tt := railFixture(t, workspaceFixture(t))
 	f.m.frames = []*frame{f}

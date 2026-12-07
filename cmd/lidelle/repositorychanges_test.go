@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"lidelle/locales"
 )
@@ -214,8 +215,8 @@ func TestRepositoryHeaderUsesActualWidth(t *testing.T) {
 	hs, sub, _ := submoduleHarness(t)
 	hs.a.window.SidebarWidth = 420
 	width := float32(240)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(width).Children(func() { sub.repositoryHeader(c) })
+	tt := newUITester(func() {
+		ui.Column().Style(s.Width(width)).Children(func() { sub.repositoryHeader() })
 	}, 600, 100)
 	for range 3 {
 		step(tt)
@@ -283,13 +284,13 @@ func TestRepositoryKeysFromHeader(t *testing.T) {
 	settleRepositories(t, hs, 2)
 	// Focus the shared list without clicking a file. Its cursor starts on
 	// the module's header, independently of which history is selected.
-	for i, row := range a.repositoryChangeRows(a.rootRepositoryList()) {
+	for _, row := range a.repositoryChangeRows(a.rootRepositoryList()) {
 		if row.kind == repositoryHeader && row.repo.git == sub.git {
-			a.repositories.row = i
+			a.repositories.cursor = row.key
 			break
 		}
 	}
-	a.repositories.changes.Handle.Focus()
+	a.repositories.changes.Element.Focus()
 	hs.settle()
 	hs.key(ui.Shift, ui.KeyDown)
 	if sub.changesUI.selection.Len() != 1 {
@@ -297,9 +298,9 @@ func TestRepositoryKeysFromHeader(t *testing.T) {
 	}
 	// Select All must also work directly from a non-file row, and retain a
 	// file cursor for the next keyboard action.
-	for i, row := range a.repositoryChangeRows(a.rootRepositoryList()) {
+	for _, row := range a.repositoryChangeRows(a.rootRepositoryList()) {
 		if row.kind == repositoryCommit && row.repo.git == sub.git {
-			a.repositories.row = i
+			a.repositories.cursor = row.key
 			break
 		}
 	}

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"lidelle/internal/highlight"
 )
@@ -35,26 +35,26 @@ var gxCharcoalPal = lidellePalette(darkPalette(), lidelleSwatches{
 })
 
 func lidellePalette(p *palette, s lidelleSwatches) *palette {
-	p.editor, p.chrome, p.panel, p.status = ui.Hex(s.editor), ui.Hex(s.chrome), ui.Hex(s.panel), ui.Hex(s.status)
-	p.surface, p.border, p.selection = ui.Hex(s.surface), ui.Hex(s.border), ui.Hex(s.selection)
+	p.editor, p.chrome, p.panel, p.status = style.Hex(s.editor), style.Hex(s.chrome), style.Hex(s.panel), style.Hex(s.status)
+	p.surface, p.border, p.selection = style.Hex(s.surface), style.Hex(s.border), style.Hex(s.selection)
 	p.surfaceHover = p.hover.Over(p.surface)
 	p.surfacePressed = p.hover.Over(p.surfaceHover)
-	p.active = ui.Hex(s.accent).Alpha(0.12)
-	p.added, p.changed, p.removed, p.modified = ui.Hex(s.added), ui.Hex(s.changed), ui.Hex(s.removed), ui.Hex(s.warning)
+	p.active = style.Hex(s.accent).Alpha(0.12)
+	p.added, p.changed, p.removed, p.modified = style.Hex(s.added), style.Hex(s.changed), style.Hex(s.removed), style.Hex(s.warning)
 	p.danger = p.removed
 	p.match = p.modified.Alpha(0.16)
 	p.matchNow = p.modified.Alpha(0.25)
 	p.matchRing = p.modified
 	p.derive()
-	chrome := []ui.Color{p.editor, p.chrome, p.panel, p.status, p.surface, p.surfaceHover, p.surfacePressed,
+	chrome := []style.Color{p.editor, p.chrome, p.panel, p.status, p.surface, p.surfaceHover, p.surfacePressed,
 		p.active.Over(p.chrome), p.active.Over(p.editor), p.hover.Over(p.chrome), p.hover.Over(p.editor)}
-	editor := []ui.Color{p.editor, p.selected, p.selectedDim, p.line.Over(p.editor), p.match.Over(p.editor), p.matchNow.Over(p.editor), p.word.Over(p.editor)}
-	p.text = legible(ui.Hex(s.text), p.dark, append(chrome, editor...)...)
-	p.muted = legible(ui.Hex(s.muted), p.dark, chrome...)
+	editor := []style.Color{p.editor, p.selected, p.selectedDim, p.line.Over(p.editor), p.match.Over(p.editor), p.matchNow.Over(p.editor), p.word.Over(p.editor)}
+	p.text = legible(style.Hex(s.text), p.dark, append(chrome, editor...)...)
+	p.muted = legible(style.Hex(s.muted), p.dark, chrome...)
 	p.faint = legible(p.faint, p.dark, chrome...)
-	p.gutter = legible(ui.Hex(s.gutter), p.dark, editor...)
+	p.gutter = legible(style.Hex(s.gutter), p.dark, editor...)
 	p.gutterNow, p.statusFg = p.text, p.muted
-	p.accent = legible(ui.Hex(s.accent), p.dark, chrome...)
+	p.accent = legible(style.Hex(s.accent), p.dark, chrome...)
 	p.accentDim = p.accent.Alpha(0.55)
 	p.fill = p.accent
 	p.fillHover, p.fillPressed = p.fill.Mix(black, 0.10), p.fill.Mix(black, 0.18)
@@ -65,9 +65,9 @@ func lidellePalette(p *palette, s lidelleSwatches) *palette {
 	}
 	p.inverse, p.inverseText = p.surfacePressed, p.text
 	p.syntax[highlight.Plain], p.syntax[highlight.Variable] = p.text, p.text
-	p.syntax[highlight.String], p.syntax[highlight.Keyword] = ui.Hex(s.str), ui.Hex(s.keyword)
-	p.syntax[highlight.Type], p.syntax[highlight.Number] = ui.Hex(s.typ), ui.Hex(s.number)
-	p.syntax[highlight.Function], p.syntax[highlight.Comment] = ui.Hex(s.function), ui.Hex(s.comment)
+	p.syntax[highlight.String], p.syntax[highlight.Keyword] = style.Hex(s.str), style.Hex(s.keyword)
+	p.syntax[highlight.Type], p.syntax[highlight.Number] = style.Hex(s.typ), style.Hex(s.number)
+	p.syntax[highlight.Function], p.syntax[highlight.Comment] = style.Hex(s.function), style.Hex(s.comment)
 	p.syntax[highlight.Constant] = p.syntax[highlight.Number]
 	p.syntax[highlight.Heading] = p.syntax[highlight.Function]
 	p.syntax[highlight.Attribute] = p.syntax[highlight.Type]

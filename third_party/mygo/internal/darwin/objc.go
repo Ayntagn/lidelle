@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 // Package darwin implements the macOS backend (AppKit + WKWebView) in pure
 // Go: Objective-C is driven through the runtime with purego, no cgo.
@@ -9,8 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"unicode/utf16"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -35,38 +33,43 @@ var (
 	msgSendSuperAddr uintptr
 
 	// Typed variants of objc_msgSend for float and struct arguments.
-	msgRect          func(obj id, sel objc.SEL) NSRect
-	msgSetRect       func(obj id, sel objc.SEL, r NSRect)
-	msgSetRectBool   func(obj id, sel objc.SEL, r NSRect, b bool)
-	msgRectForRect   func(obj id, sel objc.SEL, r NSRect, style uint) NSRect
-	msgRectToRect    func(obj id, sel objc.SEL, r NSRect) NSRect
-	msgFloat         func(obj id, sel objc.SEL) float64
-	msgSetFloat      func(obj id, sel objc.SEL, v float64)
-	msgSize          func(obj id, sel objc.SEL) NSSize
-	msgSetSize       func(obj id, sel objc.SEL, s NSSize)
-	msgSuperSetSize  func(sup uintptr, sel objc.SEL, s NSSize)
-	msgSuperPoint    func(sup uintptr, sel objc.SEL, p NSPoint) id
-	msgPoint         func(obj id, sel objc.SEL) NSPoint
-	msgSetPoint      func(obj id, sel objc.SEL, p NSPoint)
-	msgInitRect      func(obj id, sel objc.SEL, r NSRect) id
-	msgInitRectID    func(obj id, sel objc.SEL, r NSRect, a id) id
-	msgRectIDUint    func(obj id, sel objc.SEL, r NSRect, a id, n uint)
-	msgInitIDPoint   func(obj id, sel objc.SEL, a id, p NSPoint) id
-	msgInitWindow    func(obj id, sel objc.SEL, r NSRect, style uint, backing uint, deferFlag bool) id
-	msgColor         func(cls id, sel objc.SEL, r, g, b, a float64) id
-	msgOtherEvent    func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, subtype int16, d1, d2 int) id
-	msgPopUpMenu     func(menu id, sel objc.SEL, item id, loc NSPoint, view id) bool
-	msgNextEvent     func(app id, sel objc.SEL, mask uint64, until id, mode id, dequeue bool) id
-	msgPointFromView func(obj id, sel objc.SEL, p NSPoint, view id) NSPoint
-	msgDateSince     func(cls id, sel objc.SEL, seconds float64) id
-	msgFloatID       func(obj id, sel objc.SEL, v float64) id
-	msgFloat2ID      func(obj id, sel objc.SEL, a, b float64) id
-	msgFontFamily    func(obj id, sel objc.SEL, family id, traits uint, weight int, size float64) id
-	msgMouseEvent    func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, eventNumber int, clickCount int, pressure float32) id
-	msgKeyEvent      func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, chars, charsIgnoring id, repeat bool, keyCode uint16) id
-	msgDrawImage     func(obj id, sel objc.SEL, dst, src NSRect, op uint, fraction float64)
-	msgInitBitmap    func(obj id, sel objc.SEL, planes uintptr, width, height, bitsPerSample, samplesPerPixel int, alpha, planar bool, colorSpace id, bytesPerRow, bitsPerPixel int) id
-	msgSetRateRange  func(obj id, sel objc.SEL, r caFrameRateRange)
+	msgRect            func(obj id, sel objc.SEL) NSRect
+	msgSetRect         func(obj id, sel objc.SEL, r NSRect)
+	msgSetRectBool     func(obj id, sel objc.SEL, r NSRect, b bool)
+	msgRectForRect     func(obj id, sel objc.SEL, r NSRect, style uint) NSRect
+	msgRectToRect      func(obj id, sel objc.SEL, r NSRect) NSRect
+	msgConvertRectView func(obj id, sel objc.SEL, r NSRect, view id) NSRect
+	msgFloat           func(obj id, sel objc.SEL) float64
+	msgFloat32         func(obj id, sel objc.SEL) float32
+	msgSetFloat        func(obj id, sel objc.SEL, v float64)
+	msgSize            func(obj id, sel objc.SEL) NSSize
+	msgSetSize         func(obj id, sel objc.SEL, s NSSize)
+	msgSuperSetSize    func(sup uintptr, sel objc.SEL, s NSSize)
+	msgSuperPoint      func(sup uintptr, sel objc.SEL, p NSPoint) id
+	msgPoint           func(obj id, sel objc.SEL) NSPoint
+	msgSetPoint        func(obj id, sel objc.SEL, p NSPoint)
+	msgInitRect        func(obj id, sel objc.SEL, r NSRect) id
+	msgInitRectID      func(obj id, sel objc.SEL, r NSRect, a id) id
+	msgRectIDUint      func(obj id, sel objc.SEL, r NSRect, a id, n uint)
+	msgInitIDPoint     func(obj id, sel objc.SEL, a id, p NSPoint) id
+	msgInitWindow      func(obj id, sel objc.SEL, r NSRect, style uint, backing uint, deferFlag bool) id
+	msgColor           func(cls id, sel objc.SEL, r, g, b, a float64) id
+	msgOtherEvent      func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, subtype int16, d1, d2 int) id
+	msgPopUpMenu       func(menu id, sel objc.SEL, item id, loc NSPoint, view id) bool
+	msgNextEvent       func(app id, sel objc.SEL, mask uint64, until id, mode id, dequeue bool) id
+	msgPointFromView   func(obj id, sel objc.SEL, p NSPoint, view id) NSPoint
+	msgDateSince       func(cls id, sel objc.SEL, seconds float64) id
+	msgFloatID         func(obj id, sel objc.SEL, v float64) id
+	msgFloat2ID        func(obj id, sel objc.SEL, a, b float64) id
+	msgFontFamily      func(obj id, sel objc.SEL, family id, traits uint, weight int, size float64) id
+	msgMouseEvent      func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, eventNumber int, clickCount int, pressure float32) id
+	msgHitTest         func(obj id, sel objc.SEL, p NSPoint) id
+	msgKeyEvent        func(cls id, sel objc.SEL, typ uint, loc NSPoint, flags uint, ts float64, wn int, ctx id, chars, charsIgnoring id, repeat bool, keyCode uint16) id
+	msgDrawImage       func(obj id, sel objc.SEL, dst, src NSRect, op uint, fraction float64)
+	msgInitBitmap      func(obj id, sel objc.SEL, planes uintptr, width, height, bitsPerSample, samplesPerPixel int, alpha, planar bool, colorSpace id, bytesPerRow, bitsPerPixel int) id
+	msgInitTextTab     func(obj id, sel objc.SEL, alignment uint, location float64, options id) id
+	msgInitMenuTrack   func(obj id, sel objc.SEL, r NSRect, options uint, owner, info id) id
+	msgSetRateRange    func(obj id, sel objc.SEL, r caFrameRateRange)
 
 	blockCopy    func(block uintptr) uintptr
 	blockRelease func(block uintptr)
@@ -93,9 +96,9 @@ func mustDlopen(path string) uintptr {
 }
 
 var (
-	libObjC, libCF, libCG, libAppKit, libFoundation, libCarbon uintptr
-	libCoreServices                                            uintptr
-	loadOnce                                                   sync.Once
+	libObjC, libCF, libCG, libAppKit, libWebKit, libFoundation, libCarbon uintptr
+	libCoreServices                                                       uintptr
+	loadOnce                                                              sync.Once
 )
 
 // load opens the frameworks and prepares the typed message functions.
@@ -106,6 +109,7 @@ func load() {
 		libCF = mustDlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 		libCG = mustDlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 		libAppKit = mustDlopen("/System/Library/Frameworks/AppKit.framework/AppKit")
+		libWebKit = mustDlopen("/System/Library/Frameworks/WebKit.framework/WebKit")
 		libCarbon = mustDlopen("/System/Library/Frameworks/Carbon.framework/Carbon")
 		libCoreServices = mustDlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices")
 		// Optional frameworks, loaded so their classes are registered.
@@ -134,16 +138,21 @@ func load() {
 		purego.RegisterFunc(&msgRect, stret)
 		purego.RegisterFunc(&msgRectForRect, stret)
 		purego.RegisterFunc(&msgRectToRect, stret)
+		purego.RegisterFunc(&msgConvertRectView, stret)
 		purego.RegisterFunc(&msgSetRect, msgSendAddr)
 		purego.RegisterFunc(&msgDrawImage, msgSendAddr)
 		purego.RegisterFunc(&msgInitBitmap, msgSendAddr)
+		purego.RegisterFunc(&msgInitTextTab, msgSendAddr)
+		purego.RegisterFunc(&msgInitMenuTrack, msgSendAddr)
 		purego.RegisterFunc(&msgSetRateRange, msgSendAddr)
 		purego.RegisterFunc(&msgSetRectBool, msgSendAddr)
 		purego.RegisterFunc(&msgFloat, msgSendAddr)
+		purego.RegisterFunc(&msgFloat32, msgSendAddr)
 		purego.RegisterFunc(&msgSetFloat, msgSendAddr)
 		purego.RegisterFunc(&msgSize, msgSendAddr)
 		purego.RegisterFunc(&msgSetSize, msgSendAddr)
 		purego.RegisterFunc(&msgSuperSetSize, msgSendSuperAddr)
+		purego.RegisterFunc(&msgSuperFloat, msgSendSuperAddr)
 		purego.RegisterFunc(&msgSuperPoint, msgSendSuperAddr)
 		purego.RegisterFunc(&msgPoint, msgSendAddr)
 		purego.RegisterFunc(&msgSetPoint, msgSendAddr)
@@ -163,6 +172,7 @@ func load() {
 		purego.RegisterFunc(&msgFontFamily, msgSendAddr)
 		purego.RegisterFunc(&msgKeyEvent, msgSendAddr)
 		purego.RegisterFunc(&msgMouseEvent, msgSendAddr)
+		purego.RegisterFunc(&msgHitTest, msgSendAddr)
 
 		poolPushFn = mustDlsym(libObjC, "objc_autoreleasePoolPush")
 		poolPopFn = mustDlsym(libObjC, "objc_autoreleasePoolPop")
@@ -170,14 +180,6 @@ func load() {
 		purego.RegisterLibFunc(&blockRelease, libObjC, "_Block_release")
 		mainNPFn = mustDlsym(purego.RTLD_DEFAULT, "pthread_main_np")
 		loadCF()
-	})
-}
-
-var webKitOnce sync.Once
-
-func loadWebKit() {
-	webKitOnce.Do(func() {
-		mustDlopen("/System/Library/Frameworks/WebKit.framework/WebKit")
 	})
 }
 
@@ -384,18 +386,6 @@ const nsUTF8StringEncoding = 4
 
 // nsString returns an autoreleased NSString.
 func nsString(s string) id {
-	if strings.HasPrefix(s, "\ufeff") || !utf8.ValidString(s) {
-		// Decoding UTF-8 drops a leading U+FEFF as a byte order mark, and
-		// the string would be a unit shorter than s; UTF-16 characters keep
-		// it. Decoding fails on bytes that are not UTF-8, and the string
-		// would be nil, which AppKit raises on; as runes, each such byte
-		// is a U+FFFD, a unit as Go counts it.
-		u := utf16.Encode([]rune(s))
-		str := send(send(class("NSString"), "alloc"), "initWithCharacters:length:",
-			uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)))
-		runtime.KeepAlive(u)
-		return autorelease(str)
-	}
 	b := unsafe.StringData(s)
 	str := send(send(class("NSString"), "alloc"), "initWithBytes:length:encoding:",
 		uintptr(unsafe.Pointer(b)), uintptr(len(s)), nsUTF8StringEncoding)

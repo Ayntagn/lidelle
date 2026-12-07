@@ -981,7 +981,7 @@ func (a *app) locationsAt(d *editor, kind lsp.Navigation, click bool) {
 					a.goToLocation(places[i].path, places[i].loc)
 				}
 			})
-			a.pluginPick.icon = iconFileSearch
+			a.pluginPick.icon = iconFileSearch()
 		})
 	})
 }

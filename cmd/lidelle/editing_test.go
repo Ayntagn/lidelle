@@ -491,8 +491,8 @@ func TestShortDocumentDoesNotScroll(t *testing.T) {
 	hs, d := editHarness(t, "s.py", "def f():\n    if x:\n        y = 1\n\treturn\n")
 	hs.place(d, 0, d.buf.Len())
 	hs.place(d, d.buf.Len(), d.buf.Len())
-	if d.vscroll.Y != 0 {
-		t.Fatalf("scrolled to %v", d.vscroll.Y)
+	if d.vscroll.Y() != 0 {
+		t.Fatalf("scrolled to %v", d.vscroll.Y())
 	}
 }
 
@@ -586,14 +586,14 @@ func longGo(n int) string {
 }
 
 func viewTop(hs *harness, d *editor) int {
-	return int((d.vscroll.Y-editorPadY)/hs.a.font.lineH + 0.5)
+	return int((d.vscroll.Y()-editorPadY)/hs.a.font.lineH + 0.5)
 }
 
 // Moving the caret within the view leaves the view where it is, and
 // moving it past the bottom scrolls a line at a time.
 func TestCaretMovesKeepTheView(t *testing.T) {
 	hs, d := editHarness(t, "long.go", longGo(40))
-	d.vscroll.Focus()
+	d.area.Focus()
 	hs.settle()
 	lineH := hs.a.font.lineH
 	r, ok := hs.tt.TextCaret()
@@ -632,20 +632,20 @@ func TestCaretMovesKeepTheView(t *testing.T) {
 // under them.
 func TestCaretStaysBelowStickyLines(t *testing.T) {
 	hs, d := editHarness(t, "long.go", longGo(40))
-	d.vscroll.Focus()
+	d.area.Focus()
 	lineH := hs.a.font.lineH
 	// The view starts deep in a function, the caret further down.
 	s := d.buf.Snapshot()
 	at, _ := s.LineRange(19*5 + 14)
 	hs.place(d, at, at)
-	d.vscroll.Y = editorPadY + float32(lineOf(d)-6)*lineH
+	d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+float32(lineOf(d)-6)*lineH)
 	hs.settle()
 	for i := range 12 {
 		hs.key(0, ui.KeyUp)
 		if len(d.sticky) == 0 {
 			continue
 		}
-		y := editorPadY + float32(lineOf(d))*lineH - d.vscroll.Y
+		y := editorPadY + float32(lineOf(d))*lineH - d.vscroll.Y()
 		if y < float32(len(d.sticky))*lineH {
 			t.Fatalf("up %d: caret on line %d under %d lines that stick, view at line %d", i+1, lineOf(d), len(d.sticky), viewTop(hs, d))
 		}
@@ -667,17 +667,17 @@ func TestSwipeSidewaysAlongItsAxis(t *testing.T) {
 	hs, d := editHarness(t, "long.txt", text.String())
 	hs.tt.Move(400, 300)
 	for i := range 30 {
-		x, y := d.hscroll.X, d.vscroll.Y
+		x, y := d.hscroll.X(), d.vscroll.Y()
 		hs.tt.Scroll(400, 300, 6, float32(i%2))
 		step(hs.tt)
-		if d.hscroll.X != x+6 || d.vscroll.Y != y {
-			t.Fatalf("swipe %d: at %v, %v from %v, %v", i, d.hscroll.X, d.vscroll.Y, x, y)
+		if d.hscroll.X() != x+6 || d.vscroll.Y() != y {
+			t.Fatalf("swipe %d: at %v, %v from %v, %v", i, d.hscroll.X(), d.vscroll.Y(), x, y)
 		}
 	}
 	// Mostly down, it scrolls down.
 	hs.tt.Scroll(400, 300, 1, 20)
 	step(hs.tt)
-	if d.vscroll.Y == 0 {
+	if d.vscroll.Y() == 0 {
 		t.Fatal("did not scroll down")
 	}
 }
@@ -694,8 +694,8 @@ func TestEditsKeepTheView(t *testing.T) {
 		hs.settle()
 		top := func() (int, float32) {
 			g := a.geometry(d, d.buf.Snapshot().LineCount())
-			i := g.at(d.vscroll.Y - editorPadY)
-			return i, editorPadY + g.top(i) - d.vscroll.Y
+			i := g.at(d.vscroll.Y() - editorPadY)
+			return i, editorPadY + g.top(i) - d.vscroll.Y()
 		}
 		// The caret on the last line wholly in view, and in the middle.
 		for _, below := range []float32{a.font.lineH + editorPadY, d.vim.viewH / 2} {
@@ -703,7 +703,7 @@ func TestEditsKeepTheView(t *testing.T) {
 			s, _ := d.buf.Snapshot().LineRange(at)
 			hs.place(d, s, s)
 			g := a.geometry(d, d.buf.Snapshot().LineCount())
-			d.vscroll.Y = editorPadY + g.top(at) + below - d.vim.viewH
+			d.vscroll.ScrollTo(d.vscroll.X(), editorPadY+g.top(at)+below-d.vim.viewH)
 			hs.settle()
 			last := below < d.vim.viewH/2
 			line0, y0 := top()
@@ -755,7 +755,7 @@ func TestSelectAllKeepsView(t *testing.T) {
 		t.Run(fmt.Sprintf("menu=%v", menu), func(t *testing.T) {
 			hs, d := editHarness(t, "all.txt", text)
 			hs.place(d, 200*9, 200*9)
-			y := d.vscroll.Y
+			y := d.vscroll.Y()
 			if y == 0 {
 				t.Fatal("the caret's line did not scroll into view")
 			}
@@ -766,8 +766,8 @@ func TestSelectAllKeepsView(t *testing.T) {
 				hs.key(ui.Cmd, ui.KeyA)
 			}
 			expectSel(t, d, 0, d.buf.Snapshot().Len())
-			if d.vscroll.Y != y || d.hscroll.X != 0 {
-				t.Fatalf("scrolled to %v, %v; want %v, 0", d.hscroll.X, d.vscroll.Y, y)
+			if d.vscroll.Y() != y || d.hscroll.X() != 0 {
+				t.Fatalf("scrolled to %v, %v; want %v, 0", d.hscroll.X(), d.vscroll.Y(), y)
 			}
 			// The caret is the selection's end: an arrow goes there.
 			hs.key(0, ui.KeyRight)
@@ -783,13 +783,13 @@ func TestCutLineKeepsView(t *testing.T) {
 	}
 	hs, d := editHarness(t, "cut.txt", b.String())
 	hs.place(d, 200*9, 200*9)
-	first, last := hs.a.linesInView(hs.a.geometry(d, d.buf.Snapshot().LineCount()), d.vscroll.Y, d.vim.viewH)
+	first, last := hs.a.linesInView(hs.a.geometry(d, d.buf.Snapshot().LineCount()), d.vscroll.Y(), d.vim.viewH)
 	for _, line := range []int{first + 1, (first + last) / 2, last - 1} {
 		hs.place(d, line*9+2, line*9+2)
-		y := d.vscroll.Y
+		y := d.vscroll.Y()
 		hs.key(ui.Cmd, ui.KeyX)
-		if d.vscroll.Y != y {
-			t.Fatalf("cutting line %d scrolled from %v to %v", line, y, d.vscroll.Y)
+		if d.vscroll.Y() != y {
+			t.Fatalf("cutting line %d scrolled from %v to %v", line, y, d.vscroll.Y())
 		}
 	}
 }
@@ -825,8 +825,8 @@ func TestSelectAllLeavesTheView(t *testing.T) {
 		// The line at the top, and how far above the view it starts.
 		top := func() (int, float32) {
 			g := a.geometry(d, d.buf.Snapshot().LineCount())
-			l := g.at(d.vscroll.Y - editorPadY)
-			return l, g.top(l) - d.vscroll.Y
+			l := g.at(d.vscroll.Y() - editorPadY)
+			return l, g.top(l) - d.vscroll.Y()
 		}
 		line, off := top()
 		a.run("edit.selectAll")
@@ -876,24 +876,24 @@ func TestEditsAtTheEdgeScrollALine(t *testing.T) {
 		{"move line down", ui.Alt, ui.KeyDown},
 		{"copy line down", ui.Alt | ui.Shift, ui.KeyDown},
 	} {
-		y := d.vscroll.Y
+		y := d.vscroll.Y()
 		tt.Key(key.mods, key.key)
 		hs.settle()
-		if got := caretY(); got < bottom-2 || d.vscroll.Y-y > 2*a.font.lineH {
-			t.Errorf("%s at the bottom: caret at y %v, scrolled from %v to %v", key.name, got, y, d.vscroll.Y)
+		if got := caretY(); got < bottom-2 || d.vscroll.Y()-y > 2*a.font.lineH {
+			t.Errorf("%s at the bottom: caret at y %v, scrolled from %v to %v", key.name, got, y, d.vscroll.Y())
 		}
 	}
 
-	d.vscroll.Y = 2000
+	d.vscroll.ScrollTo(d.vscroll.X(), 2000)
 	hs.settle()
 	s, _ := d.buf.Snapshot().LineRange(101)
 	hs.place(d, s, s)
 	for range 4 {
-		y := d.vscroll.Y
+		y := d.vscroll.Y()
 		tt.Key(ui.Alt, ui.KeyUp)
 		hs.settle()
-		if got := caretY(); got > box.Y+3*a.font.lineH || y-d.vscroll.Y > 2*a.font.lineH {
-			t.Errorf("move line up at the top: caret at y %v, scrolled from %v to %v", got, y, d.vscroll.Y)
+		if got := caretY(); got > box.Y+3*a.font.lineH || y-d.vscroll.Y() > 2*a.font.lineH {
+			t.Errorf("move line up at the top: caret at y %v, scrolled from %v to %v", got, y, d.vscroll.Y())
 		}
 	}
 
@@ -925,7 +925,7 @@ func TestAutoCloseKeepsTheView(t *testing.T) {
 		a.openFile(p, true)
 		hs.settle()
 		d := a.activeEditor()
-		d.vscroll.Y = 1500
+		d.vscroll.ScrollTo(d.vscroll.X(), 1500)
 		hs.settle()
 		caretY := func() float32 {
 			r, _ := tt.TextCaret()
@@ -938,9 +938,9 @@ func TestAutoCloseKeepsTheView(t *testing.T) {
 			if !a.inView(d, a.geometry(d, snap.LineCount()), snap, e, d.vim.viewH) {
 				continue
 			}
-			y := d.vscroll.Y
+			y := d.vscroll.Y()
 			hs.place(d, e, e)
-			if d.vscroll.Y != y {
+			if d.vscroll.Y() != y {
 				continue // the end of the line is out of view
 			}
 			tt.Type(" ")
@@ -1037,13 +1037,13 @@ func TestClickAtTheRightEdgeLeavesTheText(t *testing.T) {
 	x, y := box.X+box.W-10, box.Y+editorPadY+hs.a.font.lineH/2
 	tt.Press(x, y)
 	hs.settle()
-	if d.hscroll.X != 0 {
-		t.Errorf("pressed: scrolled sideways to %v", d.hscroll.X)
+	if d.hscroll.X() != 0 {
+		t.Errorf("pressed: scrolled sideways to %v", d.hscroll.X())
 	}
 	tt.Release(x, y)
 	hs.settle()
-	if d.hscroll.X != 0 {
-		t.Errorf("released: scrolled sideways to %v", d.hscroll.X)
+	if d.hscroll.X() != 0 {
+		t.Errorf("released: scrolled sideways to %v", d.hscroll.X())
 	}
 	tt.Press(x-40, y)
 	hs.settle()
@@ -1051,7 +1051,7 @@ func TestClickAtTheRightEdgeLeavesTheText(t *testing.T) {
 	for range 10 {
 		step(tt)
 	}
-	if d.hscroll.X == 0 {
+	if d.hscroll.X() == 0 {
 		t.Error("a drag past the right edge did not scroll sideways")
 	}
 	tt.Release(x+30, y)
@@ -1065,12 +1065,12 @@ func TestDeletedLongLineNarrowsTheText(t *testing.T) {
 	long := strings.Repeat("x", 600) + "\n"
 	d.cmds = append(d.cmds, func(d *editor) { d.edit([2]int{0, 0}, textEdit{0, 0, long}) })
 	hs.settle()
-	if d.hscroll.MaxX <= 0 {
-		t.Fatalf("a line of 600 scrolls no further than %v", d.hscroll.MaxX)
+	if d.hscroll.MaxX() <= 0 {
+		t.Fatalf("a line of 600 scrolls no further than %v", d.hscroll.MaxX())
 	}
 	d.cmds = append(d.cmds, func(d *editor) { d.edit([2]int{0, 0}, textEdit{0, len(long), ""}) })
 	hs.settle()
-	if d.hscroll.MaxX > 0 {
-		t.Errorf("without the long line the text still scrolls %v sideways", d.hscroll.MaxX)
+	if d.hscroll.MaxX() > 0 {
+		t.Errorf("without the long line the text still scrolls %v sideways", d.hscroll.MaxX())
 	}
 }

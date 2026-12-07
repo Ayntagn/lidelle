@@ -49,7 +49,7 @@ request a check, within the API's 60 requests an hour for each address.
 
 For your own server or an
 [S3 bucket](#publishing-to-s3), set `url` instead, an HTTPS URL of a
-directory:
+directory without a query string or fragment:
 
 ```ts
 export default defineConfig({
@@ -110,10 +110,7 @@ Publish the files where `updates` points to:
   whose files are missing.
 
 Each platform, such as `darwin-arm64`, `darwin-universal` or
-`windows-amd64`, has its own manifest, and a build only looks at its own,
-but for one: an Intel build that Rosetta translates on Apple Silicon
-(`App.IsTranslated()`) looks at `darwin-arm64`'s, so its next update
-installs the Apple Silicon build, from the whole archive.
+`windows-amd64`, has its own manifest, and a build only looks at its own.
 
 ### Prereleases
 
@@ -190,12 +187,19 @@ files that did not change are copied from the installed app, changed ones
 are patched ([bsdiff](https://www.daemonology.net/bsdiff/)), and the rest
 are included. The notarization ticket stapled to a macOS app
 (`Contents/CodeResources`) is always included whole: the archives' apps
-have one, but the app copied from the disk image does not. The manifest
+have one, but an app copied from a disk image of an older mygo does not. The manifest
 lists the deltas, and the archives of the versions before for the next
 build. A delta that is not smaller than the
 archive is left out. Builds need to download the published updates then;
-when they cannot, such as for the first version, they make no deltas and
-say why.
+requests that fail with a network error, HTTP 429 or 5xx are tried up to
+3 times before giving up. When they cannot download the updates, such as
+for the first version, they make no deltas and say why.
+
+If the latest GitHub release has no manifest for the platform being built,
+the build looks through earlier releases for that platform's manifest,
+with the configured tag prefix, skipping drafts and prereleases. This
+keeps delta updates and their history when platforms are published
+separately. Installed apps still check the configured update feed.
 
 An app whose version has a delta downloads it, checks its signature and
 makes the new version from itself next to it, checking that every file has
@@ -218,8 +222,8 @@ mygo.Use(updater.Plugin)
 ```
 
 Its page describes the "Check for Updates…" menu item, its options, the
-preferences it keeps, its languages, and `native.Plugin`, the same window
-in native UI for apps that show no web page.
+preferences it keeps and its languages. The window is drawn in native UI,
+so it shows the same in apps of web pages and of native UI.
 
 ## Your own update UI
 
@@ -263,10 +267,108 @@ func checkForUpdates(ctx context.Context) {
   of the archive. The running app is not affected: the new version runs
   after `App.Relaunch`, or at the next launch. On macOS the new bundle
   replaces the app's once the app has exited, so that the Dock keeps the
-  app's tile.
+  app's tile. On Linux and Windows it replaces the files of the app's
+  folder, and removes those that the running version installed and the
+  new one no longer has, which `.mygo-files` in the folder lists. Files
+  that no version installed stay, such as the data a portable copy keeps
+  next to it, and so does the executable the app runs from. An app built
+  before MyGo wrote the list has none, so its first update removes
+  nothing. On Windows, when the installer's entry in Settings > Apps is
+  the app's folder, it shows the new version.
 - `Enabled` reports whether the app can update itself: it was built with
   updates, and it can write where it is installed. Development builds
   cannot, and `Check` returns `mygo.ErrUpdatesDisabled` in them.
+- `Check` and `Install` go through the proxy of the system's settings,
+  or of `HTTPS_PROXY` when it is set (see [proxies](native.md#proxies)).
+  They follow a redirect only to HTTPS, and not past ten.
+- An archive unpacks inside the app's folder alone, through links of its
+  own too, and to at most 8 GB; anything else stops the update and the
+  app stays as it is.
+
+## Your own HTTP client
+
+An app behind a corporate proxy, with CA roots of its own, or with a
+`RoundTripper` that applies its own policy gives the updater its client
+with `mygo.Updater.SetHTTPClient`. The feed of mygo.config.ts and the
+files it names are then fetched through it, the update window's and
+`Check` and `Install`'s alike:
+
+```go
+transport := netproxy.Transport().Clone() // keeps the system's proxy
+transport.TLSClientConfig = &tls.Config{RootCAs: companyRoots}
+mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
+```
+
+- It applies to the requests that start after it, from any goroutine,
+  the download of an `Update` that `Check` already returned included.
+  `nil` restores the default client.
+- The client replaces the default's proxy: build its transport from
+  `netproxy.Transport().Clone()` to keep it.
+- The updater keeps its rules over the client: HTTPS only (but from the
+  loopback interface), redirects to HTTPS only, before and after the
+  client's own `CheckRedirect`, and its own deadlines. `Client.Timeout`
+  is ignored, as it would end the download of a large archive.
+- It takes a copy of the client, so changing it later changes nothing.
+  Its `Transport` and `Jar` must be safe for concurrent use.
+- An update source ([below](#your-own-update-service)) makes its own
+  requests: the client does not apply to it.
+- It is not available in builds for browsers (`GOOS=js`), which have no
+  updater.
+
+## Your own update service
+
+`mygo.Updater` reads the feed of `updates` in mygo.config.ts. An app that
+has its own update service, an endpoint that needs the user's
+credentials, or a channel the user picks while it runs, gives the updater
+a source instead with `mygo.Updater.SetSource`. The source returns the
+manifest of the platform and the files the manifest names; the updater
+checks them as it checks the feed's, so an archive or delta that is not
+signed with the key of `updates.publicKey` is refused and the app stays as
+it is. A source serves what `mygo build` writes, so the app is still
+built with `updates`: the public key, and `github` or `url`, where the
+files are published.
+
+For example, with the files on a server that serves them to signed-in
+users, set `updates.url` to its directory, so that the manifests name
+its files, and add the user's token to every request:
+
+```go
+// accountUpdates downloads updates with the user's token.
+type accountUpdates struct{ token string }
+
+func (s accountUpdates) Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
+	// The manifest of the platform the app was built for; a universal
+	// macOS build reads update-darwin-universal.json.
+	return s.Open(ctx, "https://downloads.example.com/my-app/update-"+runtime.GOOS+"-"+runtime.GOARCH+".json")
+}
+
+func (s accountUpdates) Open(ctx context.Context, url string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// Once the user has signed in:
+mygo.Updater.SetSource(accountUpdates{token: session.Token})
+```
+
+`Check` then reads the manifest from the source, and `Install` downloads
+the archive or delta through its `Open`; `prereleases` is what
+`SetPrereleases` set, for a source with a beta channel. The URLs are the
+manifest's, so a service that writes its own manifests from those of
+`mygo build` may name the files by ids of its own, as long as the sizes
+and signatures stay. `SetSource(nil)` goes back to the feed.
 
 ## Where apps can update
 

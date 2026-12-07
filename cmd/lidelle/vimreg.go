@@ -59,7 +59,7 @@ func (a *app) vimStore(reg rune, text string, linewise, del bool) {
 		return
 	}
 	a.vimReg = vimRegister{text, linewise}
-	a.services.WriteClipboard(text)
+	a.services.Clipboard().SetText(text)
 	switch {
 	case !del:
 		a.vimRegs['0'] = a.vimReg

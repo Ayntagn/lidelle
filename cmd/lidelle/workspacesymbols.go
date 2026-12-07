@@ -108,5 +108,5 @@ func (a *app) showWorkspaceSymbols(root string, replies [][]lsp.WorkspaceSymbol)
 			a.goToLocation(paths[i], places[i])
 		}
 	})
-	a.pluginPick.icon = iconHash
+	a.pluginPick.icon = iconHash()
 }

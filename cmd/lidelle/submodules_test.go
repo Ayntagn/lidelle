@@ -149,8 +149,7 @@ func TestRepositoryHistorySelectionAndBoundDiff(t *testing.T) {
 	if a.repository() != sub || a.repository().git.history[0].Subject != "module first" {
 		t.Fatal("wrong selected history")
 	}
-	sub.scm = &scmState{section: scmHistory, row: 3}
-	sub.scm.list.ScrollIntoView(3)
+	sub.scm.row = 3
 	sub.git.historyN = 100
 	a.selectRepository(a.git.repo.Root)
 	a.selectRepository(root)

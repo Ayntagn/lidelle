@@ -473,7 +473,7 @@ func TestGitHubRowActions(t *testing.T) {
 		t.Fatal("the actions show with no pointer over the row")
 	}
 	hs.tt.Move(at.X+4, at.Y+at.H/2)
-	hs.settle()
+	step(hs.tt)
 	if now, _ := hs.tt.Find("Someone else's"); now != at {
 		t.Errorf("the title moved under the pointer: %v, was %v", now, at)
 	}
@@ -496,7 +496,7 @@ func TestGitHubRowActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	hs.settle()
-	if got := hs.a.services.ReadClipboard(); got != "https://github.com/o/r/pull/9" {
+	if got := hs.a.services.Clipboard().Text(); got != "https://github.com/o/r/pull/9" {
 		t.Errorf("Copy Link copied %q", got)
 	}
 	if n := len(hs.a.fileColumn().tabs); n != tabs {
@@ -632,10 +632,10 @@ func TestGitHubStateChips(t *testing.T) {
 	hs.a.showGitHub()
 	hs.settle()
 	o := hs.a.repository().githubOverview()
-	if ic, _ := ghItemIcon(hs.a.pal, &o.PRs[1]); ic != iconPullRequestDraft {
+	if ic, _ := ghItemIcon(hs.a.pal, &o.PRs[1]); ic != iconPullRequestDraft() {
 		t.Error("a draft has the icon of a pull request ready for review")
 	}
-	if ic, _ := ghItemIcon(hs.a.pal, &o.PRs[0]); ic != iconPullRequest {
+	if ic, _ := ghItemIcon(hs.a.pal, &o.PRs[0]); ic != iconPullRequest() {
 		t.Error("a pull request ready for review has the icon of a draft")
 	}
 	for _, w := range []string{locales.PrDraft(), locales.GhReReview()} {
@@ -1007,8 +1007,12 @@ func TestGitHubPendingChecksTurn(t *testing.T) {
 			hs.settle()
 			hs.tt.Move(1, 1) // no row's hover or card
 			hs.settle()
-			if turns := !quiet(hs); turns != c.turns {
-				t.Errorf("asks for frames: %v, want %v", turns, c.turns)
+			hs.tt.Advance(time.Second)
+			frames := hs.tt.Stats().Frames
+			hs.tt.Advance(500 * time.Millisecond)
+			// A delayed asset can paint one frame. The ring keeps painting.
+			if count := hs.tt.Stats().Frames - frames; (count >= spinRate/4) != c.turns {
+				t.Errorf("painted %d frames, sustained animation wanted: %v", count, c.turns)
 			}
 		})
 	}
@@ -1053,6 +1057,7 @@ func TestGitHubRefreshSaysSo(t *testing.T) {
 	ctx := hs.a.repository()
 	g := &ctx.git.gh
 	g.poll.Expire()
+	hs.a.invalidate()
 	for range 30 {
 		step(hs.tt)
 	}
@@ -1206,6 +1211,7 @@ func TestGitHubSectionFoldCloses(t *testing.T) {
 	hs.settle()
 	gp := &hs.a.github
 	gp.collapsed["issues"] = true
+	hs.a.changed()
 	step(hs.tt)
 	var going *ghRow
 	for i, r := range gp.rows {
@@ -1491,7 +1497,7 @@ func TestGitHubDoubleClickKeeps(t *testing.T) {
 	if !ok {
 		t.Fatal("no row")
 	}
-	click := func() { hs.tt.ClickAt(r.X+4, r.Y+r.H/2) }
+	at := ui.Point{X: r.X + 4, Y: r.Y + r.H/2}
 	issueTabs := func() (n int, kept bool) {
 		for _, t := range hs.a.fileColumn().tabs {
 			if t.issue != nil && t.issue.number == 3 {
@@ -1500,7 +1506,7 @@ func TestGitHubDoubleClickKeeps(t *testing.T) {
 		}
 		return n, kept
 	}
-	click()
+	hs.tt.ClickCount(at, 1)
 	// Frames until the tab shows, not a settle: its half second is all
 	// but the time a double click has.
 	for deadline := time.Now().Add(settleTimeout); time.Now().Before(deadline); step(hs.tt) {
@@ -1512,7 +1518,7 @@ func TestGitHubDoubleClickKeeps(t *testing.T) {
 		t.Fatalf("a click opened %d tabs of the issue, kept %v; want one preview", n, kept)
 	}
 	// The second click of the double click.
-	click()
+	hs.tt.ClickCount(at, 2)
 	hs.settle()
 	if n, kept := issueTabs(); n != 1 || !kept {
 		t.Fatalf("a double click left %d tabs of the issue, kept %v; want one kept", n, kept)
@@ -1665,6 +1671,7 @@ func TestGitHubDragItems(t *testing.T) {
 	if got := d.text(); !strings.Contains(got, "https://github.com/o/r/issues/3 ") || strings.Count(got, "https://") != 2 {
 		t.Errorf("a terminal is typed %q, want the links of #7 and #3", got)
 	}
+	hs.tt.Move(1, 1)
 	r, _ := hs.tt.Find("Wider sidebar")
 	body, ok := hs.tt.Find("Editor main.go")
 	if !ok {

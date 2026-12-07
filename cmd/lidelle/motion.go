@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,7 +69,8 @@ const keyedWithin = 100 * time.Millisecond
 // keyedOpen reports whether what opens now was opened by a key: a
 // binding ran in the last few frames. It shows at once then, as a key
 // wants to type in it straight away; opened with the pointer, it fades in.
-func (a *app) keyedOpen(c *ui.Context) bool {
+func (a *app) keyedOpen() bool {
+	c := ui.Current()
 	return !a.keyedAt.IsZero() && c.Now().Sub(a.keyedAt) <= keyedWithin
 }
 
@@ -84,89 +86,94 @@ func showIn(now bool) []ui.Keyframe {
 // popIn is how a box over an editor comes in, as find's: it fades in,
 // from a little above where it settles, and goes back up as it fades out.
 // Only its colors follow it after.
-var popIn = ui.ElementTransition{Duration: motionShow, Colors: true, Enter: &ui.Motion{Y: -6}, Exit: &ui.Motion{Y: -4}}
+var popIn = s.Of(ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Colors: true}),
+	s.Enter(s.Y(-6), s.Opacity(0)), s.Exit(s.Y(-4), s.Opacity(0)))
 
 // barIn is how a line that floats at the foot of a pane comes in, as the
 // GitHub view's that it could not be read: it rises a little as it fades
 // in, and sinks back as it fades out.
-var barIn = ui.ElementTransition{Duration: motionShow, Colors: true, Enter: &ui.Motion{Y: 6}, Exit: &ui.Motion{Y: 4}}
+var barIn = s.Of(ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Colors: true}),
+	s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(4), s.Opacity(0)))
 
 // hoverFade is how a button's background follows the pointer: it fades
 // in and out rather than blinks.
-var hoverFade = ui.ElementTransition{Colors: true, Duration: motionHover}
+var hoverFade = ui.Animate(&ui.Transition{Colors: true, Animation: motionAnimation(motionHover)})
 
 // revealFade is hoverFade for a small button that shows only while the
 // pointer is over its row, as the actions of a group of changes: it fades
 // in and out too, rather than pops.
-var revealFade = ui.ElementTransition{Colors: true, Duration: motionHover, Enter: &ui.Motion{}, Exit: &ui.Motion{}}
+var revealFade = s.Of(hoverFade, s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)))
 
 // tabMotion is how a tab moves along its strip: it grows in as it opens,
 // folds away as it closes, and the others slide to their places.
-var tabMotion = ui.ElementTransition{
-	Duration: motionShow,
-	Enter:    &ui.Motion{Collapse: true},
-	Exit:     &ui.Motion{Collapse: true},
-}
+var tabMotion = s.Of(ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Position: true, Size: true}),
+	s.Enter(s.Width(0), s.Opacity(0)), s.Exit(s.Width(0), s.Opacity(0)))
 
 // wordIn is how a word that comes into a line takes its place, as the
 // state of a session that starts to run before its agent: it opens its
 // width as it fades in, and closes it as it fades out. slideAlong moves
 // the words after it over in step.
 var (
-	wordIn     = ui.ElementTransition{Duration: motionShow, Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}}
-	slideAlong = ui.ElementTransition{Duration: motionShow, Position: true}
+	wordIn     = tabMotion
+	slideAlong = ui.Animate(&ui.Transition{Animation: motionAnimation(motionShow), Position: true})
 )
 
 // crumbIn is how a crumb that comes into the breadcrumbs takes its
 // place, as a heading the reader comes into: it opens its width as it
 // fades in, and slides along as those before it change. One that goes
 // goes at once, as fading out where another comes in would blur both.
-var crumbIn = ui.ElementTransition{Duration: motionShow, Position: true, Enter: &ui.Motion{Collapse: true}}
+var crumbIn = s.Of(slideAlong, s.Enter(s.Width(0), s.Opacity(0)))
 
 // dotPop is how a small mark comes and goes, as the dot of a tab's
 // unsaved changes: it grows from half its size and shrinks back.
-var dotPop = ui.ElementTransition{
-	Animation: &ui.Snappy,
-	Enter:     &ui.Motion{Scale: 0.5},
-	Exit:      &ui.Motion{Scale: 0.5},
-}
+var dotPop = s.Of(ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Scale(0.5), s.Opacity(0)), s.Exit(s.Scale(0.5), s.Opacity(0)))
 
 // pickMark marks the row chosen in a list, first in the row's children.
 // It moves at once with the keys that move the choice.
-func (a *app) pickMark(c *ui.Context, on bool) {
+func (a *app) pickMark(on bool) {
 	if !on {
 		return
 	}
-	ui.Box(c.Key("pick-mark")).Absolute().Left(0).Right(0).Top(0).Bottom(0).PassThrough().Radius(6).Background(a.pal.active)
+
+	ui.Box().Key("pick-mark").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0), s.Radius(6), s.Background(a.pal.active)).PassThrough(true)
 }
 
 // riseIn brings a block of a page in as the page shows: it fades in from
 // a little below, after delay, so that blocks delayed more follow.
 func riseIn(e ui.Element, delay time.Duration) ui.Element {
-	k := e.Keyframes("rise", []ui.Keyframe{{Value: 0}, {At: motionEnter, Value: 1, Ease: ui.EaseOut}},
-		ui.KeyframeOptions{Delay: delay})
-	return e.Opacity(k).Translate(0, 8*(1-k))
+	return enterFrom(e, 8, motionEnter, delay)
 }
 
 // fadePage brings a page in as it is chosen, as a section of the
 // settings: it fades in, without moving.
 func fadePage(e ui.Element) ui.Element {
-	return e.Opacity(e.Keyframes("show", showIn(false)))
+	return e.Style(ui.LiveOpacity(ui.Keyframes(showIn(false))))
 }
 
 // fadeIn brings a pane in as it shows, as the sidebar or the panel does
 // once toggled on: it fades in. Its motion starts the first time it is
 // built, so it plays again each time the pane comes back.
 func fadeIn(e ui.Element) ui.Element {
-	return e.Opacity(e.Keyframes("show", showIn(false)))
+	return e.Style(ui.LiveOpacity(ui.Keyframes(showIn(false))))
 }
 
 // dropIn brings a box that floats from what opened it in, as a popover
 // or a tip: it fades in, from dy above where it settles (below, for a
 // negative dy), as popIn does for a box in a parent that was there.
 func dropIn(e ui.Element, dy float32) ui.Element {
-	k := e.Keyframes("show", showIn(false))
-	return e.Opacity(k).Translate(0, -dy*(1-k))
+	return enterFrom(e, -dy, motionShow, 0)
+}
+
+func motionAnimation(d time.Duration) ui.Animation {
+	return ui.Animation{Duration: d, Ease: ui.EaseOut}
+}
+
+func enterFrom(e ui.Element, y float32, duration, delay time.Duration) ui.Element {
+	opts := ui.KeyframeOptions{Delay: delay}
+	opacity := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: duration, Value: 1, Ease: ui.EaseOut}}, opts)
+	move := ui.Keyframes([]ui.Keyframe{{Value: y}, {At: duration, Value: 0, Ease: ui.EaseOut}}, opts)
+	return e.Style(ui.LiveOpacity(opacity), ui.LivePose(ui.AnimatedPose{Y: move}))
 }
 
 // appearing follows the rows of a list by their keys, so that a row new
@@ -230,21 +237,18 @@ func (ap *appearing) resume(key string, k float32, now time.Time) {
 
 // chevron is the arrow of what folds: it points to the side while
 // closed, and turns down as it opens.
-func chevron(c *ui.Context, open bool) ui.Element {
+func chevron(open bool) ui.Element {
 	turn := float32(0)
 	if open {
 		turn = 90
 	}
-	return ui.Icon(c.Key("chevron"), iconChevronRight).AnimatePose(ui.Pose{Rotate: turn}, ui.Snappy)
+
+	return ui.Icon(iconChevronRight()).Key("chevron").Style(s.Rotate(turn), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 }
 
 // pressPose sinks a button a little as it is held down, as a key does.
 func pressPose(b ui.Element) {
-	pose := ui.Pose{}
-	if b.Pressed() {
-		pose.Scale = 0.96
-	}
-	b.AnimatePose(pose, ui.Snappy)
+	b.Style(s.Pressed(s.Scale(0.96)), ui.Animate(&ui.Transition{Animation: ui.Snappy}))
 }
 
 // shakeFor is how long a box shakes its head, as a password field of the
@@ -254,34 +258,45 @@ const shakeFor = 360 * time.Millisecond
 // shake moves a box side to side for a moment from at, as it finds
 // nothing for the Return pressed in it, and settles where it was. A box
 // shaken long ago, or never, stays put; with less motion, it does too.
-func shake(c *ui.Context, e ui.Element, at time.Time) ui.Element {
+func shake(e ui.Element, at time.Time) ui.Element {
+	c := ui.Current()
 	since := c.Now().Sub(at)
 	if at.IsZero() || since < 0 || since >= shakeFor || c.Preferences().ReduceMotion {
 		return e
 	}
-	c.AnimationFrame()
-	t := float64(since) / float64(shakeFor)
-	return e.Translate(float32(7*(1-t)*math.Sin(t*6*math.Pi)), 0)
+	return e.Style(ui.LivePose(ui.AnimatedPose{X: ui.Keyframes(shakeFrames(since))}))
+}
+
+func shakeFrames(since time.Duration) []ui.Keyframe {
+	const steps = 12
+	frames := make([]ui.Keyframe, steps+1)
+	for i := range frames {
+		when := since + (shakeFor-since)*time.Duration(i)/steps
+		t := float64(when) / float64(shakeFor)
+		frames[i] = ui.Keyframe{At: when - since, Value: float32(7 * (1 - t) * math.Sin(t*6*math.Pi))}
+	}
+	return frames
 }
 
 // popUp brings the badge of an empty view in as the view shows: it grows
 // from a little smaller to its size, and fades in.
 func popUp(e ui.Element) ui.Element {
-	k := e.Keyframes("pop", []ui.Keyframe{{Value: 0}, {At: motionEnter, Value: 1, Ease: ui.EaseOut}})
-	return e.Opacity(k).Scale(0.92+0.08*k, 0.92+0.08*k)
+	opacity := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: motionEnter, Value: 1, Ease: ui.EaseOut}})
+	scale := ui.Keyframes([]ui.Keyframe{{Value: 0.92}, {At: motionEnter, Value: 1, Ease: ui.EaseOut}})
+	return e.Style(ui.LiveOpacity(opacity), ui.LivePose(ui.AnimatedPose{Scale: scale}))
 }
 
 // fieldFocus is how a field's border follows the keyboard: the accent
 // fades in as the field takes it, and out as it leaves.
-var fieldFocus = ui.ElementTransition{Colors: true, Duration: motionHover}
+var fieldFocus = hoverFade
 
 // spinRing is a ring size across, of col, with an arc of it that turns
 // once each motionSpin while something runs, as the checks of a pull
 // request that run. It is painted again without the view being built,
 // and only while it shows.
-func spinRing(c *ui.Context, key any, size float32, col ui.Color) ui.Element {
-	return ui.Box(c.Key(key)).Size(size, size).Shrink(0).Draw(func(pt *ui.Painter, b ui.Rect) {
-		pt.AnimationFrameRate(spinRate)
+func spinRing(key any, size float32, col s.Color) ui.Element {
+	return ui.Box().Key(key).Style(s.Width(size), s.Height(size), s.NoShrink(true)).Draw(func(pt *ui.Painter, b ui.Rect) {
+		pt.RepaintAfter(time.Second / spinRate)
 		const width, arc, steps = 1.5, 0.3, 12
 		cx, cy, r := b.X+b.W/2, b.Y+b.H/2, b.W/2-width/2-0.5
 		var track ui.Path
@@ -306,11 +321,11 @@ func spinRing(c *ui.Context, key any, size float32, col ui.Color) ui.Element {
 // top: it brightens and dims once each motionSpin while it shows, each a
 // little after the one above, so that a wave runs down them. It is painted
 // again without the view being built; with less motion, it stays still.
-func pulseShape(e ui.Element, col ui.Color, radius float32, k int, reduce bool) ui.Element {
+func pulseShape(e ui.Element, col s.Color, radius float32, k int, reduce bool) ui.Element {
 	return e.Draw(func(pt *ui.Painter, b ui.Rect) {
 		glow := float32(1)
 		if !reduce {
-			pt.AnimationFrameRate(spinRate)
+			pt.RepaintAfter(time.Second / spinRate)
 			turn := float64(pt.Now().UnixNano()%int64(motionSpin))/float64(motionSpin) - 0.06*float64(k)
 			glow += 0.8 * float32(0.5-0.5*math.Cos(2*math.Pi*turn))
 		}

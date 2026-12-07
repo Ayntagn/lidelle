@@ -160,24 +160,31 @@ func (a *app) wave2bModalOpen() bool {
 	return s != nil && (s.scratchpad != nil || s.probe != nil)
 }
 
-func (a *app) drawWave2BOverlay(c *ui.Context) {
-	if s := a.scratchpad(); s != nil {
-		a.scratchpadView(c, s)
-		return
-	}
-	if a.overlaid() || !wave2bWorkbench(a.keyFocus) || a.terminalFocused(c) {
-		return
-	}
+func (a *app) drawWave2BOverlay() {
+	ui.DynamicOn(func() *scratchpadOverlay { a.uiChanges(); return a.scratchpad() }, func(s *scratchpadOverlay) {
+		if s != nil {
+			a.scratchpadView(s)
+		}
+	})
 	cmd := ui.Ctrl
 	if macKeys() {
 		cmd = ui.Super
 	}
-	if mods := cmd | ui.Shift | ui.Alt; a.viewKeyEnabled(cmdScratchpad, mods, ui.KeyN) && c.Shortcut(mods, ui.KeyN) {
-		a.openScratchpad()
-	}
-	if mods := cmd | ui.Shift; a.viewKeyEnabled(cmdRunProjectTask, mods, ui.KeyB) && c.Shortcut(mods, ui.KeyB) {
-		a.openProjectTasks()
-	}
+	workbench := func() bool { return !a.overlaid() && wave2bWorkbench(a.keyFocus) && !a.terminalFocused() }
+	scratchMods := cmd | ui.Shift | ui.Alt
+	ui.Show(func() bool {
+		a.uiChanges()
+		return workbench() && a.viewKeyEnabled(cmdScratchpad, scratchMods, ui.KeyN)
+	}, func() {
+		ui.Shortcut(scratchMods, ui.KeyN, func() { a.openScratchpad(); a.changed() })
+	})
+	taskMods := cmd | ui.Shift
+	ui.Show(func() bool {
+		a.uiChanges()
+		return workbench() && a.viewKeyEnabled(cmdRunProjectTask, taskMods, ui.KeyB)
+	}, func() {
+		ui.Shortcut(taskMods, ui.KeyB, func() { a.openProjectTasks(); a.changed() })
+	})
 }
 
 // The close requests can be vetoed before any window is destroyed.

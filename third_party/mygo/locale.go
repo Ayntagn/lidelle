@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/i18nlink"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -86,6 +87,10 @@ func (a *Application) SetLanguages(tags ...string) {
 			panic("mygo: SetLanguages: " + strings.TrimSpace(t) + " is not a language tag")
 		}
 	}
+	if len(tags) > 1 {
+		// Its language may change: native UI follows it (App.Locale).
+		i18nlink.Translated.Store(true)
+	}
 	locales.mu.Lock()
 	locales.languages = slices.Clone(tags)
 	if len(tags) == 0 {
@@ -121,9 +126,23 @@ func appLanguages(set []string) []string {
 // The app's own texts, MyGo's controls and menus, the text engine and the
 // pages (mygo.locale) all show it.
 //
+// A binding of native UI (package ui) that reads it, as a memo or effect
+// does, runs again as it changes, as one saying a catalog's messages
+// does (i18n.Locale).
+//
 // Before MyGo 0.5 it was the user's preferred language whatever the app
 // is written in; PreferredLanguages reports those now.
 func (a *Application) Locale() string {
+	i18nlink.LocaleReads.Add(1)
+	if s := locales.shown.Load(); s != nil {
+		return s.locale
+	}
+	if !isMainThread() && !a.isRunning() {
+		// No loop runs yet to work it out on the main thread, as in an
+		// app's tests or a goroutine started before Run: waiting for one
+		// would wait forever.
+		return localeBeforeRun()
+	}
 	return a.shownLocale().locale
 }
 
@@ -179,6 +198,43 @@ func (a *Application) SetLocale(tag string) {
 	}
 }
 
+// ChosenLocale returns the language the app chose for its users
+// (SetLocale) as SetLocale keeps it, a normalized BCP 47 tag such as
+// "de-AT", or "" while the app follows the user's languages, which is the
+// default. Locale returns the language shown; ChosenLocale tells a
+// language menu's "System" item apart from the language the system
+// resolves to, and reports the tag kept even where the app is not written
+// in it and shows another. It is the language saved in an earlier run
+// until SetLocale chooses another. While the MYGO_LOCALE environment
+// variable (`mygo dev -lang`) is set, it is that language, until
+// SetLocale chooses another as the app runs, for that run. The pseudo
+// locales en-XA and ar-XB are reported as they are.
+//
+// It is safe from any goroutine. Off the main thread it waits for it, so
+// that it reports the SetLocale calls made before it, from any goroutine,
+// which the main thread runs in turn; before Run it waits for Run, as
+// Locale does.
+func (a *Application) ChosenLocale() string {
+	tag, ran := "", false
+	onMain(func() {
+		loadLocale()
+		tag, ran = chosenLocale(), true
+	})
+	if !ran {
+		// The app has quit: the language it chose last.
+		tag = chosenLocale()
+	}
+	return tag
+}
+
+// chosenLocale returns the language the app chose, as loadLocale and
+// SetLocale left it.
+func chosenLocale() string {
+	locales.mu.Lock()
+	defer locales.mu.Unlock()
+	return locales.override
+}
+
 // OnLocaleChanged calls fn on the main thread with the language the app
 // shows when it changes: SetLocale chose another, the languages the app
 // is written in changed, or the user's languages changed while the app
@@ -217,16 +273,26 @@ func currentLocale() string {
 	if s := locales.shown.Load(); s != nil {
 		return s.locale
 	}
-	App.mu.Lock()
-	running := App.running
-	App.mu.Unlock()
-	if running || isMainThread() {
+	if App.isRunning() || isMainThread() {
 		return App.Locale()
 	}
+	return localeBeforeRun()
+}
+
+// localeBeforeRun is the language the app shows before Run, off the main
+// thread: the one MYGO_LOCALE chooses, else the app's own.
+func localeBeforeRun() string {
 	locales.mu.Lock()
 	langs := appLanguages(locales.languages)
 	locales.mu.Unlock()
 	return resolveLocale(i18n.Normalize(os.Getenv("MYGO_LOCALE")), nil, langs)
+}
+
+// isRunning reports whether Run has started the app's loop.
+func (a *Application) isRunning() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running
 }
 
 // shownLocale returns what the app shows, working it out on the main

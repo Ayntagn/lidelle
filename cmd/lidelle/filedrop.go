@@ -73,12 +73,9 @@ func (a *app) dragFile(row ui.Element, f *fileDrag) {
 // dragValue makes row drag value within Lidelle, and the files of paths out
 // to other apps, as a copy.
 func (a *app) dragValue(row ui.Element, value any, paths func() []string) {
-	row.Drag(value)
+	row.Drag(value).OnDragging(func(on bool) { a.dragging = on; a.changed() })
 	if a.host.nativeDrags() {
 		row.DragDataFrom(func() mtransfer.Data { return fileDragData(paths()...) })
-	}
-	if row.Dragging() {
-		a.dragNow = true
 	}
 }
 

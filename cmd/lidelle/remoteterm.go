@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 
 	"lidelle/internal/remote"
+	"lidelle/internal/termstatus"
 	"lidelle/locales"
 )
 
@@ -30,6 +31,7 @@ func (a *app) terminalExited(s *session, t *terminal.Terminal, code int) {
 	if s.term != t {
 		return // one restarted in its place
 	}
+	s.exitCode = code
 	if s.task != nil {
 		if slices.Contains(a.terms, s) {
 			t.Feed([]byte("\r\n\x1b[0;2m" + fmt.Sprintf(wave2bText().TaskExited, code) + "\x1b[0m\r\n"))
@@ -184,6 +186,6 @@ func (a *app) restartTerminal(s *session) {
 	}
 	s.term, s.lost = t, false
 	// A new shell: what the programs of the old one said is gone.
-	s.status = terminal.ProgramStatus{}
+	s.status = termstatus.ProgramStatus{}
 	old.Close()
 }

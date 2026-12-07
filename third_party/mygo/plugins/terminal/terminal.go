@@ -4,8 +4,8 @@
 //
 //	term, err := terminal.New(terminal.Options{})
 //	...
-//	mygo.NewWindow(mygo.WindowOptions{Title: "Terminal", Content: ui.View(func(c ui.Frame) {
-//		terminal.View(c, term).Fill()
+//	mygo.NewWindow(mygo.WindowOptions{Title: "Terminal", Content: ui.View(func() {
+//		terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
 //	})})
 //
 // It does what terminals do: colors, styles and Unicode (wide characters,
@@ -85,6 +85,12 @@ type Options struct {
 	// to a UTF-8 locale when no locale is set, as when the app starts from
 	// the Finder.
 	Env []string
+	// ShellIntegration marks a local zsh's prompt so resizing can clear its
+	// old layout before zsh redraws it, including right and multiline prompts.
+	// User startup files are sourced normally and are never modified. Other
+	// local shells are unchanged. With Conn, the source must supply OSC 133
+	// prompt markers and redraw its prompt on resize.
+	ShellIntegration bool
 	// Conn connects the terminal to something other than a program, such
 	// as a remote shell: what the terminal reads from it shows, and what
 	// is typed is written to it. Command, Dir and Env are then ignored. A
@@ -110,6 +116,11 @@ type Options struct {
 	// from where it thinks it is, would land elsewhere, as the server's
 	// screen would show to the next client attaching.
 	ResizeByConn bool
+	// NoExitMessage leaves out the dim line the terminal writes on its
+	// screen when the program ends, "[Process exited]" ("[Disconnected]"
+	// with Conn), for an app that says so itself or closes the view.
+	// OnExit, Done and ExitCode are the same either way.
+	NoExitMessage bool
 
 	// Font is the font of the text: the system's monospaced font at 13
 	// DIPs when zero.
@@ -128,6 +139,9 @@ type Options struct {
 	// Scrollback is about how many bytes of output the terminal keeps above
 	// the screen: 10 MB when zero, none when negative.
 	Scrollback int
+	// ScrollMultiplier scales how far the wheel and the touchpad scroll, as
+	// Ghostty's mouse-scroll-multiplier. SetScrollMultiplier changes it.
+	ScrollMultiplier ScrollMultiplier
 	// OptionAsAlt makes Option on macOS the Alt key of programs (Meta),
 	// rather than the key that types accented letters and symbols.
 	OptionAsAlt bool
@@ -198,13 +212,6 @@ type Options struct {
 	OnExit   func(code int)
 	OnBell   func()
 	OnNotify func(title, body string)
-	// OnProgramStatus runs on a goroutine of the terminal when what its
-	// programs say they are doing changes (OSC 7501, see ProgramStatus):
-	// once for the reports of a piece of output, or as a prompt starts
-	// (OSC 133 A) or the program ends, which drop the work that was going
-	// on. With it, the terminal tells programs that ask that it
-	// understands them.
-	OnProgramStatus func(s ProgramStatus)
 	// OnPasteStatus tells how a paste goes that a program reads itself
 	// (mode 5522, see PasteData), on a goroutine of the terminal: offered,
 	// then sending as the program reads, then sent; or not taken when the
@@ -233,16 +240,21 @@ type Options struct {
 	// once the search ends, with a zero status. A find bar shows its
 	// "1 of 3" this way.
 	OnSearch func(s SearchStatus)
+	// OnHoverLink runs on the main thread as the link Command (Control
+	// elsewhere) is held over in the view changes, as HoveredLink tells
+	// it: "" once there is none. An app shows a preview of the link with
+	// it, over the view.
+	OnHoverLink func(link string, path bool, at ui.Rect)
 
 	// OpenLink takes what a Command+click (Control+click elsewhere)
 	// opens: a hyperlink (OSC 8), a URL printed as text, or, only with
 	// OpenLink set, a file path printed as text (absolute, ~/, ./ or ../,
-	// one with a slash, or a file name with an extension), as printed, a
-	// :line:col suffix included; a relative one is the program's, as of
-	// Dir. It runs on the main thread and reports whether it opened the
-	// link; a hyperlink or a URL it leaves, or every one when it is nil,
-	// opens with the system (Context.OpenURL), and a path it leaves does
-	// nothing.
+	// one with a slash, a Windows one from its drive, as D:\dev\main.go,
+	// or a file name with an extension), as printed, a :line:col suffix
+	// included; a relative one is the program's, as of Dir. It runs on
+	// the main thread and reports whether it opened the link; a hyperlink
+	// or a URL it leaves, or every one when it is nil, opens with the
+	// system (Context.OpenURL), and a path it leaves does nothing.
 	OpenLink func(link string) bool
 	// OnPaste sees a paste of the clipboard (ActionPaste's keys, a Paste
 	// menu item, a secondary click with RightClickPaste) before the
@@ -252,6 +264,12 @@ type Options struct {
 	// the clipboard's files or image (d.Files, transfer.PNG) for a remote
 	// program, then pastes their paths with Paste.
 	OnPaste func(d transfer.Data) bool
+	// OnDrop sees the paths of files dropped on the terminal before it
+	// pastes them, escaped for a shell, on the main thread, and reports
+	// whether it took the drop; a drop taken sends nothing, as when an app
+	// uploads the files for a remote program, then pastes their paths
+	// there with Paste.
+	OnDrop func(paths []string) bool
 	// OnKey sees a key press before Keybinds and before the terminal
 	// encodes it, on the main thread, and reports whether it took the key;
 	// a key taken sends nothing, neither the text it types nor its
@@ -353,6 +371,34 @@ const (
 	CursorBar
 	CursorUnderline
 )
+
+// ScrollMultiplier scales scrolling (Options.ScrollMultiplier), as
+// Ghostty's mouse-scroll-multiplier = precision:…,discrete:….
+type ScrollMultiplier struct {
+	// Precision scales a touchpad's scrolling, and other scrolling by
+	// distance: 1 when zero.
+	Precision float32
+	// Discrete is how many rows a notch of a mouse wheel scrolls: 3 when
+	// zero. On Windows, which sends notches as lines of its "lines to
+	// scroll" setting, it scales those as 3 would be the setting's.
+	Discrete float32
+}
+
+// rows turns the DIPs a scroll event moved into the rows it scrolls, with
+// cells ch DIPs high, on goos.
+func (m ScrollMultiplier) rows(dy, ch float32, precise bool, goos string) float32 {
+	if precise {
+		if m.Precision > 0 {
+			dy *= m.Precision
+		}
+		return dy / ch
+	}
+	rows := wheelRows(dy, goos)
+	if m.Discrete > 0 {
+		rows *= m.Discrete / 3
+	}
+	return rows
+}
 
 // CopyOnSelect is where a selection is copied as it ends
 // (Options.CopyOnSelect).
@@ -483,9 +529,13 @@ type Terminal struct {
 	size    gridSize
 	asked   gridSize // what the view last asked Conn for, with ResizeByConn
 	events  events
-	status  statuses
 	closed  bool
 	clipOut []string // what programs copied, for the view to write
+	// prompt is guarded by mu too; shellDir is immutable after New and removed
+	// once the program exits, including a terminal closed before it starts.
+	prompt   promptTracker
+	shellDir string
+
 	// clipForward are reads of the clipboard for a Mirror to pass on, with
 	// ClipboardForward: whether each is of the primary selection. The
 	// first Mirror to frame takes them, as one terminal answers a read.
@@ -515,7 +565,7 @@ type Terminal struct {
 	launch *pty.Options
 	timer  *time.Timer // starts the program when no view does
 	// fg is the process group last seen in the foreground of proc's
-	// terminal (see shellTookBack).
+	// terminal (see resetLeftModes).
 	fg int
 
 	srcOnce sync.Once
@@ -534,11 +584,7 @@ type Terminal struct {
 	held      bool
 	heldSince time.Time
 
-	draw atomic.Pointer[func()] // asks for a frame of the view
-	// shown is set by each frame that builds the view, and taken by the
-	// redraw that asks for the next: a terminal no frame shows since, as
-	// one in a tab behind another, asks for no frames as it writes.
-	shown    atomic.Bool
+	draw     atomic.Pointer[func()] // asks for a frame of the view
 	done     chan struct{}
 	doneOnce sync.Once
 	code     atomic.Int64
@@ -561,7 +607,6 @@ type events struct {
 	title  bool
 	bells  int
 	notify [][2]string
-	status bool // the records changed
 }
 
 // New makes a terminal running opts.Command, or connected to opts.Conn.
@@ -576,7 +621,7 @@ func New(opts Options) (*Terminal, error) {
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
-	effects := vt.Effects{
+	t.term, err = vt.NewTerminal(80, 24, vt.Effects{
 		WritePTY: func(p []byte) {
 			if !t.replying {
 				t.in.push(append([]byte(nil), p...))
@@ -605,20 +650,7 @@ func New(opts Options) (*Terminal, error) {
 		Notify: func(title, body string) {
 			t.events.notify = append(t.events.notify, [2]string{title, body})
 		},
-		PromptStart: func() {
-			if t.status.ended() {
-				t.events.status = true
-			}
-		},
-	}
-	if opts.OnProgramStatus != nil {
-		effects.ProgramStatus = func(r vt.StatusReport) {
-			if t.status.apply(r) {
-				t.events.status = true
-			}
-		}
-	}
-	t.term, err = vt.NewTerminal(80, 24, effects)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -651,6 +683,9 @@ func New(opts Options) (*Terminal, error) {
 	if opts.Conn != nil {
 		t.src = opts.Conn
 		t.quoting = quotingFor(runtime.GOOS, "")
+		if opts.ShellIntegration {
+			t.term.Write([]byte(promptRedraw))
+		}
 		t.run()
 		return t, nil
 	}
@@ -666,6 +701,18 @@ func New(opts Options) (*Terminal, error) {
 		dir, _ = os.UserHomeDir()
 	}
 	t.launch = &pty.Options{Path: path, Args: args, Dir: dir, Env: environment(opts.Env)}
+	if opts.ShellIntegration && filepath.Base(path) == "zsh" {
+		t.launch.Env, t.shellDir, err = zshEnvironment(t.launch.Env)
+		if err != nil {
+			t.rs.Free()
+			t.term.Free()
+			return nil, err
+		}
+		t.term.Write([]byte(promptRedraw))
+	} else {
+		// Other shells may not redraw their prompts: theirs stay.
+		t.opts.ShellIntegration = false
+	}
 	if runtime.GOOS == "windows" {
 		// ConPTY keeps a screen of its own, which a resize pulling rows
 		// back from the scrollback would disagree with.
@@ -809,20 +856,19 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Lock()
 	var ev events
 	var title string
-	var st ProgramStatus
 	if t.term != nil {
-		t.shellTookBack()
+		if t.opts.ShellIntegration {
+			t.prompt.feed(p)
+		}
+		t.resetLeftModes()
 		t.term.Write(p)
 		ev, t.events = t.events, events{}
 		if ev.title {
 			title = t.term.Title()
 		}
-		if ev.status {
-			st = t.status.snapshot()
-		}
 	}
 	t.mu.Unlock()
-	t.fire(ev, title, st)
+	t.fire(ev, title)
 	t.redraw()
 }
 
@@ -832,16 +878,12 @@ func (t *Terminal) write(p []byte) {
 // cursor. The shell's own bracketed pastes stay.
 const leftModes = "\x1b[?9;1000;1002;1003;1004;1005;1006;1015;1016l\x1b[=0;1u\x1b[>4;0m\x1b[?25h"
 
-// shellTookBack runs when the program's shell takes its terminal back from
-// a job, as the foreground process group returns to the shell. It turns off
-// leftModes, which a program killed (or crashed) leaves on — otherwise the
-// shell gets the mouse's and keys' reports as text — and ends the work the
-// job's programs said they were doing (OSC 7501), which a program that
-// exited without clearing them leaves stuck. A job that ends well turned
-// the modes off and cleared its records already; done and failed work stays
-// until the user has seen it. It runs with t.mu held, before the output
-// that follows, so that the shell sets what it wants again.
-func (t *Terminal) shellTookBack() {
+// resetLeftModes turns off leftModes when the program's shell takes its
+// terminal back from a job, which a program killed (or crashed) leaves on:
+// otherwise the shell gets the mouse's and keys' reports as text. A job
+// that ends well turned them off already. It runs with t.mu held, before
+// the output that follows, so that the shell sets what it wants again.
+func (t *Terminal) resetLeftModes() {
 	if t.proc == nil {
 		return
 	}
@@ -851,20 +893,14 @@ func (t *Terminal) shellTookBack() {
 	}
 	if fg != t.fg && fg == t.proc.Pid() && t.fg != 0 {
 		t.term.Write([]byte(leftModes))
-		if t.status.ended() {
-			t.events.status = true
-		}
 	}
 	t.fg = fg
 }
 
-func (t *Terminal) fire(ev events, title string, st ProgramStatus) {
+func (t *Terminal) fire(ev events, title string) {
 	o := &t.opts
 	if ev.title && o.OnTitle != nil {
 		o.OnTitle(title)
-	}
-	if ev.status && o.OnProgramStatus != nil {
-		o.OnProgramStatus(st)
 	}
 	for range ev.bells {
 		if o.OnBell != nil {
@@ -886,7 +922,7 @@ func (t *Terminal) ended() {
 		t.code.Store(int64(code))
 	}
 	t.mu.Lock()
-	if t.term != nil && !t.closed {
+	if t.term != nil && !t.closed && !t.opts.NoExitMessage {
 		msg := "[Process exited]"
 		if code := t.code.Load(); code != 0 {
 			msg = fmt.Sprintf("[Process exited with code %d]", code)
@@ -899,19 +935,16 @@ func (t *Terminal) ended() {
 		}
 		t.term.Write([]byte("\x1b[0;2m" + msg + "\x1b[0m"))
 	}
-	// The work of the program that ended ended with it.
-	changed := t.status.ended()
-	st := t.status.snapshot()
 	t.mu.Unlock()
-	if changed && t.opts.OnProgramStatus != nil {
-		t.opts.OnProgramStatus(st)
-	}
 	t.finish()
 }
 
 // finish closes Done and calls OnExit, once.
 func (t *Terminal) finish() {
 	t.doneOnce.Do(func() {
+		if t.shellDir != "" {
+			os.RemoveAll(t.shellDir)
+		}
 		close(t.done)
 		t.in.close()
 		if t.opts.OnExit != nil {
@@ -991,6 +1024,14 @@ func (t *Terminal) zoom(z Zoom) {
 func (t *Terminal) SetCopyOnSelect(c CopyOnSelect) {
 	t.mu.Lock()
 	t.opts.CopyOnSelect = c
+	t.mu.Unlock()
+}
+
+// SetScrollMultiplier changes how far the wheel and the touchpad scroll,
+// as Options.ScrollMultiplier.
+func (t *Terminal) SetScrollMultiplier(m ScrollMultiplier) {
+	t.mu.Lock()
+	t.opts.ScrollMultiplier = m
 	t.mu.Unlock()
 }
 
@@ -1288,6 +1329,18 @@ func (t *Terminal) resize(s gridSize) {
 	if s == t.size {
 		return
 	}
+	// zsh redraws its prompt on SIGWINCH. Clear it at the old width first:
+	// reflowing right-prompt padding would otherwise create extra prompt rows
+	// that zsh's cursor movements cannot erase. Command output still reflows.
+	// Ghostty clears it on a resize, which to the same size does nothing:
+	// the rows change first, or grow by one when they stay.
+	if t.opts.ShellIntegration && t.prompt.atPrompt && !t.term.AltScreen() && s.cols != t.size.cols {
+		rows := s.rows
+		if rows == t.size.rows {
+			rows++
+		}
+		t.term.Resize(t.size.cols, rows, s.cellW, s.cellH)
+	}
 	t.size = s
 	t.term.Resize(s.cols, s.rows, s.cellW, s.cellH)
 	switch src := t.src.(type) {
@@ -1335,12 +1388,8 @@ func (t *Terminal) renderHold(held bool) {
 	t.rmu.Unlock()
 }
 
-// redraw asks the view for a frame, unless no frame built it since the
-// last it asked for: the frame showing it again draws it as it is then.
+// redraw asks the view for a frame.
 func (t *Terminal) redraw() {
-	if !t.shown.Swap(false) {
-		return
-	}
 	if f := t.draw.Load(); f != nil {
 		(*f)()
 	}

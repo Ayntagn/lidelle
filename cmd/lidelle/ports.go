@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/remote"
@@ -112,7 +113,7 @@ func (a *app) terminalLink(s *session, link string) bool {
 
 // portsStatus is the part of the status bar of the ports of the host
 // forwarded: how many, and a menu of them.
-func (a *app) portsStatus(c *ui.Context, text func(string) ui.Element) {
+func (a *app) portsStatus(text func(string) ui.Element) {
 	if a.conn == nil || a.conn.Kind() == remote.KindWSL {
 		return
 	}
@@ -126,14 +127,11 @@ func (a *app) portsStatus(c *ui.Context, text func(string) ui.Element) {
 	if len(fs) == 1 {
 		tip = locales.PortIsAt(fs[0].Port, a.conn.Host, fs[0].Local)
 	}
-	b := ui.ButtonBase(c.Key("status:ports")).Height(statusBarH-6).Padding(0, 6).Gap(5).Radius(4).
-		AlignItems(ui.Center).Label(tip).Tooltip(tip)
-	if b.Hovered() {
-		b.Background(p.hover)
-	}
-	b.Transition(hoverFade)
+	b := ui.ButtonBase().Key("status:ports").Style(style.Height(statusBarH-6), style.Padding(0, 6), style.Gap(5), style.Radius(4), style.Align(style.Center)).Label(tip).Tooltip(tip)
+	b.Style(style.Hover(style.Background(p.hover)))
+	b.Style(hoverFade)
 	b.Children(func() {
-		ui.Icon(c, iconPlug).FontSize(12).TextColor(p.statusFg)
+		ui.Icon(iconPlug()).Style(style.FontSize(12), style.TextColor(p.statusFg))
 		text(label)
 	})
 	b.Menu(a.portsMenu)
@@ -159,24 +157,17 @@ func (a *app) portsMenu(m *ui.Menu) {
 	if a.conn == nil || a.conn.Kind() == remote.KindWSL {
 		return
 	}
-	for _, f := range a.conn.Forwards() {
+	forwards := a.conn.Forwards()
+	for _, f := range forwards {
 		m.Submenu(fmt.Sprintf("%d → localhost:%d", f.Port, f.Local), func(m *ui.Menu) {
-			if m.Item(locales.OpenInBrowser()).Chosen() {
-				a.services.OpenURL(f.URL())
-			}
-			if m.Item(locales.CopyAddress()).Chosen() {
-				a.services.WriteClipboard(f.URL())
-			}
+			m.Item(locales.OpenInBrowser()).OnClick(func() { a.services.OpenURL(f.URL()) })
+			m.Item(locales.CopyAddress()).OnClick(func() { a.services.Clipboard().SetText(f.URL()) })
 			m.Separator()
-			if m.Item(locales.StopForwarding()).Chosen() {
-				f.Close()
-			}
+			m.Item(locales.StopForwarding()).OnClick(func() { f.Close(); a.changed() })
 		})
 	}
-	if len(a.conn.Forwards()) > 0 {
+	if len(forwards) > 0 {
 		m.Separator()
 	}
-	if m.Item(locales.ForwardPortEllipsis()).Chosen() {
-		a.post(a.askForwardPort)
-	}
+	m.Item(locales.ForwardPortEllipsis()).OnClick(func() { a.post(a.askForwardPort) })
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/agents"
@@ -46,10 +47,10 @@ func coAuthorNames(cs []git.Person) string {
 // wide, with the mark of the agent that helped make it, if one did, on
 // its lower right, cut out of the avatar by a ring of the color behind
 // it, ring.
-func (a *app) commitAvatar(c *ui.Context, author, email string, cos []git.Person, size float32, ring ui.Color) {
+func (a *app) commitAvatar(author, email string, cos []git.Person, size float32, ring style.Color) {
 	p := a.pal
 	col := avatarColor(p, email+author)
-	box := ui.Box(c).Size(size, size).Shrink(0).Draw(func(pt *ui.Painter, b ui.Rect) {
+	box := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.NoShrink(true)).Draw(func(pt *ui.Painter, b ui.Rect) {
 		pt.Fill(b, col.Alpha(0.22), b.W/2)
 		paintInitials(pt, b, author, size*0.47, col)
 	})
@@ -62,12 +63,12 @@ func (a *app) commitAvatar(c *ui.Context, author, email string, cos []git.Person
 	// behind, as large as the avatar leaves legible.
 	d := float32(int(size*0.64 + 0.5))
 	box.Children(func() {
-		ui.Box(c).Absolute().Right(-d/3-1).Bottom(-d/3-1).Size(d+2, d+2).Radius((d + 2) / 2).
-			Background(ring).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(d, d).Radius(d / 2).Background(tint).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).FontSize(d * 0.78).TextColor(ring)
+		ui.Box().Style(style.Position(style.Absolute), style.Right(-d/3-1), style.Bottom(-d/3-1), style.Radius((d+2)/2), style.Background(ring), style.Justify(style.Center), style.Align(style.Center)).Style(style.Width(d+2), style.Height(d+2)).
+			Children(func() {
+				ui.Box().Style(style.Width(d), style.Height(d)).Style(style.Radius(d/2), style.Background(tint), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+					ui.Icon(icon).Style(style.FontSize(d*0.78), style.TextColor(ring))
+				})
 			})
-		})
 	})
 }
 
@@ -124,82 +125,102 @@ func (a *gitContext) wantCommitStat(cm git.Commit) *commitStatRead {
 // same for every commit, so it does not change size as its numbers come.
 const commitCardW = 288
 
-// besideSidebar attaches a card to row of the sidebar on the side away from
-// the window's edge, over the editor: its right, or its left while the
-// sidebar is on the right.
-func (a *app) besideSidebar(tip, row ui.Element) {
+func (a *app) sidebarTipPlacement() ui.Placement {
+	side := ui.SideRight
 	if a.settings.SidebarRight {
-		tip.AttachTo(row, ui.AnchorLeft, ui.AnchorRight).Margin(0, 8, 0, 0)
-		return
+		side = ui.SideLeft
 	}
-	tip.AttachTo(row, ui.AnchorRight, ui.AnchorLeft).Margin(0, 0, 0, 8)
+	return ui.Placement{Side: side, Align: style.Center, Offset: 8}
 }
 
 // commitHoverCard is the card that shows as the pointer rests on a
 // commit's row: who made it, and with whom, then its hash, how much it
 // changed, when, its branches and tags, and what else its row's tip said,
 // extra.
-func (a *gitContext) commitHoverCard(c *ui.Context, row ui.Element, cm *git.Commit, extra []string) {
+func (a *gitContext) commitHoverCard(row ui.Element, cm *git.Commit, extra []string) {
 	app := a.app
 	p := app.pal
-	ui.TooltipBase(c, row, func(tip ui.Element) {
-		app.besideSidebar(tip, row)
-		fadeIn(app.floating(c, tip, false)).Radius(10).Width(commitCardW)
-		surface := c.Theme().Surface
-		stat := a.wantCommitStat(*cm)
-		tip.Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(12, 14, 10, 14).Children(func() {
-				app.commitAvatar(c, cm.Author, cm.Email, cm.CoAuthors, 28, surface)
-				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
-					ui.Text(c, cm.Author).FontSize(13).FontWeight(600).TextColor(p.text).SingleLine()
-					if len(cm.CoAuthors) > 0 {
-						ui.Text(c, locales.ScmCoAuthoredWith(coAuthorNames(cm.CoAuthors))).FontSize(11.5).TextColor(p.muted).MaxLines(2)
-					}
-				})
-			})
-			ui.Text(c, cm.Subject).FontSize(12).TextColor(p.text).MaxLines(3).Padding(0, 14, 10, 14)
-			ui.Box(c).Height(1).Background(p.border).Shrink(0)
-			ui.Column(c).Gap(6).Padding(10, 14, 12, 14).Children(func() {
-				field := func(name string, value func()) {
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Height(18).Children(func() {
-						ui.Text(c, name).FontSize(11.5).TextColor(p.muted).Shrink(0)
-						ui.Spacer(c)
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(value)
+	c := ui.Current()
+	hover := ui.NewSignal(false)
+	var cancel func()
+	row.OnHover(func(on bool) {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		hover.Set(false)
+		if on {
+			delay := max(hoverDwell, scmScrollQuiet-c.Now().Sub(a.scm.scrolledAt))
+			cancel = c.After(delay, func() { hover.Set(true) })
+		}
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Show(hover, func() {
+		ui.AttachTo(row, app.sidebarTipPlacement(), func(tip ui.Element) {
+			tip.PassThrough(true)
+			fadeIn(app.floating(tip, false)).Style(style.Radius(10), style.Width(commitCardW))
+			surface := style.Palette.Surface
+			stat := a.wantCommitStat(*cm)
+			tip.Children(func() {
+				ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Padding(12, 14, 10, 14)).Children(func() {
+					app.commitAvatar(cm.Author, cm.Email, cm.CoAuthors, 28, surface)
+					ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.Text(cm.Author).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(p.text), style.SingleLine(true))
+						if len(cm.CoAuthors) > 0 {
+							ui.Text(locales.ScmCoAuthoredWith(coAuthorNames(cm.CoAuthors))).Style(style.FontSize(11.5), style.TextColor(p.muted), style.MaxLines(2))
+						}
 					})
-				}
-				num := func(s string, col ui.Color) {
-					ui.Text(c, s).FontSize(11.5).TextColor(col).FontFeatures("tnum").SingleLine().Shrink(0)
-				}
-				field(locales.ScmCardCommit(), func() {
-					ui.Text(c, cm.Short()).Font(app.font.family).FontSize(11.5).TextColor(p.text).SingleLine()
 				})
-				field(locales.ScmCardChanged(), func() {
-					switch {
-					case stat.loading:
-						ui.Box(c).Size(72, 8).Radius(4).Background(p.hover)
-					case stat.failed:
-						num("—", p.faint)
-					default:
-						num(locales.ScmCardFiles(stat.stat.Files), p.text)
-						num("+"+strconv.Itoa(stat.stat.Added), p.addedFg)
-						num("−"+strconv.Itoa(stat.stat.Deleted), p.removedFg)
+				ui.Text(cm.Subject).Style(style.FontSize(12), style.TextColor(p.text), style.MaxLines(3), style.Padding(0, 14, 10, 14))
+				ui.Box().Style(style.Height(1), style.Background(p.border), style.NoShrink(true))
+				ui.Column().Style(style.Gap(6), style.Padding(10, 14, 12, 14)).Children(func() {
+					field := func(name string, value func()) {
+						ui.Row().Style(style.Gap(12), style.Align(style.Center), style.Height(18)).Children(func() {
+							ui.Text(name).Style(style.FontSize(11.5), style.TextColor(p.muted), style.NoShrink(true))
+							ui.Spacer()
+							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Shrink(1), style.MinWidth(0)).Children(value)
+						})
 					}
-				})
-				field(locales.ScmCardCommitted(), func() {
-					ui.Text(c, ago(cm.Time, time.Now())).FontSize(11.5).TextColor(p.text).SingleLine()
-				})
-				if badges := refBadges(cm.Refs); len(badges) > 0 {
-					names := make([]string, len(badges))
-					for i, b := range badges {
-						names[i] = b.label()
+					num := func(s string, col style.Color) {
+						ui.Text(s).Style(style.FontSize(11.5), style.TextColor(col), style.FontFeatures("tnum"), style.SingleLine(true), style.NoShrink(true))
 					}
-					field(locales.ScmCardBranch(), func() {
-						ui.Text(c, strings.Join(names, ", ")).FontSize(11.5).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+					field(locales.ScmCardCommit(), func() {
+						ui.Text(cm.Short()).Style(style.Font(app.font.family), style.FontSize(11.5), style.TextColor(p.text), style.SingleLine(true))
 					})
-				}
-				for _, s := range extra {
-					ui.Text(c, s).FontSize(11.5).TextColor(p.muted).SingleLine()
-				}
+					field(locales.ScmCardChanged(), func() {
+						ui.DynamicOn(func() [2]bool { app.uiChanges(); return [2]bool{stat.loading, stat.failed} }, func(_ [2]bool) {
+							switch {
+							case stat.loading:
+								ui.Box().Style(style.Width(72), style.Height(8)).Style(style.Radius(4), style.Background(p.hover))
+							case stat.failed:
+								num("—", p.faint)
+							default:
+								num(locales.ScmCardFiles(stat.stat.Files), p.text)
+								num("+"+strconv.Itoa(stat.stat.Added), p.addedFg)
+								num("−"+strconv.Itoa(stat.stat.Deleted), p.removedFg)
+							}
+						})
+					})
+					field(locales.ScmCardCommitted(), func() {
+						ui.Text(ago(cm.Time, time.Now())).Style(style.FontSize(11.5), style.TextColor(p.text), style.SingleLine(true))
+					})
+					if badges := refBadges(cm.Refs); len(badges) > 0 {
+						names := make([]string, len(badges))
+						for i, b := range badges {
+							names[i] = b.label()
+						}
+						field(locales.ScmCardBranch(), func() {
+							ui.Text(strings.Join(names, ", ")).Style(style.FontSize(11.5), style.TextColor(p.text), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+						})
+					}
+					for _, s := range extra {
+						ui.Text(s).Style(style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true))
+					}
+				})
 			})
 		})
 	})

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lidelle/internal/git"
@@ -51,10 +52,10 @@ func hunkArrows(f *diffFile) []hunkArrow {
 	if f.base == diffLocal {
 		var out []hunkArrow
 		if localFileWritable(f.peerPath) {
-			out = append(out, hunkArrow{dir: 1, label: locales.DiffAcceptLeft(), icon: iconArrowRight, tip: locales.DiffAcceptLeftTip()})
+			out = append(out, hunkArrow{dir: 1, label: locales.DiffAcceptLeft(), icon: iconArrowRight(), tip: locales.DiffAcceptLeftTip()})
 		}
 		if localFileWritable(f.path) {
-			out = append(out, hunkArrow{dir: -1, label: locales.DiffAcceptRight(), icon: iconArrowLeft, tip: locales.DiffAcceptRightTip()})
+			out = append(out, hunkArrow{dir: -1, label: locales.DiffAcceptRight(), icon: iconArrowLeft(), tip: locales.DiffAcceptRightTip()})
 		}
 		return out
 	}
@@ -65,7 +66,7 @@ func hunkArrows(f *diffFile) []hunkArrow {
 	return []hunkArrow{{
 		dir:   1,
 		label: locales.RevertButton(),
-		icon:  iconArrowRight,
+		icon:  iconArrowRight(),
 		tip:   locales.DiffArrowRevertTip(old, new),
 	}}
 }
@@ -156,7 +157,7 @@ func (v *diffView) hunksAt(i int) (*diffFile, []linediff.Hunk) {
 // whose right is at right and top at y in the diff's content, contentW
 // wide: staging the changes, unstaging them, or discarding them. It
 // returns about where they are.
-func (a *app) hunkButtons(c *ui.Context, v *diffView, i int, right, contentW, y float32) ui.Rect {
+func (a *app) hunkButtons(v *diffView, i int, right, contentW, y float32) ui.Rect {
 	p := a.pal
 	f, hs := v.hunksAt(i)
 	acts := hunkActions(f)
@@ -172,40 +173,34 @@ func (a *app) hunkButtons(c *ui.Context, v *diffView, i int, right, contentW, y 
 	for _, act := range acts {
 		switch act {
 		case hunkStage:
-			bs = append(bs, button{iconPlus, locales.HunkStage(), locales.HunkStageLabel(), locales.HunkStageTip(), act})
+			bs = append(bs, button{iconPlus(), locales.HunkStage(), locales.HunkStageLabel(), locales.HunkStageTip(), act})
 		case hunkUnstage:
-			bs = append(bs, button{iconMinus, locales.HunkUnstage(), locales.HunkUnstageLabel(), locales.HunkUnstageTip(), act})
+			bs = append(bs, button{iconMinus(), locales.HunkUnstage(), locales.HunkUnstageLabel(), locales.HunkUnstageTip(), act})
 		case hunkDiscard:
-			bs = append(bs, button{iconUndo, locales.HunkDiscard(), locales.HunkDiscardLabel(), locales.HunkDiscardTip(), act})
+			bs = append(bs, button{iconUndo(), locales.HunkDiscard(), locales.HunkDiscardLabel(), locales.HunkDiscardTip(), act})
 		case hunkAppend:
-			bs = append(bs, button{iconArrowRight, locales.HunkAppend(), locales.HunkAppend(), locales.HunkAppendTip(), act})
+			bs = append(bs, button{iconArrowRight(), locales.HunkAppend(), locales.HunkAppend(), locales.HunkAppendTip(), act})
 		}
 	}
 	h := a.font.lineH - 2
-	row := ui.Row(c.Key("hunk-buttons")).Absolute().Right(contentW - right + 18).Top(y + 1).Gap(4)
+	row := ui.Row().Key("hunk-buttons").Style(s.Position(s.Absolute), s.Right(contentW-right+18), s.Top(y+1), s.Gap(4))
 	// Its left is not known until it is laid out: a box as wide as the
 	// buttons can be keeps clicks from the row under them.
 	w := float32(len(bs)) * 84
 	row.Children(func() {
 		for _, b := range bs {
-			btn := ui.ButtonBase(c.Key("hunk:"+b.label)).Height(h).Padding(0, 7).Gap(4).Radius(4).AlignItems(ui.Center).
-				Background(p.editor).Border(1, p.border).Label(b.name).Tooltip(b.tip)
-			col := p.muted
-			if btn.Hovered() {
-				btn.Background(p.hover.Over(p.editor))
-				col = p.text
-			}
-			// They come and go with the pointer: they fade, rather than pop.
-			btn.Transition(revealFade)
+			btn := ui.ButtonBase().Key("hunk:"+b.label).Style(s.Height(h), s.Padding(0, 7), s.Gap(4), s.Radius(4), s.Align(s.Center), s.Background(p.editor), s.BorderWidth(1), s.BorderColor(p.border)).Label(b.name).Tooltip(b.tip)
+			btn.Style(s.Hover(s.Background(p.hover.Over(p.editor))), revealFade)
 			pressPose(btn)
 			btn.Children(func() {
-				ui.Icon(c, b.icon).FontSize(12).TextColor(col)
-				ui.Text(c, b.label).FontSize(11.5).TextColor(col).SingleLine()
+				col := s.Of(s.TextColor(p.muted), s.GroupHover(s.TextColor(p.text)))
+				ui.Icon(b.icon).Style(s.FontSize(12), col)
+				ui.Text(b.label).Style(s.FontSize(11.5), col, s.SingleLine(true))
 			})
-			if btn.Clicked() {
+			btn.OnClick(func() {
 				act := b.act
 				a.post(func() { a.applyHunks(v, f, hs, act) })
-			}
+			})
 		}
 	})
 	return ui.Rect{X: right - 18 - w, Y: y, W: w + 18, H: a.font.lineH}
@@ -397,7 +392,7 @@ func (a *app) hunkArrowRects(v *diffView, k int, ars []hunkArrow, l diffGeometry
 		from, _ := v.hunkRows(k)
 		y := editorPadY + float32(v.tops[from])*lineH + lineH/2 - hunkArrowW/2
 		for i := range ars {
-			out[i] = ui.Rect{X: v.scroll.X + diffRailW + float32(i)*hunkArrowW, Y: y, W: hunkArrowW, H: hunkArrowW}
+			out[i] = ui.Rect{X: v.scroll.X() + diffRailW + float32(i)*hunkArrowW, Y: y, W: hunkArrowW, H: hunkArrowW}
 		}
 		return out
 	}
@@ -405,13 +400,13 @@ func (a *app) hunkArrowRects(v *diffView, k int, ars []hunkArrow, l diffGeometry
 	lt, lb, rt, rb := a.hunkSides(v, k)
 	for i, ar := range ars {
 		top, bot := lt, lb
-		x := v.scroll.X + l.half + l.mid/2 - w - 1
+		x := v.scroll.X() + l.half + l.mid/2 - w - 1
 		if ar.dir < 0 {
 			top, bot = rt, rb
-			x = v.scroll.X + l.half + l.mid/2 + 1
+			x = v.scroll.X() + l.half + l.mid/2 + 1
 		}
 		if len(ars) == 1 {
-			x = v.scroll.X + l.half + (l.mid-w)/2
+			x = v.scroll.X() + l.half + (l.mid-w)/2
 		}
 		y := top + min(lineH, bot-top)/2 - w/2
 		out[i] = ui.Rect{X: x, Y: y, W: w, H: w}
@@ -424,7 +419,8 @@ func (a *app) hunkArrowRects(v *diffView, k int, ars []hunkArrow, l diffGeometry
 // where hunkArrowRects has them. It returns about where they are, or
 // nothing for a change that takes no arrow, or that is out of the view,
 // and whether the pointer is on one of them.
-func (a *app) hunkArrowUI(c *ui.Context, v *diffView, k, first, last int, l diffGeometry) (ui.Rect, bool) {
+func (a *app) hunkArrowUI(v *diffView, k, first, last int, l diffGeometry) (ui.Rect, bool) {
+	c := ui.Current()
 	from, to := v.hunkRows(k)
 	if from > last || to <= first || from >= len(v.rows) {
 		return ui.Rect{}, false
@@ -439,29 +435,31 @@ func (a *app) hunkArrowUI(c *ui.Context, v *diffView, k, first, last int, l diff
 	out, hot := ui.Rect{}, false
 	for i, rc := range a.hunkArrowRects(v, k, ars, l) {
 		ar := ars[i]
-		btn := ui.ButtonBase(c.Key(fmt.Sprintf("arrow:%d:%d", k, i))).Absolute().Left(rc.X).Top(rc.Y).Size(rc.W, rc.H).
-			Radius(rc.W/2).AlignItems(ui.Center).Justify(ui.Center).Label(ar.label).Tooltip(ar.tip).
-			Background(p.editor).Border(1, p.border)
+		btn := ui.ButtonBase().Key(fmt.Sprintf("arrow:%d:%d", k, i)).Style(s.Position(s.Absolute), s.Left(rc.X), s.Top(rc.Y), s.Radius(rc.W/2), s.Align(s.Center), s.Justify(s.Center), s.Background(p.editor), s.BorderWidth(1), s.BorderColor(p.border)).Style(s.Width(rc.W), s.Height(rc.H)).
+			Label(ar.label).Tooltip(ar.tip)
+
 		col := p.muted
-		hover := btn.Hovered()
+		hover := v.pointerOver && rc.Contains(v.pointer)
 		// Holding Control as the arrow is hovered shows its Append form:
 		// the lines of the compared side go after the change, as the tip
 		// and the icon then say.
 		icon := ar.icon
 		if hover && f.base == diffIndex && c.Modifiers()&ui.Ctrl != 0 {
 			btn.Label(locales.HunkAppend()).Tooltip(locales.HunkAppendTip())
-			icon = iconArrowDown
+			icon = iconArrowDown()
 		}
 		if hover {
-			btn.Background(p.fill).Border(1, p.fill).Shadow(0, 1, 4, 0, p.shadow)
+			btn.Style(s.Background(p.fill), s.BorderWidth(1), s.BorderColor(p.fill), s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: p.shadow}))
 			col = p.fillText
 			hot = true
 		}
-		btn.Transition(hoverFade)
+		btn.Style(hoverFade)
 		arrowPose(btn, hover)
-		btn.Children(func() { ui.Icon(c, icon).FontSize(rc.W - 4).TextColor(col) })
-		if btn.Clicked() {
-			append := btn.ClickModifiers()&ui.Ctrl != 0 && f.base != diffLocal
+		btn.Children(func() {
+			ui.Icon(icon).Style(s.FontSize(rc.W-4), s.TextColor(col))
+		})
+		btn.OnClick(func() {
+			append := ui.Current().Modifiers()&ui.Ctrl != 0 && f.base != diffLocal
 			a.post(func() {
 				v.pane.Focus()
 				if append {
@@ -470,7 +468,7 @@ func (a *app) hunkArrowUI(c *ui.Context, v *diffView, k, first, last int, l diff
 					a.applyArrow(v, f, h, ar)
 				}
 			})
-		}
+		})
 		if out.W == 0 {
 			out = rc
 		} else {
@@ -484,15 +482,8 @@ func (a *app) hunkArrowUI(c *ui.Context, v *diffView, k, first, last int, l diff
 
 // arrowPose has a round button of a diff grow a little under the
 // pointer, and give as it is pressed.
-func arrowPose(b ui.Element, hover bool) {
-	pose := ui.Pose{}
-	switch {
-	case b.Pressed():
-		pose.Scale = 0.88
-	case hover:
-		pose.Scale = 1.12
-	}
-	b.AnimatePose(pose, ui.Snappy)
+func arrowPose(b ui.Element, _ bool) {
+	b.Style(ui.Animate(&ui.Transition{Animation: ui.Snappy}), s.Hover(s.Scale(1.12)), s.Pressed(s.Scale(0.88)))
 }
 
 // applyArrow does what the arrow of a change of a diff does: puts the

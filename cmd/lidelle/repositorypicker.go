@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"lidelle/locales"
 )
@@ -20,7 +21,6 @@ type repositoryPicker struct {
 	open  bool
 	query string
 	sel   int
-	moved bool
 }
 
 func (a *app) selectRepository(root string) {
@@ -46,31 +46,27 @@ func (a *app) repositoryLabel() string {
 
 // The picker controls history and window Git commands. Commit boxes in the
 // changes sections always retain the repository named by their own header.
-func (a *app) repositoryButton(c *ui.Context, status bool) bool {
+func (a *app) repositoryButton(status bool) {
 	ctx := a.repository()
 	if ctx.git.repo == nil || len(a.repositories.contexts) < 2 {
-		return false
+		return
 	}
-	label := a.repositoryLabel()
+	label := func() string { a.uiChanges(); return a.repositoryLabel() }
 	tip := locales.RepositorySelect()
-	b := ui.ButtonBase(c.Key("repository-picker")).Height(20).Padding(0, 5).Gap(4).Radius(4).AlignItems(ui.Center).Label(tip).Tooltip(tip)
+	b := ui.ButtonBase().Key("repository-picker").Style(s.Height(20), s.Padding(0, 5), s.Gap(4), s.Radius(4), s.Align(s.Center)).Label(tip).Tooltip(tip)
 	fg := a.pal.muted
 	if status {
 		b.Label(tip + " " + ctx.label())
 		fg = a.pal.statusFg
 	}
-	if b.Hovered() {
-		b.Background(a.pal.hover)
-	}
-	b.Transition(hoverFade)
+	b.Style(s.Hover(s.Background(a.pal.hover)), hoverFade)
 	b.Children(func() {
-		ui.Icon(c, iconFolder).FontSize(12).TextColor(fg)
-		ui.Text(c, label).FontSize(11).TextColor(fg).SingleLine().Shrink(1)
+		ui.Icon(iconFolder()).Style(s.FontSize(12), s.TextColor(fg))
+		ui.Text(label).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true), s.Shrink(1))
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		a.post(a.openRepositoryPicker)
-	}
-	return b.Clicked()
+	})
 }
 
 func (a *app) repositoryChoices() []string {
@@ -88,74 +84,64 @@ func (a *app) repositoryChoices() []string {
 	return roots
 }
 
-func (a *app) repositoryPickerView(c *ui.Context) {
+func (a *app) repositoryPickerView() {
+	ui.Show(func() bool { a.uiChanges(); return a.repositories.picker.open }, a.repositoryPickerOverlay)
+}
+
+func (a *app) repositoryPickerOverlay() {
 	pick := &a.repositories.picker
 	if !pick.open {
 		return
 	}
-	roots := a.repositoryChoices()
-	pick.sel = min(max(pick.sel, 0), max(len(roots)-1, 0))
+	roots := pickerItems(a, &pick.query, &pick.sel, a.repositoryChoices)
 	p := a.pal
-	ui.Overlay(c, func() {
-		back := a.dialogBack(c)
+	ui.Overlay(func() {
+		back := a.dialogBack()
 		back.Children(func() {
-			box := a.floating(c, ui.Column(c).Width(560).MaxWidthPercent(92).Margin(titleBarH+8, 0, 0, 0).Radius(10), true).Clip().Role(ui.RoleDialog).Label(locales.RepositorySelect())
+			box := a.floating(ui.Column().Style(s.Width(560), s.MaxWidth(s.Percent(92)), s.Margin(titleBarH+8, 0, 0, 0), s.Radius(10)), true).Style(s.Overflow(s.Clip)).Role(ui.RoleDialog).Label(locales.RepositorySelect())
 			box.Children(func() {
-				ui.Row(c).Padding(10, 14).BorderWidth(0, 0, 1, 0).BorderColor(p.border).Children(func() {
-					in := a.textKeys(ui.TextInputBase(c.Key("repository-input"), &pick.query)).Grow(1).FontSize(14).AutoFocus().Placeholder(locales.RepositorySelect()).Label(locales.RepositorySelect())
-					if in.Changed() {
-						pick.sel = 0
-					}
-					if in.Shortcut(0, ui.KeyDown) {
-						pick.sel = min(pick.sel+1, len(roots)-1)
-						pick.moved = true
-					}
-					if in.Shortcut(0, ui.KeyUp) {
-						pick.sel = max(pick.sel-1, 0)
-						pick.moved = true
-					}
-					if in.Submitted() && pick.sel >= 0 && pick.sel < len(roots) {
-						root := roots[pick.sel]
-						a.post(func() { a.selectRepository(root) })
-					}
-				})
-				ui.Scroll(c.Key("repository-results")).MaxHeight(380).Padding(6).Children(func() {
-					for i, root := range roots {
-						label, detail := locales.RepositoryAutomatic(), locales.RepositoryFollowEditor()
-						if root != "" {
-							label = filepath.Base(root)
-							detail = root
-						}
-						b := ui.ButtonBase(c.Key("repository:"+root)).FillWidth().Padding(7, 10).Radius(5).Label(label + " " + detail)
-						if i == pick.sel && pick.moved {
-							b.ScrollIntoView()
-						}
-						if i == pick.sel || b.Hovered() {
-							b.Background(p.hover)
-						}
-						b.Transition(hoverFade)
-						b.Children(func() {
-							ui.Column(c).FillWidth().Gap(3).Children(func() {
-								ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.Icon(c, iconFolder).FontSize(13).TextColor(p.muted)
-									ui.Text(c, label).FontSize(13).TextColor(p.text).SingleLine()
-									if a.repositories.selected == root {
-										ui.Icon(c, iconCheck).FontSize(12).TextColor(p.accent)
-									}
-								})
-								ui.Text(c, detail).FontSize(11).TextColor(p.muted).SingleLine().Shrink(1)
-							})
+				ui.Row().Style(s.Padding(10, 14), s.BorderColor(p.border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+					a.pickerInput("repository-input", &pick.query, locales.RepositorySelect(), locales.RepositorySelect(), &pick.sel,
+						func() int { return len(roots.Get()) }, func(k ui.KeyEvent) bool {
+							if root, ok := pickItemAt(roots.Peek(), pick.sel); k.Key == ui.KeyEnter && k.Mods == 0 && ok {
+								a.post(func() { a.selectRepository(root) })
+								return true
+							}
+							return false
 						})
-						if b.Clicked() {
-							a.post(func() { a.selectRepository(root) })
+				})
+				ui.ScrollView().Key("repository-results").Style(s.MaxHeight(380), s.Padding(6)).Children(func() {
+					ui.Dynamic(func() {
+						for i, root := range roots.Get() {
+							label, detail := locales.RepositoryAutomatic(), locales.RepositoryFollowEditor()
+							if root != "" {
+								label = filepath.Base(root)
+								detail = root
+							}
+							b := ui.ButtonBase().Key("repository:"+root).Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(5)).Label(label + " " + detail)
+							a.pickerRow(b, func() bool { return i == pick.sel })
+							b.Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+										ui.Icon(iconFolder()).Style(s.FontSize(13), s.TextColor(p.muted))
+										ui.Text(label).Style(s.FontSize(13), s.TextColor(p.text), s.SingleLine(true))
+										if a.repositories.selected == root {
+											ui.Icon(iconCheck()).Style(s.FontSize(12), s.TextColor(p.accent))
+										}
+									})
+									ui.Text(detail).Style(s.FontSize(11), s.TextColor(p.muted), s.SingleLine(true), s.Shrink(1))
+								})
+							})
+							b.OnClick(func() {
+								a.post(func() { a.selectRepository(root) })
+							})
 						}
-					}
+					})
 				})
 			})
-			pick.moved = false
-			if box.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				pick.open = false
-			}
+			close := func() { pick.open = false; a.changed() }
+			box.OnPressOutside(close)
+			back.OverlayShortcut(0, ui.KeyEscape, close)
 		})
 	})
 }
@@ -163,15 +149,14 @@ func (a *app) repositoryPickerView(c *ui.Context) {
 // changesContext keeps file selection separate from the history/panel state.
 // The canonical scmState is always the one used by panel commands and reads.
 func (a *gitContext) changesContext() *gitContext {
-	if len(a.app.repositories.contexts) < 2 {
+	if len(a.app.repositories.contexts) < 2 || a.scm == a.changesUI {
 		return a
 	}
-	if a.changesUI == nil {
+	if a.changesView == nil {
 		a.changesUI = &scmState{section: scmChanges}
+		a.changesView = &gitContext{app: a.app, git: a.git, identity: a.identity, scm: a.changesUI, changesUI: a.changesUI}
 	}
-	view := *a
-	view.scm = a.changesUI
-	return &view
+	return a.changesView
 }
 
 func (a *gitContext) hasCommitControls() bool {
