@@ -1799,11 +1799,23 @@ func (el Element) DrawOver(fn func(p *Painter, r Rect)) Element {
 }
 
 // Draw paints the element with fn, after its background and before its
-// children, in the element's box. fn runs as the element paints: after
-// what it read changes, call Repaint.
+// text editor or children, in the element's box. fn runs as the element
+// paints: after what it read changes, call Repaint.
 func (el Element) Draw(fn func(p *Painter, r Rect)) Element {
 	if id := el.node(); id != 0 {
-		el.c.e.x(id).draw = fn
+		x := el.c.e.x(id)
+		if edit, ok := x.widget.(*textEdit); ok {
+			if fn == nil {
+				x.draw = edit.draw
+			} else {
+				x.draw = func(p *Painter, r Rect) {
+					fn(p, r)
+					edit.draw(p, r)
+				}
+			}
+		} else {
+			x.draw = fn
+		}
 		el.c.e.mark(id, dirtyPaint)
 	}
 	return el

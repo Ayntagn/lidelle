@@ -25,6 +25,47 @@ func areaOf(t *testing.T, s string, buffer bool) *textEdit {
 	return editOf(t, tt, "area")
 }
 
+func TestTextAreaCustomDrawAndScroll(t *testing.T) {
+	scroll := NewScrollState()
+	handled := false
+	tt := NewTester(func() {
+		TextAreaBufferBase(NewTextBuffer(strings.Repeat("Visible text\n", 80))).
+			Style(style.Width(180), style.Height(100), style.Padding(6), style.TextColor(style.RGB(255, 255, 255))).
+			TrackScroll(scroll).
+			Draw(func(p *Painter, r Rect) { p.Fill(r, style.RGB(32, 48, 64), 0) }).
+			OnScroll(func(ScrollEvent) bool { return handled })
+	}, 180, 100)
+	t.Run("draw", func(t *testing.T) {
+		img := tt.Image()
+		bg := img.RGBAAt(150, 12)
+		if bg.R != 32 || bg.G != 48 || bg.B != 64 {
+			t.Fatalf("custom background is missing: %v", bg)
+		}
+		for y := 6; y < 24; y++ {
+			for x := 6; x < 132; x++ {
+				p := img.RGBAAt(x, y)
+				if p.R > 200 && p.G > 200 && p.B > 200 {
+					return
+				}
+			}
+		}
+		t.Fatal("the text did not paint over the custom background")
+	})
+	t.Run("scroll", func(t *testing.T) {
+		tt.Scroll(Point{50, 50}, 0, 60)
+		tt.Frame()
+		if scroll.Y() != 60 {
+			t.Fatalf("custom handler declined the scroll, but text moved to %v", scroll.Y())
+		}
+		handled = true
+		tt.Scroll(Point{50, 50}, 0, 60)
+		tt.Frame()
+		if scroll.Y() != 60 {
+			t.Fatalf("custom handler took the scroll, but text moved to %v", scroll.Y())
+		}
+	})
+}
+
 // TestTextEditParagraphsOfUTF8 splits a text into its paragraphs at its
 // newlines, in runes, invalid UTF-8 counting a rune for each byte that
 // does not decode, as range does.
