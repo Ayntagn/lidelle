@@ -5,6 +5,7 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- Startup keeps less translation data in memory by compiling each message when its interface first uses it.
 - Large files and merge panes display their text over custom highlights and scroll with the mouse wheel.
 - Moving or reopening a wrapped tab, or switching Markdown views, keeps the same passage in view.
 - Diff, merge, and sidebar controls respond to updated content without losing the active selection.
