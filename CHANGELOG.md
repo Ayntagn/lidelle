@@ -5,6 +5,9 @@ needs a `## <version>` section here, or its build fails.
 
 ## Unreleased
 
+- On macOS, comparisons of heavily changed files show smaller, more precise change blocks.
+- Workspace regex search uses less memory, and literal search is faster in large CRLF files.
+- The macOS app is smaller, and scrolling or typing in large files uses less temporary memory to draw line numbers.
 - Large-file carets settle after a short pause, letting idle editor windows release spare graphics memory.
 - Startup keeps less translation data in memory by compiling each message when its interface first uses it.
 - Large files and merge panes display their text over custom highlights and scroll with the mouse wheel.
